@@ -182,6 +182,7 @@ pub(crate) fn open_window_impl<'a>(
         close_request,
         focus,
         blur,
+        appearance,
         commands,
         tree,
     } = config;
@@ -203,6 +204,7 @@ pub(crate) fn open_window_impl<'a>(
         close_request,
         focus,
         blur,
+        appearance,
         window_state: shared_window,
         runtime: runtime.state.clone(),
         reply,

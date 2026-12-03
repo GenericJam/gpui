@@ -15,3 +15,7 @@ pub(crate) fn lifecycle_focus() -> Lifecycle {
 pub(crate) fn lifecycle_blur() -> Lifecycle {
     Lifecycle::Blur
 }
+
+pub(crate) fn lifecycle_appearance() -> Lifecycle {
+    Lifecycle::Appearance
+}

@@ -57,6 +57,7 @@ pub(crate) enum NativeEvent {
     WindowCloseRequest { window_id: u64 },
     WindowFocus { focused: bool, window_id: u64 },
     WindowClosed { window_id: u64 },
+    WindowAppearance { dark: bool, window_id: u64 },
     #[cfg(feature = "components")]
     VirtualRange { window_id: u64, event: String, first: u64, last: u64 },
     #[cfg(feature = "components")]
@@ -185,6 +186,9 @@ pub(crate) fn encode_native_event<'a>(
         }
         NativeEvent::WindowClosed { window_id } => {
             encode_window_event(env, atoms::window_closed(), window_id)
+        }
+        NativeEvent::WindowAppearance { dark, window_id } => {
+            encode_window_appearance_event(env, window_id, dark)
         }
         #[cfg(feature = "components")]
         NativeEvent::VirtualRange { window_id, event, first, last } => {

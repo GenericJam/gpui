@@ -192,7 +192,7 @@ defmodule GPUI.CommandTest do
     assert window.chrome == :content
 
     payload = GPUI.Session.Support.window_payload(window)
-    assert payload.lifecycle == [:close_request, :focus, :blur]
+    assert payload.lifecycle == [:close_request, :focus, :blur, :appearance]
 
     assert %{
              min_size: [320, 240],
@@ -238,6 +238,24 @@ defmodule GPUI.CommandTest do
     assert focus.type == :window_focus
     refute Map.has_key?(focus, :event)
     assert [%{id: 1}] = snapshot.windows
+
+    {:ok, appearance, snapshot} =
+      Session.dispatch_event(session, %{type: :window_appearance, window_id: 1, value: :dark})
+
+    assert appearance.value == :dark
+    assert [%{id: 1}] = snapshot.windows
+
+    assert {:error, {:invalid_event, :value}} =
+             GPUI.Event.normalize(%{type: :window_appearance, window_id: 1, value: :sepia})
+
+    {:ok, plain} = Session.start_link(app: PlainApp)
+
+    assert {:ok, _event, %{windows: [_window]}} =
+             Session.dispatch_event(plain, %{
+               type: :window_appearance,
+               window_id: 1,
+               value: :light
+             })
 
     {:ok, close, snapshot} =
       Session.dispatch_event(session, %{type: :window_close_request, window_id: 1})

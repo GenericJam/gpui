@@ -54,6 +54,25 @@ pub(crate) fn encode_click_event<'a>(
     encode_value_event(env, atoms::click(), window_id, event, value)
 }
 
+pub(crate) fn encode_window_appearance_event<'a>(
+    env: Env<'a>,
+    window_id: u64,
+    dark: bool,
+) -> NifResult<Term<'a>> {
+    let mode = Atom::from_str(env, if dark { "dark" } else { "light" })?;
+    encode_event_map(
+        env,
+        vec![
+            (
+                atoms::type_atom(),
+                Atom::from_str(env, "window_appearance")?.to_term(env),
+            ),
+            (atoms::window_id(), window_id.encode(env)),
+            (atoms::value(), mode.to_term(env)),
+        ],
+    )
+}
+
 pub(crate) fn push_event(runtime: &SharedRuntime, event: NativeEvent) -> NifResult<()> {
     let mut events = runtime
         .events

@@ -47,6 +47,8 @@ defmodule GPUI.Codegen.Native.Event.Contract do
          ]},
         {:WindowClosed, nil, window, :encode_window_event,
          [:env, atom(:window_closed), :window_id]},
+        {:WindowAppearance, nil, [dark: quote(do: boolean())] ++ window,
+         :encode_window_appearance_event, [:env, :window_id, :dark]},
         {:VirtualRange, "components",
          named ++ [first: quote(do: RustQ.Type.u64()), last: quote(do: RustQ.Type.u64())],
          :encode_virtual_range_event, [:env, :window_id, :event, :first, :last]},

@@ -14,6 +14,12 @@
   `phx-item-drag-start`, `phx-item-drag-end`) and drop targets
   (`phx-item-drag-over`, `phx-item-drop`, `drop_axis`) for reordering within a
   window; `GPUI.Test.item_drag/5` dispatches the same facts.
+- Views exporting `handle_window_event/3` receive `:appearance` with
+  `%{value: :light | :dark}` when the window opens and whenever the OS
+  appearance changes.
+- Installed raster resources are converted to GPU images once; frames that
+  reference them reuse the same image instead of copying and re-uploading the
+  pixels. Sized `<img>` elements scale their raster to fit.
 
 ## 0.2.0-rc.1 - 2026-09-02
 

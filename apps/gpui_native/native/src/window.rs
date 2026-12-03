@@ -132,8 +132,10 @@ pub(crate) struct ElixirRoot {
     pub(crate) components: crate::element::component_registry::ComponentRegistry,
     command_subscription: Option<gpui::Subscription>,
     activation_subscription: Option<gpui::Subscription>,
+    appearance_subscription: Option<gpui::Subscription>,
     focus_window: bool,
     blur_window: bool,
+    appearance_window: bool,
     observe_commands: bool,
     #[cfg(feature = "components")]
     render_dialog_layer: bool,
@@ -151,6 +153,7 @@ impl ElixirRoot {
         window_id: u64,
         focus_window: bool,
         blur_window: bool,
+        appearance_window: bool,
     ) -> Self {
         Self {
             window_state,
@@ -161,8 +164,10 @@ impl ElixirRoot {
             components: crate::element::component_registry::ComponentRegistry::default(),
             command_subscription: None,
             activation_subscription: None,
+            appearance_subscription: None,
             focus_window,
             blur_window,
+            appearance_window,
             observe_commands: true,
             #[cfg(feature = "components")]
             render_dialog_layer: true,
@@ -181,7 +186,7 @@ impl ElixirRoot {
         focus: gpui::FocusHandle,
         key_handler: DialogKeyHandler,
     ) -> Self {
-        let mut root = Self::new(window_state, runtime, window_id, false, false);
+        let mut root = Self::new(window_state, runtime, window_id, false, false, false);
         root.render_dialog_layer = false;
         root.observe_commands = false;
         root.dialog_focus = Some(focus);
@@ -211,6 +216,30 @@ impl ElixirRoot {
                 }
             },
         ));
+    }
+
+    /// Reports the operating system's light/dark appearance once and then on every change.
+    fn observe_window_appearance(
+        &mut self,
+        window: &mut gpui::Window,
+        cx: &mut gpui::Context<Self>,
+    ) {
+        if !self.appearance_window || self.appearance_subscription.is_some() {
+            return;
+        }
+
+        let runtime = self.runtime.clone();
+        let window_id = self.window_id;
+        let report = move |window: &gpui::Window| {
+            let dark = matches!(
+                window.appearance(),
+                gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark
+            );
+            let _ = push_event(&runtime, NativeEvent::WindowAppearance { dark, window_id });
+        };
+        report(window);
+        self.appearance_subscription =
+            Some(cx.observe_window_appearance(window, move |_root, window, _cx| report(window)));
     }
 
     fn editable_input_focused(&self, window: &gpui::Window, cx: &gpui::App) -> bool {
@@ -283,6 +312,7 @@ impl gpui::Render for ElixirRoot {
     ) -> impl gpui::IntoElement {
         self.observe_commands(_window, cx);
         self.observe_window_activation(_window, cx);
+        self.observe_window_appearance(_window, cx);
 
         let tree = self
             .window_state
@@ -454,6 +484,7 @@ pub(crate) enum WindowCommand {
         close_request: bool,
         focus: bool,
         blur: bool,
+        appearance: bool,
         window_state: SharedWindow,
         runtime: SharedRuntime,
         reply: WindowCommandReply,
@@ -579,6 +610,7 @@ fn handle_window_command(
             close_request,
             focus,
             blur,
+            appearance,
             window_state,
             runtime,
             reply,
@@ -600,6 +632,7 @@ fn handle_window_command(
                     close_request,
                     focus,
                     blur,
+                    appearance,
                 },
                 window_state.clone(),
                 runtime.clone(),
@@ -880,6 +913,7 @@ struct WindowOpenConfig {
     close_request: bool,
     focus: bool,
     blur: bool,
+    appearance: bool,
 }
 
 #[cfg(feature = "real-gpui")]
@@ -911,6 +945,7 @@ fn open_gpui_window(
         close_request,
         focus,
         blur,
+        appearance,
     } = config;
     let bounds = Bounds::centered(None, size(px(width), px(height)), cx);
     let window_min_size = min_size.map(|(width, height)| size(px(width), px(height)));
@@ -928,7 +963,16 @@ fn open_gpui_window(
         })
     };
     let window_decorations = content_chrome.then_some(WindowDecorations::Client);
-    let view = cx.new(|_cx| ElixirRoot::new(window_state, runtime.clone(), window_id, focus, blur));
+    let view = cx.new(|_cx| {
+        ElixirRoot::new(
+            window_state,
+            runtime.clone(),
+            window_id,
+            focus,
+            blur,
+            appearance,
+        )
+    });
     let view_for_root = view.clone();
 
     let handle = cx

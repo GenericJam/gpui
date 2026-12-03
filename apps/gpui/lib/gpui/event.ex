@@ -43,6 +43,7 @@ defmodule GPUI.Event do
           | :window_close_request
           | :window_focus
           | :window_blur
+          | :window_appearance
           | :window_closed
   @type payload :: %{
           required(:type) => type(),
@@ -106,7 +107,7 @@ defmodule GPUI.Event do
     :keyup
   ]
   @injectable_types @injectable_routed_types ++ @lifecycle_types
-  @known_types @routed_types ++ @lifecycle_types
+  @known_types @routed_types ++ @lifecycle_types ++ [:window_appearance]
   @max_event_name_bytes 512
   @max_file_read_bytes 25 * 1_024 * 1_024
   @click_modifiers [:primary, :ctrl, :alt, :shift]
@@ -158,7 +159,8 @@ defmodule GPUI.Event do
     end
   end
 
-  defp validate_event_name(type, event) when type in @lifecycle_types do
+  defp validate_event_name(type, event)
+       when type in @lifecycle_types or type == :window_appearance do
     if Map.has_key?(event, :event), do: invalid(:event), else: :ok
   end
 
@@ -203,6 +205,9 @@ defmodule GPUI.Event do
   defp normalize_value(type, event) when type in @lifecycle_types do
     if Map.has_key?(event, :value), do: invalid(:value), else: {:ok, event}
   end
+
+  defp normalize_value(:window_appearance, event),
+    do: require_value(event, &(&1 in [:light, :dark]))
 
   defp normalize_value(:change, event), do: require_value(event, &valid_change_value?/1)
 

@@ -33,7 +33,15 @@ end
 def handle_window_event(:blur, _event, assigns) do
   {:noreply, %{assigns | window_active: false}}
 end
+
+def handle_window_event(:appearance, %{value: mode}, assigns) do
+  {:noreply, %{assigns | os_appearance: mode}}
+end
 ```
+
+`:appearance` reports the operating system's light or dark setting (`:light` or
+`:dark`) when the window opens and again whenever the user changes it, so a view
+can follow the system theme live while still offering its own override.
 
 Exporting `handle_window_event/3` enables interception and activation delivery
 for the view's window. A close request remains asynchronous. Return

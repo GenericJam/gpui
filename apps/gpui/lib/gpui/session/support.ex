@@ -43,7 +43,7 @@ defmodule GPUI.Session.Support do
 
   defp window_lifecycle({module, _assigns}) do
     if function_exported?(module, :handle_window_event, 3),
-      do: [:close_request, :focus, :blur],
+      do: [:close_request, :focus, :blur, :appearance],
       else: []
   end
 
