@@ -11,6 +11,7 @@ pub(crate) type WindowGenerationReply = std::sync::mpsc::SyncSender<Result<u64, 
 pub(crate) struct CommandBinding {
     id: String,
     shortcut: gpui::KeybindingKeystroke,
+    plain_key: bool,
 }
 
 #[cfg(feature = "real-gpui")]
@@ -20,19 +21,18 @@ impl CommandBinding {
             return Err("invalid_command");
         }
 
+        let plain_key = gpui_core::window_codec::plain_key_shortcut(&shortcut);
         let shortcut = shortcut
             .split('-')
             .map(|part| if part == "primary" { "secondary" } else { part })
             .collect::<Vec<_>>()
             .join("-");
         let shortcut = gpui::Keystroke::parse(&shortcut).map_err(|_error| "invalid_command")?;
-        if !(shortcut.modifiers.platform || shortcut.modifiers.control || shortcut.modifiers.alt) {
-            return Err("invalid_command");
-        }
 
         Ok(Self {
             id,
             shortcut: gpui::KeybindingKeystroke::from_keystroke(shortcut),
+            plain_key,
         })
     }
 
@@ -61,6 +61,21 @@ mod command_tests {
 
         assert!(command.matches(&matching));
         assert!(!command.matches(&unmodified));
+        assert!(!command.plain_key);
+    }
+
+    #[test]
+    fn plain_key_shortcuts_match_only_their_exact_modifiers() {
+        let rotate =
+            CommandBinding::new("rotate".to_string(), "r".to_string()).expect("valid command");
+        let extend = CommandBinding::new("extend".to_string(), "shift-down".to_string())
+            .expect("valid command");
+
+        assert!(rotate.plain_key);
+        assert!(rotate.matches(&zed_gpui::Keystroke::parse("r").unwrap()));
+        assert!(!rotate.matches(&zed_gpui::Keystroke::parse("secondary-r").unwrap()));
+        assert!(extend.matches(&zed_gpui::Keystroke::parse("shift-down").unwrap()));
+        assert!(!extend.matches(&zed_gpui::Keystroke::parse("down").unwrap()));
     }
 
     #[test]
@@ -227,17 +242,26 @@ impl ElixirRoot {
         let runtime = self.runtime.clone();
         let window_id = self.window_id;
         self.command_subscription = Some(cx.observe_keystrokes(move |root, event, window, cx| {
-            if window.window_handle() != expected_window
-                || (native_editing_shortcut(&event.keystroke)
-                    && root.editable_input_focused(window, cx))
-            {
+            if window.window_handle() != expected_window {
                 return;
             }
 
-            if let Some(command) = commands
+            let Some(command) = commands
                 .iter()
                 .find(|command| command.matches(&event.keystroke))
-            {
+            else {
+                return;
+            };
+
+            // Plain keys belong to whatever control handled them first: a focused
+            // editor types them and a focused menu or list binds them to actions.
+            let reserved = if command.plain_key {
+                event.action.is_some() || root.editable_input_focused(window, cx)
+            } else {
+                native_editing_shortcut(&event.keystroke) && root.editable_input_focused(window, cx)
+            };
+
+            if !reserved {
                 let _ = push_event(
                     &runtime,
                     NativeEvent::Command {

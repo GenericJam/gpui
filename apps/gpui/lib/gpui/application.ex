@@ -100,7 +100,7 @@ defmodule GPUI.Application do
   @doc "Declares whether the window uses system or application-rendered content chrome."
   defmacro chrome(value), do: quote(do: {:chrome, unquote(value)})
 
-  @doc "Binds an application command to a modified shortcut inside `window`."
+  @doc "Binds an application command to a keyboard shortcut inside `window`."
   defmacro shortcut(id, keys), do: quote(do: {:command, unquote(id), unquote(keys)})
 
   @doc "Declares a root view inside `window`."

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Added
+
+- Window commands accept plain-key shortcuts (`r`, `delete`, `shift-down`) and
+  named keys (arrows, Home/End, Page Up/Down, Delete, Backspace). Plain-key
+  commands yield to focused text inputs and to controls that handle the key.
+
 ## 0.2.0-rc.1 - 2026-09-02
 
 ### Breaking changes

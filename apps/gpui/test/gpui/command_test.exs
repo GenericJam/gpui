@@ -321,13 +321,28 @@ defmodule GPUI.CommandTest do
     end
   end
 
+  test "accepts plain-key and named-key shortcuts" do
+    assert %Command{shortcut: "r"} = Command.new("rotate", "r")
+    assert %Command{shortcut: "shift-down"} = Command.new("extend", "shift-down")
+    assert %Command{shortcut: "primary-backspace"} = Command.new("erase", "primary-backspace")
+    assert %Command{shortcut: "delete"} = Command.new("delete", "delete")
+  end
+
   test "rejects malformed and duplicate command contracts" do
-    assert_raise ArgumentError, ~r/primary, ctrl, or alt/, fn ->
-      Command.new("refresh", "shift-r")
+    assert_raise ArgumentError, ~r/ordered primary, ctrl, alt, or shift/, fn ->
+      Command.new("refresh", "shift-primary-r")
     end
 
-    assert_raise ArgumentError, ~r/lowercase key/, fn ->
+    assert_raise ArgumentError, ~r/lowercase key or named key/, fn ->
       Command.new("refresh", "primary-R")
+    end
+
+    assert_raise ArgumentError, ~r/lowercase key or named key/, fn ->
+      Command.new("activate", "enter")
+    end
+
+    assert_raise ArgumentError, ~r/lowercase key or named key/, fn ->
+      Command.new("rotate", "shift-shift-r")
     end
 
     assert_raise ArgumentError, ~r/command ids must be unique/, fn ->

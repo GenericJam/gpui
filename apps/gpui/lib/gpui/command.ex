@@ -1,11 +1,19 @@
 defmodule GPUI.Command do
   @moduledoc """
-  Declarative application command bound to a modified keyboard shortcut.
+  Declarative application command bound to a keyboard shortcut.
 
   Command IDs are the same non-empty event names used by buttons and menus.
   Shortcuts use `primary` for Command on macOS and Control elsewhere, with
   optional `ctrl`, `alt`, and `shift` modifiers, for example `primary-r` or
   `primary-shift-p`.
+
+  A shortcut without `primary`, `ctrl`, or `alt` is a plain-key command, such
+  as `r`, `delete`, or `shift-down`. Plain-key commands never fire while an
+  editable text input has focus or after a focused control handled the key, so
+  they cannot steal typing or control navigation.
+
+  The key is one lowercase letter or digit, or one of `up`, `down`, `left`,
+  `right`, `home`, `end`, `pageup`, `pagedown`, `delete`, and `backspace`.
   """
 
   @enforce_keys [:id, :shortcut]
@@ -17,6 +25,7 @@ defmodule GPUI.Command do
   @max_id_bytes 128
   @max_shortcut_bytes 64
   @modifiers ~w(primary ctrl alt shift)
+  @named_keys ~w(up down left right home end pageup pagedown delete backspace)
 
   @doc "Builds and validates one application command."
   @spec new(String.t(), String.t()) :: t()
@@ -70,8 +79,8 @@ defmodule GPUI.Command do
 
     unless valid_modifiers?(modifiers) and valid_key?(key) do
       raise ArgumentError,
-            "command shortcut must contain primary, ctrl, or alt plus one lowercase key; " <>
-              "got: #{inspect(shortcut)}"
+            "command shortcut must contain ordered primary, ctrl, alt, or shift modifiers " <>
+              "plus one lowercase key or named key; got: #{inspect(shortcut)}"
     end
   end
 
@@ -82,17 +91,13 @@ defmodule GPUI.Command do
   end
 
   defp valid_modifiers?(modifiers) do
-    {known?, activation_modifier?} =
-      Enum.reduce(modifiers, {true, false}, fn modifier, {known?, activation?} ->
-        {known? and modifier in @modifiers, activation? or modifier in ~w(primary ctrl alt)}
-      end)
-
-    modifiers != [] and known? and activation_modifier? and
+    Enum.all?(modifiers, &(&1 in @modifiers)) and
       modifiers == Enum.filter(@modifiers, &(&1 in modifiers)) and
       length(modifiers) == MapSet.size(MapSet.new(modifiers))
   end
 
-  defp valid_key?(key), do: is_binary(key) and Regex.match?(~r/^[a-z0-9]$/, key)
+  defp valid_key?(key),
+    do: is_binary(key) and (key in @named_keys or Regex.match?(~r/^[a-z0-9]$/, key))
 
   defp reject_duplicates!(commands, key, description) do
     values = Enum.map(commands, key)

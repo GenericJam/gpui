@@ -1,7 +1,7 @@
 # Commands and keyboard shortcuts
 
-GPUI windows can bind application-owned command IDs to modified keyboard
-shortcuts. A command uses the same event ID as a button or menu action, so the
+GPUI windows can bind application-owned command IDs to keyboard shortcuts. A
+command uses the same event ID as a button or menu action, so the
 root view keeps one handler regardless of how the user invokes it.
 
 ## Declare window shortcuts
@@ -19,9 +19,27 @@ end
 ```
 
 `primary` means Command on macOS and Control on other platforms. `ctrl`, `alt`,
-and `shift` may also be combined, for example `primary-shift-k`. Shortcuts must
-contain `primary`, `ctrl`, or `alt` plus one lowercase key. Each window supports
-at most 64 commands, and command IDs and shortcuts must be unique.
+and `shift` may also be combined, for example `primary-shift-k`. The key is one
+lowercase letter or digit, or one of `up`, `down`, `left`, `right`, `home`,
+`end`, `pageup`, `pagedown`, `delete`, and `backspace`. Each window supports at
+most 64 commands, and command IDs and shortcuts must be unique.
+
+## Plain-key commands
+
+A shortcut without `primary`, `ctrl`, or `alt` is a plain-key command, for
+keyboard-driven surfaces such as a page grid or a canvas:
+
+```elixir
+shortcut("rotate_selected", "r")
+shortcut("delete_selected", "delete")
+shortcut("extend_selection_down", "shift-down")
+```
+
+Plain keys belong to whichever control handles them first. A plain-key command
+does not fire while an editable text input has focus, or when a focused control
+resolved the key to one of its own actions (for example arrow navigation in an
+open menu). Enter, Space, Tab, and Escape are not accepted as plain keys because
+focused controls use them for activation and dismissal.
 
 Command definitions are renderer-independent window metadata. They cross local
 and remote display boundaries with the rest of the snapshot while native GPUI
