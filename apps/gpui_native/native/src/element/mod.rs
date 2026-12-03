@@ -341,19 +341,31 @@ pub(crate) fn render_image_primitive(
     window_id: u64,
 ) -> gpui::AnyElement {
     use gpui::{
-        div, InteractiveElement, IntoElement, ParentElement, Role, StatefulInteractiveElement,
+        div, img, InteractiveElement, IntoElement, ObjectFit, ParentElement, Role,
+        StatefulInteractiveElement, Styled, StyledImage,
+    };
+
+    // A sized image element scales its raster to fit; an unsized one keeps the
+    // raster's own dimensions.
+    let sized = style.width.is_some() || style.height.is_some();
+    let fit = move |image: gpui::Img| {
+        if sized {
+            image.size_full().object_fit(ObjectFit::Contain)
+        } else {
+            image
+        }
     };
 
     let image = match image {
-        ImageData::Raster(raster) => raster.render(),
+        ImageData::Raster(raster) => fit(img(raster.into_render_image())).into_any_element(),
         ImageData::Ref(resource_id) => {
-            if let Some(raster) = runtime
+            if let Some(render_image) = runtime
                 .resources
                 .lock()
                 .ok()
                 .and_then(|resources| resources.get(&resource_id).cloned())
             {
-                raster.render()
+                fit(img(render_image)).into_any_element()
             } else {
                 let _ = push_event(
                     &runtime,

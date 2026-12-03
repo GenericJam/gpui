@@ -52,8 +52,9 @@ impl RasterData {
         .map_err(raster_error)
     }
 
-    pub(crate) fn render(self) -> gpui::AnyElement {
-        use gpui::{img, IntoElement, RenderImage};
+    /// Converts the raster into a GPU-uploadable image. Installed resources do this once,
+    /// so every frame that references them reuses one image (and one atlas texture).
+    pub(crate) fn into_render_image(self) -> Arc<gpui::RenderImage> {
         use image::{Frame, RgbaImage};
 
         let width = self.width;
@@ -61,9 +62,7 @@ impl RasterData {
         let data = self.core_raster().into_rgba().unwrap_or_default();
         let image =
             RgbaImage::from_raw(width, height, data).unwrap_or_else(|| RgbaImage::new(1, 1));
-        let render_image = Arc::new(RenderImage::new(vec![Frame::new(image)]));
-
-        img(render_image).into_any_element()
+        Arc::new(gpui::RenderImage::new(vec![Frame::new(image)]))
     }
 }
 

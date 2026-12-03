@@ -500,7 +500,7 @@ pub(crate) fn put_resource_impl<'a>(
         .resources
         .lock()
         .map_err(|_| rustler::Error::Term(Box::new("runtime_lock_failed")))?
-        .insert(resource_id.clone(), raster);
+        .insert(resource_id.clone(), raster.into_render_image());
     Ok((atoms::ok(), resource_id).encode(env))
 }
 
