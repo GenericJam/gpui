@@ -29,7 +29,8 @@ pub(crate) fn click_modifiers(modifiers: &crate::gpui::Modifiers) -> Vec<String>
         (modifiers.shift, "shift"),
     ]
     .into_iter()
-    .filter_map(|(held, name)| held.then(|| name.to_string()))
+    .filter(|(held, _name)| *held)
+    .map(|(_held, name)| name.to_string())
     .collect()
 }
 

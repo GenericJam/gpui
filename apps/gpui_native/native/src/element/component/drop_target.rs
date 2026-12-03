@@ -323,7 +323,7 @@ mod tests {
         let runtime_for_view = runtime.clone();
         let state_for_view = state.clone();
         let (view, cx) = cx.add_window_view(move |_window, _cx| {
-            crate::ElixirRoot::new(state_for_view, runtime_for_view, 7, false, false)
+            crate::ElixirRoot::new(state_for_view, runtime_for_view, 7, false, false, false)
         });
         cx.draw(
             point(px(0.0), px(0.0)),
@@ -359,7 +359,7 @@ mod tests {
         let runtime_for_view = runtime.clone();
         let state_for_view = state.clone();
         let (view, cx) = cx.add_window_view(move |_window, _cx| {
-            crate::ElixirRoot::new(state_for_view, runtime_for_view, 7, false, false)
+            crate::ElixirRoot::new(state_for_view, runtime_for_view, 7, false, false, false)
         });
         cx.draw(
             point(px(0.0), px(0.0)),
@@ -406,7 +406,7 @@ mod tests {
         let runtime_for_view = runtime.clone();
         let state_for_view = state;
         let (view, cx) = cx.add_window_view(move |_window, _cx| {
-            crate::ElixirRoot::new(state_for_view, runtime_for_view, 7, false, false)
+            crate::ElixirRoot::new(state_for_view, runtime_for_view, 7, false, false, false)
         });
         cx.draw(
             point(px(0.0), px(0.0)),
@@ -453,7 +453,7 @@ mod tests {
         let state = std::sync::Arc::new(crate::WindowState::new(drop_target_tree(), Vec::new()));
         let runtime_for_view = runtime.clone();
         let (view, cx) = cx.add_window_view(move |_window, _cx| {
-            crate::ElixirRoot::new(state, runtime_for_view, 7, false, false)
+            crate::ElixirRoot::new(state, runtime_for_view, 7, false, false, false)
         });
         cx.draw(
             point(px(0.0), px(0.0)),

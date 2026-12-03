@@ -174,7 +174,7 @@ fn initialize(width: f32, height: f32) -> TestSession {
     let (root, context) = app.add_window_view(move |window, cx| {
         use gpui::AppContext as _;
 
-        let view = cx.new(|_cx| ElixirRoot::new(state, runtime_for_view, 1, false, false));
+        let view = cx.new(|_cx| ElixirRoot::new(state, runtime_for_view, 1, false, false, false));
         *view_for_window.borrow_mut() = Some(view.clone());
         gpui_component::Root::new(view, window, cx)
     });
