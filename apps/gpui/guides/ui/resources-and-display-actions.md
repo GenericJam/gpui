@@ -176,6 +176,43 @@ Payload bounds are:
 Duplicate paths are removed in first-seen order. Invalid or unrepresentable
 UTF-8 paths are rejected rather than converted lossily.
 
+## Dragging items within a window
+
+Ordinary `div` containers can act as drag sources and drop targets for
+application items such as list rows, cards, or page thumbnails. The native
+display owns the pointer session and a small preview that follows the pointer;
+the application decides what a drop means.
+
+```elixir
+<div
+  id={"page-#{page.id}"}
+  drag_id={page.id}
+  drag_label={drag_label(assigns, page)}
+  phx-click="page_clicked"
+  phx-item-drag-start="page_drag_started"
+  phx-item-drag-end="page_drag_ended"
+  phx-item-drag-over="page_drag_over"
+  phx-item-drop="page_dropped"
+>
+  ...
+</div>
+```
+
+- `drag_id` makes the container draggable once the pointer moves a few pixels;
+  a press without movement remains a click. `drag_label` is the preview text
+  (default: the drag ID).
+- `phx-item-drag-start` and `phx-item-drag-end` are emitted on the source with
+  `value: [drag_id]`. The end event follows every drag, whether or not a target
+  accepted the drop, so applications can clear transient state.
+- A drop target needs a stable `id`. `phx-item-drag-over` is emitted when the
+  hovered target or half changes, and `phx-item-drop` when the pointer is
+  released over the target, both with `value: [drag_id, target_id, side]`.
+  `side` is `"before"` or `"after"`: the left/right half by default, or the
+  top/bottom half with `drop_axis="vertical"`.
+
+Drags never leave their window. Test drop policy with
+`GPUI.Test.item_drag(runtime, :item_drop, "page_dropped", ["page-2", "page-5", "before"])`.
+
 ## Remote behavior
 
 File reads, clipboard operations, and drops occur where the display runs. Remote

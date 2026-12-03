@@ -36,6 +36,10 @@ defmodule GPUI.Event do
           | :clipboard_write
           | :copy
           | :file_read
+          | :item_drag_start
+          | :item_drag_end
+          | :item_drag_over
+          | :item_drop
           | :window_close_request
           | :window_focus
           | :window_blur
@@ -84,7 +88,11 @@ defmodule GPUI.Event do
     :clipboard,
     :clipboard_write,
     :copy,
-    :file_read
+    :file_read,
+    :item_drag_start,
+    :item_drag_end,
+    :item_drag_over,
+    :item_drop
   ]
   @lifecycle_types [:window_close_request, :window_focus, :window_blur, :window_closed]
   @injectable_routed_types [
@@ -102,6 +110,7 @@ defmodule GPUI.Event do
   @max_event_name_bytes 512
   @max_file_read_bytes 25 * 1_024 * 1_024
   @click_modifiers [:primary, :ctrl, :alt, :shift]
+  @max_item_drag_id_bytes 512
 
   @doc "Returns the renderer-independent event types routed to root view callbacks."
   @spec routed_types() :: [type()]
@@ -219,6 +228,22 @@ defmodule GPUI.Event do
 
   defp normalize_value(type, event) when type in [:focus, :blur],
     do: require_value(event, &valid_focus?/1)
+
+  defp normalize_value(type, event) when type in [:item_drag_start, :item_drag_end],
+    do: require_value(event, &valid_item_drag?/1)
+
+  defp normalize_value(type, event) when type in [:item_drag_over, :item_drop],
+    do: require_value(event, &valid_item_drop?/1)
+
+  defp valid_item_drag?([drag_id]), do: item_id?(drag_id)
+  defp valid_item_drag?(_value), do: false
+
+  defp valid_item_drop?([drag_id, target_id, side]),
+    do: item_id?(drag_id) and item_id?(target_id) and side in ["before", "after"]
+
+  defp valid_item_drop?(_value), do: false
+
+  defp item_id?(id), do: bounded_string?(id, @max_item_drag_id_bytes, false)
 
   defp require_value(event, validator) do
     with {:ok, value} <- fetch_value(event),

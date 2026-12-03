@@ -386,27 +386,10 @@ fn dialog_slots(
 
 #[cfg(feature = "components")]
 fn dialog_content_tree(content: DialogContentComponentNode) -> crate::ElementNode {
-    crate::ElementNode::Div(crate::ContainerNode {
-        tag: crate::GeneratedElementTag::Div,
-        style: content.style,
-        id: None,
-        accessibility: crate::AccessibilitySemantics::default(),
-        children: content.children,
-        click: None,
-        bounds_change: None,
-        focus_request: 0,
-        focus: None,
-        blur: None,
-        motion_request: 0,
-        motion_duration: 180,
-        motion_delay: 0,
-        motion_easing: "ease_out".to_string(),
-        motion_policy: "respect_system".to_string(),
-        motion_from_opacity: 1.0,
-        motion_from_x: 0.0,
-        motion_from_y: 0.0,
-        window_control: None,
-    })
+    crate::ElementNode::Div(crate::ContainerNode::plain_div(
+        content.style,
+        content.children,
+    ))
 }
 
 pub(crate) fn render_dialog_trigger(

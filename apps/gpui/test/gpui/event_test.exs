@@ -81,6 +81,32 @@ defmodule GPUI.EventTest do
                })
     end
 
+    assert {:ok, %{value: ["page-2", "page-5", "before"]}} =
+             Event.normalize(%{
+               type: :item_drop,
+               window_id: 1,
+               event: "dropped",
+               value: ["page-2", "page-5", "before"]
+             })
+
+    assert {:ok, %{value: ["page-2"]}} =
+             Event.normalize(%{
+               type: :item_drag_end,
+               window_id: 1,
+               event: "ended",
+               value: ["page-2"]
+             })
+
+    for value <- [["page-2", "page-5", "middle"], ["page-2", ""], [], "page-2"] do
+      assert {:error, {:invalid_event, :value}} =
+               Event.normalize(%{
+                 type: :item_drag_over,
+                 window_id: 1,
+                 event: "over",
+                 value: value
+               })
+    end
+
     assert {:ok, %{value: false}} =
              Event.normalize(%{
                type: :change,

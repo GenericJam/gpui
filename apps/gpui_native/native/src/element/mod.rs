@@ -6,6 +6,8 @@ pub(crate) mod component_registry;
 #[cfg(feature = "components")]
 pub(crate) mod controlled;
 pub(crate) mod event;
+#[cfg(feature = "real-gpui")]
+pub(crate) mod item_drag;
 
 use event::{apply_click_event, apply_input_events};
 
@@ -35,27 +37,7 @@ impl ElementRenderContext<'_, '_> {
 #[cfg(feature = "real-gpui")]
 impl ElementNode {
     pub(crate) fn empty_root() -> Self {
-        Self::Div(ContainerNode {
-            tag: GeneratedElementTag::Div,
-            style: StyleAttrs::default(),
-            id: None,
-            accessibility: AccessibilitySemantics::default(),
-            children: Vec::new(),
-            click: None,
-            bounds_change: None,
-            focus_request: 0,
-            focus: None,
-            blur: None,
-            motion_request: 0,
-            motion_duration: 180,
-            motion_delay: 0,
-            motion_easing: "ease_out".to_string(),
-            motion_policy: "respect_system".to_string(),
-            motion_from_opacity: 1.0,
-            motion_from_x: 0.0,
-            motion_from_y: 0.0,
-            window_control: None,
-        })
+        Self::Div(ContainerNode::plain_div(StyleAttrs::default(), Vec::new()))
     }
 
     pub(crate) fn render(self, context: &mut ElementRenderContext<'_, '_>) -> gpui::AnyElement {
@@ -79,6 +61,41 @@ impl ElementNode {
             }
             Self::Div(node) => render_container_primitive(element_id, node, context),
             component => render_generated_component_node(component, element_id, context),
+        }
+    }
+}
+
+#[cfg(feature = "real-gpui")]
+impl ContainerNode {
+    /// A styled `div` with children and no interactive behavior.
+    pub(crate) fn plain_div(style: StyleAttrs, children: Vec<ElementNode>) -> Self {
+        ContainerNode {
+            tag: GeneratedElementTag::Div,
+            style,
+            id: None,
+            accessibility: AccessibilitySemantics::default(),
+            children,
+            click: None,
+            bounds_change: None,
+            focus_request: 0,
+            focus: None,
+            blur: None,
+            motion_request: 0,
+            motion_duration: 180,
+            motion_delay: 0,
+            motion_easing: "ease_out".to_string(),
+            motion_policy: "respect_system".to_string(),
+            motion_from_opacity: 1.0,
+            motion_from_x: 0.0,
+            motion_from_y: 0.0,
+            window_control: None,
+            drag_id: None,
+            drag_label: None,
+            drop_axis: "horizontal".to_string(),
+            item_drag_start: None,
+            item_drag_end: None,
+            item_drag_over: None,
+            item_drop: None,
         }
     }
 }
@@ -812,6 +829,13 @@ pub(crate) fn render_container_primitive(
         motion_from_x,
         motion_from_y,
         window_control,
+        drag_id,
+        drag_label,
+        drop_axis,
+        item_drag_start,
+        item_drag_end,
+        item_drag_over,
+        item_drop,
     } = node;
     let runtime = context.runtime.clone();
     let window_id = context.window_id;
@@ -871,6 +895,30 @@ pub(crate) fn render_container_primitive(
     for child in children {
         element = element.child(child.render(context));
     }
+
+    if item_drag_over.is_some() || item_drop.is_some() {
+        let target_id = stable_id
+            .clone()
+            .expect("drop-target containers require stable IDs");
+        element = item_drag::apply_item_drop_target(
+            element,
+            item_drag::ItemDropTarget {
+                target_id,
+                vertical: drop_axis == "vertical",
+                over_event: item_drag_over,
+                drop_event: item_drop,
+            },
+            runtime.clone(),
+            window_id,
+        );
+    }
+
+    let item_drag_source = drag_id.map(|drag_id| item_drag::ItemDragSource {
+        drag_id,
+        label: drag_label,
+        start_event: item_drag_start,
+        end_event: item_drag_end,
+    });
 
     let motion = |stable_id: String| ContainerMotion {
         stable_id,
@@ -934,6 +982,7 @@ pub(crate) fn render_container_primitive(
             window_id,
             element_motion,
             window_control,
+            item_drag_source,
         )
     }
 }

@@ -387,6 +387,48 @@ defmodule GPUI.TemplateTest do
     end
   end
 
+  test "serializes application drag sources and identified drop targets" do
+    payload =
+      ~GPUI"""
+      <div
+        id="page-3"
+        drag_id="page-3"
+        drag_label="2 pages"
+        drop_axis="horizontal"
+        phx-item-drag-start="drag_started"
+        phx-item-drag-end="drag_ended"
+        phx-item-drag-over="drag_over"
+        phx-item-drop="dropped"
+      />
+      """
+      |> GPUI.Element.to_payload()
+
+    assert payload.attrs == %{
+             id: "page-3",
+             drag_id: "page-3",
+             drag_label: "2 pages",
+             drop_axis: "horizontal",
+             "phx-item-drag-start": "drag_started",
+             "phx-item-drag-end": "drag_ended",
+             "phx-item-drag-over": "drag_over",
+             "phx-item-drop": "dropped"
+           }
+
+    assert_raise ArgumentError, ~r/phx-item-drop requires a non-empty string id/, fn ->
+      ~GPUI"""
+      <div phx-item-drop="dropped" />
+      """
+      |> GPUI.Element.to_payload()
+    end
+
+    assert_raise ArgumentError, ~r/drop_axis/, fn ->
+      ~GPUI"""
+      <div id="target" drop_axis="diagonal" phx-item-drop="dropped" />
+      """
+      |> GPUI.Element.to_payload()
+    end
+  end
+
   test "serializes bounded monotonic motion contracts on identified containers" do
     payload =
       ~GPUI"""

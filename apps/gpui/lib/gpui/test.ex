@@ -297,6 +297,24 @@ defmodule GPUI.Test do
   def release(runtime, event, value, opts \\ []),
     do: dispatch_value(runtime, :release, event, value, opts)
 
+  @doc """
+  Dispatches one application drag-and-drop fact and returns the updated snapshot.
+
+  `kind` is `:item_drag_start` or `:item_drag_end` with `[drag_id]`, or
+  `:item_drag_over` or `:item_drop` with `[drag_id, target_id, side]` where
+  `side` is `"before"` or `"after"`.
+  """
+  @spec item_drag(
+          GenServer.server(),
+          :item_drag_start | :item_drag_end | :item_drag_over | :item_drop,
+          String.t(),
+          [String.t()],
+          keyword()
+        ) :: Snapshot.t()
+  def item_drag(runtime, kind, event, value, opts \\ [])
+      when kind in [:item_drag_start, :item_drag_end, :item_drag_over, :item_drop],
+      do: dispatch_value(runtime, kind, event, value, opts)
+
   @doc "Dispatches a combobox search event and returns the updated snapshot."
   @spec search(GenServer.server(), String.t(), String.t(), keyword()) :: Snapshot.t()
   def search(runtime, event, query, opts \\ []),

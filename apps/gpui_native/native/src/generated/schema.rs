@@ -472,6 +472,13 @@ pub(crate) struct ContainerNode {
     pub(crate) motion_from_x: f64,
     pub(crate) motion_from_y: f64,
     pub(crate) window_control: Option<String>,
+    pub(crate) drag_id: Option<String>,
+    pub(crate) drag_label: Option<String>,
+    pub(crate) drop_axis: String,
+    pub(crate) item_drag_start: Option<String>,
+    pub(crate) item_drag_end: Option<String>,
+    pub(crate) item_drag_over: Option<String>,
+    pub(crate) item_drop: Option<String>,
 }
 #[derive(Clone, Debug)]
 #[cfg(feature = "real-gpui")]
@@ -715,6 +722,14 @@ pub(crate) fn decode_container_node<'a>(
             motion_from_y: component_number_attr(term, atoms::motion_from_y())?
                 .unwrap_or(0.0),
             window_control: string_attr(term, atoms::window_control()),
+            drag_id: non_empty_string_attr(term, atoms::drag_id()),
+            drag_label: non_empty_string_attr(term, atoms::drag_label()),
+            drop_axis: string_attr(term, atoms::drop_axis())
+                .unwrap_or("horizontal".to_string()),
+            item_drag_start: string_attr(term, atoms::phx_item_drag_start()),
+            item_drag_end: string_attr(term, atoms::phx_item_drag_end()),
+            item_drag_over: string_attr(term, atoms::phx_item_drag_over()),
+            item_drop: string_attr(term, atoms::phx_item_drop()),
         }),
     )
 }

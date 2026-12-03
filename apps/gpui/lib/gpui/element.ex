@@ -10,6 +10,7 @@ defmodule GPUI.Element do
   defstruct [:type, attrs: [], children: []]
 
   @identified_tags MapSet.new(GPUI.Schema.identified_tags())
+  @item_drop_events [:"phx-item-drag-over", :"phx-item-drop"]
 
   @doc "Appends one child to an immutable element value."
   @spec append_child(t(), child()) :: t()
@@ -89,10 +90,15 @@ defmodule GPUI.Element do
         Map.has_key?(attrs_map, :"phx-focus") or Map.has_key?(attrs_map, :"phx-blur")
 
     motion? = Map.get(attrs_map, :motion_request, 0) > 0
-    declarative_feature? = motion_attrs?(attrs_map) or Map.has_key?(attrs_map, :window_control)
+    drop_target? = Enum.any?(@item_drop_events, &Map.has_key?(attrs_map, &1))
+
+    declarative_feature? =
+      motion_attrs?(attrs_map) or Map.has_key?(attrs_map, :window_control) or
+        item_drag_attrs?(attrs_map)
+
     accessible? = GPUI.Accessibility.metadata?(attrs_map)
 
-    validate_interactive_feature_id!(type, attrs_map, observed?, focused?, motion?)
+    validate_interactive_feature_id!(type, attrs_map, observed?, focused?, motion?, drop_target?)
 
     if observed? or focused? or declarative_feature? or accessible? do
       attrs_map
@@ -110,17 +116,26 @@ defmodule GPUI.Element do
     Enum.any?(Map.keys(attrs), &String.starts_with?(Atom.to_string(&1), "motion_"))
   end
 
-  defp validate_interactive_feature_id!(_type, _attrs, false, false, false), do: :ok
+  defp item_drag_attrs?(attrs) do
+    Enum.any?(
+      [:drag_id, :drag_label, :drop_axis, :"phx-item-drag-start", :"phx-item-drag-end"] ++
+        @item_drop_events,
+      &Map.has_key?(attrs, &1)
+    )
+  end
 
-  defp validate_interactive_feature_id!(type, attrs, observed?, _focused?, motion?),
-    do: validate_feature_id!(type, attrs, observed?, motion?)
+  defp validate_interactive_feature_id!(_type, _attrs, false, false, false, false), do: :ok
 
-  defp validate_feature_id!(type, attrs, observed?, motion?) do
+  defp validate_interactive_feature_id!(type, attrs, observed?, _focused?, motion?, drop_target?),
+    do: validate_feature_id!(type, attrs, observed?, motion?, drop_target?)
+
+  defp validate_feature_id!(type, attrs, observed?, motion?, drop_target?) do
     unless is_binary(Map.get(attrs, :id)) and Map.get(attrs, :id) != "" do
       feature =
         cond do
           observed? -> "phx-bounds-change"
           motion? -> "motion_request"
+          drop_target? -> "phx-item-drag-over or phx-item-drop"
           true -> "focus behavior"
         end
 

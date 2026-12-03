@@ -42,6 +42,8 @@ pub(crate) struct RuntimeState {
     pub(crate) focus_handles: Mutex<HashMap<(u64, String), crate::gpui::FocusHandle>>,
     #[cfg(feature = "real-gpui")]
     pub(crate) element_bounds: Mutex<HashMap<(u64, String), crate::event::ElementBoundsGeometry>>,
+    #[cfg(feature = "real-gpui")]
+    pub(crate) item_drag_hover: Mutex<HashMap<u64, crate::element::item_drag::ItemDragHover>>,
 }
 
 pub(crate) type SharedRuntime = Arc<RuntimeState>;
@@ -66,6 +68,8 @@ impl RuntimeState {
             focus_handles: Mutex::new(HashMap::new()),
             #[cfg(feature = "real-gpui")]
             element_bounds: Mutex::new(HashMap::new()),
+            #[cfg(feature = "real-gpui")]
+            item_drag_hover: Mutex::new(HashMap::new()),
         }
     }
 

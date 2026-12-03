@@ -10,6 +10,10 @@
 - Pointer clicks report held modifiers as `value: %{modifiers: [...]}`
   (`:primary`, `:ctrl`, `:alt`, `:shift`); `GPUI.Test.click/3` accepts
   `modifiers:`.
+- `div` containers can be application drag sources (`drag_id`, `drag_label`,
+  `phx-item-drag-start`, `phx-item-drag-end`) and drop targets
+  (`phx-item-drag-over`, `phx-item-drop`, `drop_axis`) for reordering within a
+  window; `GPUI.Test.item_drag/5` dispatches the same facts.
 
 ## 0.2.0-rc.1 - 2026-09-02
 

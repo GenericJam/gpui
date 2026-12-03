@@ -46,7 +46,14 @@ defmodule GPUI.Codegen.Native.Elements do
           required(:motion_from_opacity) => R.f64(),
           required(:motion_from_x) => R.f64(),
           required(:motion_from_y) => R.f64(),
-          required(:window_control) => R.option(String.t())
+          required(:window_control) => R.option(String.t()),
+          required(:drag_id) => R.option(String.t()),
+          required(:drag_label) => R.option(String.t()),
+          required(:drop_axis) => String.t(),
+          required(:item_drag_start) => R.option(String.t()),
+          required(:item_drag_end) => R.option(String.t()),
+          required(:item_drag_over) => R.option(String.t()),
+          required(:item_drop) => R.option(String.t())
         }
 
   @type anchored_layer_node :: %{
@@ -277,7 +284,14 @@ defmodule GPUI.Codegen.Native.Elements do
            unwrap!(component_number_attr(term, Atoms.motion_from_x())).unwrap_or(0.0),
          motion_from_y:
            unwrap!(component_number_attr(term, Atoms.motion_from_y())).unwrap_or(0.0),
-         window_control: string_attr(term, Atoms.window_control())
+         window_control: string_attr(term, Atoms.window_control()),
+         drag_id: non_empty_string_attr(term, Atoms.drag_id()),
+         drag_label: non_empty_string_attr(term, Atoms.drag_label()),
+         drop_axis: string_attr(term, Atoms.drop_axis()).unwrap_or("horizontal".to_string()),
+         item_drag_start: string_attr(term, Atoms.phx_item_drag_start()),
+         item_drag_end: string_attr(term, Atoms.phx_item_drag_end()),
+         item_drag_over: string_attr(term, Atoms.phx_item_drag_over()),
+         item_drop: string_attr(term, Atoms.phx_item_drop())
        )
      )}
   end

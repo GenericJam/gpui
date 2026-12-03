@@ -26,6 +26,10 @@ impl EventValue {
 #[allow(dead_code)]
 pub(crate) enum InputKind {
     Bounds,
+    ItemDragStart,
+    ItemDragEnd,
+    ItemDragOver,
+    ItemDrop,
     Focus,
     Blur,
     Transaction,
@@ -58,6 +62,10 @@ impl InputKind {
     fn atom(&self) -> Atom {
         match self {
             Self::Bounds => atoms::bounds(),
+            Self::ItemDragStart => atoms::item_drag_start(),
+            Self::ItemDragEnd => atoms::item_drag_end(),
+            Self::ItemDragOver => atoms::item_drag_over(),
+            Self::ItemDrop => atoms::item_drop(),
             Self::Focus => atoms::focus(),
             Self::Blur => atoms::blur(),
             Self::Transaction => atoms::transaction(),
