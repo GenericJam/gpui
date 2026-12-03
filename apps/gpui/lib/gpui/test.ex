@@ -214,10 +214,19 @@ defmodule GPUI.Test do
   def advance(%GPUI.Test.UI{} = ui, milliseconds),
     do: GPUI.Test.NativeSession.advance(ui, milliseconds)
 
-  @doc "Dispatches a click event and returns the updated snapshot."
+  @doc """
+  Dispatches a click event and returns the updated snapshot.
+
+  Pass `modifiers: [:shift]` (any of `:primary`, `:ctrl`, `:alt`, `:shift`, in
+  that order) to dispatch a pointer click made while those modifiers are held.
+  """
   @spec click(GenServer.server(), String.t(), keyword()) :: Snapshot.t()
-  def click(runtime, event, opts \\ []),
-    do: dispatch_named(runtime, :click, event, opts)
+  def click(runtime, event, opts \\ []) do
+    case Keyword.get(opts, :modifiers, []) do
+      [] -> dispatch_named(runtime, :click, event, opts)
+      modifiers -> dispatch_value(runtime, :click, event, %{modifiers: modifiers}, opts)
+    end
+  end
 
   @doc "Dispatches a change event and returns the updated snapshot."
   @spec change(GenServer.server(), String.t(), term(), keyword()) :: Snapshot.t()

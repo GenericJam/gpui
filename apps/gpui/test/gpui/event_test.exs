@@ -63,6 +63,24 @@ defmodule GPUI.EventTest do
     assert {:error, {:invalid_event, :value}} =
              Event.normalize(%{type: :click, window_id: 1, event: "save", value: true})
 
+    assert {:ok, %{value: %{modifiers: [:primary, :shift]}}} =
+             Event.normalize(%{
+               type: :click,
+               window_id: 1,
+               event: "select",
+               value: %{modifiers: [:primary, :shift]}
+             })
+
+    for modifiers <- [[], [:shift, :primary], [:shift, :shift], [:meta]] do
+      assert {:error, {:invalid_event, :value}} =
+               Event.normalize(%{
+                 type: :click,
+                 window_id: 1,
+                 event: "select",
+                 value: %{modifiers: modifiers}
+               })
+    end
+
     assert {:ok, %{value: false}} =
              Event.normalize(%{
                type: :change,

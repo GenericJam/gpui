@@ -15,6 +15,44 @@ include!("generated/events.rs");
 include!("generated/event_payloads.rs");
 
 include!("generated/event_contract.rs");
+/// Pointer modifiers reported with a click, in canonical order. `primary` is
+/// Command on macOS and Control elsewhere; `ctrl` is reported only where it is
+/// not the primary modifier.
+#[cfg(feature = "real-gpui")]
+pub(crate) fn click_modifiers(modifiers: &crate::gpui::Modifiers) -> Vec<String> {
+    let primary = modifiers.secondary();
+    let ctrl = modifiers.control && cfg!(target_os = "macos");
+    [
+        (primary, "primary"),
+        (ctrl, "ctrl"),
+        (modifiers.alt, "alt"),
+        (modifiers.shift, "shift"),
+    ]
+    .into_iter()
+    .filter_map(|(held, name)| held.then(|| name.to_string()))
+    .collect()
+}
+
+pub(crate) fn encode_click_event<'a>(
+    env: Env<'a>,
+    window_id: u64,
+    event: String,
+    modifiers: Vec<String>,
+) -> NifResult<Term<'a>> {
+    if modifiers.is_empty() {
+        return encode_named_event(env, atoms::click(), window_id, event);
+    }
+
+    let modifiers = modifiers
+        .iter()
+        .map(|name| Atom::from_str(env, name).map(|atom| atom.to_term(env)))
+        .collect::<NifResult<Vec<_>>>()?;
+    let value = encode_event_map(
+        env,
+        vec![(Atom::from_str(env, "modifiers")?, modifiers.encode(env))],
+    )?;
+    encode_value_event(env, atoms::click(), window_id, event, value)
+}
 
 pub(crate) fn push_event(runtime: &SharedRuntime, event: NativeEvent) -> NifResult<()> {
     let mut events = runtime

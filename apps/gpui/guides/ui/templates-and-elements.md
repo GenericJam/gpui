@@ -37,6 +37,24 @@ there is no Phoenix process or browser event behind them. The attribute value is
 a stable application event name delivered to the `GPUI.View` `handle_event/3`
 callback.
 
+A pointer click made while modifier keys are held carries them in the event
+value, so selection surfaces can implement Shift-click and Command/Control-click
+without tracking keyboard state:
+
+```elixir
+def handle_event("page_clicked", %{value: %{modifiers: modifiers}}, assigns),
+  do: {:noreply, extend_or_toggle(assigns, modifiers)}
+
+def handle_event("page_clicked", _event, assigns),
+  do: {:noreply, select_only(assigns)}
+```
+
+Modifiers are listed in the order `:primary`, `:ctrl`, `:alt`, `:shift`.
+`:primary` is Command on macOS and Control elsewhere; `:ctrl` is reported only
+on macOS. Unmodified clicks, keyboard activation, and accessibility actions
+carry no value. `GPUI.Test.click(runtime, "page_clicked", modifiers: [:shift])`
+dispatches the same shape in tests.
+
 Every native component requires a stable, non-empty string `id`. Component
 builders reject unknown options and validate schema-backed attributes and event
 names before a snapshot reaches any display, including `GPUI.Test.Display`.

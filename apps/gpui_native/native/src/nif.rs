@@ -553,6 +553,7 @@ pub(crate) fn inject_event_impl<'a>(
                 NativeEvent::Click {
                     window_id,
                     event: event_name,
+                    modifiers: Vec::new(),
                 },
             )?;
         }

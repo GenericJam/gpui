@@ -101,6 +101,7 @@ defmodule GPUI.Event do
   @known_types @routed_types ++ @lifecycle_types
   @max_event_name_bytes 512
   @max_file_read_bytes 25 * 1_024 * 1_024
+  @click_modifiers [:primary, :ctrl, :alt, :shift]
 
   @doc "Returns the renderer-independent event types routed to root view callbacks."
   @spec routed_types() :: [type()]
@@ -177,6 +178,13 @@ defmodule GPUI.Event do
     else
       _invalid -> invalid(:value)
     end
+  end
+
+  defp normalize_value(:click, %{value: %{modifiers: modifiers} = value} = event)
+       when map_size(value) == 1 and is_list(modifiers) and modifiers != [] do
+    if modifiers == Enum.filter(@click_modifiers, &(&1 in modifiers)),
+      do: {:ok, event},
+      else: invalid(:value)
   end
 
   defp normalize_value(type, event) when type in [:click, :command, :clipboard_write, :copy] do

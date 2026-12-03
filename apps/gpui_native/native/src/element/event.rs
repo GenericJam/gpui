@@ -94,8 +94,13 @@ pub(crate) fn apply_click_event(
 
         let element = if enabled {
             element
-                .on_click(move |_event, _window, _cx| {
-                    emit_click_event(&pointer_runtime, window_id, &pointer_event);
+                .on_click(move |click, _window, _cx| {
+                    emit_click_event_with_modifiers(
+                        &pointer_runtime,
+                        window_id,
+                        &pointer_event,
+                        crate::event::click_modifiers(&click.modifiers()),
+                    );
                 })
                 .on_a11y_action(AccessibleAction::Click, move |_data, _window, _cx| {
                     emit_click_event(&runtime, window_id, &event);
@@ -117,11 +122,22 @@ pub(crate) fn apply_click_event(
 
 #[cfg(feature = "real-gpui")]
 pub(crate) fn emit_click_event(runtime: &SharedRuntime, window_id: u64, event: &str) {
+    emit_click_event_with_modifiers(runtime, window_id, event, Vec::new());
+}
+
+#[cfg(feature = "real-gpui")]
+pub(crate) fn emit_click_event_with_modifiers(
+    runtime: &SharedRuntime,
+    window_id: u64,
+    event: &str,
+    modifiers: Vec<String>,
+) {
     let _ = push_event(
         runtime,
         NativeEvent::Click {
             window_id,
             event: event.to_string(),
+            modifiers,
         },
     );
 }
@@ -199,7 +215,8 @@ mod tests {
         let events = runtime.events.lock().expect("event queue");
         assert!(matches!(
             events.as_slice(),
-            [NativeEvent::Click { window_id: 9, event }] if event == "open-settings"
+            [NativeEvent::Click { window_id: 9, event, modifiers }]
+                if event == "open-settings" && modifiers.is_empty()
         ));
     }
 
@@ -238,7 +255,7 @@ mod tests {
         for event in events.iter() {
             assert!(matches!(
                 event,
-                NativeEvent::Click { window_id: 7, event } if event == "toggle"
+                NativeEvent::Click { window_id: 7, event, .. } if event == "toggle"
             ));
         }
     }

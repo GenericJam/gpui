@@ -907,12 +907,13 @@ pub(crate) fn render_container_primitive(
         let element = apply_window_control(element, window_control, runtime.clone(), window_id);
         let element = if let Some(event) = click {
             let runtime_for_click = runtime.clone();
-            element.on_click(move |_event, _window, _cx| {
+            element.on_click(move |click, _window, _cx| {
                 let _ = push_event(
                     &runtime_for_click,
                     NativeEvent::Click {
                         window_id,
                         event: event.clone(),
+                        modifiers: crate::event::click_modifiers(&click.modifiers()),
                     },
                 );
             })

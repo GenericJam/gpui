@@ -13,7 +13,8 @@ defmodule GPUI.Codegen.Native.Event.Contract do
 
     [
       {:Copy, "components", named, :encode_named_event, [:env, atom(:copy), :window_id, :event]},
-      {:Click, nil, named, :encode_named_event, [:env, atom(:click), :window_id, :event]},
+      {:Click, nil, named ++ [modifiers: quote(do: RustQ.Type.vec(String.t()))],
+       :encode_click_event, [:env, :window_id, :event, :modifiers]},
       {:Command, nil, named, :encode_named_event, [:env, atom(:command), :window_id, :event]},
       {:Input, nil, [kind: quote(do: InputKind.t())] ++ named ++ [value: value],
        :encode_input_event, [:env, A.ref(:kind), :window_id, :event, :value]}
