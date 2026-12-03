@@ -172,6 +172,16 @@ fn set_theme<'a>(
 ) -> NifResult<Term<'a>> {
     set_theme_impl(env, runtime, mode)
 }
+#[rustler::nif(schedule = "DirtyIo")]
+#[allow(unused_variables)]
+fn set_fonts<'a>(
+    env: Env<'a>,
+    runtime: ResourceArc<RuntimeResource>,
+    paths: Vec<String>,
+    family: String,
+) -> NifResult<Term<'a>> {
+    set_fonts_impl(env, runtime, paths, family)
+}
 fn decode_update<'a>(request: UpdateRequest<'a>) -> NifResult<(u64, ElementNode)> {
     match decode_element_node(request.tree) {
         Ok(tree) => Ok((request.window_id, tree)),

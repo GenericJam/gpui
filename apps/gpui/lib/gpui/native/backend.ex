@@ -94,6 +94,9 @@ defmodule GPUI.Native.Backend do
   @doc "Changes the native component theme."
   def set_theme(runtime, mode), do: call(:set_theme, [runtime, mode])
 
+  @doc "Registers font files with the native text system and sets the default family."
+  def set_fonts(runtime, paths, family), do: call(:set_fonts, [runtime, paths, family])
+
   @doc "Installs a renderer resource in a native runtime."
   def put_resource(runtime, resource_id, resource),
     do: call(:put_resource, [runtime, resource_id, resource])

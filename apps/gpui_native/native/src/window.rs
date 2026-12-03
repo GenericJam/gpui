@@ -529,6 +529,11 @@ pub(crate) enum WindowCommand {
         mode: NativeThemeMode,
         reply: WindowCommandReply,
     },
+    SetFonts {
+        fonts: Vec<Vec<u8>>,
+        family: Option<String>,
+        reply: WindowCommandReply,
+    },
     PlatformClosed {
         platform_id: gpui::WindowId,
     },
@@ -551,24 +556,32 @@ struct ManagedWindow {
 #[cfg(feature = "real-gpui")]
 type WindowKey = (u64, u64);
 
+/// Registers application fonts and, with `family`, makes it every window's default.
 #[cfg(feature = "real-gpui")]
-/// Registers the fonts handed over by `GPUI.Display.Native` (`fonts:` and
-/// `font_family:` options) before any window opens.
-fn load_application_fonts(cx: &mut gpui::App) {
-    let separator = if cfg!(windows) { ';' } else { ':' };
-    if let Ok(paths) = std::env::var("GPUI_FONT_PATHS") {
-        let fonts = paths
-            .split(separator)
-            .filter_map(|path| std::fs::read(path).ok())
-            .map(std::borrow::Cow::Owned)
-            .collect::<Vec<_>>();
-        let _ = cx.text_system().add_fonts(fonts);
-    }
+fn set_application_fonts(
+    fonts: Vec<Vec<u8>>,
+    family: Option<String>,
+    windows: &mut HashMap<WindowKey, ManagedWindow>,
+    cx: &mut gpui::App,
+) -> Result<(), String> {
+    let fonts = fonts.into_iter().map(std::borrow::Cow::Owned).collect();
+    cx.text_system()
+        .add_fonts(fonts)
+        .map_err(|error| error.to_string())?;
 
     #[cfg(feature = "components")]
-    if let Ok(family) = std::env::var("GPUI_FONT_FAMILY") {
+    if let Some(family) = family {
         gpui_component::Theme::global_mut(cx).font_family = family.into();
     }
+    #[cfg(not(feature = "components"))]
+    let _ = family;
+
+    windows.values().try_for_each(|window| {
+        window
+            .handle
+            .update(cx, |_root, native_window, _cx| native_window.refresh())
+            .map_err(|error| error.to_string())
+    })
 }
 
 #[cfg(feature = "real-gpui")]
@@ -589,7 +602,6 @@ pub(crate) fn run_gpui(
         gpui_component::init(cx);
 
         bind_input_keys(cx);
-        load_application_fonts(cx);
 
         let window_closed_subscription = cx.on_window_closed(move |_cx, platform_id| {
             let _ = command_tx.unbounded_send(WindowCommand::PlatformClosed { platform_id });
@@ -741,6 +753,14 @@ fn handle_window_command(
         }
         WindowCommand::SetTheme { mode, reply } => {
             let result = set_component_theme(mode, windows, cx);
+            send_reply(reply, result);
+        }
+        WindowCommand::SetFonts {
+            fonts,
+            family,
+            reply,
+        } => {
+            let result = set_application_fonts(fonts, family, windows, cx);
             send_reply(reply, result);
         }
         WindowCommand::PlatformClosed { platform_id } => {

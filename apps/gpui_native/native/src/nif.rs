@@ -437,6 +437,34 @@ pub(crate) fn set_theme_impl<'a>(
     )
 }
 
+pub(crate) fn set_fonts_impl<'a>(
+    env: Env<'a>,
+    runtime: ResourceArc<RuntimeResource>,
+    paths: Vec<String>,
+    family: String,
+) -> NifResult<Term<'a>> {
+    let fonts = paths
+        .iter()
+        .map(|path| std::fs::read(path).map_err(|error| format!("{path}: {error}")))
+        .collect::<Result<Vec<_>, _>>();
+    let fonts = match fonts {
+        Ok(fonts) => fonts,
+        Err(reason) => return Ok((atoms::error(), reason).encode(env)),
+    };
+    let family = (!family.is_empty()).then_some(family);
+    let (reply, receiver) = std::sync::mpsc::sync_channel(1);
+    let command = WindowCommand::SetFonts {
+        fonts,
+        family,
+        reply,
+    };
+
+    encode_command_result(
+        env,
+        execute_window_command(&runtime, command, receiver).map(|()| atoms::ok()),
+    )
+}
+
 fn encode_command_result<T: Encoder>(env: Env, result: Result<T, String>) -> NifResult<Term> {
     match result {
         Ok(value) => Ok((atoms::ok(), value).encode(env)),
