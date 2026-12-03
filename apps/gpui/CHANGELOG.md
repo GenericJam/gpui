@@ -20,6 +20,8 @@
 - Installed raster resources are converted to GPU images once; frames that
   reference them reuse the same image instead of copying and re-uploading the
   pixels. Sized `<img>` elements scale their raster to fit.
+- `GPUI.Display.Native` accepts `fonts:` (font files to register) and
+  `font_family:` (default family for every window).
 
 ## 0.2.0-rc.1 - 2026-09-02
 

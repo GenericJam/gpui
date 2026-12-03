@@ -4,6 +4,15 @@ defmodule GPUI.Display.Native do
 
   A display owns one native runtime namespace while sharing the process-global
   GPUI application loop with other native displays.
+
+  Options:
+
+    * `:theme` - `:light` or `:dark` component theme;
+    * `:fonts` - font files (TTF/OTF paths) to register with the native text system;
+    * `:font_family` - default font family for every window, e.g. a family from `:fonts`.
+
+  Fonts and the default family are read when the first native display starts the
+  process-global application loop.
   """
 
   use GenServer
@@ -81,6 +90,7 @@ defmodule GPUI.Display.Native do
     identity = Keyword.get(opts, :application_identity)
 
     with :ok <- native_compiled(),
+         :ok <- initialize_fonts(Keyword.get(opts, :fonts, []), Keyword.get(opts, :font_family)),
          :ok <- initialize_identity(identity),
          {:ok, runtime} <- GPUI.Native.Backend.start_runtime(),
          :ok <- initialize_theme(runtime, Keyword.get(opts, :theme)) do
@@ -89,6 +99,26 @@ defmodule GPUI.Display.Native do
       {:error, reason} -> {:stop, reason}
     end
   end
+
+  # The native application loop is process-global and reads its fonts once, when the first
+  # native display starts it, so fonts are handed over before the runtime starts.
+  defp initialize_fonts([], nil), do: :ok
+
+  defp initialize_fonts(paths, family)
+       when is_list(paths) and (is_nil(family) or (is_binary(family) and family != "")) do
+    case Enum.reject(paths, &File.regular?/1) do
+      [] ->
+        separator = if match?({:win32, _}, :os.type()), do: ";", else: ":"
+        if paths != [], do: System.put_env("GPUI_FONT_PATHS", Enum.join(paths, separator))
+        if family, do: System.put_env("GPUI_FONT_FAMILY", family)
+        :ok
+
+      missing ->
+        {:error, {:font_not_found, missing}}
+    end
+  end
+
+  defp initialize_fonts(paths, family), do: {:error, {:invalid_fonts, paths, family}}
 
   @impl GenServer
   def terminate(_reason, state) do

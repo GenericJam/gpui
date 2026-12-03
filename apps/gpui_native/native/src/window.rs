@@ -552,6 +552,26 @@ struct ManagedWindow {
 type WindowKey = (u64, u64);
 
 #[cfg(feature = "real-gpui")]
+/// Registers the fonts handed over by `GPUI.Display.Native` (`fonts:` and
+/// `font_family:` options) before any window opens.
+fn load_application_fonts(cx: &mut gpui::App) {
+    let separator = if cfg!(windows) { ';' } else { ':' };
+    if let Ok(paths) = std::env::var("GPUI_FONT_PATHS") {
+        let fonts = paths
+            .split(separator)
+            .filter_map(|path| std::fs::read(path).ok())
+            .map(std::borrow::Cow::Owned)
+            .collect::<Vec<_>>();
+        let _ = cx.text_system().add_fonts(fonts);
+    }
+
+    #[cfg(feature = "components")]
+    if let Ok(family) = std::env::var("GPUI_FONT_FAMILY") {
+        gpui_component::Theme::global_mut(cx).font_family = family.into();
+    }
+}
+
+#[cfg(feature = "real-gpui")]
 pub(crate) fn run_gpui(
     mut commands: mpsc::UnboundedReceiver<WindowCommand>,
     command_tx: mpsc::UnboundedSender<WindowCommand>,
@@ -569,6 +589,7 @@ pub(crate) fn run_gpui(
         gpui_component::init(cx);
 
         bind_input_keys(cx);
+        load_application_fonts(cx);
 
         let window_closed_subscription = cx.on_window_closed(move |_cx, platform_id| {
             let _ = command_tx.unbounded_send(WindowCommand::PlatformClosed { platform_id });
