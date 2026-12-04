@@ -270,6 +270,10 @@ impl ComponentRegistry {
             StatefulComponent::Combobox(combobox) => {
                 combobox.state.focus_handle(cx).is_focused(window)
             }
+            // A dialog's content is its own root with its own inputs.
+            StatefulComponent::Dialog(dialog) => {
+                dialog.content.read(cx).editable_input_focused(window, cx)
+            }
             _component => false,
         })
     }

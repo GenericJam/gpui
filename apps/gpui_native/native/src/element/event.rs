@@ -74,11 +74,13 @@ pub(crate) fn apply_click_event(
 
     if let Some(event) = event {
         let enabled = !accessibility.disabled;
+        // Clickable list items (selectable cards) are activatable too: they become tab
+        // stops, take focus on click (so a focused text field lets go of the keyboard)
+        // and answer Enter / Space.
         let activatable = enabled
-            && accessibility
-                .role
-                .as_ref()
-                .is_some_and(AccessibilityRole::is_activatable);
+            && accessibility.role.as_ref().is_some_and(|role| {
+                role.is_activatable() || matches!(role, AccessibilityRole::ListItem)
+            });
         let element = super::apply_accessibility_semantics(element, accessibility.clone());
         let element = if activatable {
             let keyboard_runtime = runtime.clone();
