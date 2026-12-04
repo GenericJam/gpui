@@ -101,6 +101,9 @@ defmodule GPUI.Native.Backend do
   @doc "Registers font files with the native text system and sets the default family."
   def set_fonts(runtime, paths, family), do: call(:set_fonts, [runtime, paths, family])
 
+  @doc "Installs the application menus (system menu bar on macOS, in-window elsewhere)."
+  def set_menus(runtime, lines), do: call(:set_menus, [runtime, lines])
+
   @doc "Installs a renderer resource in a native runtime."
   def put_resource(runtime, resource_id, resource),
     do: call(:put_resource, [runtime, resource_id, resource])

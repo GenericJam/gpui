@@ -69,3 +69,11 @@ fn set_fonts<'a>(
 ) -> NifResult<Term<'a>> {
     real_gpui_disabled()
 }
+#[rustler::nif(schedule = "DirtyIo")]
+#[allow(unused_variables)]
+fn set_menus<'a>(
+    _runtime: ResourceArc<RuntimeResource>,
+    _lines: Vec<String>,
+) -> NifResult<Term<'a>> {
+    real_gpui_disabled()
+}

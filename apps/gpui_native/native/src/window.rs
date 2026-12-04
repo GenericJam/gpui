@@ -41,6 +41,123 @@ impl CommandBinding {
     }
 }
 
+/// A menu item chosen (or its shortcut pressed): reported to the window as the command `id`.
+#[cfg(feature = "real-gpui")]
+#[derive(Clone, PartialEq, Debug, Default, gpui::Action)]
+#[action(namespace = gpui_elixir, no_json)]
+pub(crate) struct MenuCommand {
+    pub(crate) id: String,
+}
+
+/// One application menu, parsed from `set_menus` lines.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct MenuSpec {
+    pub(crate) name: String,
+    pub(crate) items: Vec<MenuItemSpec>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum MenuItemSpec {
+    Separator,
+    Command {
+        label: String,
+        id: String,
+        shortcut: Option<String>,
+    },
+}
+
+/// Parses tab-separated menu lines: `menu<TAB>Name`, `item<TAB>Label<TAB>command<TAB>shortcut`
+/// (shortcut may be empty) and `separator`. Items belong to the menu above them.
+pub(crate) fn parse_menu_lines(lines: &[String]) -> Result<Vec<MenuSpec>, String> {
+    let mut menus: Vec<MenuSpec> = Vec::new();
+    for line in lines {
+        let fields: Vec<&str> = line.split('\t').collect();
+        match fields.as_slice() {
+            ["menu", name] if !name.is_empty() => menus.push(MenuSpec {
+                name: name.to_string(),
+                items: Vec::new(),
+            }),
+            ["separator"] => menus
+                .last_mut()
+                .ok_or("separator before any menu")?
+                .items
+                .push(MenuItemSpec::Separator),
+            ["item", label, id, shortcut] if !label.is_empty() && !id.is_empty() => {
+                if !shortcut.is_empty() && !gpui_core::window_codec::valid_command(id, shortcut) {
+                    return Err(format!("invalid shortcut {shortcut:?}"));
+                }
+                menus
+                    .last_mut()
+                    .ok_or("item before any menu")?
+                    .items
+                    .push(MenuItemSpec::Command {
+                        label: label.to_string(),
+                        id: id.to_string(),
+                        shortcut: (!shortcut.is_empty()).then(|| shortcut.to_string()),
+                    })
+            }
+            _ => return Err(format!("invalid menu line {line:?}")),
+        }
+    }
+    Ok(menus)
+}
+
+/// `primary-z` → GPUI's `secondary-z` (Cmd on macOS, Ctrl elsewhere).
+pub(crate) fn gpui_keystrokes(shortcut: &str) -> String {
+    shortcut
+        .split('-')
+        .map(|part| if part == "primary" { "secondary" } else { part })
+        .collect::<Vec<_>>()
+        .join("-")
+}
+
+#[cfg(test)]
+mod menu_tests {
+    use super::{gpui_keystrokes, parse_menu_lines, MenuItemSpec, MenuSpec};
+
+    #[test]
+    fn menu_lines_parse_into_menus() {
+        let lines = [
+            "menu\tFile",
+            "item\tSave as PDF…\texport\tprimary-e",
+            "separator",
+            "item\tSettings…\tgo_settings\t",
+        ]
+        .map(String::from);
+        assert_eq!(
+            parse_menu_lines(&lines).unwrap(),
+            vec![MenuSpec {
+                name: "File".into(),
+                items: vec![
+                    MenuItemSpec::Command {
+                        label: "Save as PDF…".into(),
+                        id: "export".into(),
+                        shortcut: Some("primary-e".into())
+                    },
+                    MenuItemSpec::Separator,
+                    MenuItemSpec::Command {
+                        label: "Settings…".into(),
+                        id: "go_settings".into(),
+                        shortcut: None
+                    },
+                ]
+            }]
+        );
+    }
+
+    #[test]
+    fn items_need_a_menu_and_valid_fields() {
+        assert!(parse_menu_lines(&["item\tX\tx\t".into()]).is_err());
+        assert!(parse_menu_lines(&["menu\tFile".into(), "item\t\tx\t".into()]).is_err());
+        assert!(parse_menu_lines(&["bogus".into()]).is_err());
+    }
+
+    #[test]
+    fn primary_means_the_platform_modifier() {
+        assert_eq!(gpui_keystrokes("primary-shift-z"), "secondary-shift-z");
+    }
+}
+
 #[cfg(feature = "real-gpui")]
 fn native_editing_shortcut(keystroke: &gpui::Keystroke) -> bool {
     (keystroke.modifiers.platform || keystroke.modifiers.control)
@@ -143,6 +260,9 @@ pub(crate) struct ElixirRoot {
     dialog_focus: Option<gpui::FocusHandle>,
     #[cfg(feature = "components")]
     dialog_key_handler: Option<DialogKeyHandler>,
+    /// The in-window menu bar (Windows and Linux; macOS uses the system menu bar).
+    #[cfg(feature = "components")]
+    pub(crate) menu_bar: Option<gpui::Entity<gpui_component::menu::AppMenuBar>>,
 }
 
 #[cfg(feature = "real-gpui")]
@@ -175,6 +295,8 @@ impl ElixirRoot {
             dialog_focus: None,
             #[cfg(feature = "components")]
             dialog_key_handler: None,
+            #[cfg(feature = "components")]
+            menu_bar: None,
         }
     }
 
@@ -275,6 +397,15 @@ impl ElixirRoot {
                 return;
             }
 
+            // A menu shortcut already reported its command through MenuCommand.
+            if event
+                .action
+                .as_ref()
+                .is_some_and(|action| action.as_any().downcast_ref::<MenuCommand>().is_some())
+            {
+                return;
+            }
+
             let Some(command) = commands
                 .iter()
                 .find(|command| command.matches(&event.keystroke))
@@ -346,6 +477,22 @@ impl gpui::Render for ElixirRoot {
                 !input_id.starts_with(&input_prefix) || active_input_ids.contains(input_id)
             });
         }
+
+        #[cfg(feature = "components")]
+        let element = match &self.menu_bar {
+            Some(menu_bar) => {
+                use gpui::{IntoElement, ParentElement, Styled};
+
+                gpui::div()
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .child(menu_bar.clone())
+                    .child(gpui::div().flex_1().min_h_0().child(element))
+                    .into_any_element()
+            }
+            None => element,
+        };
 
         #[cfg(feature = "components")]
         if self.render_dialog_layer {
@@ -537,6 +684,15 @@ pub(crate) enum WindowCommand {
     PlatformClosed {
         platform_id: gpui::WindowId,
     },
+    /// Installs the application menus (`set_menus` lines).
+    SetMenus {
+        lines: Vec<String>,
+        reply: WindowCommandReply,
+    },
+    /// A menu item was chosen: report its command to the active window.
+    MenuAction {
+        id: String,
+    },
     /// Frees the GPU textures of images that are no longer installed as resources.
     DropImages {
         images: Vec<std::sync::Arc<gpui::RenderImage>>,
@@ -606,6 +762,13 @@ pub(crate) fn run_gpui(
         gpui_component::init(cx);
 
         bind_input_keys(cx);
+
+        let menu_tx = command_tx.clone();
+        cx.on_action(move |action: &MenuCommand, _cx| {
+            let _ = menu_tx.unbounded_send(WindowCommand::MenuAction {
+                id: action.id.clone(),
+            });
+        });
 
         let window_closed_subscription = cx.on_window_closed(move |_cx, platform_id| {
             let _ = command_tx.unbounded_send(WindowCommand::PlatformClosed { platform_id });
@@ -770,12 +933,107 @@ fn handle_window_command(
         WindowCommand::PlatformClosed { platform_id } => {
             handle_platform_window_closed(windows, platform_id);
         }
+        WindowCommand::SetMenus { lines, reply } => {
+            let result = set_application_menus(&lines, windows, cx);
+            send_reply(reply, result);
+        }
+        WindowCommand::MenuAction { id } => {
+            let active = cx.active_window();
+            let target = windows
+                .values()
+                .find(|window| Some(window.handle.window_id()) == active.map(|w| w.window_id()))
+                .or_else(|| windows.values().next());
+            if let Some(window) = target {
+                let window_id = window.view.read(cx).window_id;
+                let _ = push_event(
+                    &window.runtime,
+                    NativeEvent::Command {
+                        window_id,
+                        event: id,
+                    },
+                );
+            }
+        }
         WindowCommand::DropImages { images } => {
             for image in images {
                 cx.drop_image(image, None);
             }
         }
     }
+}
+
+#[cfg(feature = "real-gpui")]
+fn set_application_menus(
+    lines: &[String],
+    windows: &mut HashMap<WindowKey, ManagedWindow>,
+    cx: &mut gpui::App,
+) -> Result<(), String> {
+    let specs = parse_menu_lines(lines)?;
+    let build = |specs: &[MenuSpec]| -> Vec<gpui::Menu> {
+        specs
+            .iter()
+            .map(|spec| gpui::Menu {
+                name: spec.name.clone().into(),
+                items: spec
+                    .items
+                    .iter()
+                    .map(|item| match item {
+                        MenuItemSpec::Separator => gpui::MenuItem::separator(),
+                        MenuItemSpec::Command { label, id, .. } => {
+                            gpui::MenuItem::action(label.clone(), MenuCommand { id: id.clone() })
+                        }
+                    })
+                    .collect(),
+                disabled: false,
+            })
+            .collect()
+    };
+    // Plain keys stay with focused text fields; only chords are bound.
+    let bindings: Vec<gpui::KeyBinding> = specs
+        .iter()
+        .flat_map(|spec| spec.items.iter())
+        .filter_map(|item| match item {
+            MenuItemSpec::Command {
+                id,
+                shortcut: Some(shortcut),
+                ..
+            } if !gpui_core::window_codec::plain_key_shortcut(shortcut) => {
+                Some(gpui::KeyBinding::new(
+                    &gpui_keystrokes(shortcut),
+                    MenuCommand { id: id.clone() },
+                    None,
+                ))
+            }
+            _ => None,
+        })
+        .collect();
+    let menus = build(&specs);
+
+    cx.bind_keys(bindings);
+
+    #[cfg(feature = "components")]
+    {
+        let owned = build(&specs).into_iter().map(|menu| menu.owned()).collect();
+        gpui_component::GlobalState::global_mut(cx).set_app_menus(owned);
+    }
+
+    cx.set_menus(menus);
+
+    // Windows and Linux have no system menu bar: draw gpui-component's inside each window.
+    #[cfg(all(feature = "components", not(target_os = "macos")))]
+    for window in windows.values() {
+        window.view.update(cx, |root, cx| {
+            match &root.menu_bar {
+                Some(menu_bar) => menu_bar.update(cx, |bar, cx| bar.reload(cx)),
+                None => root.menu_bar = Some(gpui_component::menu::AppMenuBar::new(cx)),
+            }
+            cx.notify();
+        });
+    }
+    #[cfg(not(all(feature = "components", not(target_os = "macos"))))]
+    let _ = windows;
+
+    Ok(())
 }
 
 #[cfg(feature = "components")]

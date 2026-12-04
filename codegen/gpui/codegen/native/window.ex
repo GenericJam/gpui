@@ -132,6 +132,15 @@ defmodule GPUI.Codegen.Native.Window do
     set_fonts_impl(nif_env(), runtime, paths, family)
   end
 
+  @nif schedule: :dirty_io
+  @spec set_menus(
+          R.resource(RuntimeResource.t()),
+          R.vec(String.t())
+        ) :: R.nif_result(term())
+  defnif set_menus(runtime, lines) do
+    set_menus_impl(nif_env(), runtime, lines)
+  end
+
   @type root :: %{
           required(:tree) => term()
         }

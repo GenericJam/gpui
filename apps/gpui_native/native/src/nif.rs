@@ -483,6 +483,20 @@ pub(crate) fn set_fonts_impl<'a>(
     )
 }
 
+pub(crate) fn set_menus_impl<'a>(
+    env: Env<'a>,
+    runtime: ResourceArc<RuntimeResource>,
+    lines: Vec<String>,
+) -> NifResult<Term<'a>> {
+    let (reply, receiver) = std::sync::mpsc::sync_channel(1);
+    let command = WindowCommand::SetMenus { lines, reply };
+
+    encode_command_result(
+        env,
+        execute_window_command(&runtime, command, receiver).map(|()| atoms::ok()),
+    )
+}
+
 fn encode_command_result<T: Encoder>(env: Env, result: Result<T, String>) -> NifResult<Term> {
     match result {
         Ok(value) => Ok((atoms::ok(), value).encode(env)),

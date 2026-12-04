@@ -71,4 +71,11 @@ defmodule GPUI.Codegen.Native.DisabledWindow do
           String.t()
         ) :: R.nif_result(term())
   defnif(set_fonts(_runtime, _paths, _family), do: real_gpui_disabled())
+
+  @nif schedule: :dirty_io
+  @spec set_menus(
+          R.resource(RuntimeResource.t()),
+          R.vec(String.t())
+        ) :: R.nif_result(term())
+  defnif(set_menus(_runtime, _lines), do: real_gpui_disabled())
 end

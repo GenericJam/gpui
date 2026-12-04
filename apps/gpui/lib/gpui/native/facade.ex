@@ -87,6 +87,10 @@ defmodule GPUI.Native.Facade do
         apply(GPUI.Native.Backend.module(), :set_fonts, [_runtime, _paths, _family])
       end
 
+      def set_menus(_runtime, _lines) do
+        apply(GPUI.Native.Backend.module(), :set_menus, [_runtime, _lines])
+      end
+
       def put_resource(_runtime, _resource_id, _resource) do
         apply(GPUI.Native.Backend.module(), :put_resource, [_runtime, _resource_id, _resource])
       end

@@ -85,6 +85,35 @@ defmodule GPUI.Display.Native do
   def set_theme(display, mode) when mode in [:light, :dark],
     do: GenServer.call(display, {:set_theme, mode})
 
+  @typedoc "A menu item: `{label, command, shortcut | nil}` or `:separator`."
+  @type menu_item :: {String.t(), String.t(), String.t() | nil} | :separator
+
+  @doc """
+  Installs the application menus: `[{"File", [{"Save as PDF…", "export", "primary-e"},
+  :separator, ...]}, ...]`. On macOS they go in the system menu bar; on Windows and Linux
+  a menu bar is drawn at the top of each window. Choosing an item (or pressing its
+  shortcut) sends the command to the active window, like a window `shortcut`.
+  """
+  @spec set_menus(GenServer.server(), [{String.t(), [menu_item()]}]) :: :ok | {:error, term()}
+  def set_menus(display, menus) when is_list(menus),
+    do: GenServer.call(display, {:set_menus, menu_lines(menus)})
+
+  @doc false
+  def menu_lines(menus) do
+    Enum.flat_map(menus, fn {name, items} ->
+      ["menu\t" <> clean(name)] ++
+        Enum.map(items, fn
+          :separator ->
+            "separator"
+
+          {label, command, shortcut} ->
+            Enum.join(["item", clean(label), clean(command), clean(shortcut || "")], "\t")
+        end)
+    end)
+  end
+
+  defp clean(text), do: String.replace(text, ["\t", "\n", "\r"], " ")
+
   @impl GenServer
   def init(opts) do
     identity = Keyword.get(opts, :application_identity)
@@ -172,6 +201,16 @@ defmodule GPUI.Display.Native do
     end)
 
     {:noreply, state}
+  end
+
+  def handle_call({:set_menus, lines}, _from, state) do
+    reply =
+      case GPUI.Native.Backend.set_menus(state.runtime, lines) do
+        {:ok, _} -> :ok
+        {:error, reason} -> {:error, reason}
+      end
+
+    {:reply, reply, state}
   end
 
   def handle_call({:set_theme, mode}, _from, state) do

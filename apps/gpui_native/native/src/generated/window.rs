@@ -182,6 +182,15 @@ fn set_fonts<'a>(
 ) -> NifResult<Term<'a>> {
     set_fonts_impl(env, runtime, paths, family)
 }
+#[rustler::nif(schedule = "DirtyIo")]
+#[allow(unused_variables)]
+fn set_menus<'a>(
+    env: Env<'a>,
+    runtime: ResourceArc<RuntimeResource>,
+    lines: Vec<String>,
+) -> NifResult<Term<'a>> {
+    set_menus_impl(env, runtime, lines)
+}
 fn decode_update<'a>(request: UpdateRequest<'a>) -> NifResult<(u64, ElementNode)> {
     match decode_element_node(request.tree) {
         Ok(tree) => Ok((request.window_id, tree)),
