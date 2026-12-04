@@ -109,8 +109,8 @@ defmodule GPUI.Display.Native do
 
   @doc """
   Asks for the user's attention to window `window_id` without taking focus: the taskbar
-  button flashes (Windows), the Dock icon bounces (macOS), or the urgency hint is set
-  (Linux). Nothing happens while the window is active.
+  button flashes (Windows), the Dock icon bounces (macOS), or the urgency hint is set (Linux
+  on X11; nothing on Wayland). Nothing happens while the window is active.
   """
   @spec request_attention(GenServer.server(), pos_integer()) :: :ok | {:error, term()}
   def request_attention(display, window_id) when is_integer(window_id) and window_id > 0,
