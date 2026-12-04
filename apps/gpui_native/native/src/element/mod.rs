@@ -8,6 +8,8 @@ pub(crate) mod controlled;
 pub(crate) mod event;
 #[cfg(feature = "real-gpui")]
 pub(crate) mod item_drag;
+#[cfg(feature = "real-gpui")]
+pub(crate) mod pointer;
 
 use event::{apply_click_event, apply_input_events};
 
@@ -96,6 +98,7 @@ impl ContainerNode {
             item_drag_end: None,
             item_drag_over: None,
             item_drop: None,
+            pointer: None,
         }
     }
 }
@@ -848,6 +851,7 @@ pub(crate) fn render_container_primitive(
         item_drag_end,
         item_drag_over,
         item_drop,
+        pointer,
     } = node;
     let runtime = context.runtime.clone();
     let window_id = context.window_id;
@@ -906,6 +910,18 @@ pub(crate) fn render_container_primitive(
 
     for child in children {
         element = element.child(child.render(context));
+    }
+
+    if let Some(event) = pointer {
+        let id = stable_id
+            .clone()
+            .expect("pointer-watching containers require stable IDs");
+        element = element.child(pointer::pointer_observer(
+            id,
+            event,
+            runtime.clone(),
+            window_id,
+        ));
     }
 
     if item_drag_over.is_some() || item_drop.is_some() {

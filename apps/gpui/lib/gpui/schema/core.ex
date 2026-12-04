@@ -75,7 +75,8 @@ defmodule GPUI.Schema.Core do
         item_drag_start: :"phx-item-drag-start",
         item_drag_end: :"phx-item-drag-end",
         item_drag_over: :"phx-item-drag-over",
-        item_drop: :"phx-item-drop"
+        item_drop: :"phx-item-drop",
+        pointer: :"phx-pointer"
       ],
       extension: nil,
       kind: :container,

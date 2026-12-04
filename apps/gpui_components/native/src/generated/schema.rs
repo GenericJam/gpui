@@ -477,6 +477,7 @@ pub(crate) struct ContainerNode {
     pub(crate) item_drag_end: Option<String>,
     pub(crate) item_drag_over: Option<String>,
     pub(crate) item_drop: Option<String>,
+    pub(crate) pointer: Option<String>,
 }
 #[derive(Clone, Debug)]
 #[cfg(feature = "real-gpui")]
@@ -728,6 +729,7 @@ pub(crate) fn decode_container_node<'a>(
             item_drag_end: string_attr(term, atoms::phx_item_drag_end()),
             item_drag_over: string_attr(term, atoms::phx_item_drag_over()),
             item_drop: string_attr(term, atoms::phx_item_drop()),
+            pointer: string_attr(term, atoms::phx_pointer()),
         }),
     )
 }

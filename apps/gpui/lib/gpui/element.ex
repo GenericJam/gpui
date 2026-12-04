@@ -83,7 +83,9 @@ defmodule GPUI.Element do
   defp validated_primitive_attrs(%__MODULE__{type: type, attrs: attrs})
        when type in [:div, :button, :span, :scroll, :list, :item, :input] do
     attrs_map = Map.new(attrs)
-    observed? = Map.has_key?(attrs_map, :"phx-bounds-change")
+
+    observed? =
+      Map.has_key?(attrs_map, :"phx-bounds-change") or Map.has_key?(attrs_map, :"phx-pointer")
 
     focused? =
       Map.get(attrs_map, :focus_request, 0) > 0 or
@@ -133,7 +135,7 @@ defmodule GPUI.Element do
     unless is_binary(Map.get(attrs, :id)) and Map.get(attrs, :id) != "" do
       feature =
         cond do
-          observed? -> "phx-bounds-change"
+          observed? -> "phx-bounds-change or phx-pointer"
           motion? -> "motion_request"
           drop_target? -> "phx-item-drag-over or phx-item-drop"
           true -> "focus behavior"

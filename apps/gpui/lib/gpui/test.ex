@@ -315,6 +315,24 @@ defmodule GPUI.Test do
       when kind in [:item_drag_start, :item_drag_end, :item_drag_over, :item_drop],
       do: dispatch_value(runtime, kind, event, value, opts)
 
+  @doc """
+  Dispatches one `phx-pointer` fact and returns the updated snapshot: `phase` (`:down`,
+  `:move` or `:up`) at `{x, y}` relative to a container of `{width, height}`.
+  """
+  @spec pointer(
+          GenServer.server(),
+          String.t(),
+          :down | :move | :up,
+          {number(), number()},
+          {number(), number()},
+          keyword()
+        ) :: Snapshot.t()
+  def pointer(runtime, event, phase, {x, y}, {width, height}, opts \\ [])
+      when phase in [:down, :move, :up] do
+    code = Enum.find_index([:down, :move, :up], &(&1 == phase))
+    dispatch_value(runtime, :pointer, event, [code, x, y, width, height], opts)
+  end
+
   @doc "Dispatches a combobox search event and returns the updated snapshot."
   @spec search(GenServer.server(), String.t(), String.t(), keyword()) :: Snapshot.t()
   def search(runtime, event, query, opts \\ []),

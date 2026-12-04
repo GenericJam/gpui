@@ -56,6 +56,27 @@ defmodule GPUI.EventTest do
              Event.normalize(%{type: :window_focus, window_id: 1, event: "focus"})
   end
 
+  test "pointer facts become a phase and a position within the container" do
+    assert {:ok, %{value: %{phase: :move, x: 12.5, y: 40.0, width: 300.0, height: 400.0}}} =
+             Event.normalize(%{
+               type: :pointer,
+               window_id: 1,
+               event: "crop",
+               value: [1.0, 12.5, 40.0, 300.0, 400.0]
+             })
+
+    # Already normalized (a test or an injected event) stays as it is.
+    value = %{phase: :up, x: -3, y: 410, width: 300, height: 400}
+
+    assert {:ok, %{value: ^value}} =
+             Event.normalize(%{type: :pointer, window_id: 1, event: "crop", value: value})
+
+    for value <- [[3, 1, 1, 1, 1], [0, 1, 1, 1], [0, :nan, 1, 1, 1], %{phase: :hover}] do
+      assert {:error, {:invalid_event, :value}} =
+               Event.normalize(%{type: :pointer, window_id: 1, event: "crop", value: value})
+    end
+  end
+
   test "validates representative event value shapes" do
     assert {:ok, %{type: :click}} =
              Event.normalize(%{type: :click, window_id: 1, event: "save"})

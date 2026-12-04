@@ -40,6 +40,7 @@ defmodule GPUI.Event do
           | :item_drag_end
           | :item_drag_over
           | :item_drop
+          | :pointer
           | :window_close_request
           | :window_focus
           | :window_blur
@@ -93,7 +94,8 @@ defmodule GPUI.Event do
     :item_drag_start,
     :item_drag_end,
     :item_drag_over,
-    :item_drop
+    :item_drop,
+    :pointer
   ]
   @lifecycle_types [:window_close_request, :window_focus, :window_blur, :window_closed]
   @injectable_routed_types [
@@ -239,6 +241,29 @@ defmodule GPUI.Event do
 
   defp normalize_value(type, event) when type in [:item_drag_over, :item_drop],
     do: require_value(event, &valid_item_drop?/1)
+
+  # A press, move or release of the primary button on a `phx-pointer` container: where,
+  # relative to the container's top-left, and the container's size (logical pixels).
+  # Natively `[phase, x, y, width, height]` with phase 0 down, 1 move, 2 up.
+  defp normalize_value(:pointer, %{value: [phase, x, y, w, h]} = event)
+       when phase in [0, 1, 2, 0.0, 1.0, 2.0] do
+    if Enum.all?([x, y, w, h], &finite_number?/1) do
+      phase = Enum.at([:down, :move, :up], trunc(phase))
+      {:ok, %{event | value: %{phase: phase, x: x, y: y, width: w, height: h}}}
+    else
+      invalid(:value)
+    end
+  end
+
+  defp normalize_value(
+         :pointer,
+         %{value: %{phase: phase, x: x, y: y, width: w, height: h}} = event
+       )
+       when phase in [:down, :move, :up] do
+    if Enum.all?([x, y, w, h], &finite_number?/1), do: {:ok, event}, else: invalid(:value)
+  end
+
+  defp normalize_value(:pointer, _event), do: invalid(:value)
 
   defp valid_item_drag?([drag_id]), do: item_id?(drag_id)
   defp valid_item_drag?(_value), do: false

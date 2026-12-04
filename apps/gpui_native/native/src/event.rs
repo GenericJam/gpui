@@ -106,6 +106,17 @@ pub(crate) fn push_event(runtime: &SharedRuntime, event: NativeEvent) -> NifResu
         }
     }
 
+    // A pointer move replaces a queued move of the same pointer: the view only needs the latest.
+    #[cfg(feature = "real-gpui")]
+    if let Some(key) = crate::element::pointer::is_move(&event) {
+        if let Some(last) = events.last_mut() {
+            if crate::element::pointer::is_move(last) == Some(key) {
+                *last = event;
+                return Ok(());
+            }
+        }
+    }
+
     events.push(event);
 
     Ok(())
