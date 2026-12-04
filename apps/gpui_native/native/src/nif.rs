@@ -483,6 +483,24 @@ pub(crate) fn set_fonts_impl<'a>(
     )
 }
 
+pub(crate) fn activate_window_impl<'a>(
+    env: Env<'a>,
+    runtime: ResourceArc<RuntimeResource>,
+    window_id: u64,
+) -> NifResult<Term<'a>> {
+    let (reply, receiver) = std::sync::mpsc::sync_channel(1);
+    let command = WindowCommand::Activate {
+        runtime_id: runtime.id,
+        window_id,
+        reply,
+    };
+
+    encode_command_result(
+        env,
+        execute_window_command(&runtime, command, receiver).map(|()| atoms::ok()),
+    )
+}
+
 pub(crate) fn set_menus_impl<'a>(
     env: Env<'a>,
     runtime: ResourceArc<RuntimeResource>,

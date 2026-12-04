@@ -104,6 +104,9 @@ defmodule GPUI.Native.Backend do
   @doc "Installs the application menus (system menu bar on macOS, in-window elsewhere)."
   def set_menus(runtime, lines), do: call(:set_menus, [runtime, lines])
 
+  @doc "Brings a window to the front (the app too); where the OS refuses, it asks for attention."
+  def activate_window(runtime, window_id), do: call(:activate_window, [runtime, window_id])
+
   @doc "Installs a renderer resource in a native runtime."
   def put_resource(runtime, resource_id, resource),
     do: call(:put_resource, [runtime, resource_id, resource])

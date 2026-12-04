@@ -98,6 +98,14 @@ defmodule GPUI.Display.Native do
   def set_menus(display, menus) when is_list(menus),
     do: GenServer.call(display, {:set_menus, menu_lines(menus)})
 
+  @doc """
+  Brings window `window_id` (and the app) to the front, for a prompt the user must answer.
+  Where the OS won't let a background app take focus (Windows), the taskbar button flashes.
+  """
+  @spec activate(GenServer.server(), pos_integer()) :: :ok | {:error, term()}
+  def activate(display, window_id) when is_integer(window_id) and window_id > 0,
+    do: GenServer.call(display, {:activate, window_id})
+
   @doc false
   def menu_lines(menus) do
     Enum.flat_map(menus, fn {name, items} ->
@@ -201,6 +209,16 @@ defmodule GPUI.Display.Native do
     end)
 
     {:noreply, state}
+  end
+
+  def handle_call({:activate, window_id}, _from, state) do
+    reply =
+      case GPUI.Native.Backend.activate_window(state.runtime, window_id) do
+        {:ok, _} -> :ok
+        {:error, reason} -> {:error, reason}
+      end
+
+    {:reply, reply, state}
   end
 
   def handle_call({:set_menus, lines}, _from, state) do

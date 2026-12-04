@@ -106,25 +106,42 @@ defmodule GPUI.Codegen.Native.Decoder do
     end
   end
 
+  # Styles arrive as `[:fraction, value]` lists (payloads turn tuples into lists), so a
+  # fraction or percentage length (`w-1/3`, `w-[33%]`) is read in either form, like px.
+  @spec fraction_value(term()) :: R.option(R.f32())
+  defrustp fraction_value(term) do
+    case decode_as(term, {term(), term()}) do
+      {:ok, {unit, value}} ->
+        if atom_eq(unit, "fraction") do
+          number_value(value)
+        else
+          nil
+        end
+
+      {:error, _reason} ->
+        case decode_as(term, R.vec(term())) do
+          {:ok, values} ->
+            if values.len() == 2 and atom_eq(index(values, 0), "fraction") do
+              number_value(index(values, 1))
+            else
+              nil
+            end
+
+          {:error, _reason} ->
+            nil
+        end
+    end
+  end
+
   @spec length_value(term()) :: R.option(Gpui.DefiniteLength.t())
   defrust length_value(term) do
     if atom_eq(term, "full") do
       some(full_length())
     else
-      case decode_as(term, {term(), term()}) do
-        {:ok, {unit, fraction}} ->
-          if atom_eq(unit, "fraction") do
-            case number_value(fraction) do
-              {:some, value} when value >= 0.0 and value <= 1.0 -> some(fraction_length(value))
-              {:some, _other} -> nil
-              :none -> nil
-            end
-          else
-            px_length_value(term)
-          end
-
-        {:error, _reason} ->
-          px_length_value(term)
+      case fraction_value(term) do
+        {:some, value} when value >= 0.0 and value <= 1.0 -> some(fraction_length(value))
+        {:some, _other} -> nil
+        :none -> px_length_value(term)
       end
     end
   end
@@ -157,20 +174,10 @@ defmodule GPUI.Codegen.Native.Decoder do
     if atom_eq(term, "full") do
       some(full_length())
     else
-      case decode_as(term, {term(), term()}) do
-        {:ok, {unit, fraction}} ->
-          if atom_eq(unit, "fraction") do
-            case number_value(fraction) do
-              {:some, value} when value >= -1.0 and value <= 1.0 -> some(fraction_length(value))
-              {:some, _other} -> nil
-              :none -> nil
-            end
-          else
-            px_length_value(term)
-          end
-
-        {:error, _reason} ->
-          px_length_value(term)
+      case fraction_value(term) do
+        {:some, value} when value >= -1.0 and value <= 1.0 -> some(fraction_length(value))
+        {:some, _other} -> nil
+        :none -> px_length_value(term)
       end
     end
   end

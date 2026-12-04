@@ -141,6 +141,15 @@ defmodule GPUI.Codegen.Native.Window do
     set_menus_impl(nif_env(), runtime, lines)
   end
 
+  @nif schedule: :dirty_io
+  @spec activate_window(
+          R.resource(RuntimeResource.t()),
+          R.u64()
+        ) :: R.nif_result(term())
+  defnif activate_window(runtime, window_id) do
+    activate_window_impl(nif_env(), runtime, window_id)
+  end
+
   @type root :: %{
           required(:tree) => term()
         }

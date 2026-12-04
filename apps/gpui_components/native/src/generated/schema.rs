@@ -135,27 +135,36 @@ pub(crate) fn px_value<'a>(term: Term<'a>) -> Option<f32> {
         }
     }
 }
+#[cfg(feature = "real-gpui")]
+pub(crate) fn fraction_value<'a>(term: Term<'a>) -> Option<f32> {
+    match term.decode::<(Term<'a>, Term<'a>)>() {
+        Ok((unit, value)) => {
+            if atom_eq(unit, "fraction") { number_value(value) } else { None }
+        }
+        Err(_reason) => {
+            match term.decode::<Vec<Term<'a>>>() {
+                Ok(values) => {
+                    if values.len() == 2 && atom_eq(values[0], "fraction") {
+                        number_value(values[1])
+                    } else {
+                        None
+                    }
+                }
+                Err(_reason) => None,
+            }
+        }
+    }
+}
 #[allow(clippy::manual_range_contains)]
 #[cfg(feature = "real-gpui")]
 pub(crate) fn length_value<'a>(term: Term<'a>) -> Option<gpui::DefiniteLength> {
     if atom_eq(term, "full") {
         Some(full_length())
     } else {
-        match term.decode::<(Term<'a>, Term<'a>)>() {
-            Ok((unit, fraction)) => {
-                if atom_eq(unit, "fraction") {
-                    match number_value(fraction) {
-                        Some(value) if value >= 0.0 && value <= 1.0 => {
-                            Some(fraction_length(value))
-                        }
-                        Some(_other) => None,
-                        None => None,
-                    }
-                } else {
-                    px_length_value(term)
-                }
-            }
-            Err(_reason) => px_length_value(term),
+        match fraction_value(term) {
+            Some(value) if value >= 0.0 && value <= 1.0 => Some(fraction_length(value)),
+            Some(_other) => None,
+            None => px_length_value(term),
         }
     }
 }
@@ -187,21 +196,10 @@ pub(crate) fn position_definite_length_value<'a>(
     if atom_eq(term, "full") {
         Some(full_length())
     } else {
-        match term.decode::<(Term<'a>, Term<'a>)>() {
-            Ok((unit, fraction)) => {
-                if atom_eq(unit, "fraction") {
-                    match number_value(fraction) {
-                        Some(value) if value >= -1.0 && value <= 1.0 => {
-                            Some(fraction_length(value))
-                        }
-                        Some(_other) => None,
-                        None => None,
-                    }
-                } else {
-                    px_length_value(term)
-                }
-            }
-            Err(_reason) => px_length_value(term),
+        match fraction_value(term) {
+            Some(value) if value >= -1.0 && value <= 1.0 => Some(fraction_length(value)),
+            Some(_other) => None,
+            None => px_length_value(term),
         }
     }
 }

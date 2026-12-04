@@ -684,6 +684,12 @@ pub(crate) enum WindowCommand {
     PlatformClosed {
         platform_id: gpui::WindowId,
     },
+    /// Brings a window and the app to the front (`activate_window`).
+    Activate {
+        runtime_id: u64,
+        window_id: u64,
+        reply: WindowCommandReply,
+    },
     /// Installs the application menus (`set_menus` lines).
     SetMenus {
         lines: Vec<String>,
@@ -933,6 +939,14 @@ fn handle_window_command(
         WindowCommand::PlatformClosed { platform_id } => {
             handle_platform_window_closed(windows, platform_id);
         }
+        WindowCommand::Activate {
+            runtime_id,
+            window_id,
+            reply,
+        } => {
+            let result = activate_gpui_window(windows, (runtime_id, window_id), cx);
+            send_reply(reply, result);
+        }
         WindowCommand::SetMenus { lines, reply } => {
             let result = set_application_menus(&lines, windows, cx);
             send_reply(reply, result);
@@ -988,25 +1002,29 @@ fn set_application_menus(
             })
             .collect()
     };
-    // Plain keys stay with focused text fields; only chords are bound.
-    let bindings: Vec<gpui::KeyBinding> = specs
-        .iter()
-        .flat_map(|spec| spec.items.iter())
-        .filter_map(|item| match item {
-            MenuItemSpec::Command {
-                id,
-                shortcut: Some(shortcut),
-                ..
-            } if !gpui_core::window_codec::plain_key_shortcut(shortcut) => {
-                Some(gpui::KeyBinding::new(
+    // Plain keys stay with focused text fields; only chords are bound. A repeated
+    // `set_menus` binds only shortcuts it hasn't bound already.
+    let installed = cx.default_global::<InstalledMenus>();
+    installed.installed = true;
+    let mut bindings = Vec::new();
+    for item in specs.iter().flat_map(|spec| spec.items.iter()) {
+        if let MenuItemSpec::Command {
+            id,
+            shortcut: Some(shortcut),
+            ..
+        } = item
+        {
+            if !gpui_core::window_codec::plain_key_shortcut(shortcut)
+                && installed.bound.insert((id.clone(), shortcut.clone()))
+            {
+                bindings.push(gpui::KeyBinding::new(
                     &gpui_keystrokes(shortcut),
                     MenuCommand { id: id.clone() },
                     None,
-                ))
+                ));
             }
-            _ => None,
-        })
-        .collect();
+        }
+    }
     let menus = build(&specs);
 
     cx.bind_keys(bindings);
@@ -1034,6 +1052,33 @@ fn set_application_menus(
     let _ = windows;
 
     Ok(())
+}
+
+/// What `set_menus` installed: windows opened afterwards get the in-window menu bar too,
+/// and the shortcuts already bound (menu command id and shortcut).
+#[cfg(feature = "real-gpui")]
+#[derive(Default)]
+struct InstalledMenus {
+    installed: bool,
+    bound: std::collections::HashSet<(String, String)>,
+}
+
+#[cfg(feature = "real-gpui")]
+impl gpui::Global for InstalledMenus {}
+
+/// Gives a newly opened window the in-window menu bar when menus were already set
+/// (Windows and Linux; macOS uses the system menu bar).
+#[cfg(feature = "real-gpui")]
+fn attach_menu_bar(view: &gpui::Entity<ElixirRoot>, cx: &mut gpui::App) {
+    #[cfg(all(feature = "components", not(target_os = "macos")))]
+    if cx.try_global::<InstalledMenus>().is_some_and(|menus| menus.installed) {
+        view.update(cx, |root, cx| {
+            root.menu_bar = Some(gpui_component::menu::AppMenuBar::new(cx));
+            cx.notify();
+        });
+    }
+    #[cfg(not(all(feature = "components", not(target_os = "macos"))))]
+    let _ = (view, cx);
 }
 
 #[cfg(feature = "components")]
@@ -1200,6 +1245,22 @@ fn close_gpui_window(
 }
 
 #[cfg(feature = "real-gpui")]
+fn activate_gpui_window(
+    windows: &HashMap<WindowKey, ManagedWindow>,
+    key: WindowKey,
+    cx: &mut gpui::App,
+) -> Result<(), String> {
+    let window = windows
+        .get(&key)
+        .ok_or_else(|| "unknown_window".to_string())?;
+    cx.activate(true);
+    window
+        .handle
+        .update(cx, |_root, native_window, _cx| native_window.activate_window())
+        .map_err(|error| error.to_string())
+}
+
+#[cfg(feature = "real-gpui")]
 fn close_managed_window(window: ManagedWindow, cx: &mut gpui::App) -> Result<(), String> {
     window
         .handle
@@ -1311,6 +1372,7 @@ fn open_gpui_window(
         )
         .map_err(|error| error.to_string())?;
 
+    attach_menu_bar(&view, cx);
     Ok((handle, view))
 }
 

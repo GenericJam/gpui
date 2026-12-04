@@ -34,8 +34,13 @@ defmodule GPUI.Native.NIF do
 
     release_metadata? = Mix.env() == :release and source_checkout?
 
+    # The carascan fork adds NIFs (set_fonts, set_menus, drag and drop…) that upstream's
+    # precompiled v#{version} artifacts lack and publishes none of its own, so it always
+    # builds from source, even from a copy without .git (a `git archive` or a Hex-style path).
+    fork_native? = true
+
     force_build? =
-      (source_checkout? and not release_metadata?) or
+      fork_native? or (source_checkout? and not release_metadata?) or
         System.get_env("GPUI_BUILD_FROM_SOURCE") in ["1", "true"] or
         not precompiled_target? or not File.exists?(checksum)
 
