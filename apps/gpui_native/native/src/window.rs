@@ -839,6 +839,7 @@ fn handle_window_command(
                     focus,
                     blur,
                     appearance,
+                    app_id: identity.as_ref().map(|(id, _name)| id.clone()),
                 },
                 window_state.clone(),
                 runtime.clone(),
@@ -1288,6 +1289,9 @@ struct WindowOpenConfig {
     focus: bool,
     blur: bool,
     appearance: bool,
+    /// The application identity's id: the X11 WM_CLASS / Wayland app_id a Linux desktop
+    /// entry's StartupWMClass matches.
+    app_id: Option<String>,
 }
 
 #[cfg(feature = "real-gpui")]
@@ -1320,6 +1324,7 @@ fn open_gpui_window(
         focus,
         blur,
         appearance,
+        app_id,
     } = config;
     // Fit the requested size into the primary display's work area (minus the taskbar or
     // dock), so a 1440x900 window still shows its title bar and edges on a 1024x768 screen.
@@ -1361,6 +1366,7 @@ fn open_gpui_window(
                 titlebar,
                 app_owns_titlebar_drag: content_chrome,
                 window_decorations,
+                app_id,
                 ..Default::default()
             },
             |native_window, cx| {
