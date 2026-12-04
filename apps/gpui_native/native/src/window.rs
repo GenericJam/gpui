@@ -242,7 +242,7 @@ impl ElixirRoot {
             Some(cx.observe_window_appearance(window, move |_root, window, _cx| report(window)));
     }
 
-    fn editable_input_focused(&self, window: &gpui::Window, cx: &gpui::App) -> bool {
+    pub(crate) fn editable_input_focused(&self, window: &gpui::Window, cx: &gpui::App) -> bool {
         use gpui::Focusable;
 
         let primitive_input_focused = self
@@ -537,6 +537,10 @@ pub(crate) enum WindowCommand {
     PlatformClosed {
         platform_id: gpui::WindowId,
     },
+    /// Frees the GPU textures of images that are no longer installed as resources.
+    DropImages {
+        images: Vec<std::sync::Arc<gpui::RenderImage>>,
+    },
 }
 
 #[cfg(all(feature = "real-gpui", feature = "components"))]
@@ -765,6 +769,11 @@ fn handle_window_command(
         }
         WindowCommand::PlatformClosed { platform_id } => {
             handle_platform_window_closed(windows, platform_id);
+        }
+        WindowCommand::DropImages { images } => {
+            for image in images {
+                cx.drop_image(image, None);
+            }
         }
     }
 }

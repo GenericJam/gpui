@@ -543,12 +543,13 @@ pub(crate) fn put_resource_impl<'a>(
     } = request;
     let raster = decode_raster_resource(resource)?;
     raster.validate()?;
-    runtime
+    let replaced = runtime
         .state
         .resources
         .lock()
         .map_err(|_| rustler::Error::Term(Box::new("runtime_lock_failed")))?
         .insert(resource_id.clone(), raster.into_render_image());
+    release_images(&runtime, replaced);
     Ok((atoms::ok(), resource_id).encode(env))
 }
 
@@ -559,13 +560,30 @@ pub(crate) fn drop_resource_impl<'a>(
     request: DropRequest,
 ) -> NifResult<Term<'a>> {
     let resource_id = request.resource_id;
-    runtime
+    let removed = runtime
         .state
         .resources
         .lock()
         .map_err(|_| rustler::Error::Term(Box::new("runtime_lock_failed")))?
         .remove(&resource_id);
+    release_images(&runtime, removed);
     Ok((atoms::ok(), resource_id).encode(env))
+}
+
+/// Asks every window to free the GPU texture of an image that is no longer a resource.
+/// Fire-and-forget: a stopped runtime has no textures left to free.
+#[cfg(feature = "real-gpui")]
+fn release_images(
+    runtime: &ResourceArc<RuntimeResource>,
+    image: Option<std::sync::Arc<crate::gpui::RenderImage>>,
+) {
+    if let Some(image) = image {
+        let _ = runtime
+            .command_tx
+            .unbounded_send(WindowCommand::DropImages {
+                images: vec![image],
+            });
+    }
 }
 
 pub(crate) fn inject_event_impl<'a>(
