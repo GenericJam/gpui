@@ -684,10 +684,12 @@ pub(crate) enum WindowCommand {
     PlatformClosed {
         platform_id: gpui::WindowId,
     },
-    /// Brings a window and the app to the front (`activate_window`).
+    /// Brings a window and the app to the front (`activate_window`, `focus`), or asks for
+    /// the user's attention without taking focus (`request_window_attention`).
     Activate {
         runtime_id: u64,
         window_id: u64,
+        focus: bool,
         reply: WindowCommandReply,
     },
     /// Installs the application menus (`set_menus` lines).
@@ -943,9 +945,10 @@ fn handle_window_command(
         WindowCommand::Activate {
             runtime_id,
             window_id,
+            focus,
             reply,
         } => {
-            let result = activate_gpui_window(windows, (runtime_id, window_id), cx);
+            let result = activate_gpui_window(windows, (runtime_id, window_id), focus, cx);
             send_reply(reply, result);
         }
         WindowCommand::SetMenus { lines, reply } => {
@@ -1252,16 +1255,26 @@ fn close_gpui_window(
 fn activate_gpui_window(
     windows: &HashMap<WindowKey, ManagedWindow>,
     key: WindowKey,
+    focus: bool,
     cx: &mut gpui::App,
 ) -> Result<(), String> {
     let window = windows
         .get(&key)
         .ok_or_else(|| "unknown_window".to_string())?;
-    cx.activate(true);
+    if focus {
+        // Takes focus. On Windows gpui's activate presses a synthetic Alt (SendInput) so
+        // SetForegroundWindow is allowed from the background.
+        cx.activate(true);
+    }
     window
         .handle
         .update(cx, |_root, native_window, _cx| {
-            native_window.activate_window()
+            if focus {
+                native_window.activate_window()
+            } else if !native_window.is_window_active() {
+                // Taskbar flash (Windows), Dock bounce (macOS), urgency hint (Linux).
+                native_window.request_attention()
+            }
         })
         .map_err(|error| error.to_string())
 }

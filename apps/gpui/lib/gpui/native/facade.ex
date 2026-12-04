@@ -95,6 +95,10 @@ defmodule GPUI.Native.Facade do
         apply(GPUI.Native.Backend.module(), :activate_window, [_runtime, _window_id])
       end
 
+      def request_window_attention(_runtime, _window_id) do
+        apply(GPUI.Native.Backend.module(), :request_window_attention, [_runtime, _window_id])
+      end
+
       def put_resource(_runtime, _resource_id, _resource) do
         apply(GPUI.Native.Backend.module(), :put_resource, [_runtime, _resource_id, _resource])
       end

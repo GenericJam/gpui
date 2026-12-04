@@ -99,12 +99,22 @@ defmodule GPUI.Display.Native do
     do: GenServer.call(display, {:set_menus, menu_lines(menus)})
 
   @doc """
-  Brings window `window_id` (and the app) to the front, for a prompt the user must answer.
-  Where the OS won't let a background app take focus (Windows), the taskbar button flashes.
+  Brings window `window_id` (and the app) to the front and gives it focus. On Windows this
+  presses a synthetic Alt key so a background app may take the foreground; use
+  `request_attention/2` when the user didn't ask for the window.
   """
   @spec activate(GenServer.server(), pos_integer()) :: :ok | {:error, term()}
   def activate(display, window_id) when is_integer(window_id) and window_id > 0,
     do: GenServer.call(display, {:activate, window_id})
+
+  @doc """
+  Asks for the user's attention to window `window_id` without taking focus: the taskbar
+  button flashes (Windows), the Dock icon bounces (macOS), or the urgency hint is set
+  (Linux). Nothing happens while the window is active.
+  """
+  @spec request_attention(GenServer.server(), pos_integer()) :: :ok | {:error, term()}
+  def request_attention(display, window_id) when is_integer(window_id) and window_id > 0,
+    do: GenServer.call(display, {:request_attention, window_id})
 
   @doc false
   def menu_lines(menus) do
@@ -214,6 +224,16 @@ defmodule GPUI.Display.Native do
   def handle_call({:activate, window_id}, _from, state) do
     reply =
       case GPUI.Native.Backend.activate_window(state.runtime, window_id) do
+        {:ok, _} -> :ok
+        {:error, reason} -> {:error, reason}
+      end
+
+    {:reply, reply, state}
+  end
+
+  def handle_call({:request_attention, window_id}, _from, state) do
+    reply =
+      case GPUI.Native.Backend.request_window_attention(state.runtime, window_id) do
         {:ok, _} -> :ok
         {:error, reason} -> {:error, reason}
       end

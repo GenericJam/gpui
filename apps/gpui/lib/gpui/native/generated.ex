@@ -86,6 +86,10 @@ defmodule GPUI.Native.Generated do
         :erlang.nif_error(:nif_not_loaded)
       end
 
+      def request_window_attention(_runtime, _window_id) do
+        :erlang.nif_error(:nif_not_loaded)
+      end
+
       def put_resource(_runtime, _resource_id, _resource) do
         :erlang.nif_error(:nif_not_loaded)
       end

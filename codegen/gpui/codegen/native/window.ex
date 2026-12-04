@@ -150,6 +150,15 @@ defmodule GPUI.Codegen.Native.Window do
     activate_window_impl(nif_env(), runtime, window_id)
   end
 
+  @nif schedule: :dirty_io
+  @spec request_window_attention(
+          R.resource(RuntimeResource.t()),
+          R.u64()
+        ) :: R.nif_result(term())
+  defnif request_window_attention(runtime, window_id) do
+    request_window_attention_impl(nif_env(), runtime, window_id)
+  end
+
   @type root :: %{
           required(:tree) => term()
         }

@@ -200,6 +200,15 @@ fn activate_window<'a>(
 ) -> NifResult<Term<'a>> {
     activate_window_impl(env, runtime, window_id)
 }
+#[rustler::nif(schedule = "DirtyIo")]
+#[allow(unused_variables)]
+fn request_window_attention<'a>(
+    env: Env<'a>,
+    runtime: ResourceArc<RuntimeResource>,
+    window_id: u64,
+) -> NifResult<Term<'a>> {
+    request_window_attention_impl(env, runtime, window_id)
+}
 fn decode_update<'a>(request: UpdateRequest<'a>) -> NifResult<(u64, ElementNode)> {
     match decode_element_node(request.tree) {
         Ok(tree) => Ok((request.window_id, tree)),

@@ -492,6 +492,26 @@ pub(crate) fn activate_window_impl<'a>(
     let command = WindowCommand::Activate {
         runtime_id: runtime.id,
         window_id,
+        focus: true,
+        reply,
+    };
+
+    encode_command_result(
+        env,
+        execute_window_command(&runtime, command, receiver).map(|()| atoms::ok()),
+    )
+}
+
+pub(crate) fn request_window_attention_impl<'a>(
+    env: Env<'a>,
+    runtime: ResourceArc<RuntimeResource>,
+    window_id: u64,
+) -> NifResult<Term<'a>> {
+    let (reply, receiver) = std::sync::mpsc::sync_channel(1);
+    let command = WindowCommand::Activate {
+        runtime_id: runtime.id,
+        window_id,
+        focus: false,
         reply,
     };
 
