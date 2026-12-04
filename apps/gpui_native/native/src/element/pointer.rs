@@ -6,6 +6,10 @@
 use crate::event::{push_event, EventValue, InputKind, NativeEvent};
 use crate::{gpui, SharedRuntime};
 
+/// Listeners for one press run within one dispatch, far less than this apart; two real
+/// presses are never this close.
+const SAME_PRESS: std::time::Duration = std::time::Duration::from_millis(20);
+
 /// An invisible layer over the container that watches the mouse.
 pub(crate) fn pointer_observer(
     id: String,
@@ -30,11 +34,18 @@ pub(crate) fn pointer_observer(
                     return;
                 }
                 // A press is reported once: a container painted more than once in a frame
-                // has a listener per paint, and the native test context shows it can be.
+                // has a listener per paint (the native test context shows it can be), and
+                // those listeners all run within one dispatch. An older press still marked
+                // held lost its release (the container stopped being drawn mid-drag), so a
+                // new press replaces it instead of being ignored.
+                let now = std::time::Instant::now();
                 let pressed = down_runtime
                     .pointer_held
                     .lock()
-                    .map(|mut held| held.insert(down_key.clone()))
+                    .map(|mut held| match held.insert(down_key.clone(), now) {
+                        Some(earlier) => now.duration_since(earlier) > SAME_PRESS,
+                        None => true,
+                    })
                     .unwrap_or(false);
                 if !pressed {
                     return;
@@ -97,7 +108,7 @@ fn held(runtime: &SharedRuntime, key: &(u64, String)) -> bool {
     runtime
         .pointer_held
         .lock()
-        .map(|held| held.contains(key))
+        .map(|held| held.contains_key(key))
         .unwrap_or(false)
 }
 
@@ -105,7 +116,7 @@ fn release(runtime: &SharedRuntime, key: &(u64, String)) -> bool {
     runtime
         .pointer_held
         .lock()
-        .map(|mut held| held.remove(key))
+        .map(|mut held| held.remove(key).is_some())
         .unwrap_or(false)
 }
 
