@@ -1326,38 +1326,38 @@ fn prompt_path(
     } = request;
     let some = |text: String| (!text.is_empty()).then_some(text);
 
-    let chosen: futures::future::BoxFuture<'static, Result<Option<Vec<std::path::PathBuf>>, String>> =
-        match mode.as_str() {
-            "save" => {
-                let receiver = cx.prompt_for_new_path(
-                    std::path::Path::new(&directory),
-                    some(name).as_deref(),
-                );
-                Box::pin(async move {
-                    match receiver.await {
-                        Ok(Ok(path)) => Ok(path.map(|path| vec![path])),
-                        Ok(Err(error)) => Err(error.to_string()),
-                        Err(error) => Err(error.to_string()),
-                    }
-                })
-            }
-            "open" | "open_many" | "folder" => {
-                let receiver = cx.prompt_for_paths(gpui::PathPromptOptions {
-                    files: mode != "folder",
-                    directories: mode == "folder",
-                    multiple: mode == "open_many",
-                    prompt: None,
-                });
-                Box::pin(async move {
-                    match receiver.await {
-                        Ok(Ok(paths)) => Ok(paths),
-                        Ok(Err(error)) => Err(error.to_string()),
-                        Err(error) => Err(error.to_string()),
-                    }
-                })
-            }
-            other => return Err(format!("unknown_path_mode: {other}")),
-        };
+    let chosen: futures::future::BoxFuture<
+        'static,
+        Result<Option<Vec<std::path::PathBuf>>, String>,
+    > = match mode.as_str() {
+        "save" => {
+            let receiver =
+                cx.prompt_for_new_path(std::path::Path::new(&directory), some(name).as_deref());
+            Box::pin(async move {
+                match receiver.await {
+                    Ok(Ok(path)) => Ok(path.map(|path| vec![path])),
+                    Ok(Err(error)) => Err(error.to_string()),
+                    Err(error) => Err(error.to_string()),
+                }
+            })
+        }
+        "open" | "open_many" | "folder" => {
+            let receiver = cx.prompt_for_paths(gpui::PathPromptOptions {
+                files: mode != "folder",
+                directories: mode == "folder",
+                multiple: mode == "open_many",
+                prompt: None,
+            });
+            Box::pin(async move {
+                match receiver.await {
+                    Ok(Ok(paths)) => Ok(paths),
+                    Ok(Err(error)) => Err(error.to_string()),
+                    Err(error) => Err(error.to_string()),
+                }
+            })
+        }
+        other => return Err(format!("unknown_path_mode: {other}")),
+    };
 
     let window_id = key.1;
     cx.foreground_executor()
