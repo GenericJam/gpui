@@ -1257,15 +1257,7 @@ fn open_gpui_window(
     } = config;
     // Fit the requested size into the primary display's work area (minus the taskbar or
     // dock), so a 1440x900 window still shows its title bar and edges on a 1024x768 screen.
-    let (width, height, min_size) = fit_to_work_area(
-        width,
-        height,
-        min_size,
-        cx.primary_display().map(|display| {
-            let visible = display.visible_bounds();
-            (visible.size.width / px(1.0), visible.size.height / px(1.0))
-        }),
-    );
+    let (width, height, min_size) = fit_to_work_area(width, height, min_size, work_area(cx));
     let bounds = Bounds::centered(None, size(px(width), px(height)), cx);
     let window_min_size = min_size.map(|(width, height)| size(px(width), px(height)));
     let titlebar = content_chrome.then(|| TitlebarOptions {
@@ -1340,6 +1332,21 @@ fn native_window_root(
     _cx: &mut gpui::App,
 ) -> gpui::Entity<NativeWindowRoot> {
     view
+}
+
+/// The primary display's work area in logical pixels. Linux is left out: under X11
+/// window managers (and Xvfb in CI) the work-area query can stall the first window.
+#[cfg(feature = "real-gpui")]
+fn work_area(cx: &gpui::App) -> Option<(f32, f32)> {
+    use gpui::px;
+
+    if cfg!(target_os = "linux") {
+        return None;
+    }
+    cx.primary_display().map(|display| {
+        let visible = display.visible_bounds();
+        (visible.size.width / px(1.0), visible.size.height / px(1.0))
+    })
 }
 
 /// Shrinks a requested window size (and minimum size) to fit a work area of
