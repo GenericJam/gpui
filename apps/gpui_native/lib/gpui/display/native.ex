@@ -116,6 +116,34 @@ defmodule GPUI.Display.Native do
   def request_attention(display, window_id) when is_integer(window_id) and window_id > 0,
     do: GenServer.call(display, {:request_attention, window_id})
 
+  @doc """
+  Shows the system file dialog for window `window_id`. When the user closes it, the window's
+  view gets `handle_event(event, %{value: paths})`: a list of chosen paths, or nil when
+  cancelled (or the system couldn't show the dialog). Returns at once.
+
+  Options: `mode:` `:open` (one file, the default), `:open_many`, `:folder` or `:save` (a path
+  for a new file; the system asks before replacing one); `directory:` where a save dialog
+  starts; `name:` the file name it suggests.
+  """
+  @spec prompt_path(GenServer.server(), pos_integer(), String.t(), keyword()) ::
+          :ok | {:error, term()}
+  def prompt_path(display, window_id, event, opts \\ [])
+      when is_integer(window_id) and window_id > 0 and is_binary(event) do
+    mode = Keyword.get(opts, :mode, :open)
+
+    unless mode in [:open, :open_many, :folder, :save],
+      do: raise(ArgumentError, "prompt_path mode must be :open, :open_many, :folder or :save")
+
+    request = [
+      event,
+      Atom.to_string(mode),
+      Keyword.get(opts, :directory, ""),
+      Keyword.get(opts, :name, "")
+    ]
+
+    GenServer.call(display, {:prompt_path, window_id, request})
+  end
+
   @doc false
   def menu_lines(menus) do
     Enum.flat_map(menus, fn {name, items} ->
@@ -224,6 +252,23 @@ defmodule GPUI.Display.Native do
   def handle_call({:activate, window_id}, _from, state) do
     reply =
       case GPUI.Native.Backend.activate_window(state.runtime, window_id) do
+        {:ok, _} -> :ok
+        {:error, reason} -> {:error, reason}
+      end
+
+    {:reply, reply, state}
+  end
+
+  def handle_call({:prompt_path, window_id, [event, mode, directory, name]}, _from, state) do
+    reply =
+      case GPUI.Native.Backend.prompt_path(
+             state.runtime,
+             window_id,
+             event,
+             mode,
+             directory,
+             name
+           ) do
         {:ok, _} -> :ok
         {:error, reason} -> {:error, reason}
       end

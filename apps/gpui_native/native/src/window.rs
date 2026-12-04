@@ -692,6 +692,14 @@ pub(crate) enum WindowCommand {
         focus: bool,
         reply: WindowCommandReply,
     },
+    /// Shows the system open or save dialog for a window (`prompt_path`); the chosen paths
+    /// come back later as a `:change` event named `event` (a list of paths, nil if cancelled).
+    PromptPath {
+        runtime_id: u64,
+        window_id: u64,
+        request: PathRequest,
+        reply: WindowCommandReply,
+    },
     /// Installs the application menus (`set_menus` lines).
     SetMenus {
         lines: Vec<String>,
@@ -949,6 +957,15 @@ fn handle_window_command(
             reply,
         } => {
             let result = activate_gpui_window(windows, (runtime_id, window_id), focus, cx);
+            send_reply(reply, result);
+        }
+        WindowCommand::PromptPath {
+            runtime_id,
+            window_id,
+            request,
+            reply,
+        } => {
+            let result = prompt_path(windows, (runtime_id, window_id), request, cx);
             send_reply(reply, result);
         }
         WindowCommand::SetMenus { lines, reply } => {
@@ -1277,6 +1294,100 @@ fn activate_gpui_window(
             }
         })
         .map_err(|error| error.to_string())
+}
+
+/// What `prompt_path` asks for: `mode` is `open` (one file), `open_many`, `folder` or `save`
+/// (a new file's path, starting in `directory` with `name` filled in).
+#[derive(Debug)]
+pub(crate) struct PathRequest {
+    pub(crate) event: String,
+    pub(crate) mode: String,
+    pub(crate) directory: String,
+    pub(crate) name: String,
+}
+
+#[cfg(feature = "real-gpui")]
+fn prompt_path(
+    windows: &HashMap<WindowKey, ManagedWindow>,
+    key: WindowKey,
+    request: PathRequest,
+    cx: &mut gpui::App,
+) -> Result<(), String> {
+    let runtime = windows
+        .get(&key)
+        .ok_or_else(|| "unknown_window".to_string())?
+        .runtime
+        .clone();
+    let PathRequest {
+        event,
+        mode,
+        directory,
+        name,
+    } = request;
+    let some = |text: String| (!text.is_empty()).then_some(text);
+
+    let chosen: futures::future::BoxFuture<'static, Result<Option<Vec<std::path::PathBuf>>, String>> =
+        match mode.as_str() {
+            "save" => {
+                let receiver = cx.prompt_for_new_path(
+                    std::path::Path::new(&directory),
+                    some(name).as_deref(),
+                );
+                Box::pin(async move {
+                    match receiver.await {
+                        Ok(Ok(path)) => Ok(path.map(|path| vec![path])),
+                        Ok(Err(error)) => Err(error.to_string()),
+                        Err(error) => Err(error.to_string()),
+                    }
+                })
+            }
+            "open" | "open_many" | "folder" => {
+                let receiver = cx.prompt_for_paths(gpui::PathPromptOptions {
+                    files: mode != "folder",
+                    directories: mode == "folder",
+                    multiple: mode == "open_many",
+                    prompt: None,
+                });
+                Box::pin(async move {
+                    match receiver.await {
+                        Ok(Ok(paths)) => Ok(paths),
+                        Ok(Err(error)) => Err(error.to_string()),
+                        Err(error) => Err(error.to_string()),
+                    }
+                })
+            }
+            other => return Err(format!("unknown_path_mode: {other}")),
+        };
+
+    let window_id = key.1;
+    cx.foreground_executor()
+        .spawn(async move {
+            // A dialog the system couldn't show reads as cancelled; the reason goes to stderr.
+            let value = match chosen.await {
+                Ok(Some(paths)) => EventValue::Strings(
+                    paths
+                        .into_iter()
+                        .map(|path| path.to_string_lossy().into_owned())
+                        .collect(),
+                ),
+                Ok(None) => EventValue::Nil,
+                Err(error) => {
+                    eprintln!("gpui: path dialog failed: {error}");
+                    EventValue::Nil
+                }
+            };
+            let _ = push_event(
+                &runtime,
+                NativeEvent::Input {
+                    kind: InputKind::Change,
+                    window_id,
+                    event,
+                    value: Some(value),
+                },
+            );
+        })
+        .detach();
+    Ok(())
 }
 
 #[cfg(feature = "real-gpui")]

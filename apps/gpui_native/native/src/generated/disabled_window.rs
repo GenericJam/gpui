@@ -93,3 +93,15 @@ fn request_window_attention<'a>(
 ) -> NifResult<Term<'a>> {
     real_gpui_disabled()
 }
+#[rustler::nif(schedule = "DirtyIo")]
+#[allow(unused_variables)]
+fn prompt_path<'a>(
+    _runtime: ResourceArc<RuntimeResource>,
+    _window_id: u64,
+    _event: String,
+    _mode: String,
+    _directory: String,
+    _name: String,
+) -> NifResult<Term<'a>> {
+    real_gpui_disabled()
+}

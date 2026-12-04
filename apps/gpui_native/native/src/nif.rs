@@ -521,6 +521,35 @@ pub(crate) fn request_window_attention_impl<'a>(
     )
 }
 
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn prompt_path_impl<'a>(
+    env: Env<'a>,
+    runtime: ResourceArc<RuntimeResource>,
+    window_id: u64,
+    event: String,
+    mode: String,
+    directory: String,
+    name: String,
+) -> NifResult<Term<'a>> {
+    let (reply, receiver) = std::sync::mpsc::sync_channel(1);
+    let command = WindowCommand::PromptPath {
+        runtime_id: runtime.id,
+        window_id,
+        request: crate::window::PathRequest {
+            event,
+            mode,
+            directory,
+            name,
+        },
+        reply,
+    };
+
+    encode_command_result(
+        env,
+        execute_window_command(&runtime, command, receiver).map(|()| atoms::ok()),
+    )
+}
+
 pub(crate) fn set_menus_impl<'a>(
     env: Env<'a>,
     runtime: ResourceArc<RuntimeResource>,

@@ -99,6 +99,17 @@ defmodule GPUI.Native.Facade do
         apply(GPUI.Native.Backend.module(), :request_window_attention, [_runtime, _window_id])
       end
 
+      def prompt_path(_runtime, _window_id, _event, _mode, _directory, _name) do
+        apply(GPUI.Native.Backend.module(), :prompt_path, [
+          _runtime,
+          _window_id,
+          _event,
+          _mode,
+          _directory,
+          _name
+        ])
+      end
+
       def put_resource(_runtime, _resource_id, _resource) do
         apply(GPUI.Native.Backend.module(), :put_resource, [_runtime, _resource_id, _resource])
       end

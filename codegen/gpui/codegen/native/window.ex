@@ -159,6 +159,19 @@ defmodule GPUI.Codegen.Native.Window do
     request_window_attention_impl(nif_env(), runtime, window_id)
   end
 
+  @nif schedule: :dirty_io
+  @spec prompt_path(
+          R.resource(RuntimeResource.t()),
+          R.u64(),
+          String.t(),
+          String.t(),
+          String.t(),
+          String.t()
+        ) :: R.nif_result(term())
+  defnif prompt_path(runtime, window_id, event, mode, directory, name) do
+    prompt_path_impl(nif_env(), runtime, window_id, event, mode, directory, name)
+  end
+
   @type root :: %{
           required(:tree) => term()
         }

@@ -111,6 +111,13 @@ defmodule GPUI.Native.Backend do
   def request_window_attention(runtime, window_id),
     do: call(:request_window_attention, [runtime, window_id])
 
+  @doc """
+  Shows the system open or save dialog for a window; the chosen paths arrive later as a
+  `:change` event named `event` (see `GPUI.Display.Native.prompt_path/4`).
+  """
+  def prompt_path(runtime, window_id, event, mode, directory, name),
+    do: call(:prompt_path, [runtime, window_id, event, mode, directory, name])
+
   @doc "Installs a renderer resource in a native runtime."
   def put_resource(runtime, resource_id, resource),
     do: call(:put_resource, [runtime, resource_id, resource])
