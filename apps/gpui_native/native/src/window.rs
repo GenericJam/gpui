@@ -1071,7 +1071,10 @@ impl gpui::Global for InstalledMenus {}
 #[cfg(feature = "real-gpui")]
 fn attach_menu_bar(view: &gpui::Entity<ElixirRoot>, cx: &mut gpui::App) {
     #[cfg(all(feature = "components", not(target_os = "macos")))]
-    if cx.try_global::<InstalledMenus>().is_some_and(|menus| menus.installed) {
+    if cx
+        .try_global::<InstalledMenus>()
+        .is_some_and(|menus| menus.installed)
+    {
         view.update(cx, |root, cx| {
             root.menu_bar = Some(gpui_component::menu::AppMenuBar::new(cx));
             cx.notify();
@@ -1256,7 +1259,9 @@ fn activate_gpui_window(
     cx.activate(true);
     window
         .handle
-        .update(cx, |_root, native_window, _cx| native_window.activate_window())
+        .update(cx, |_root, native_window, _cx| {
+            native_window.activate_window()
+        })
         .map_err(|error| error.to_string())
 }
 

@@ -7,7 +7,7 @@ defmodule GPUI.Test.Native.FractionLengthTest do
     @impl GPUI.View
     def render(_assigns) do
       ~GPUI"""
-      <div class="flex w-full h-full">
+      <div class="flex w-[400px] h-[200px]">
         <div id="percent" class="w-[25%] h-[40px]" />
         <div id="fraction" class="w-1/2 h-1/4" />
         <div class="relative w-[100px] h-[100px]">
