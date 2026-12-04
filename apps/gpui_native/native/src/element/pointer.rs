@@ -29,8 +29,15 @@ pub(crate) fn pointer_observer(
                 {
                     return;
                 }
-                if let Ok(mut held) = down_runtime.pointer_held.lock() {
-                    held.insert(down_key.clone());
+                // A press is reported once: a container painted more than once in a frame
+                // has a listener per paint, and the native test context shows it can be.
+                let pressed = down_runtime
+                    .pointer_held
+                    .lock()
+                    .map(|mut held| held.insert(down_key.clone()))
+                    .unwrap_or(false);
+                if !pressed {
+                    return;
                 }
                 send(
                     &down_runtime,
