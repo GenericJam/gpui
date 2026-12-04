@@ -24,8 +24,12 @@ defmodule GPUI.Display.Native do
     GenServer.start_link(__MODULE__, opts, name: Keyword.get(opts, :name))
   end
 
+  # A sync that opens a window waits (natively, up to 30 s) for it to be created, which
+  # software rendering can be slow at; every other native command keeps its own 5 s limit.
+  @sync_timeout 40_000
+
   @impl GPUI.Display
-  def sync(display, snapshot), do: GenServer.call(display, {:sync, snapshot})
+  def sync(display, snapshot), do: GenServer.call(display, {:sync, snapshot}, @sync_timeout)
 
   @impl GPUI.Display
   def drain_events(display), do: GenServer.call(display, :drain_events)

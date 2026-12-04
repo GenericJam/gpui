@@ -228,11 +228,19 @@ pub(crate) fn open_window_impl<'a>(
         reply,
     };
 
+    // Opening a window creates its surface and lays it out, which software rendering (Mesa
+    // llvmpipe on a Linux machine without a GPU, CI's Xvfb) can take well over the 5 s other
+    // window commands get. The command isn't cancelled by a timeout, so a short one only
+    // turns a slow first window into a failed start.
     encode_command_result(
         env,
-        execute_window_command(&runtime, command, receiver).map(|()| title),
+        execute_window_command_with_timeout(&runtime, command, receiver, OPEN_WINDOW_TIMEOUT)
+            .map(|()| title),
     )
 }
+
+#[cfg(feature = "real-gpui")]
+const OPEN_WINDOW_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
 #[cfg(feature = "real-gpui")]
 fn validate_window_commands(commands: Vec<(String, String)>) -> NifResult<Vec<CommandBinding>> {
