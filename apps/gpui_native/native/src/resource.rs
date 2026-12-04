@@ -59,7 +59,11 @@ impl RasterData {
 
         let width = self.width;
         let height = self.height;
-        let data = self.core_raster().into_rgba().unwrap_or_default();
+        let mut data = self.core_raster().into_rgba().unwrap_or_default();
+        // GPUI uploads frames as BGRA (its own image loader swaps too); rasters are RGBA.
+        for pixel in data.chunks_exact_mut(4) {
+            pixel.swap(0, 2);
+        }
         let image =
             RgbaImage::from_raw(width, height, data).unwrap_or_else(|| RgbaImage::new(1, 1));
         Arc::new(gpui::RenderImage::new(vec![Frame::new(image)]))
