@@ -39,6 +39,10 @@ defmodule GPUI.Native.Backend do
   @doc "Decodes encoded image bytes through the configured native backend."
   def decode_image(bytes), do: call(:decode_image, [bytes])
 
+  @doc "Decodes encoded image bytes shrunk to fit within a box, honouring EXIF orientation."
+  def decode_image_thumbnail(bytes, max_width, max_height),
+    do: call(:decode_image_thumbnail, [bytes, max_width, max_height])
+
   @doc "Creates a native text-buffer resource."
   def text_buffer_new(text, revision, selections),
     do: call(:text_buffer_new, [text, revision, selections])

@@ -150,6 +150,24 @@ pub(crate) fn decode_image_impl<'a>(env: Env<'a>, bytes: Binary<'a>) -> NifResul
     Ok((atoms::ok(), width, height, binary.release(env)).encode(env))
 }
 
+pub(crate) fn decode_image_thumbnail_impl<'a>(
+    env: Env<'a>,
+    bytes: Binary<'a>,
+    max_width: u32,
+    max_height: u32,
+) -> NifResult<Term<'a>> {
+    let (width, height, data) =
+        match gpui_core::image_decode::decode_thumbnail(bytes.as_slice(), max_width, max_height) {
+            Ok(decoded) => decoded,
+            Err(_error) => return Ok((atoms::error(), "invalid_image").encode(env)),
+        };
+    let mut binary = rustler::OwnedBinary::new(data.len())
+        .ok_or_else(|| rustler::Error::Term(Box::new("image_allocation_failed")))?;
+    binary.as_mut_slice().copy_from_slice(&data);
+
+    Ok((atoms::ok(), width, height, binary.release(env)).encode(env))
+}
+
 pub(crate) fn start_runtime_impl<'a>(env: Env<'a>) -> NifResult<Term<'a>> {
     #[cfg(feature = "real-gpui")]
     let runtime = ResourceArc::new(

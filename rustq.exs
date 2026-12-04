@@ -237,13 +237,17 @@ generate "native-stubs", "apps/gpui/lib/gpui/native/generated.ex" do
     GPUI.Codegen.Native.Rusty
     |> RustQ.Native.items()
     |> Enum.flat_map(fn
-      %RustQ.Rust.AST.Function{name: :decode_image} = function -> [function]
-      _item -> []
+      %RustQ.Rust.AST.Function{name: name} = function
+      when name in [:decode_image, :decode_image_thumbnail] ->
+        [function]
+
+      _item ->
+        []
     end)
 
   generated =
     Nif.stubs_from_functions(
-      Enum.map(rusty_functions, &{:decode_image, &1}) ++
+      Enum.map(rusty_functions, &{&1.name, &1}) ++
         [
           text_buffer_new: MetaAST.function!(GPUI.Codegen.Native.TextBoundary, :text_buffer_new),
           text_buffer_snapshot:

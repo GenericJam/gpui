@@ -6,6 +6,10 @@ defmodule GPUI.Native.Generated do
         :erlang.nif_error(:nif_not_loaded)
       end
 
+      def decode_image_thumbnail(_bytes, _max_width, _max_height) do
+        :erlang.nif_error(:nif_not_loaded)
+      end
+
       def text_buffer_new(_text, _revision, _selections) do
         :erlang.nif_error(:nif_not_loaded)
       end

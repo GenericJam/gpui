@@ -6,6 +6,14 @@ defmodule GPUI.Native.Facade do
         apply(GPUI.Native.Backend.module(), :decode_image, [_bytes])
       end
 
+      def decode_image_thumbnail(_bytes, _max_width, _max_height) do
+        apply(GPUI.Native.Backend.module(), :decode_image_thumbnail, [
+          _bytes,
+          _max_width,
+          _max_height
+        ])
+      end
+
       def text_buffer_new(_text, _revision, _selections) do
         apply(GPUI.Native.Backend.module(), :text_buffer_new, [_text, _revision, _selections])
       end

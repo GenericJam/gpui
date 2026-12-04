@@ -5,3 +5,13 @@
 fn decode_image<'a>(env: Env<'a>, bytes: Binary<'a>) -> NifResult<Term<'a>> {
     decode_image_impl(env, bytes)
 }
+#[rustler::nif(schedule = "DirtyCpu")]
+#[allow(unused_variables)]
+fn decode_image_thumbnail<'a>(
+    env: Env<'a>,
+    bytes: Binary<'a>,
+    max_width: u32,
+    max_height: u32,
+) -> NifResult<Term<'a>> {
+    decode_image_thumbnail_impl(env, bytes, max_width, max_height)
+}
