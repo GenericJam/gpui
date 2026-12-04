@@ -1364,12 +1364,19 @@ fn prompt_path(
         .spawn(async move {
             // A dialog the system couldn't show reads as cancelled; the reason goes to stderr.
             let value = match chosen.await {
-                Ok(Some(paths)) => EventValue::Strings(
-                    paths
-                        .into_iter()
-                        .map(|path| path.to_string_lossy().into_owned())
-                        .collect(),
-                ),
+                // A name that isn't valid Unicode can't travel as text without becoming a
+                // different name, so it reads as cancelled rather than naming another file.
+                Ok(Some(paths)) => match paths
+                    .into_iter()
+                    .map(|path| path.into_os_string().into_string())
+                    .collect::<Result<Vec<_>, _>>()
+                {
+                    Ok(paths) => EventValue::Strings(paths),
+                    Err(path) => {
+                        eprintln!("gpui: chosen path isn't valid Unicode: {path:?}");
+                        EventValue::Nil
+                    }
+                },
                 Ok(None) => EventValue::Nil,
                 Err(error) => {
                     eprintln!("gpui: path dialog failed: {error}");
