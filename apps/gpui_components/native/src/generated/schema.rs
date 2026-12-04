@@ -1668,6 +1668,12 @@ pub(crate) fn apply_generated_render_styles(
         Some("bold") => {
             element = element.font_weight(gpui::FontWeight::BOLD);
         }
+        Some("extra_bold") => {
+            element = element.font_weight(gpui::FontWeight::EXTRA_BOLD);
+        }
+        Some("black") => {
+            element = element.font_weight(gpui::FontWeight::BLACK);
+        }
         _ => {}
     };
     match style.line_height {

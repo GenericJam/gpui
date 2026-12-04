@@ -263,6 +263,12 @@ pub fn apply(element: gpui::Div, style: Style) -> gpui::Div {
         Some("bold") => {
             element = element.font_weight(gpui::FontWeight::BOLD);
         }
+        Some("extra_bold") => {
+            element = element.font_weight(gpui::FontWeight::EXTRA_BOLD);
+        }
+        Some("black") => {
+            element = element.font_weight(gpui::FontWeight::BLACK);
+        }
         _ => {}
     };
     match style.line_height {

@@ -222,7 +222,9 @@ defmodule GPUI.Schema do
            {"normal", [:gpui, :FontWeight, :NORMAL]},
            {"medium", [:gpui, :FontWeight, :MEDIUM]},
            {"semibold", [:gpui, :FontWeight, :SEMIBOLD]},
-           {"bold", [:gpui, :FontWeight, :BOLD]}
+           {"bold", [:gpui, :FontWeight, :BOLD]},
+           {"extra_bold", [:gpui, :FontWeight, :EXTRA_BOLD]},
+           {"black", [:gpui, :FontWeight, :BLACK]}
          ]}
     },
     %Style{

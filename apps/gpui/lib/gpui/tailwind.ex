@@ -166,7 +166,13 @@ defmodule GPUI.Tailwind do
   defp normalize_class("font-medium", acc), do: put_style(acc, :font_weight, :medium)
   defp normalize_class("font-semibold", acc), do: put_style(acc, :font_weight, :semibold)
   defp normalize_class("font-bold", acc), do: put_style(acc, :font_weight, :bold)
+  defp normalize_class("font-extrabold", acc), do: put_style(acc, :font_weight, :extra_bold)
+  defp normalize_class("font-black", acc), do: put_style(acc, :font_weight, :black)
   defp normalize_class("border", acc), do: put_style(acc, :border_width, {:px, 1.0})
+
+  defp normalize_class("border-" <> width, acc) when width in ["0", "2", "4", "8"],
+    do: put_style(acc, :border_width, {:px, String.to_integer(width) / 1})
+
   defp normalize_class("border-" <> color, acc), do: color(acc, :border_color, color, "border-")
 
   defp normalize_class("rounded" <> suffix = class, acc) do
