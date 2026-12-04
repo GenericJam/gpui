@@ -988,6 +988,17 @@ fn open_gpui_window(
         blur,
         appearance,
     } = config;
+    // Fit the requested size into the primary display's work area (minus the taskbar or
+    // dock), so a 1440x900 window still shows its title bar and edges on a 1024x768 screen.
+    let (width, height, min_size) = fit_to_work_area(
+        width,
+        height,
+        min_size,
+        cx.primary_display().map(|display| {
+            let visible = display.visible_bounds();
+            (visible.size.width / px(1.0), visible.size.height / px(1.0))
+        }),
+    );
     let bounds = Bounds::centered(None, size(px(width), px(height)), cx);
     let window_min_size = min_size.map(|(width, height)| size(px(width), px(height)));
     let titlebar = content_chrome.then(|| TitlebarOptions {
@@ -1062,4 +1073,52 @@ fn native_window_root(
     _cx: &mut gpui::App,
 ) -> gpui::Entity<NativeWindowRoot> {
     view
+}
+
+/// Shrinks a requested window size (and minimum size) to fit a work area of
+/// `work` logical pixels, leaving a small margin. Without a known work area the
+/// request is kept.
+pub(crate) fn fit_to_work_area(
+    width: f32,
+    height: f32,
+    min_size: Option<(f32, f32)>,
+    work: Option<(f32, f32)>,
+) -> (f32, f32, Option<(f32, f32)>) {
+    match work {
+        Some((work_width, work_height)) if work_width > 0.0 && work_height > 0.0 => {
+            let max_width = (work_width - 16.0).max(320.0);
+            let max_height = (work_height - 16.0).max(240.0);
+            let min_size = min_size.map(|(w, h)| (w.min(max_width), h.min(max_height)));
+            (width.min(max_width), height.min(max_height), min_size)
+        }
+        _ => (width, height, min_size),
+    }
+}
+
+#[cfg(test)]
+mod fit_tests {
+    use super::fit_to_work_area;
+
+    #[test]
+    fn large_windows_shrink_to_the_work_area() {
+        let (w, h, min) =
+            fit_to_work_area(1440.0, 900.0, Some((900.0, 600.0)), Some((1024.0, 728.0)));
+        assert_eq!((w, h), (1008.0, 712.0));
+        assert_eq!(min, Some((900.0, 600.0)));
+    }
+
+    #[test]
+    fn minimum_size_never_exceeds_the_work_area() {
+        let (_, _, min) =
+            fit_to_work_area(800.0, 600.0, Some((900.0, 700.0)), Some((800.0, 600.0)));
+        assert_eq!(min, Some((784.0, 584.0)));
+    }
+
+    #[test]
+    fn unknown_work_area_keeps_the_request() {
+        assert_eq!(
+            fit_to_work_area(1440.0, 900.0, None, None),
+            (1440.0, 900.0, None)
+        );
+    }
 }
