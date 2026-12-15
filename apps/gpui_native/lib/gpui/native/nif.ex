@@ -120,7 +120,11 @@ defmodule GPUI.Native.NIF do
       extension = if match?({:win32, _}, :os.type()), do: ".dll", else: ".so"
       source = Path.join(project_root, "priv/native/gpui_nif#{extension}")
       destination = Path.join(project_root, "priv/native/#{source_artifact}#{extension}")
-      File.cp!(source, destination)
+      # A new file renamed into place: a running app keeps the library it mapped (copying
+      # over it in place rewrites that mapping and crashes the app).
+      partial = "#{destination}.#{System.unique_integer([:positive])}.tmp"
+      File.cp!(source, partial)
+      File.rename!(partial, destination)
     end
   end
 

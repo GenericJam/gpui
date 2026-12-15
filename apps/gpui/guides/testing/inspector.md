@@ -20,7 +20,8 @@ GPUI_INSPECT=1 mix run --no-halt
 Each runtime then records its windows' layout every frame and opens a local endpoint
 (127.0.0.1, a random port and token, written owner-only to
 `<user cache>/gpui/inspect/<os pid>-<n>.json` and removed when the app stops). Without
-the variable nothing is recorded or opened. Inside the app's node, `GPUI.Inspector`
+the variable nothing is recorded or opened. `GPUI_INSPECT_FILE=<path>` writes the endpoint file there instead,
+for a test harness that started the app and needs to find it. Inside the app's node, `GPUI.Inspector`
 works either way: the first layout request turns recording on.
 
 ## From a terminal

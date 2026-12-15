@@ -25,6 +25,7 @@
   other tools (`GPUI.Inspector.Server`). Displays provide it through the optional
   `GPUI.Display.inspect_layout/2`, `inject_input/3` and `inspect_window/3`
   callbacks; the native display records layout only once something asks.
+  `GPUI_INSPECT_FILE` names the endpoint file, for harnesses that start the app.
 - `div` containers can be application drag sources (`drag_id`, `drag_label`,
   `drag_image`, `phx-item-drag-start`, `phx-item-drag-end`) and drop targets
   (`phx-item-drag-over`, `phx-item-drop`, `drop_axis`) for reordering within a
@@ -51,6 +52,8 @@
 - Drop targets inside drop targets (rows in a card that also takes drops) report the
   innermost target under the pointer once per move, instead of each target in turn
   (two `phx-item-drag-over` events per move, the outer one last).
+- Rebuilding the native library no longer crashes an app running from the same checkout:
+  the new library is renamed into place instead of copied over the one the app mapped.
 
 ## 0.2.0-rc.1 - 2026-09-02
 

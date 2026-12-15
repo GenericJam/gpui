@@ -92,11 +92,21 @@ defmodule GPUI.Inspector.Server do
     :ok
   end
 
+  # `GPUI_INSPECT_FILE` names the file instead (a test harness that started the app reads
+  # it from there); else one per runtime in `directory/0`.
   defp write_endpoint(port, token, app) do
-    dir = directory()
-    File.mkdir_p!(dir)
-    File.chmod(dir, 0o700)
-    file = Path.join(dir, "#{System.pid()}-#{System.unique_integer([:positive])}.json")
+    file =
+      case System.get_env("GPUI_INSPECT_FILE") do
+        path when path not in [nil, ""] ->
+          File.mkdir_p!(Path.dirname(path))
+          path
+
+        _ ->
+          dir = directory()
+          File.mkdir_p!(dir)
+          File.chmod(dir, 0o700)
+          Path.join(dir, "#{System.pid()}-#{System.unique_integer([:positive])}.json")
+      end
 
     body =
       JSON.encode!(%{
