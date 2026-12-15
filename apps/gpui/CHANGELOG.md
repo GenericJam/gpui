@@ -41,6 +41,14 @@
 - `GPUI.Display.Native` accepts `fonts:` (font files to register) and
   `font_family:` (default family for every window).
 
+### Fixed
+
+- With the in-window menu bar (Windows, Linux) the content filled the whole
+  window height below it, so its bottom was cut off by the menu bar's height;
+  it now fills the area below the menu bar.
+- Menu shortcuts no longer take chords a focused text field binds itself
+  (select all, undo): inside the field the field's own binding wins.
+
 ## 0.2.0-rc.1 - 2026-09-02
 
 ### Breaking changes
