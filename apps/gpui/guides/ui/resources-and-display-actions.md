@@ -188,6 +188,7 @@ the application decides what a drop means.
   id={"page-#{page.id}"}
   drag_id={page.id}
   drag_label={drag_label(assigns, page)}
+  drag_image={thumbnail_resource_id(page)}
   phx-click="page_clicked"
   phx-item-drag-start="page_drag_started"
   phx-item-drag-end="page_drag_ended"
@@ -199,8 +200,10 @@ the application decides what a drop means.
 ```
 
 - `drag_id` makes the container draggable once the pointer moves a few pixels;
-  a press without movement remains a click. `drag_label` is the preview text
-  (default: the drag ID).
+  a press without movement remains a click. The preview follows just below and
+  right of the pointer: `drag_label` is its text (default: the drag ID) and
+  `drag_image`, a raster resource id, shows that image (scaled to fit about
+  96 × 124 points) above it.
 - `phx-item-drag-start` and `phx-item-drag-end` are emitted on the source with
   `value: [drag_id]`. The end event follows every drag, whether or not a target
   accepted the drop, so applications can clear transient state.

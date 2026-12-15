@@ -23,14 +23,14 @@ mod atoms {
         compact = "compact", content = "content", copy = "copy", cursor = "cursor", dark
         = "dark", dashed = "dashed", data = "data", decorations = "decorations", delay =
         "delay", disabled = "disabled", display = "display", drag_enter = "drag_enter",
-        drag_id = "drag_id", drag_label = "drag_label", drag_leave = "drag_leave",
-        drag_move = "drag_move", drop = "drop", drop_axis = "drop_axis", edges = "edges",
-        error = "error", event = "event", expanded = "expanded", fallback = "fallback",
-        file_max_bytes = "file_max_bytes", file_prompt = "file_prompt", file_read =
-        "file_read", first = "first", fit = "fit", flex = "flex", flex_basis =
-        "flex_basis", flex_direction = "flex_direction", flex_grow = "flex_grow",
-        flex_shrink = "flex_shrink", flex_wrap = "flex_wrap", focus = "focus",
-        focus_request = "focus_request", follow = "follow", follow_request =
+        drag_id = "drag_id", drag_image = "drag_image", drag_label = "drag_label",
+        drag_leave = "drag_leave", drag_move = "drag_move", drop = "drop", drop_axis =
+        "drop_axis", edges = "edges", error = "error", event = "event", expanded =
+        "expanded", fallback = "fallback", file_max_bytes = "file_max_bytes", file_prompt
+        = "file_prompt", file_read = "file_read", first = "first", fit = "fit", flex =
+        "flex", flex_basis = "flex_basis", flex_direction = "flex_direction", flex_grow =
+        "flex_grow", flex_shrink = "flex_shrink", flex_wrap = "flex_wrap", focus =
+        "focus", focus_request = "focus_request", follow = "follow", follow_request =
         "follow_request", font_size = "font_size", font_weight = "font_weight", format =
         "format", gap = "gap", geometry = "geometry", geometry_ranges =
         "geometry_ranges", gpui_component = "gpui_component", hard_tabs = "hard_tabs",

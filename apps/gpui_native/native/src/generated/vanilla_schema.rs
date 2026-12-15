@@ -430,6 +430,7 @@ pub(crate) struct ContainerNode {
     pub(crate) window_control: Option<String>,
     pub(crate) drag_id: Option<String>,
     pub(crate) drag_label: Option<String>,
+    pub(crate) drag_image: Option<String>,
     pub(crate) drop_axis: String,
     pub(crate) item_drag_start: Option<String>,
     pub(crate) item_drag_end: Option<String>,
@@ -682,6 +683,7 @@ pub(crate) fn decode_container_node<'a>(
             window_control: string_attr(term, atoms::window_control()),
             drag_id: non_empty_string_attr(term, atoms::drag_id()),
             drag_label: non_empty_string_attr(term, atoms::drag_label()),
+            drag_image: non_empty_string_attr(term, atoms::drag_image()),
             drop_axis: string_attr(term, atoms::drop_axis())
                 .unwrap_or("horizontal".to_string()),
             item_drag_start: string_attr(term, atoms::phx_item_drag_start()),

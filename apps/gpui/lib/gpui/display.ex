@@ -32,8 +32,25 @@ defmodule GPUI.Display do
   @callback presentation_capabilities(GenServer.server()) ::
               {:ok, [GPUI.Schema.Extension.Support.t()]} | {:error, term()}
 
+  @doc """
+  The last complete frame's layout of a window's identified elements, for
+  `GPUI.Inspector`: `%{window_id:, frame:, width:, height:, newly_enabled:, elements: [...]}`
+  with each element's `id`, `tag`, `x`, `y`, `width`, `height` (window points), paint
+  `order`, `features`, `role` and `label`.
+  """
+  @callback inspect_layout(GenServer.server(), pos_integer()) :: {:ok, map()} | {:error, term()}
+
+  @doc """
+  Dispatches real pointer or key input into a window, as its platform would, for
+  `GPUI.Inspector`. `input` has `kind` (`"move"`, `"down"`, `"up"`, `"scroll"`, `"key"`),
+  `x`, `y`, and optionally `button`, `modifiers`, `key`, `delta_x`, `delta_y`.
+  """
+  @callback inject_input(GenServer.server(), pos_integer(), map()) :: :ok | {:error, term()}
+
   @optional_callbacks await_frame: 3,
                       frame_token: 2,
                       await_frame_after: 4,
-                      presentation_capabilities: 1
+                      presentation_capabilities: 1,
+                      inspect_layout: 2,
+                      inject_input: 3
 end

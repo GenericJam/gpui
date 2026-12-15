@@ -93,6 +93,7 @@ impl ContainerNode {
             window_control: None,
             drag_id: None,
             drag_label: None,
+            drag_image: None,
             drop_axis: "horizontal".to_string(),
             item_drag_start: None,
             item_drag_end: None,
@@ -349,18 +350,34 @@ pub(crate) fn render_image_primitive(
     };
 
     // A sized image element scales its raster to fit; an unsized one keeps the
-    // raster's own dimensions.
-    let sized = style.width.is_some() || style.height.is_some();
-    let fit = move |image: gpui::Img| {
-        if sized {
-            image.size_full().object_fit(ObjectFit::Contain)
-        } else {
-            image
+    // raster's own dimensions. gpui's img lays itself out at the raster's aspect
+    // ratio, so given the element's size (or 100% of it) a raster of another shape
+    // spilled out of the element. With both sides in points, the image gets the
+    // largest size of its own shape that fits, centred in the element. (Pinning
+    // the img's aspect ratio to the element's instead stopped the element's
+    // ancestors from starting item drags.)
+    let (width, height) = (style.width, style.height);
+    let fit = move |image: gpui::Img, size: gpui::Size<gpui::DevicePixels>| match (
+        points(width),
+        points(height),
+    ) {
+        (Some(w), Some(h)) if size.width.0 > 0 && size.height.0 > 0 => {
+            let (iw, ih) = (size.width.0 as f32, size.height.0 as f32);
+            let scale = (w / iw).min(h / ih);
+            image.w(gpui::px(iw * scale)).h(gpui::px(ih * scale))
         }
+        _ if width.is_some() || height.is_some() => {
+            image.size_full().object_fit(ObjectFit::Contain)
+        }
+        _ => image,
     };
 
     let image = match image {
-        ImageData::Raster(raster) => fit(img(raster.into_render_image())).into_any_element(),
+        ImageData::Raster(raster) => {
+            let render_image = raster.into_render_image();
+            let size = render_image.size(0);
+            fit(img(render_image), size).into_any_element()
+        }
         ImageData::Ref(resource_id) => {
             if let Some(render_image) = runtime
                 .resources
@@ -368,7 +385,8 @@ pub(crate) fn render_image_primitive(
                 .ok()
                 .and_then(|resources| resources.get(&resource_id).cloned())
             {
-                fit(img(render_image)).into_any_element()
+                let size = render_image.size(0);
+                fit(img(render_image), size).into_any_element()
             } else {
                 let _ = push_event(
                     &runtime,
@@ -382,13 +400,25 @@ pub(crate) fn render_image_primitive(
         }
     };
 
-    let mut element = apply_generated_render_styles(div(), style)
-        .child(image)
-        .id(element_id);
+    let centred = points(width).is_some() && points(height).is_some();
+
+    let mut element = apply_generated_render_styles(div(), style);
+    if centred {
+        element = element.flex().items_center().justify_center();
+    }
+    let mut element = element.child(image).id(element_id);
     if let Some(label) = label {
         element = element.role(Role::Image).aria_label(label);
     }
     element.into_any_element()
+}
+
+#[cfg(feature = "real-gpui")]
+fn points(length: Option<gpui::DefiniteLength>) -> Option<f32> {
+    match length {
+        Some(gpui::DefiniteLength::Absolute(gpui::AbsoluteLength::Pixels(p))) => Some(f32::from(p)),
+        _ => None,
+    }
 }
 
 #[cfg(feature = "real-gpui")]
@@ -846,6 +876,7 @@ pub(crate) fn render_container_primitive(
         window_control,
         drag_id,
         drag_label,
+        drag_image,
         drop_axis,
         item_drag_start,
         item_drag_end,
@@ -908,6 +939,40 @@ pub(crate) fn render_container_primitive(
         element = element.child(observer);
     }
 
+    if let (true, Some(id)) = (runtime.inspector.enabled(), stable_id.as_ref()) {
+        let features = [
+            (click.is_some(), "click"),
+            (drag_id.is_some(), "drag_source"),
+            (
+                item_drag_over.is_some() || item_drop.is_some(),
+                "drop_target",
+            ),
+            (pointer.is_some(), "pointer"),
+            (
+                focus_request > 0 || focus.is_some() || blur.is_some(),
+                "focus",
+            ),
+            (tag == GeneratedElementTag::Scroll, "scroll"),
+        ]
+        .into_iter()
+        .filter(|(has, _name)| *has)
+        .map(|(_has, name)| name.to_string())
+        .collect();
+        element = element.child(crate::inspect::element_observer(
+            crate::inspect::InspectMeta {
+                id: id.clone(),
+                tag: format!("{tag:?}").to_lowercase(),
+                features,
+                role: accessibility
+                    .role
+                    .map(|role| format!("{role:?}").to_lowercase()),
+                label: accessibility.label.clone(),
+            },
+            runtime.clone(),
+            window_id,
+        ));
+    }
+
     for child in children {
         element = element.child(child.render(context));
     }
@@ -944,6 +1009,7 @@ pub(crate) fn render_container_primitive(
     let item_drag_source = drag_id.map(|drag_id| item_drag::ItemDragSource {
         drag_id,
         label: drag_label,
+        image: drag_image,
         start_event: item_drag_start,
         end_event: item_drag_end,
     });

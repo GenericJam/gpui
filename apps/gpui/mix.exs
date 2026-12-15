@@ -82,6 +82,7 @@ defmodule GPUI.MixProject do
         "guides/testing/application-tests.md",
         "guides/testing/native-tests.md",
         "guides/testing/desktop-e2e.md",
+        "guides/testing/inspector.md",
         "guides/testing/coverage-ownership.md",
         "guides/deployment/native-builds.md",
         "guides/internals/platform-support.md",

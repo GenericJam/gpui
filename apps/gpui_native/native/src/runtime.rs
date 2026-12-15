@@ -47,6 +47,9 @@ pub(crate) struct RuntimeState {
     /// `phx-pointer` containers whose primary button is down, by (window, id).
     #[cfg(feature = "real-gpui")]
     pub(crate) pointer_held: Mutex<std::collections::HashMap<(u64, String), std::time::Instant>>,
+    /// Layout recording for `GPUI.Inspector`.
+    #[cfg(feature = "real-gpui")]
+    pub(crate) inspector: crate::inspect::Inspector,
 }
 
 pub(crate) type SharedRuntime = Arc<RuntimeState>;
@@ -75,6 +78,8 @@ impl RuntimeState {
             item_drag_hover: Mutex::new(HashMap::new()),
             #[cfg(feature = "real-gpui")]
             pointer_held: Mutex::new(std::collections::HashMap::new()),
+            #[cfg(feature = "real-gpui")]
+            inspector: crate::inspect::Inspector::new(),
         }
     }
 

@@ -145,6 +145,16 @@ defmodule GPUI.Runtime do
   @spec unsubscribe(GenServer.server()) :: :ok
   def unsubscribe(runtime), do: GenServer.call(runtime, :unsubscribe, @call_timeout)
 
+  @doc "A window's last complete frame layout from the display (see `GPUI.Inspector`)."
+  @spec inspect_layout(GenServer.server(), pos_integer()) :: {:ok, map()} | {:error, term()}
+  def inspect_layout(runtime, window_id),
+    do: GenServer.call(runtime, {:display_call, :inspect_layout, [window_id]}, @call_timeout)
+
+  @doc "Dispatches real pointer or key input into a window (see `GPUI.Inspector`)."
+  @spec inject_input(GenServer.server(), pos_integer(), map()) :: :ok | {:error, term()}
+  def inject_input(runtime, window_id, input),
+    do: GenServer.call(runtime, {:display_call, :inject_input, [window_id, input]}, @call_timeout)
+
   @impl GenServer
   def init(opts) do
     app = Keyword.fetch!(opts, :app)
@@ -179,6 +189,7 @@ defmodule GPUI.Runtime do
       }
 
       schedule_poll(state)
+      GPUI.Inspector.Server.maybe_start(self(), app)
       {:ok, state}
     else
       {:error, reason} -> {:stop, reason}
@@ -342,6 +353,20 @@ defmodule GPUI.Runtime do
         state.display,
         :frame_token,
         [window_id],
+        from
+      )
+
+    {:noreply, state}
+  end
+
+  def handle_call({:display_call, callback, args}, from, state)
+      when callback in [:inspect_layout, :inject_input] do
+    :ok =
+      GPUI.Display.Support.reply_from_display(
+        state.display_module,
+        state.display,
+        callback,
+        args,
         from
       )
 

@@ -394,6 +394,7 @@ defmodule GPUI.TemplateTest do
         id="page-3"
         drag_id="page-3"
         drag_label="2 pages"
+        drag_image="thumb-3"
         drop_axis="horizontal"
         phx-item-drag-start="drag_started"
         phx-item-drag-end="drag_ended"
@@ -407,6 +408,7 @@ defmodule GPUI.TemplateTest do
              id: "page-3",
              drag_id: "page-3",
              drag_label: "2 pages",
+             drag_image: "thumb-3",
              drop_axis: "horizontal",
              "phx-item-drag-start": "drag_started",
              "phx-item-drag-end": "drag_ended",

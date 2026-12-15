@@ -502,7 +502,7 @@ impl gpui::Render for ElixirRoot {
                 .child(element)
                 .children(gpui_component::Root::render_dialog_layer(_window, cx))
                 .into_any_element();
-            return acknowledge_frame(element, self.window_state.clone());
+            return acknowledge_frame(element, self);
         }
 
         #[cfg(feature = "components")]
@@ -517,18 +517,20 @@ impl gpui::Render for ElixirRoot {
                 .on_key_down(move |event, window, cx| key_handler(event, window, cx))
                 .child(element)
                 .into_any_element();
-            return acknowledge_frame(element, self.window_state.clone());
+            return acknowledge_frame(element, self);
         }
 
-        acknowledge_frame(element, self.window_state.clone())
+        acknowledge_frame(element, self)
     }
 }
 
 #[cfg(feature = "real-gpui")]
-fn acknowledge_frame(element: gpui::AnyElement, window_state: SharedWindow) -> gpui::AnyElement {
+fn acknowledge_frame(element: gpui::AnyElement, root: &ElixirRoot) -> gpui::AnyElement {
     use gpui::{IntoElement, ParentElement, Styled};
     use std::sync::atomic::Ordering;
 
+    let element = crate::inspect::frame_bracket(element, root.runtime.clone(), root.window_id);
+    let window_state = root.window_state.clone();
     let barrier = gpui::canvas(
         move |_bounds, window, _cx| {
             let generation = window_state.requested_generation.load(Ordering::Acquire);
@@ -712,6 +714,14 @@ pub(crate) enum WindowCommand {
     /// Frees the GPU textures of images that are no longer installed as resources.
     DropImages {
         images: Vec<std::sync::Arc<gpui::RenderImage>>,
+    },
+    /// Dispatches pointer or key input into a window as the platform would
+    /// (`GPUI.Inspector`), whether or not the window has focus.
+    Inject {
+        runtime_id: u64,
+        window_id: u64,
+        inputs: Vec<gpui::PlatformInput>,
+        reply: WindowCommandReply,
     },
 }
 
@@ -994,6 +1004,15 @@ fn handle_window_command(
                 cx.drop_image(image, None);
             }
         }
+        WindowCommand::Inject {
+            runtime_id,
+            window_id,
+            inputs,
+            reply,
+        } => {
+            let result = inject_gpui_input(windows, (runtime_id, window_id), inputs, cx);
+            send_reply(reply, result);
+        }
     }
 }
 
@@ -1263,6 +1282,7 @@ fn close_gpui_window(
         .remove(&key)
         .ok_or_else(|| "unknown_window".to_string())?;
     let runtime = window.runtime.clone();
+    runtime.inspector.forget(key.1);
     close_managed_window(window, cx)?;
     push_event(&runtime, NativeEvent::WindowClosed { window_id: key.1 })
         .map_err(|_error| "runtime_lock_failed".to_string())
@@ -1291,6 +1311,28 @@ fn activate_gpui_window(
             } else if !native_window.is_window_active() {
                 // Taskbar flash (Windows), Dock bounce (macOS), urgency hint (Linux).
                 native_window.request_attention()
+            }
+        })
+        .map_err(|error| error.to_string())
+}
+
+/// Dispatches `inputs` into a window in order, as its platform window would deliver them:
+/// through the window, not the root view (listeners update the root view themselves).
+#[cfg(feature = "real-gpui")]
+fn inject_gpui_input(
+    windows: &HashMap<WindowKey, ManagedWindow>,
+    key: WindowKey,
+    inputs: Vec<gpui::PlatformInput>,
+    cx: &mut gpui::App,
+) -> Result<(), String> {
+    let window = windows
+        .get(&key)
+        .ok_or_else(|| "unknown_window".to_string())?;
+    let handle: gpui::AnyWindowHandle = window.handle.into();
+    handle
+        .update(cx, |_root, native_window, cx| {
+            for input in inputs {
+                native_window.dispatch_event(input, cx);
             }
         })
         .map_err(|error| error.to_string())

@@ -118,6 +118,19 @@ defmodule GPUI.Native.Backend do
   def prompt_path(runtime, window_id, event, mode, directory, name),
     do: call(:prompt_path, [runtime, window_id, event, mode, directory, name])
 
+  @doc """
+  The last complete frame's layout of a window's identified elements (`GPUI.Inspector`);
+  the first call turns layout recording on.
+  """
+  def inspect_layout(runtime, window_id), do: call(:inspect_layout, [runtime, window_id])
+
+  @doc """
+  Dispatches pointer or key input into a window as its platform would (`GPUI.Inspector`):
+  `names` is `[kind, button, key]`, `numbers` is `[x, y, delta_x, delta_y]`.
+  """
+  def inject_input(runtime, window_id, names, numbers, modifiers),
+    do: call(:inject_input, [runtime, window_id, names, numbers, modifiers])
+
   @doc "Installs a renderer resource in a native runtime."
   def put_resource(runtime, resource_id, resource),
     do: call(:put_resource, [runtime, resource_id, resource])

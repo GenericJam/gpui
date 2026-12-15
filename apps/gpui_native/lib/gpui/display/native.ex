@@ -84,6 +84,15 @@ defmodule GPUI.Display.Native do
     )
   end
 
+  @impl GPUI.Display
+  def inspect_layout(display, window_id) when is_integer(window_id) and window_id > 0,
+    do: GenServer.call(display, {:inspect_layout, window_id})
+
+  @impl GPUI.Display
+  def inject_input(display, window_id, input)
+      when is_integer(window_id) and window_id > 0 and is_map(input),
+      do: GenServer.call(display, {:inject_input, window_id, input})
+
   @doc "Changes the process-global native component theme and refreshes every window."
   @spec set_theme(GenServer.server(), :light | :dark) :: :ok | {:error, term()}
   def set_theme(display, mode) when mode in [:light, :dark],
@@ -274,6 +283,30 @@ defmodule GPUI.Display.Native do
              name
            ) do
         {:ok, _} -> :ok
+        {:error, reason} -> {:error, reason}
+      end
+
+    {:reply, reply, state}
+  end
+
+  def handle_call({:inspect_layout, window_id}, _from, state) do
+    {:reply, GPUI.Native.Backend.inspect_layout(state.runtime, window_id), state}
+  end
+
+  def handle_call({:inject_input, window_id, input}, _from, state) do
+    names = [Map.fetch!(input, :kind), Map.get(input, :button) || "", Map.get(input, :key) || ""]
+    numbers = Enum.map([:x, :y, :delta_x, :delta_y], &((Map.get(input, &1) || 0) / 1))
+
+    reply =
+      case GPUI.Native.Backend.inject_input(
+             state.runtime,
+             window_id,
+             names,
+             numbers,
+             Map.get(input, :modifiers) || []
+           ) do
+        {:ok, _} -> :ok
+        {:error, "unknown_window"} -> {:error, :window_not_found}
         {:error, reason} -> {:error, reason}
       end
 

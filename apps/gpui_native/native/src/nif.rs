@@ -572,7 +572,10 @@ pub(crate) fn set_menus_impl<'a>(
     )
 }
 
-fn encode_command_result<T: Encoder>(env: Env, result: Result<T, String>) -> NifResult<Term> {
+pub(crate) fn encode_command_result<T: Encoder>(
+    env: Env,
+    result: Result<T, String>,
+) -> NifResult<Term> {
     match result {
         Ok(value) => Ok((atoms::ok(), value).encode(env)),
         Err(reason) => Ok((atoms::error(), reason).encode(env)),
@@ -580,7 +583,7 @@ fn encode_command_result<T: Encoder>(env: Env, result: Result<T, String>) -> Nif
 }
 
 #[cfg(feature = "real-gpui")]
-fn execute_window_command(
+pub(crate) fn execute_window_command(
     runtime: &ResourceArc<RuntimeResource>,
     command: WindowCommand,
     receiver: std::sync::mpsc::Receiver<Result<(), String>>,

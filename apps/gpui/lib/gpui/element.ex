@@ -120,7 +120,14 @@ defmodule GPUI.Element do
 
   defp item_drag_attrs?(attrs) do
     Enum.any?(
-      [:drag_id, :drag_label, :drop_axis, :"phx-item-drag-start", :"phx-item-drag-end"] ++
+      [
+        :drag_id,
+        :drag_label,
+        :drag_image,
+        :drop_axis,
+        :"phx-item-drag-start",
+        :"phx-item-drag-end"
+      ] ++
         @item_drop_events,
       &Map.has_key?(attrs, &1)
     )

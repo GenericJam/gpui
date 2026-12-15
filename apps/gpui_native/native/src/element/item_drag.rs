@@ -20,6 +20,8 @@ pub(crate) struct ItemDragHover {
 pub(crate) struct ItemDragSource {
     pub(crate) drag_id: String,
     pub(crate) label: Option<String>,
+    /// Raster resource shown in the preview above the label (e.g. a page thumbnail).
+    pub(crate) image: Option<String>,
     pub(crate) start_event: Option<String>,
     pub(crate) end_event: Option<String>,
 }
@@ -39,10 +41,20 @@ pub(crate) struct ItemDrag {
     drag_id: String,
 }
 
-/// Drag preview that follows the pointer. Dropping the preview entity ends the
-/// drag session, whether or not a target accepted it.
+/// The preview's content sits this far right of and below the pointer.
+const PREVIEW_GAP: f32 = 12.0;
+/// The preview image is scaled to fit this box (points), keeping its shape.
+const PREVIEW_IMAGE_BOX: (f32, f32) = (96.0, 124.0);
+
+/// Drag preview that follows the pointer: the source's image, if it has one, with
+/// the label under it, just below and right of the pointer. Dropping the preview
+/// entity ends the drag session, whether or not a target accepted it.
 struct ItemDragPreview {
     label: String,
+    image: Option<std::sync::Arc<gpui::RenderImage>>,
+    /// Where the pointer was in the source when the drag started: GPUI draws the
+    /// preview at the pointer minus this, so the content is padded by it.
+    offset: gpui::Point<gpui::Pixels>,
     runtime: SharedRuntime,
     window_id: u64,
     drag_id: String,
@@ -57,14 +69,48 @@ impl gpui::Render for ItemDragPreview {
     ) -> impl gpui::IntoElement {
         use gpui::{ParentElement, Styled};
 
-        gpui::div()
+        let label = gpui::div()
             .px_3()
             .py_1()
             .rounded_md()
-            .bg(gpui::rgba(0x17191ce6))
+            .shadow_md()
+            .bg(gpui::rgb(0x3b5bdb))
             .text_color(gpui::rgb(0xffffff))
             .text_sm()
-            .child(self.label.clone())
+            .child(self.label.clone());
+
+        let image = self.image.clone().and_then(|image| {
+            let size = image.size(0);
+            let (iw, ih) = (size.width.0 as f32, size.height.0 as f32);
+            (iw > 0.0 && ih > 0.0).then(|| {
+                let (bw, bh) = PREVIEW_IMAGE_BOX;
+                let scale = (bw / iw).min(bh / ih);
+                gpui::div()
+                    .p(gpui::px(2.))
+                    .rounded_md()
+                    .shadow_lg()
+                    .bg(gpui::rgb(0xffffff))
+                    .opacity(0.92)
+                    .child(
+                        gpui::img(image)
+                            .w(gpui::px(iw * scale))
+                            .h(gpui::px(ih * scale)),
+                    )
+            })
+        });
+
+        gpui::div()
+            .pl(self.offset.x + gpui::px(PREVIEW_GAP))
+            .pt(self.offset.y + gpui::px(PREVIEW_GAP))
+            .child(
+                gpui::div()
+                    .flex()
+                    .flex_col()
+                    .items_start()
+                    .gap_1()
+                    .children(image)
+                    .child(label),
+            )
     }
 }
 
@@ -134,6 +180,7 @@ pub(crate) fn apply_item_drag_source(
     let ItemDragSource {
         drag_id,
         label,
+        image,
         start_event,
         end_event,
     } = source;
@@ -142,7 +189,7 @@ pub(crate) fn apply_item_drag_source(
         drag_id: drag_id.clone(),
     };
 
-    element.on_drag(payload, move |drag, _offset, _window, cx| {
+    element.on_drag(payload, move |drag, offset, _window, cx| {
         if let Some(event) = start_event.clone() {
             push_item_event(
                 &runtime,
@@ -152,8 +199,17 @@ pub(crate) fn apply_item_drag_source(
                 vec![drag.drag_id.clone()],
             );
         }
+        let image = image.as_ref().and_then(|id| {
+            runtime
+                .resources
+                .lock()
+                .ok()
+                .and_then(|resources| resources.get(id).cloned())
+        });
         cx.new(|_cx| ItemDragPreview {
             label: label.clone().unwrap_or_else(|| drag_id.clone()),
+            image,
+            offset,
             runtime: runtime.clone(),
             window_id,
             drag_id: drag.drag_id.clone(),
@@ -263,6 +319,8 @@ mod tests {
 
         drop(ItemDragPreview {
             label: "2 pages".into(),
+            image: None,
+            offset: point(px(0.), px(0.)),
             runtime: runtime.clone(),
             window_id: 4,
             drag_id: "page-2".into(),

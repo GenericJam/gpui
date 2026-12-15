@@ -10,16 +10,28 @@
 - Pointer clicks report held modifiers as `value: %{modifiers: [...]}`
   (`:primary`, `:ctrl`, `:alt`, `:shift`); `GPUI.Test.click/3` accepts
   `modifiers:`.
+- `GPUI.Inspector` inspects and drives a running app: each identified element's
+  laid-out bounds, paint order and interactions (`layout/2`, `tree/2`, `find/3`),
+  what a press, drag or drop at a point reaches (`at/3`), and real pointer and key
+  input dispatched into the window regardless of focus (`click/3`, `drag/4` with a
+  dropped-or-why-not `outcome`, `move/3`, `scroll/4`, `key/3`). With
+  `GPUI_INSPECT=1` each runtime opens a local endpoint for `mix gpui.inspect` and
+  other tools (`GPUI.Inspector.Server`). Displays provide it through the optional
+  `GPUI.Display.inspect_layout/2` and `inject_input/3` callbacks; the native display
+  records layout only once something asks.
 - `div` containers can be application drag sources (`drag_id`, `drag_label`,
-  `phx-item-drag-start`, `phx-item-drag-end`) and drop targets
+  `drag_image`, `phx-item-drag-start`, `phx-item-drag-end`) and drop targets
   (`phx-item-drag-over`, `phx-item-drop`, `drop_axis`) for reordering within a
-  window; `GPUI.Test.item_drag/5` dispatches the same facts.
+  window; `GPUI.Test.item_drag/5` dispatches the same facts. The preview sits
+  just below and right of the pointer: `drag_image` (a raster resource id, e.g.
+  a thumbnail) above the label.
 - Views exporting `handle_window_event/3` receive `:appearance` with
   `%{value: :light | :dark}` when the window opens and whenever the OS
   appearance changes.
 - Installed raster resources are converted to GPU images once; frames that
   reference them reuse the same image instead of copying and re-uploading the
-  pixels. Sized `<img>` elements scale their raster to fit.
+  pixels. Sized `<img>` elements scale their raster to fit inside their box,
+  keeping its shape, centred.
 - `GPUI.Display.Native` accepts `fonts:` (font files to register) and
   `font_family:` (default family for every window).
 

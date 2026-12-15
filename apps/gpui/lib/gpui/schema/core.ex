@@ -66,6 +66,7 @@ defmodule GPUI.Schema.Core do
         motion_from_y: {:default, :number, 0.0},
         drag_id: :string,
         drag_label: :string,
+        drag_image: :string,
         drop_axis: {:default, {:enum, ["horizontal", "vertical"]}, "horizontal"}
       ],
       children: false,

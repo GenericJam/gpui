@@ -105,3 +105,22 @@ fn prompt_path<'a>(
 ) -> NifResult<Term<'a>> {
     real_gpui_disabled()
 }
+#[rustler::nif(schedule = "DirtyIo")]
+#[allow(unused_variables)]
+fn inspect_layout<'a>(
+    _runtime: ResourceArc<RuntimeResource>,
+    _window_id: u64,
+) -> NifResult<Term<'a>> {
+    real_gpui_disabled()
+}
+#[rustler::nif(schedule = "DirtyIo")]
+#[allow(unused_variables)]
+fn inject_input<'a>(
+    _runtime: ResourceArc<RuntimeResource>,
+    _window_id: u64,
+    _names: Vec<String>,
+    _numbers: Vec<f64>,
+    _modifiers: Vec<String>,
+) -> NifResult<Term<'a>> {
+    real_gpui_disabled()
+}

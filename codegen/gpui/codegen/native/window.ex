@@ -172,6 +172,28 @@ defmodule GPUI.Codegen.Native.Window do
     prompt_path_impl(nif_env(), runtime, window_id, event, mode, directory, name)
   end
 
+  @nif schedule: :dirty_io
+  @spec inspect_layout(
+          R.resource(RuntimeResource.t()),
+          R.u64()
+        ) :: R.nif_result(term())
+  defnif inspect_layout(runtime, window_id) do
+    inspect_layout_impl(nif_env(), runtime, window_id)
+  end
+
+  # `names` is [kind, button, key] and `numbers` is [x, y, delta_x, delta_y].
+  @nif schedule: :dirty_io
+  @spec inject_input(
+          R.resource(RuntimeResource.t()),
+          R.u64(),
+          [String.t()],
+          [R.f64()],
+          [String.t()]
+        ) :: R.nif_result(term())
+  defnif inject_input(runtime, window_id, names, numbers, modifiers) do
+    inject_input_impl(nif_env(), runtime, window_id, names, numbers, modifiers)
+  end
+
   @type root :: %{
           required(:tree) => term()
         }
