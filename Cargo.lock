@@ -2559,9 +2559,11 @@ dependencies = [
  "gpui_platform",
  "image",
  "libc",
+ "raw-window-handle",
  "rustler",
  "smallvec",
  "unicode-segmentation",
+ "x11rb",
 ]
 
 [[package]]

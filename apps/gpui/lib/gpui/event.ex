@@ -161,8 +161,7 @@ defmodule GPUI.Event do
     end
   end
 
-  defp validate_event_name(type, event)
-       when type in @lifecycle_types or type == :window_appearance do
+  defp validate_event_name(type, event) when type in [:window_appearance | @lifecycle_types] do
     if Map.has_key?(event, :event), do: invalid(:event), else: :ok
   end
 

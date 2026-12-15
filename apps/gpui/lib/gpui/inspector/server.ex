@@ -14,10 +14,19 @@ defmodule GPUI.Inspector.Server do
       {"token": "...", "cmd": "drag", "args": {"from": "grip-1", "to": "row-2"}}
       {"ok": true, "result": {...}}            or  {"ok": false, "error": "..."}
 
-  Commands: `windows`, `layout`, `tree` (`all`), `find` (`query`), `at` (`x`, `y`),
-  `click` (`target`), `drag` (`from`, `to`, `steps`), `move` (`target`), `scroll`
-  (`target`, `dx`, `dy`), `key` (`key`), `events` (`limit`), `assigns`. Every command
-  takes `window`; a target is an element id, an accessibility label, or `[x, y]`.
+  Commands (see `commands/0`), each taking `window`; a target is an element id, an
+  accessibility label, a text run's text, or `[x, y]`:
+
+    * looking: `windows`, `layout`, `tree` (`all`), `find` (`query`), `at` (`x`, `y`),
+      `dialogs`, `assigns`, `events` (`limit`), `screenshot` (`path`);
+    * acting: `click` (`target`, `modifiers`, `button`), `drag` (`from`, `to`, `steps`),
+      `move` / `down` / `up` (`target`, `button`), `scroll` (`target`, `dx`, `dy`),
+      `scroll_to` (`target`), `key` (`key`), `type` (`text`, `into`);
+    * waiting: `settle`, `wait_for` (`query`, `gone`, `timeout`);
+    * the application: `logs` (`since`, `level`), `mark`, `health`, `attest`, `reload`,
+      `eval` (`code`), `capabilities`.
+
+  The endpoint also keeps a buffer of recent `Logger` messages (`GPUI.Inspector.Log`).
   """
 
   use GenServer
@@ -67,6 +76,7 @@ defmodule GPUI.Inspector.Server do
     file = write_endpoint(port, token, Keyword.fetch!(opts, :app))
     server = self()
     acceptor = spawn_link(fn -> accept(socket, runtime, token, server) end)
+    GPUI.Inspector.Log.install()
     Logger.info("GPUI inspector listening on 127.0.0.1:#{port} (#{file})")
     {:ok, %{socket: socket, file: file, acceptor: acceptor}}
   end
@@ -139,31 +149,132 @@ defmodule GPUI.Inspector.Server do
       {:ok, _not_an_object} -> %{ok: false, error: "the request is not a JSON object"}
       _wrong_token -> %{ok: false, error: "wrong token"}
     end
-  rescue
-    error -> %{ok: false, error: Exception.message(error)}
   catch
-    :exit, reason -> %{ok: false, error: "the application didn't answer: #{inspect(reason)}"}
+    # Any failure is the client's answer, whatever raised it.
+    :error, reason ->
+      %{ok: false, error: Exception.message(Exception.normalize(:error, reason, __STACKTRACE__))}
+
+    :exit, reason ->
+      %{ok: false, error: "the application didn't answer: #{inspect(reason)}"}
   end
+
+  @commands ~w(windows layout tree find at dialogs assigns events screenshot click drag move
+               down up scroll scroll_to key type settle wait_for logs mark health attest
+               reload eval capabilities)
+
+  @doc "The commands the endpoint serves."
+  @spec commands() :: [String.t()]
+  def commands, do: @commands
 
   @doc false
   def run(runtime, cmd, args) do
     opts = if args["window"], do: [window: args["window"]], else: []
+    diagnostics = GPUI.Inspector.Diagnostics
 
     case cmd do
-      "windows" -> Inspector.windows(runtime)
-      "layout" -> Inspector.layout(runtime, opts)
-      "tree" -> Inspector.tree(runtime, [all: args["all"] == true] ++ opts)
-      "find" -> Inspector.find(runtime, fetch!(args, "query"), opts)
-      "at" -> Inspector.at(runtime, {fetch!(args, "x"), fetch!(args, "y")}, opts)
-      "click" -> Inspector.click(runtime, target(fetch!(args, "target")), modifiers(args) ++ opts)
-      "drag" -> drag(runtime, args, opts)
-      "move" -> Inspector.move(runtime, target(fetch!(args, "target")), opts)
-      "scroll" -> scroll(runtime, args, opts)
-      "key" -> Inspector.key(runtime, fetch!(args, "key"), opts)
-      "events" -> Inspector.events(runtime, args["limit"] || 50)
-      "assigns" -> Inspector.assigns(runtime, opts)
-      other -> raise ArgumentError, "unknown command #{inspect(other)}"
+      "windows" ->
+        Inspector.windows(runtime)
+
+      "layout" ->
+        Inspector.layout(runtime, opts)
+
+      "tree" ->
+        Inspector.tree(runtime, [all: args["all"] == true] ++ opts)
+
+      "find" ->
+        Inspector.find(runtime, fetch!(args, "query"), opts)
+
+      "at" ->
+        Inspector.at(runtime, {fetch!(args, "x"), fetch!(args, "y")}, opts)
+
+      "dialogs" ->
+        Inspector.dialogs(runtime, opts)
+
+      "assigns" ->
+        Inspector.assigns(runtime, opts)
+
+      "events" ->
+        Inspector.events(runtime, args["limit"] || 50)
+
+      "screenshot" ->
+        Inspector.screenshot(runtime, fetch!(args, "path"), opts)
+
+      "click" ->
+        Inspector.click(runtime, target(fetch!(args, "target")), press(args) ++ opts)
+
+      "drag" ->
+        drag(runtime, args, opts)
+
+      "move" ->
+        Inspector.move(runtime, target(fetch!(args, "target")), press(args) ++ opts)
+
+      "down" ->
+        Inspector.down(runtime, target(fetch!(args, "target")), press(args) ++ opts)
+
+      "up" ->
+        Inspector.up(runtime, target(fetch!(args, "target")), press(args) ++ opts)
+
+      "scroll" ->
+        scroll(runtime, args, opts)
+
+      "scroll_to" ->
+        Inspector.scroll_to(runtime, fetch!(args, "target"), opts)
+
+      "key" ->
+        Inspector.key(runtime, fetch!(args, "key"), opts)
+
+      "type" ->
+        type(runtime, args, opts)
+
+      "settle" ->
+        Inspector.settle(runtime, opts)
+
+      "wait_for" ->
+        wait_for(runtime, args, opts)
+
+      "logs" ->
+        logs(args)
+
+      "mark" ->
+        %{mark: GPUI.Inspector.Log.mark()}
+
+      "health" ->
+        diagnostics.health(runtime)
+
+      "attest" ->
+        diagnostics.attest()
+
+      "reload" ->
+        diagnostics.reload(runtime)
+
+      "eval" ->
+        diagnostics.eval(runtime, fetch!(args, "code"))
+
+      "capabilities" ->
+        diagnostics.capabilities(runtime)
+
+      other ->
+        raise ArgumentError,
+              "unknown command #{inspect(other)} (commands: #{Enum.join(@commands, ", ")})"
     end
+  end
+
+  defp type(runtime, args, opts) do
+    into = if args["into"], do: [into: target(args["into"])], else: []
+    Inspector.type(runtime, fetch!(args, "text"), into ++ opts)
+  end
+
+  defp wait_for(runtime, args, opts) do
+    extra =
+      [gone: args["gone"] == true, timeout: args["timeout"]]
+      |> Enum.reject(fn {_key, value} -> is_nil(value) end)
+
+    Inspector.wait_for(runtime, fetch!(args, "query"), extra ++ opts)
+  end
+
+  defp logs(args) do
+    level = String.to_existing_atom(args["level"] || "debug")
+    GPUI.Inspector.Log.since(args["since"] || 0, level)
   end
 
   defp drag(runtime, args, opts) do
@@ -182,8 +293,10 @@ defmodule GPUI.Inspector.Server do
     Inspector.scroll(runtime, target(fetch!(args, "target")), delta, opts)
   end
 
-  defp modifiers(%{"modifiers" => mods}) when is_list(mods), do: [modifiers: mods]
-  defp modifiers(_args), do: []
+  defp press(args) do
+    [modifiers: args["modifiers"], button: args["button"]]
+    |> Enum.reject(fn {_key, value} -> value in [nil, []] end)
+  end
 
   defp target([x, y]) when is_number(x) and is_number(y), do: {x, y}
   defp target(id) when is_binary(id), do: id

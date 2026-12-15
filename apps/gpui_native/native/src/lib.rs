@@ -30,7 +30,7 @@ mod input;
 #[cfg(feature = "real-gpui")]
 mod inspect;
 #[cfg(feature = "real-gpui")]
-use inspect::{inject_input_impl, inspect_layout_impl};
+use inspect::{inject_input_impl, inspect_layout_impl, inspect_window_impl};
 mod native_test;
 #[cfg(feature = "components")]
 mod rendered_control;

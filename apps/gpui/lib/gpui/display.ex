@@ -47,10 +47,19 @@ defmodule GPUI.Display do
   """
   @callback inject_input(GenServer.server(), pos_integer(), map()) :: :ok | {:error, term()}
 
+  @doc """
+  A window's `platform`, screen bounds (`x`, `y`, `width`, `height` in points), `scale` and
+  `focused`, for `GPUI.Inspector`: `%{window: info, captured: path | nil, capture_error:}`.
+  With a non-empty `capture` path the display writes the window's pixels there when it can.
+  """
+  @callback inspect_window(GenServer.server(), pos_integer(), String.t()) ::
+              {:ok, map()} | {:error, term()}
+
   @optional_callbacks await_frame: 3,
                       frame_token: 2,
                       await_frame_after: 4,
                       presentation_capabilities: 1,
                       inspect_layout: 2,
-                      inject_input: 3
+                      inject_input: 3,
+                      inspect_window: 3
 end

@@ -115,6 +115,15 @@ fn inspect_layout<'a>(
 }
 #[rustler::nif(schedule = "DirtyIo")]
 #[allow(unused_variables)]
+fn inspect_window<'a>(
+    _runtime: ResourceArc<RuntimeResource>,
+    _window_id: u64,
+    _capture: String,
+) -> NifResult<Term<'a>> {
+    real_gpui_disabled()
+}
+#[rustler::nif(schedule = "DirtyIo")]
+#[allow(unused_variables)]
 fn inject_input<'a>(
     _runtime: ResourceArc<RuntimeResource>,
     _window_id: u64,

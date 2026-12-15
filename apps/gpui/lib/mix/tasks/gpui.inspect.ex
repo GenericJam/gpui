@@ -2,28 +2,47 @@ defmodule Mix.Tasks.Gpui.Inspect do
   @shortdoc "Inspects and drives a running GPUI app (started with GPUI_INSPECT=1)"
   @moduledoc """
   Talks to a running GPUI application's inspector endpoint (`GPUI.Inspector.Server`):
-  where its elements are, what is under a point, and real clicks, drags, scrolls and keys
-  dispatched into its window whether or not it has focus. Prints JSON.
+  where its elements are, what is under a point, screenshots, and real clicks, drags,
+  scrolls, keys and typing dispatched into its window whether or not it has focus, each
+  reporting what it changed. Prints JSON.
 
   Start the application with `GPUI_INSPECT=1`, e.g. `GPUI_INSPECT=1 mix run --no-halt`.
 
-      mix gpui.inspect list                      # running inspectable apps
-      mix gpui.inspect windows
-      mix gpui.inspect tree [--all]              # rendered tree with bounds
-      mix gpui.inspect layout                    # every identified element's bounds
-      mix gpui.inspect find QUERY                # elements whose id or label contains QUERY
-      mix gpui.inspect at X Y                    # what is under a point
-      mix gpui.inspect click TARGET [--modifiers shift,primary]
-      mix gpui.inspect drag FROM TO [--steps 12] # reports where it dropped, or why not
-      mix gpui.inspect move TARGET
-      mix gpui.inspect scroll TARGET DY [DX]
-      mix gpui.inspect key KEYSTROKE             # enter, down, shift-tab, ctrl-s, cmd-s
-      mix gpui.inspect events [N]
-      mix gpui.inspect assigns
+  Looking:
 
-  A TARGET is an element id, an accessibility label, or `X,Y` in window points.
-  Options: `--window ID`; `--app NAME` or `--pid OS_PID` to pick among several running
-  apps (the most recently started one otherwise).
+      mix gpui.inspect list                      # running inspectable apps
+      mix gpui.inspect windows                   # with screen bounds, scale, focus
+      mix gpui.inspect tree [--all]              # rendered tree with bounds and events
+      mix gpui.inspect layout                    # every laid-out element (and text run)
+      mix gpui.inspect find QUERY                # elements whose id, label or text contains QUERY
+      mix gpui.inspect at X Y                    # what a press / drag / drop at a point reaches
+      mix gpui.inspect dialogs                   # open dialogs and their buttons
+      mix gpui.inspect screenshot PATH           # PNG of the window
+      mix gpui.inspect assigns | events [N]
+
+  Acting (each returns the handled events and an `effect` verdict):
+
+      mix gpui.inspect click TARGET [--modifiers shift,primary] [--button right]
+      mix gpui.inspect drag FROM TO [--steps 12] # reports where it dropped, or why not
+      mix gpui.inspect move|down|up TARGET [--button left]
+      mix gpui.inspect scroll TARGET DY [DX]     # positive DY scrolls down
+      mix gpui.inspect scroll_to TARGET          # until TARGET is inside its scroll area
+      mix gpui.inspect key KEYSTROKE             # enter, down, shift-tab, ctrl-s, cmd-s
+      mix gpui.inspect type TEXT [--into TARGET] # typed into the focused (or clicked) input
+
+  Waiting and the application:
+
+      mix gpui.inspect settle                    # until quiet and drawn
+      mix gpui.inspect wait_for QUERY [--gone] [--timeout 5000]
+      mix gpui.inspect mark                      # then: logs --since MARK [--level warning]
+      mix gpui.inspect logs [--since N] [--level LEVEL]
+      mix gpui.inspect health | attest | capabilities
+      mix gpui.inspect reload                    # recompile edited code into the running app
+      mix gpui.inspect eval 'CODE'               # Elixir in the app; `runtime` is bound
+
+  A TARGET is an element id, an accessibility label, a text run's text, or `X,Y` in window
+  points. Options: `--window ID`; `--app NAME` or `--pid OS_PID` to pick among several
+  running apps (the most recently started one otherwise).
   """
 
   use Mix.Task
@@ -34,7 +53,13 @@ defmodule Mix.Tasks.Gpui.Inspect do
     pid: :string,
     all: :boolean,
     steps: :integer,
-    modifiers: :string
+    modifiers: :string,
+    button: :string,
+    into: :string,
+    gone: :boolean,
+    timeout: :integer,
+    since: :integer,
+    level: :string
   ]
 
   @impl Mix.Task
@@ -51,30 +76,46 @@ defmodule Mix.Tasks.Gpui.Inspect do
   defp command_args("tree", [], opts), do: %{all: opts[:all] == true}
   defp command_args("find", [query], _opts), do: %{query: query}
   defp command_args("at", [x, y], _opts), do: %{x: number(x), y: number(y)}
-
-  defp command_args("click", [target], opts) do
-    mods = if opts[:modifiers], do: String.split(opts[:modifiers], ","), else: []
-    %{target: target(target), modifiers: mods}
-  end
+  defp command_args("screenshot", [path], _opts), do: %{path: Path.expand(path)}
+  defp command_args("click", [target], opts), do: Map.put(press(opts), :target, target(target))
 
   defp command_args("drag", [from, to], opts),
     do: %{from: target(from), to: target(to), steps: opts[:steps]}
 
-  defp command_args("move", [target], _opts), do: %{target: target(target)}
+  defp command_args(pointer, [target], opts) when pointer in ~w(move down up),
+    do: Map.put(press(opts), :target, target(target))
 
   defp command_args("scroll", [target, dy | dx], _opts),
     do: %{target: target(target), dy: number(dy), dx: number(List.first(dx) || "0")}
 
+  defp command_args("scroll_to", [target], _opts), do: %{target: target}
   defp command_args("key", [key], _opts), do: %{key: key}
+  defp command_args("type", [text], opts), do: %{text: text, into: opts[:into]}
+
+  defp command_args("wait_for", [query], opts),
+    do: %{query: query, gone: opts[:gone] == true, timeout: opts[:timeout]}
+
   defp command_args("events", [], _opts), do: %{}
   defp command_args("events", [n], _opts), do: %{limit: String.to_integer(n)}
-  defp command_args(cmd, [], _opts) when cmd in ~w(windows layout assigns), do: %{}
+  defp command_args("logs", [], opts), do: %{since: opts[:since], level: opts[:level]}
+  defp command_args("eval", [code], _opts), do: %{code: code}
+
+  defp command_args(cmd, [], _opts)
+       when cmd in ~w(windows layout assigns dialogs settle mark health attest reload capabilities),
+       do: %{}
 
   defp command_args(cmd, args, _opts),
     do:
       Mix.raise(
         "unexpected arguments for #{cmd}: #{Enum.join(args, " ")} (mix help gpui.inspect)"
       )
+
+  defp press(opts) do
+    %{
+      modifiers: if(opts[:modifiers], do: String.split(opts[:modifiers], ",")),
+      button: opts[:button]
+    }
+  end
 
   defp target(text) do
     case String.split(text, ",") do

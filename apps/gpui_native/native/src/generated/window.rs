@@ -233,6 +233,16 @@ fn inspect_layout<'a>(
 }
 #[rustler::nif(schedule = "DirtyIo")]
 #[allow(unused_variables)]
+fn inspect_window<'a>(
+    env: Env<'a>,
+    runtime: ResourceArc<RuntimeResource>,
+    window_id: u64,
+    capture: String,
+) -> NifResult<Term<'a>> {
+    inspect_window_impl(env, runtime, window_id, capture)
+}
+#[rustler::nif(schedule = "DirtyIo")]
+#[allow(unused_variables)]
 fn inject_input<'a>(
     env: Env<'a>,
     runtime: ResourceArc<RuntimeResource>,

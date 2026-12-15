@@ -181,6 +181,16 @@ defmodule GPUI.Codegen.Native.Window do
     inspect_layout_impl(nif_env(), runtime, window_id)
   end
 
+  @nif schedule: :dirty_io
+  @spec inspect_window(
+          R.resource(RuntimeResource.t()),
+          R.u64(),
+          String.t()
+        ) :: R.nif_result(term())
+  defnif inspect_window(runtime, window_id, capture) do
+    inspect_window_impl(nif_env(), runtime, window_id, capture)
+  end
+
   # `names` is [kind, button, key] and `numbers` is [x, y, delta_x, delta_y].
   @nif schedule: :dirty_io
   @spec inject_input(

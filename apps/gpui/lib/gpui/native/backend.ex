@@ -125,6 +125,14 @@ defmodule GPUI.Native.Backend do
   def inspect_layout(runtime, window_id), do: call(:inspect_layout, [runtime, window_id])
 
   @doc """
+  A window's platform, screen bounds (points), scale and, on X11, window id
+  (`GPUI.Inspector`); with a non-empty `capture` path on X11 its pixels are written there
+  as PNG.
+  """
+  def inspect_window(runtime, window_id, capture),
+    do: call(:inspect_window, [runtime, window_id, capture])
+
+  @doc """
   Dispatches pointer or key input into a window as its platform would (`GPUI.Inspector`):
   `names` is `[kind, button, key]`, `numbers` is `[x, y, delta_x, delta_y]`.
   """

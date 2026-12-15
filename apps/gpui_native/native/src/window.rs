@@ -715,13 +715,19 @@ pub(crate) enum WindowCommand {
     DropImages {
         images: Vec<std::sync::Arc<gpui::RenderImage>>,
     },
-    /// Dispatches pointer or key input into a window as the platform would
+    /// Dispatches pointer, key or text input into a window as the platform would
     /// (`GPUI.Inspector`), whether or not the window has focus.
     Inject {
         runtime_id: u64,
         window_id: u64,
-        inputs: Vec<gpui::PlatformInput>,
+        inputs: Vec<crate::inspect::InjectedAction>,
         reply: WindowCommandReply,
+    },
+    /// Reports a window's place on screen (`GPUI.Inspector`).
+    Describe {
+        runtime_id: u64,
+        window_id: u64,
+        reply: std::sync::mpsc::SyncSender<Result<crate::inspect::WindowInfo, String>>,
     },
 }
 
@@ -1012,6 +1018,24 @@ fn handle_window_command(
         } => {
             let result = inject_gpui_input(windows, (runtime_id, window_id), inputs, cx);
             send_reply(reply, result);
+        }
+        WindowCommand::Describe {
+            runtime_id,
+            window_id,
+            reply,
+        } => {
+            let result = windows
+                .get(&(runtime_id, window_id))
+                .ok_or_else(|| "unknown_window".to_string())
+                .and_then(|window| {
+                    let handle: gpui::AnyWindowHandle = window.handle.into();
+                    handle
+                        .update(cx, |_root, native_window, _cx| {
+                            crate::inspect::window_info(native_window)
+                        })
+                        .map_err(|error| error.to_string())
+                });
+            let _ = reply.send(result);
         }
     }
 }
@@ -1318,13 +1342,16 @@ fn activate_gpui_window(
 
 /// Dispatches `inputs` into a window in order, as its platform window would deliver them:
 /// through the window, not the root view (listeners update the root view themselves).
+/// A keystroke goes to key bindings first and then, as typing does, the focused input.
 #[cfg(feature = "real-gpui")]
 fn inject_gpui_input(
     windows: &HashMap<WindowKey, ManagedWindow>,
     key: WindowKey,
-    inputs: Vec<gpui::PlatformInput>,
+    inputs: Vec<crate::inspect::InjectedAction>,
     cx: &mut gpui::App,
 ) -> Result<(), String> {
+    use crate::inspect::InjectedAction;
+
     let window = windows
         .get(&key)
         .ok_or_else(|| "unknown_window".to_string())?;
@@ -1332,7 +1359,14 @@ fn inject_gpui_input(
     handle
         .update(cx, |_root, native_window, cx| {
             for input in inputs {
-                native_window.dispatch_event(input, cx);
+                match input {
+                    InjectedAction::Platform(input) => {
+                        native_window.dispatch_event(input, cx);
+                    }
+                    InjectedAction::Keystroke(keystroke) => {
+                        native_window.dispatch_keystroke(keystroke, cx);
+                    }
+                }
             }
         })
         .map_err(|error| error.to_string())

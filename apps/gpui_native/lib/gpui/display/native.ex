@@ -89,6 +89,11 @@ defmodule GPUI.Display.Native do
     do: GenServer.call(display, {:inspect_layout, window_id})
 
   @impl GPUI.Display
+  def inspect_window(display, window_id, capture)
+      when is_integer(window_id) and window_id > 0 and is_binary(capture),
+      do: GenServer.call(display, {:inspect_window, window_id, capture}, 30_000)
+
+  @impl GPUI.Display
   def inject_input(display, window_id, input)
       when is_integer(window_id) and window_id > 0 and is_map(input),
       do: GenServer.call(display, {:inject_input, window_id, input})
@@ -291,6 +296,16 @@ defmodule GPUI.Display.Native do
 
   def handle_call({:inspect_layout, window_id}, _from, state) do
     {:reply, GPUI.Native.Backend.inspect_layout(state.runtime, window_id), state}
+  end
+
+  def handle_call({:inspect_window, window_id, capture}, _from, state) do
+    reply =
+      case GPUI.Native.Backend.inspect_window(state.runtime, window_id, capture) do
+        {:error, "unknown_window"} -> {:error, :window_not_found}
+        other -> other
+      end
+
+    {:reply, reply, state}
   end
 
   def handle_call({:inject_input, window_id, input}, _from, state) do

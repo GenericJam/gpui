@@ -10,15 +10,21 @@
 - Pointer clicks report held modifiers as `value: %{modifiers: [...]}`
   (`:primary`, `:ctrl`, `:alt`, `:shift`); `GPUI.Test.click/3` accepts
   `modifiers:`.
-- `GPUI.Inspector` inspects and drives a running app: each identified element's
-  laid-out bounds, paint order and interactions (`layout/2`, `tree/2`, `find/3`),
-  what a press, drag or drop at a point reaches (`at/3`), and real pointer and key
-  input dispatched into the window regardless of focus (`click/3`, `drag/4` with a
-  dropped-or-why-not `outcome`, `move/3`, `scroll/4`, `key/3`). With
+- `GPUI.Inspector` inspects and drives a running app: every element's, text run's,
+  image's and `GPUI.UI` control's laid-out bounds, paint order and interactions
+  (`layout/2`, `tree/2`, `find/3` by id, label or text), what a press, drag or drop
+  at a point reaches (`at/3`), open dialogs (`dialogs/2`), window screenshots
+  (`screenshot/3`), and real pointer, key and typing input dispatched into the window
+  regardless of focus (`click/3`, `drag/4` with a dropped-or-why-not `outcome`,
+  `move/3`, `down/3`, `up/3`, `scroll/4`, `scroll_to/3`, `key/3`, `type/3`), each
+  reporting its `effect` (events handled, assigns changed, redrawn, a verdict).
+  `settle/2` and `wait_for/3` wait on the app. `GPUI.Inspector.Log` keeps recent log
+  messages behind marks; `GPUI.Inspector.Diagnostics` reports health, stale modules
+  (`attest/0`), recompiles into the running app (`reload/1`) and evaluates code. With
   `GPUI_INSPECT=1` each runtime opens a local endpoint for `mix gpui.inspect` and
   other tools (`GPUI.Inspector.Server`). Displays provide it through the optional
-  `GPUI.Display.inspect_layout/2` and `inject_input/3` callbacks; the native display
-  records layout only once something asks.
+  `GPUI.Display.inspect_layout/2`, `inject_input/3` and `inspect_window/3`
+  callbacks; the native display records layout only once something asks.
 - `div` containers can be application drag sources (`drag_id`, `drag_label`,
   `drag_image`, `phx-item-drag-start`, `phx-item-drag-end`) and drop targets
   (`phx-item-drag-over`, `phx-item-drop`, `drop_axis`) for reordering within a

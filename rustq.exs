@@ -278,6 +278,7 @@ generate "native-stubs", "apps/gpui/lib/gpui/native/generated.ex" do
           prompt_path: MetaAST.function!(GPUI.Codegen.Native.Window, :prompt_path),
           inspect_layout: MetaAST.function!(GPUI.Codegen.Native.Window, :inspect_layout),
           inject_input: MetaAST.function!(GPUI.Codegen.Native.Window, :inject_input),
+          inspect_window: MetaAST.function!(GPUI.Codegen.Native.Window, :inspect_window),
           put_resource: MetaAST.function!(GPUI.Codegen.Native.ResourceBoundary, :put_resource),
           drop_resource: MetaAST.function!(GPUI.Codegen.Native.ResourceBoundary, :drop_resource),
           drain_events: MetaAST.function!(GPUI.Codegen.Native.EventBoundary, :drain_events),

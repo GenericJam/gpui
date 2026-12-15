@@ -150,6 +150,20 @@ defmodule GPUI.Runtime do
   def inspect_layout(runtime, window_id),
     do: GenServer.call(runtime, {:display_call, :inspect_layout, [window_id]}, @call_timeout)
 
+  @doc """
+  A window's place on screen from the display, and with a `capture` path its pixels where
+  the display can read them (see `GPUI.Inspector.screenshot/3`).
+  """
+  @spec inspect_window(GenServer.server(), pos_integer(), String.t()) ::
+          {:ok, map()} | {:error, term()}
+  def inspect_window(runtime, window_id, capture),
+    do:
+      GenServer.call(
+        runtime,
+        {:display_call, :inspect_window, [window_id, capture]},
+        @call_timeout
+      )
+
   @doc "Dispatches real pointer or key input into a window (see `GPUI.Inspector`)."
   @spec inject_input(GenServer.server(), pos_integer(), map()) :: :ok | {:error, term()}
   def inject_input(runtime, window_id, input),
@@ -360,7 +374,7 @@ defmodule GPUI.Runtime do
   end
 
   def handle_call({:display_call, callback, args}, from, state)
-      when callback in [:inspect_layout, :inject_input] do
+      when callback in [:inspect_layout, :inject_input, :inspect_window] do
     :ok =
       GPUI.Display.Support.reply_from_display(
         state.display_module,

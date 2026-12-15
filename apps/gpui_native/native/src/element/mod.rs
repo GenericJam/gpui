@@ -44,18 +44,44 @@ impl ElementNode {
 
     pub(crate) fn render(self, context: &mut ElementRenderContext<'_, '_>) -> gpui::AnyElement {
         let element_id = context.allocate_element_id();
+        let inspecting = context.runtime.inspector.enabled();
+        let (runtime, window_id) = (context.runtime.clone(), context.window_id);
+        let observe = move |meta| crate::inspect::element_observer(meta, runtime, window_id);
 
         match self {
             Self::Viewport(node) => render_viewport_primitive(node.children, context),
-            Self::Text(node) => render_text_primitive(node.text, node.style),
-            Self::Image(node) => render_image_primitive(
-                node.image,
-                node.style,
-                node.label,
-                format!("{}-image-{element_id}", context.id_namespace),
-                context.runtime.clone(),
-                context.window_id,
-            ),
+            Self::Text(node) => {
+                let observer = inspecting.then(|| {
+                    let meta = crate::inspect::InspectMeta::leaf(
+                        element_id,
+                        "text",
+                        None,
+                        Some(node.text.clone()),
+                    );
+                    observe(meta)
+                });
+                render_text_primitive(node.text, node.style, observer)
+            }
+            Self::Image(node) => {
+                let observer = inspecting.then(|| {
+                    let meta = crate::inspect::InspectMeta::leaf(
+                        element_id,
+                        "img",
+                        node.label.clone(),
+                        None,
+                    );
+                    observe(meta)
+                });
+                render_image_primitive(
+                    node.image,
+                    node.style,
+                    node.label,
+                    format!("{}-image-{element_id}", context.id_namespace),
+                    context.runtime.clone(),
+                    context.window_id,
+                    observer,
+                )
+            }
             Self::Input(input) => render_input_primitive(element_id, input, context),
             Self::AnchoredLayer(layer) => render_anchored_layer_primitive(layer, context),
             Self::TextSurface(surface) => {
@@ -326,12 +352,18 @@ pub(crate) fn render_viewport_primitive(
         .into_any_element()
 }
 
+/// A text run; `observer` (layout inspection) is added inside it, so layout is unchanged.
 #[cfg(feature = "real-gpui")]
-pub(crate) fn render_text_primitive(text: String, style: StyleAttrs) -> gpui::AnyElement {
+pub(crate) fn render_text_primitive(
+    text: String,
+    style: StyleAttrs,
+    observer: Option<gpui::AnyElement>,
+) -> gpui::AnyElement {
     use gpui::{div, IntoElement, ParentElement};
 
     apply_generated_render_styles(div(), style)
         .child(text)
+        .children(observer)
         .into_any_element()
 }
 
@@ -343,6 +375,7 @@ pub(crate) fn render_image_primitive(
     element_id: String,
     runtime: SharedRuntime,
     window_id: u64,
+    observer: Option<gpui::AnyElement>,
 ) -> gpui::AnyElement {
     use gpui::{
         div, img, InteractiveElement, IntoElement, ObjectFit, ParentElement, Role,
@@ -406,7 +439,7 @@ pub(crate) fn render_image_primitive(
     if centred {
         element = element.flex().items_center().justify_center();
     }
-    let mut element = element.child(image).id(element_id);
+    let mut element = element.child(image).children(observer).id(element_id);
     if let Some(label) = label {
         element = element.role(Role::Image).aria_label(label);
     }
@@ -889,6 +922,11 @@ pub(crate) fn render_container_primitive(
     let mut element = apply_generated_render_styles(div(), style);
     element = apply_container_semantics(element, tag);
 
+    // Children added before the real ones (observers), so component children can be found
+    // by position in the bounds the container reports for them.
+    let inspecting = runtime.inspector.enabled();
+    let synthetic_children = usize::from(bounds_change.is_some()) + usize::from(inspecting);
+
     if let Some(event) = bounds_change {
         use gpui::Styled;
 
@@ -939,7 +977,7 @@ pub(crate) fn render_container_primitive(
         element = element.child(observer);
     }
 
-    if let (true, Some(id)) = (runtime.inspector.enabled(), stable_id.as_ref()) {
+    if inspecting {
         let features = [
             (click.is_some(), "click"),
             (drag_id.is_some(), "drag_source"),
@@ -960,21 +998,36 @@ pub(crate) fn render_container_primitive(
         .collect();
         element = element.child(crate::inspect::element_observer(
             crate::inspect::InspectMeta {
-                id: id.clone(),
+                id: stable_id.clone(),
+                index: element_id as u32,
                 tag: format!("{tag:?}").to_lowercase(),
                 features,
                 role: accessibility
                     .role
                     .map(|role| format!("{role:?}").to_lowercase()),
                 label: accessibility.label.clone(),
+                text: None,
             },
             runtime.clone(),
             window_id,
         ));
     }
 
-    for child in children {
+    let mut component_metas = Vec::new();
+    for (position, child) in children.into_iter().enumerate() {
+        if inspecting {
+            if let Some(meta) = crate::inspect::component_meta(&child, context.next_element_id) {
+                component_metas.push((synthetic_children + position, meta));
+            }
+        }
         element = element.child(child.render(context));
+    }
+    if !component_metas.is_empty() {
+        element = element.on_children_prepainted(crate::inspect::children_recorder(
+            component_metas,
+            runtime.clone(),
+            window_id,
+        ));
     }
 
     if let Some(event) = pointer {

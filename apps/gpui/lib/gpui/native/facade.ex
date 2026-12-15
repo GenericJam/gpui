@@ -124,6 +124,10 @@ defmodule GPUI.Native.Facade do
         ])
       end
 
+      def inspect_window(_runtime, _window_id, _capture) do
+        apply(GPUI.Native.Backend.module(), :inspect_window, [_runtime, _window_id, _capture])
+      end
+
       def put_resource(_runtime, _resource_id, _resource) do
         apply(GPUI.Native.Backend.module(), :put_resource, [_runtime, _resource_id, _resource])
       end
