@@ -44,6 +44,10 @@ pub(crate) struct RuntimeState {
     pub(crate) element_bounds: Mutex<HashMap<(u64, String), crate::event::ElementBoundsGeometry>>,
     #[cfg(feature = "real-gpui")]
     pub(crate) item_drag_hover: Mutex<HashMap<u64, crate::element::item_drag::ItemDragHover>>,
+    /// The drop target under the pointer in the mouse move being handled: nested targets
+    /// each claim it, innermost last, and it is reported once the move is done.
+    #[cfg(feature = "real-gpui")]
+    pub(crate) item_drag_pending: Mutex<HashMap<u64, crate::element::item_drag::PendingHover>>,
     /// `phx-pointer` containers whose primary button is down, by (window, id).
     #[cfg(feature = "real-gpui")]
     pub(crate) pointer_held: Mutex<std::collections::HashMap<(u64, String), std::time::Instant>>,
@@ -76,6 +80,8 @@ impl RuntimeState {
             element_bounds: Mutex::new(HashMap::new()),
             #[cfg(feature = "real-gpui")]
             item_drag_hover: Mutex::new(HashMap::new()),
+            #[cfg(feature = "real-gpui")]
+            item_drag_pending: Mutex::new(HashMap::new()),
             #[cfg(feature = "real-gpui")]
             pointer_held: Mutex::new(std::collections::HashMap::new()),
             #[cfg(feature = "real-gpui")]

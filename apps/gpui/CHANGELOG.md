@@ -48,6 +48,9 @@
   it now fills the area below the menu bar.
 - Menu shortcuts no longer take chords a focused text field binds itself
   (select all, undo): inside the field the field's own binding wins.
+- Drop targets inside drop targets (rows in a card that also takes drops) report the
+  innermost target under the pointer once per move, instead of each target in turn
+  (two `phx-item-drag-over` events per move, the outer one last).
 
 ## 0.2.0-rc.1 - 2026-09-02
 

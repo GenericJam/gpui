@@ -235,6 +235,9 @@ pub(crate) fn apply_item_drop_target(
     let hover_runtime = runtime.clone();
     let hover_target = target_id.clone();
 
+    // Every target containing the pointer hears the move, outermost first, so each claims
+    // it in turn and the innermost claims it last; the claim is reported once, after the
+    // move: nested targets (rows inside a card that is a target too) never flicker.
     let element = element.on_drag_move::<ItemDrag>(move |event, _window, cx| {
         let drag = event.drag(cx);
         if drag.window_id != window_id || !event.bounds.contains(&event.event.position) {
@@ -246,20 +249,25 @@ pub(crate) fn apply_item_drop_target(
             target_id: hover_target.clone(),
             side: drop_side(event.bounds, event.event.position, vertical),
         };
-        let changed = hover_runtime
-            .item_drag_hover
+        let first_claim = hover_runtime
+            .item_drag_pending
             .lock()
-            .map(|mut known| known.insert(window_id, hover.clone()).as_ref() != Some(&hover))
+            .map(|mut pending| {
+                pending
+                    .insert(
+                        window_id,
+                        PendingHover {
+                            hover,
+                            over_event: over_event.clone(),
+                        },
+                    )
+                    .is_none()
+            })
             .unwrap_or(false);
 
-        if let (true, Some(event)) = (changed, over_event.clone()) {
-            push_item_event(
-                &hover_runtime,
-                window_id,
-                InputKind::ItemDragOver,
-                event,
-                vec![hover.drag_id, hover.target_id, hover.side.to_string()],
-            );
+        if first_claim {
+            let runtime = hover_runtime.clone();
+            cx.defer(move |_cx| report_hover(&runtime, window_id));
         }
     });
 
@@ -267,6 +275,7 @@ pub(crate) fn apply_item_drop_target(
         if drag.window_id != window_id {
             return;
         }
+        report_hover(&runtime, window_id);
         let side = runtime
             .item_drag_hover
             .lock()
@@ -285,6 +294,39 @@ pub(crate) fn apply_item_drop_target(
             );
         }
     })
+}
+
+/// The target a mouse move ended over, not reported yet.
+pub(crate) struct PendingHover {
+    hover: ItemDragHover,
+    over_event: Option<String>,
+}
+
+/// Reports the move's innermost target, when it differs from the last one reported.
+fn report_hover(runtime: &SharedRuntime, window_id: u64) {
+    let Some(PendingHover { hover, over_event }) = runtime
+        .item_drag_pending
+        .lock()
+        .ok()
+        .and_then(|mut pending| pending.remove(&window_id))
+    else {
+        return;
+    };
+    let changed = runtime
+        .item_drag_hover
+        .lock()
+        .map(|mut known| known.insert(window_id, hover.clone()).as_ref() != Some(&hover))
+        .unwrap_or(false);
+
+    if let (true, Some(event)) = (changed, over_event) {
+        push_item_event(
+            runtime,
+            window_id,
+            InputKind::ItemDragOver,
+            event,
+            vec![hover.drag_id, hover.target_id, hover.side.to_string()],
+        );
+    }
 }
 
 #[cfg(test)]
