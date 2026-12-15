@@ -107,9 +107,11 @@ defmodule GPUI.Inspector.Diagnostics do
 
     {status, diagnostics} = run_compile()
 
+    # Modules the compiler itself loaded along the way aren't the app's changes.
     reloaded =
       for {module, _} <- :code.all_loaded(),
-          Map.get(before, module) != md5(module),
+          Map.has_key?(before, module),
+          before[module] != md5(module),
           do: inspect(module)
 
     _ = Runtime.refresh(runtime)

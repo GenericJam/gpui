@@ -71,16 +71,42 @@ struct WindowLayout {
     building: Vec<InspectElement>,
     published: Vec<InspectElement>,
     frame: u64,
+    /// The frame's end marker has run; later records are deferred elements of that frame.
+    closed: bool,
     viewport: (f64, f64),
 }
 
+/// What a record belongs to: a window's own content, or an open dialog's content, which
+/// gpui renders as a view of its own (a frame of one need not repaint the other).
+pub(crate) const CONTENT_LAYER: u8 = 0;
+pub(crate) const DIALOG_LAYER: u8 = 1;
+
+thread_local! {
+    /// The layer of the root being rendered: observers created meanwhile record into it.
+    static LAYER: std::cell::Cell<u8> = const { std::cell::Cell::new(CONTENT_LAYER) };
+}
+
+/// Runs `render` so the observers it creates record into `layer`.
+pub(crate) fn in_layer<R>(layer: u8, render: impl FnOnce() -> R) -> R {
+    let previous = LAYER.with(|current| current.replace(layer));
+    let result = render();
+    LAYER.with(|current| current.set(previous));
+    result
+}
+
+fn current_layer() -> u8 {
+    LAYER.with(|current| current.get())
+}
+
+type LayerKey = (u64, u8);
+
 pub(crate) struct Inspector {
     enabled: AtomicBool,
-    windows: Mutex<HashMap<u64, WindowLayout>>,
+    layers: Mutex<HashMap<LayerKey, WindowLayout>>,
 }
 
 /// A published layout: the frame number, the window's content size in points, and its
-/// identified elements in paint order.
+/// elements in paint order (an open dialog's after the window's own).
 pub(crate) struct WindowSnapshot {
     pub(crate) frame: u64,
     pub(crate) viewport: (f64, f64),
@@ -91,7 +117,7 @@ impl Inspector {
     pub(crate) fn new() -> Self {
         Self {
             enabled: AtomicBool::new(std::env::var_os("GPUI_INSPECT").is_some_and(|v| v == "1")),
-            windows: Mutex::new(HashMap::new()),
+            layers: Mutex::new(HashMap::new()),
         }
     }
 
@@ -104,24 +130,27 @@ impl Inspector {
         !self.enabled.swap(true, Ordering::AcqRel)
     }
 
-    fn begin_frame(&self, window_id: u64, viewport: (f64, f64)) {
-        if let Ok(mut windows) = self.windows.lock() {
-            let layout = windows.entry(window_id).or_default();
+    fn begin_frame(&self, key: LayerKey, viewport: (f64, f64)) {
+        if let Ok(mut layers) = self.layers.lock() {
+            let layout = layers.entry(key).or_default();
             layout.building.clear();
+            layout.closed = false;
             layout.viewport = viewport;
         }
     }
 
-    pub(crate) fn record(
-        &self,
-        window_id: u64,
-        meta: &InspectMeta,
-        bounds: gpui::Bounds<gpui::Pixels>,
-    ) {
-        if let Ok(mut windows) = self.windows.lock() {
-            let layout = windows.entry(window_id).or_default();
-            let order = layout.building.len() as u32;
-            layout.building.push(InspectElement {
+    fn record(&self, key: LayerKey, meta: &InspectMeta, bounds: gpui::Bounds<gpui::Pixels>) {
+        if let Ok(mut layers) = self.layers.lock() {
+            let layout = layers.entry(key).or_default();
+            // Deferred elements (popovers, menus) are prepainted after the root, past the
+            // frame's end marker: they belong to the frame just published.
+            let target = if layout.closed {
+                &mut layout.published
+            } else {
+                &mut layout.building
+            };
+            let order = target.len() as u32;
+            target.push(InspectElement {
                 id: meta.id.clone(),
                 index: meta.index,
                 tag: meta.tag.clone(),
@@ -138,27 +167,50 @@ impl Inspector {
         }
     }
 
-    fn end_frame(&self, window_id: u64) {
-        if let Ok(mut windows) = self.windows.lock() {
-            let layout = windows.entry(window_id).or_default();
-            layout.published = std::mem::take(&mut layout.building);
+    fn end_frame(&self, key: LayerKey) {
+        if let Ok(mut layers) = self.layers.lock() {
+            let layout = layers.entry(key).or_default();
+            // A frame that reused this root's last paint prepaints none of its elements:
+            // what was published still stands.
+            let reused = layout.building.is_empty() && !layout.published.is_empty();
+            if !reused {
+                layout.published = std::mem::take(&mut layout.building);
+            }
+            layout.closed = !reused;
             layout.frame += 1;
         }
     }
 
     pub(crate) fn snapshot(&self, window_id: u64) -> Option<WindowSnapshot> {
-        let windows = self.windows.lock().ok()?;
-        let layout = windows.get(&window_id)?;
+        let layers = self.layers.lock().ok()?;
+        let content = layers.get(&(window_id, CONTENT_LAYER))?;
+        let mut elements = content.published.clone();
+        let mut frame = content.frame;
+        if let Some(dialog) = layers.get(&(window_id, DIALOG_LAYER)) {
+            let offset = elements.len() as u32;
+            elements.extend(dialog.published.iter().map(|element| InspectElement {
+                order: element.order + offset,
+                ..element.clone()
+            }));
+            frame += dialog.frame;
+        }
         Some(WindowSnapshot {
-            frame: layout.frame,
-            viewport: layout.viewport,
-            elements: layout.published.clone(),
+            frame,
+            viewport: content.viewport,
+            elements,
         })
     }
 
     pub(crate) fn forget(&self, window_id: u64) {
-        if let Ok(mut windows) = self.windows.lock() {
-            windows.remove(&window_id);
+        if let Ok(mut layers) = self.layers.lock() {
+            layers.retain(|(id, _layer), _layout| *id != window_id);
+        }
+    }
+
+    /// A dialog closed: its content is no longer on screen.
+    pub(crate) fn forget_layer(&self, window_id: u64, layer: u8) {
+        if let Ok(mut layers) = self.layers.lock() {
+            layers.remove(&(window_id, layer));
         }
     }
 }
@@ -200,10 +252,11 @@ pub(crate) fn children_recorder(
     runtime: SharedRuntime,
     window_id: u64,
 ) -> impl Fn(Vec<gpui::Bounds<gpui::Pixels>>, &mut gpui::Window, &mut gpui::App) + 'static {
+    let key = (window_id, current_layer());
     move |bounds, _window, _cx| {
         for (position, meta) in &metas {
             if let Some(child) = bounds.get(*position) {
-                runtime.inspector.record(window_id, meta, *child);
+                runtime.inspector.record(key, meta, *child);
             }
         }
     }
@@ -217,8 +270,9 @@ pub(crate) fn element_observer(
 ) -> gpui::AnyElement {
     use gpui::IntoElement;
 
+    let key = (window_id, current_layer());
     gpui::canvas(
-        move |bounds, _window, _cx| runtime.inspector.record(window_id, &meta, bounds),
+        move |bounds, _window, _cx| runtime.inspector.record(key, &meta, bounds),
         |_bounds, _prepaint, _window, _cx| {},
     )
     .absolute()
@@ -226,24 +280,26 @@ pub(crate) fn element_observer(
     .into_any_element()
 }
 
-/// Wraps a window's root so each frame's layout starts empty before the first element
-/// is prepainted and is published after the last one.
+/// Wraps a root (a window's content, or a dialog's) so each frame's layout starts empty
+/// before its first element is prepainted and is published after its last one.
 pub(crate) fn frame_bracket(
     element: gpui::AnyElement,
     runtime: SharedRuntime,
     window_id: u64,
+    layer: u8,
 ) -> gpui::AnyElement {
     use gpui::{IntoElement, ParentElement};
 
     if !runtime.inspector.enabled() {
         return element;
     }
+    let key = (window_id, layer);
     let begin_runtime = runtime.clone();
     let begin = gpui::canvas(
         move |_bounds, window, _cx| {
             let size = window.viewport_size();
             begin_runtime.inspector.begin_frame(
-                window_id,
+                key,
                 (f32::from(size.width) as f64, f32::from(size.height) as f64),
             );
         },
@@ -252,7 +308,7 @@ pub(crate) fn frame_bracket(
     .absolute()
     .size_full();
     let end = gpui::canvas(
-        move |_bounds, _window, _cx| runtime.inspector.end_frame(window_id),
+        move |_bounds, _window, _cx| runtime.inspector.end_frame(key),
         |_bounds, _prepaint, _window, _cx| {},
     )
     .absolute()

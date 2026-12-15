@@ -332,9 +332,10 @@ defmodule GPUI.Inspector do
   end
 
   defp drag_outcome(events, start_hit, end_hit) do
-    started = Enum.find(events, &(&1[:type] == :item_drag_start))
-    dropped = Enum.find(events, &(&1[:type] == :item_drop))
-    over = events |> Enum.filter(&(&1[:type] == :item_drag_over)) |> List.last()
+    by_type = Enum.group_by(events, & &1[:type])
+    started = List.first(by_type[:item_drag_start] || [])
+    dropped = List.first(by_type[:item_drop] || [])
+    over = List.last(by_type[:item_drag_over] || [])
 
     cond do
       dropped ->
@@ -353,6 +354,10 @@ defmodule GPUI.Inspector do
 
       source = start_hit.handlers["drag_source"] ->
         "no drag started from #{source} (no item_drag_start event)"
+
+      watcher = start_hit.handlers["pointer"] ->
+        pointer_events = length(by_type[:pointer] || [])
+        "a pointer drag on #{watcher}: #{pointer_events} pointer events (it is no drag source)"
 
       true ->
         "no drag started: nothing under the press is a drag source (top: #{start_hit.top || "none"})"
@@ -760,14 +765,18 @@ defmodule GPUI.Inspector do
           Map.get(assigns_before, key) != Map.get(assigns_after, key),
           do: key
 
+    redrawn = frame_before != nil and frame_after != frame_before
+
     %{
       handled: length(events),
       assigns_changed: Enum.sort(changed),
-      redrawn: frame_before != nil and frame_after != frame_before,
+      redrawn: redrawn,
       verdict:
         cond do
           changed != [] -> "changed state"
           events != [] -> "handled, no state change"
+          # A control's own state (a menu opening, hover) redraws without telling the app.
+          redrawn -> "no app event; the window redrew (a control's own change or hover)"
           true -> "no effect: nothing handled"
         end
     }

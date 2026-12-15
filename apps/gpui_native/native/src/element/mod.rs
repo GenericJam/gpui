@@ -339,13 +339,13 @@ pub(crate) fn render_viewport_primitive(
 ) -> gpui::AnyElement {
     use gpui::{div, IntoElement, ParentElement, Styled};
 
-    let viewport_size = context.window.viewport_size();
-
+    // Fills the area the window gives the content (below a menu bar, if any), not the
+    // whole window. Absolute, so it takes nothing from that area's own sizing.
     div()
         .absolute()
-        .inset_0()
-        .w(viewport_size.width)
-        .h(viewport_size.height)
+        .top_0()
+        .left_0()
+        .size_full()
         .flex()
         .flex_col()
         .children(children.into_iter().map(|child| child.render(context)))

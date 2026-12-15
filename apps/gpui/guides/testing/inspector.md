@@ -42,8 +42,12 @@ mix gpui.inspect events 20                  # the last events the app handled
 Output is JSON. `mix help gpui.inspect` lists every command.
 
 `mix gpui.inspect` loads the project's dependencies like any Mix task, compiling stale
-ones first. If you are editing GPUI itself, rebuild before starting the app: a rebuilt
-native library replaced under a running app crashes it.
+ones first. While you are editing GPUI itself that rebuilds the native library under the
+running app, which crashes it; skip the check instead:
+
+```sh
+mix do deps.loadpaths --no-deps-check + gpui.inspect layout
+```
 
 ### What an action did
 

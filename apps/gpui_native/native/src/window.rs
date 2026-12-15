@@ -316,6 +316,15 @@ impl ElixirRoot {
         root
     }
 
+    /// The inspector layer this root records into: a dialog's content is its own.
+    fn inspect_layer(&self) -> u8 {
+        #[cfg(feature = "components")]
+        if self.dialog_focus.is_some() {
+            return crate::inspect::DIALOG_LAYER;
+        }
+        crate::inspect::CONTENT_LAYER
+    }
+
     fn observe_window_activation(
         &mut self,
         window: &mut gpui::Window,
@@ -435,6 +444,18 @@ impl ElixirRoot {
 }
 
 #[cfg(feature = "real-gpui")]
+impl Drop for ElixirRoot {
+    fn drop(&mut self) {
+        // A dialog's content root goes with the dialog: its layout is off screen.
+        if self.inspect_layer() == crate::inspect::DIALOG_LAYER {
+            self.runtime
+                .inspector
+                .forget_layer(self.window_id, crate::inspect::DIALOG_LAYER);
+        }
+    }
+}
+
+#[cfg(feature = "real-gpui")]
 impl gpui::Render for ElixirRoot {
     fn render(
         &mut self,
@@ -454,17 +475,20 @@ impl gpui::Render for ElixirRoot {
         let mut active_input_ids = HashSet::new();
         #[cfg(feature = "components")]
         self.components.begin_render();
-        let element = tree.render(&mut ElementRenderContext {
-            runtime: self.runtime.clone(),
-            window_id: self.window_id,
-            next_element_id: 0,
-            id_namespace: "root".to_string(),
-            active_input_ids: &mut active_input_ids,
-            input_entities: &mut self.input_entities,
-            #[cfg(feature = "components")]
-            components: &mut self.components,
-            window: _window,
-            cx,
+        let layer = self.inspect_layer();
+        let element = crate::inspect::in_layer(layer, || {
+            tree.render(&mut ElementRenderContext {
+                runtime: self.runtime.clone(),
+                window_id: self.window_id,
+                next_element_id: 0,
+                id_namespace: "root".to_string(),
+                active_input_ids: &mut active_input_ids,
+                input_entities: &mut self.input_entities,
+                #[cfg(feature = "components")]
+                components: &mut self.components,
+                window: _window,
+                cx,
+            })
         });
         self.input_entities
             .retain(|input_id, _entity| active_input_ids.contains(input_id));
@@ -487,8 +511,8 @@ impl gpui::Render for ElixirRoot {
                     .size_full()
                     .flex()
                     .flex_col()
-                    .child(menu_bar.clone())
-                    .child(gpui::div().flex_1().min_h_0().child(element))
+                    .child(gpui::div().flex_none().child(menu_bar.clone()))
+                    .child(gpui::div().relative().flex_1().min_h_0().child(element))
                     .into_any_element()
             }
             None => element,
@@ -496,40 +520,53 @@ impl gpui::Render for ElixirRoot {
 
         #[cfg(feature = "components")]
         if self.render_dialog_layer {
-            use gpui::{IntoElement, ParentElement};
+            use gpui::{IntoElement, ParentElement, Styled};
 
             let element = gpui::div()
+                .relative()
+                .size_full()
                 .child(element)
                 .children(gpui_component::Root::render_dialog_layer(_window, cx))
                 .into_any_element();
-            return acknowledge_frame(element, self);
+            return acknowledge_frame(element, self, _window);
         }
 
         #[cfg(feature = "components")]
         if let (Some(focus), Some(key_handler)) =
             (self.dialog_focus.clone(), self.dialog_key_handler.clone())
         {
-            use gpui::{InteractiveElement, IntoElement, ParentElement};
+            use gpui::{InteractiveElement, IntoElement, ParentElement, Styled};
 
             let element = gpui::div()
                 .id("gpui-elixir-dialog-content")
+                .relative()
+                .size_full()
                 .track_focus(&focus.tab_stop(true))
                 .on_key_down(move |event, window, cx| key_handler(event, window, cx))
                 .child(element)
                 .into_any_element();
-            return acknowledge_frame(element, self);
+            return acknowledge_frame(element, self, _window);
         }
 
-        acknowledge_frame(element, self)
+        acknowledge_frame(element, self, _window)
     }
 }
 
 #[cfg(feature = "real-gpui")]
-fn acknowledge_frame(element: gpui::AnyElement, root: &ElixirRoot) -> gpui::AnyElement {
+fn acknowledge_frame(
+    element: gpui::AnyElement,
+    root: &ElixirRoot,
+    window: &gpui::Window,
+) -> gpui::AnyElement {
     use gpui::{IntoElement, ParentElement, Styled};
     use std::sync::atomic::Ordering;
 
-    let element = crate::inspect::frame_bracket(element, root.runtime.clone(), root.window_id);
+    let element = crate::inspect::frame_bracket(
+        element,
+        root.runtime.clone(),
+        root.window_id,
+        root.inspect_layer(),
+    );
     let window_state = root.window_state.clone();
     let barrier = gpui::canvas(
         move |_bounds, window, _cx| {
@@ -548,9 +585,13 @@ fn acknowledge_frame(element: gpui::AnyElement, root: &ElixirRoot) -> gpui::AnyE
     .absolute()
     .size_full();
 
+    // The window's size in pixels: everything inside (a menu bar, the content below it)
+    // sizes against it.
+    let size = window.viewport_size();
     gpui::div()
         .relative()
-        .size_full()
+        .w(size.width)
+        .h(size.height)
         .child(barrier)
         .child(element)
         .into_any_element()
@@ -1067,7 +1108,13 @@ fn set_application_menus(
             .collect()
     };
     // Plain keys stay with focused text fields; only chords are bound. A repeated
-    // `set_menus` binds only shortcuts it hasn't bound already.
+    // `set_menus` binds only shortcuts it hasn't bound already. Bound at the window's
+    // root context, so a focused text field's own binding for the same chord (select
+    // all, undo) wins inside it; unscoped bindings would tie with it and, bound later, win.
+    #[cfg(feature = "components")]
+    let menu_context = Some("Root");
+    #[cfg(not(feature = "components"))]
+    let menu_context = None;
     let installed = cx.default_global::<InstalledMenus>();
     installed.installed = true;
     let mut bindings = Vec::new();
@@ -1084,7 +1131,7 @@ fn set_application_menus(
                 bindings.push(gpui::KeyBinding::new(
                     &gpui_keystrokes(shortcut),
                     MenuCommand { id: id.clone() },
-                    None,
+                    menu_context,
                 ));
             }
         }
