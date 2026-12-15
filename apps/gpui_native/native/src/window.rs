@@ -535,12 +535,10 @@ impl gpui::Render for ElixirRoot {
         if let (Some(focus), Some(key_handler)) =
             (self.dialog_focus.clone(), self.dialog_key_handler.clone())
         {
-            use gpui::{InteractiveElement, IntoElement, ParentElement, Styled};
+            use gpui::{InteractiveElement, IntoElement, ParentElement};
 
             let element = gpui::div()
                 .id("gpui-elixir-dialog-content")
-                .relative()
-                .size_full()
                 .track_focus(&focus.tab_stop(true))
                 .on_key_down(move |event, window, cx| key_handler(event, window, cx))
                 .child(element)
@@ -585,16 +583,18 @@ fn acknowledge_frame(
     .absolute()
     .size_full();
 
-    // The window's size in pixels: everything inside (a menu bar, the content below it)
-    // sizes against it.
-    let size = window.viewport_size();
-    gpui::div()
-        .relative()
-        .w(size.width)
-        .h(size.height)
-        .child(barrier)
-        .child(element)
-        .into_any_element()
+    // A window's content root is sized in pixels: everything inside (a menu bar, the
+    // content below it) sizes against it. A dialog's content root fills what its dialog
+    // gives it.
+    let root_div = gpui::div().relative();
+    let root_div = if root.inspect_layer() == crate::inspect::DIALOG_LAYER {
+        root_div.size_full()
+    } else {
+        let size = window.viewport_size();
+        root_div.w(size.width).h(size.height)
+    };
+
+    root_div.child(barrier).child(element).into_any_element()
 }
 
 #[cfg(feature = "real-gpui")]
