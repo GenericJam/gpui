@@ -66,22 +66,26 @@ defmodule GPUI.Inspector.Diagnostics do
   """
   @spec attest() :: map()
   def attest do
+    checked = project_modules()
+    stale = for {module, file} <- checked, stale?(module, file), do: inspect(module)
+    %{fresh: stale == [], checked: length(checked), stale: stale}
+  end
+
+  defp project_modules do
     build = Path.expand("_build")
 
-    checked =
-      for {module, file} <- :code.all_loaded(),
-          is_list(file),
-          file = List.to_string(file),
-          String.starts_with?(file, build),
-          do: {module, file}
+    for {module, file} <- :code.all_loaded(),
+        is_list(file),
+        file = List.to_string(file),
+        String.starts_with?(file, build),
+        do: {module, file}
+  end
 
-    stale =
-      for {module, file} <- checked,
-          {:ok, {^module, on_disk}} <- [:beam_lib.md5(String.to_charlist(file))],
-          on_disk != module.module_info(:md5),
-          do: inspect(module)
-
-    %{fresh: stale == [], checked: length(checked), stale: stale}
+  defp stale?(module, file) do
+    case :beam_lib.md5(String.to_charlist(file)) do
+      {:ok, {^module, on_disk}} -> on_disk != module.module_info(:md5)
+      _unreadable -> false
+    end
   end
 
   @doc """
@@ -106,6 +110,12 @@ defmodule GPUI.Inspector.Diagnostics do
     )
 
     {status, diagnostics} = run_compile()
+
+    # Compiled outside the app (a `mix compile` in a terminal): on disk, not loaded yet.
+    for {module, file} <- project_modules(), stale?(module, file) do
+      :code.purge(module)
+      :code.load_file(module)
+    end
 
     # Modules the compiler itself loaded along the way aren't the app's changes.
     reloaded =
