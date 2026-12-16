@@ -107,6 +107,15 @@ defmodule GPUI.Runtime do
   def put_resource(runtime, id, resource),
     do: GenServer.call(runtime, {:put_resource, id, resource}, @call_timeout)
 
+  @doc """
+  Stores many session resources (`id => resource`) and synchronizes the resulting snapshot
+  once: an app's icon set installed in one step rather than a display update per icon.
+  """
+  @spec put_resources(GenServer.server(), %{optional(String.Chars.t()) => map()}) ::
+          :ok | {:error, error()}
+  def put_resources(runtime, resources) when is_map(resources),
+    do: GenServer.call(runtime, {:put_resources, resources}, @call_timeout)
+
   @doc "Drops a session resource and synchronizes the resulting snapshot."
   @spec drop_resource(GenServer.server(), String.Chars.t()) :: :ok | {:error, error()}
   def drop_resource(runtime, id),
@@ -279,6 +288,12 @@ defmodule GPUI.Runtime do
 
   def handle_call({:put_resource, id, resource}, _from, state) do
     :ok = GPUI.Session.put_resource(state.session, id, resource)
+    {reply, state} = sync_and_publish(state)
+    {:reply, reply, state}
+  end
+
+  def handle_call({:put_resources, resources}, _from, state) do
+    :ok = GPUI.Session.put_resources(state.session, resources)
     {reply, state} = sync_and_publish(state)
     {:reply, reply, state}
   end

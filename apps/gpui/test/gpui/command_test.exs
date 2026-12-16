@@ -356,8 +356,11 @@ defmodule GPUI.CommandTest do
     end
 
     assert_raise ArgumentError, ~r/lowercase key or named key/, fn ->
-      Command.new("activate", "enter")
+      Command.new("next_field", "tab")
     end
+
+    for key <- ~w(space enter escape),
+        do: assert(%Command{shortcut: ^key} = Command.new("scan", key))
 
     assert_raise ArgumentError, ~r/lowercase key or named key/, fn ->
       Command.new("rotate", "shift-shift-r")

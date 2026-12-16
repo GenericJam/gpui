@@ -100,16 +100,28 @@ pub(crate) fn apply_click_event(
         };
         let pointer_runtime = runtime.clone();
         let pointer_event = event.clone();
+        // A button clicked with the mouse doesn't keep the keyboard: a focused text field
+        // has let go of it all the same, and the window's own Space / Enter shortcuts keep
+        // working. Tab still focuses the button, and then Enter / Space press it. Selectable
+        // list items keep their focus for the list's own keys.
+        let release_focus = activatable
+            && !accessibility
+                .role
+                .as_ref()
+                .is_some_and(|role| matches!(role, AccessibilityRole::ListItem));
 
         let element = if enabled {
             element
-                .on_click(move |click, _window, _cx| {
+                .on_click(move |click, window, cx| {
                     emit_click_event_with_modifiers(
                         &pointer_runtime,
                         window_id,
                         &pointer_event,
                         crate::event::click_modifiers(&click.modifiers()),
                     );
+                    if release_focus && !click.is_keyboard() {
+                        window.blur(cx);
+                    }
                 })
                 .on_a11y_action(AccessibleAction::Click, move |_data, _window, _cx| {
                     emit_click_event(&runtime, window_id, &event);

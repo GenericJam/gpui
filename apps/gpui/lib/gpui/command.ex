@@ -10,10 +10,13 @@ defmodule GPUI.Command do
   A shortcut without `primary`, `ctrl`, or `alt` is a plain-key command, such
   as `r`, `delete`, or `shift-down`. Plain-key commands never fire while an
   editable text input has focus or after a focused control handled the key, so
-  they cannot steal typing or control navigation.
+  they cannot steal typing or control navigation. `space` and `enter` likewise
+  stay with a focused button or other activatable control. `escape` still fires
+  from a focused text input (it leaves the field's task, not its text).
 
   The key is one lowercase letter or digit, or one of `up`, `down`, `left`,
-  `right`, `home`, `end`, `pageup`, `pagedown`, `delete`, and `backspace`.
+  `right`, `home`, `end`, `pageup`, `pagedown`, `delete`, `backspace`, `space`,
+  `enter`, and `escape`.
   """
 
   @enforce_keys [:id, :shortcut]
@@ -25,7 +28,7 @@ defmodule GPUI.Command do
   @max_id_bytes 128
   @max_shortcut_bytes 64
   @modifiers ~w(primary ctrl alt shift)
-  @named_keys ~w(up down left right home end pageup pagedown delete backspace)
+  @named_keys ~w(up down left right home end pageup pagedown delete backspace space enter escape)
 
   @doc "Builds and validates one application command."
   @spec new(String.t(), String.t()) :: t()

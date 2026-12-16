@@ -69,6 +69,11 @@ defmodule GPUI.Session do
   def put_resource(session, id, resource),
     do: GenServer.call(session, {:put_resource, id, resource})
 
+  @doc "Stores many renderer-independent resources (`id => resource`) in the next snapshot."
+  @spec put_resources(GenServer.server(), %{optional(String.Chars.t()) => map()}) :: :ok
+  def put_resources(session, resources) when is_map(resources),
+    do: GenServer.call(session, {:put_resources, resources})
+
   @doc "Removes one renderer-independent resource from the next snapshot."
   @spec drop_resource(GenServer.server(), String.Chars.t()) :: :ok
   def drop_resource(session, id), do: GenServer.call(session, {:drop_resource, id})
@@ -151,6 +156,11 @@ defmodule GPUI.Session do
 
   def handle_call({:put_resource, id, resource}, _from, state) do
     {:reply, :ok, put_in(state.resources[to_string(id)], resource)}
+  end
+
+  def handle_call({:put_resources, resources}, _from, state) do
+    resources = Map.new(resources, fn {id, resource} -> {to_string(id), resource} end)
+    {:reply, :ok, update_in(state.resources, &Map.merge(&1, resources))}
   end
 
   def handle_call({:drop_resource, id}, _from, state) do

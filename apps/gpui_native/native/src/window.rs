@@ -424,8 +424,20 @@ impl ElixirRoot {
 
             // Plain keys belong to whatever control handled them first: a focused
             // editor types them and a focused menu or list binds them to actions.
-            let reserved = if command.plain_key {
-                event.action.is_some() || root.editable_input_focused(window, cx)
+            // Enter and Space activate a focused button (it handles them on key down,
+            // which leaves no action behind). Escape leaves a text field's task, so it
+            // isn't the editor's to keep.
+            let key = event.keystroke.key.as_str();
+            let reserved = if command.plain_key && key == "escape" {
+                event.action.is_some()
+            } else if command.plain_key {
+                event.action.is_some()
+                    || root.editable_input_focused(window, cx)
+                    || (matches!(key, "enter" | "space")
+                        && window
+                            .context_stack()
+                            .iter()
+                            .any(|context| context.contains("GPUIAccessibleControl")))
             } else {
                 native_editing_shortcut(&event.keystroke) && root.editable_input_focused(window, cx)
             };
