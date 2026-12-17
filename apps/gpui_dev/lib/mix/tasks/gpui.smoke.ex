@@ -36,6 +36,9 @@ defmodule Mix.Tasks.Gpui.Smoke do
     * `--artifacts-dir DIR` — where each flow is traced (default `_build/gpui_smoke`):
       `DIR/<flow>-<hash of its file>/index.html` with screenshots of every step. Traces
       of passing runs are removed; failures keep theirs
+    * `--update-screenshots` — screenshot expectations (`expect` with `screenshot`,
+      `GPUI.Inspector.Screenshot`) write the capture as their baseline where it doesn't
+      match or is missing, and pass; commit the baselines that changed
     * `--junit PATH` — a JUnit XML report
     * `--fail-fast` — stop at the first flow that fails
     * `--no-health` — skip the health check
@@ -65,7 +68,8 @@ defmodule Mix.Tasks.Gpui.Smoke do
     artifacts_dir: :string,
     junit: :string,
     fail_fast: :boolean,
-    health: :boolean
+    health: :boolean,
+    update_screenshots: :boolean
   ]
 
   @handle "smoke"
@@ -229,7 +233,8 @@ defmodule Mix.Tasks.Gpui.Smoke do
       "name" => flow.name,
       "steps" => Enum.map(flow.steps, &%{"cmd" => &1.cmd, "args" => &1.args}),
       "trace" => trace,
-      "health" => Keyword.get(ctx.opts, :health, true)
+      "health" => Keyword.get(ctx.opts, :health, true),
+      "update_screenshots" => ctx.opts[:update_screenshots] == true
     }
 
     result =

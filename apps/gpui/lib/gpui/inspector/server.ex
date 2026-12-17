@@ -28,6 +28,7 @@ defmodule GPUI.Inspector.Server do
     * the window and the OS-drawn UI: `resize`, `activate`, `close`, `menus`, `menu`,
       `file_chooser`, `opened`;
     * asserting and waiting: `expect`, `settle`, `wait_for`;
+    * animation time: `clock` (pause, advance, finish or resume animations);
     * the application: `logs`, `mark`, `health`, `attest`, `reload`, `eval`,
       `capabilities`, `specs`;
     * recording and replaying: `trace_start` / `trace_stop` record every command the
@@ -702,15 +703,92 @@ defmodule GPUI.Inspector.Server do
       args: %{"clear" => %{"type" => "boolean"}}
     },
     %{
+      name: "clock",
+      description:
+        "Control animation time for stable screenshots: pause (animations hold their frame, " <>
+          "the caret stops blinking and is hidden), advance ms (move stopped time forward by " <>
+          "exactly that much; pauses first if running), finish (finite animations at their " <>
+          "end, repeating ones like spinners at their start, caret hidden, until resume), " <>
+          "resume (time runs again from where it stopped). Give one action; none reads the " <>
+          "clock. caret: \"initial\" draws the caret steadily instead of hiding it (while " <>
+          "running: blinking as usual). Applies to every window; returns once they have " <>
+          "drawn a frame at the new time, with {state: running | paused | finished, now_ms, caret}.",
+      args: %{
+        "pause" => %{"type" => "boolean"},
+        "resume" => %{"type" => "boolean"},
+        "finish" => %{"type" => "boolean"},
+        "advance" => %{
+          "type" => "integer",
+          "minimum" => 0,
+          "description" => "Milliseconds to move paused animation time forward."
+        },
+        "caret" => %{"type" => "string", "enum" => ~w(hide initial)}
+      }
+    },
+    %{
       name: "expect",
       description:
         "Assert, retrying each frame until it holds or timeout (default 5000 ms). Give one of: " <>
           "text (contains, case-insensitive; exact: true for whole-string; /regex/), value, visible, " <>
           "hidden (absent counts), enabled, disabled, checked, focused, count (matches of target), " <>
-          "or assigns (a key path) with equals (no target). Returns {pass: true, observed}; fails " <>
-          "with the last observed value.",
+          "assigns (a key path) with equals (no target), or screenshot. Returns {pass: true, " <>
+          "observed}; fails with the last observed value. screenshot NAME compares the window " <>
+          "(or target) with the baseline image <app cwd>/test/screenshots/NAME-<darwin|linux|" <>
+          "windows>.png (GPUI_SCREENSHOTS_DIR or dir overrides) once it stops changing, " <>
+          "with animations finished and the caret hidden: pixels differ when their color " <>
+          "distance exceeds threshold; it passes when at most max_diff_pixels (default 0) or " <>
+          "max_diff_pixel_ratio differ. A missing baseline is written from the capture and " <>
+          "the assertion fails (check the image, run again); update: true rewrites it. On " <>
+          "mismatch NAME-expected/actual/diff.png go to the trace's step (else " <>
+          "_build/gpui_screenshots) and the error gives the count and paths. Use it after " <>
+          "a visual change, masking what varies between runs (clocks, avatars).",
       args: %{
         "target" => @target,
+        "screenshot" => %{
+          "type" => "string",
+          "description" =>
+            "Baseline name (letters, digits, _ . -): asserts the window or target looks like it."
+        },
+        "max_diff_pixels" => %{
+          "type" => "integer",
+          "description" => "Screenshot: how many pixels may differ (default 0)."
+        },
+        "max_diff_pixel_ratio" => %{
+          "type" => "number",
+          "description" =>
+            "Screenshot: the fraction (0..1) of pixels that may differ; with max_diff_pixels the smaller limit."
+        },
+        "threshold" => %{
+          "type" => "number",
+          "description" =>
+            "Screenshot: per-pixel YIQ color distance from 0 (any change) to 1 that counts as different (default 0.2)."
+        },
+        "mask" => %{
+          "type" => "array",
+          "items" => Map.delete(@target, "description"),
+          "description" =>
+            "Screenshot: targets painted over (magenta) in both images, every element each matches."
+        },
+        "animations" => %{
+          "type" => "string",
+          "enum" => ~w(disabled allow),
+          "description" =>
+            "Screenshot: disabled (default) shows finished animations; allow captures them running."
+        },
+        "caret" => %{
+          "type" => "string",
+          "enum" => ~w(hide initial),
+          "description" => "Screenshot: hide (default) the text caret, or leave it as drawn."
+        },
+        "update" => %{
+          "type" => "boolean",
+          "description" => "Screenshot: write the capture as the baseline when it doesn't match."
+        },
+        "dir" => %{
+          "type" => "string",
+          "description" =>
+            "Screenshot: the baselines' directory (relative to the app's working directory)."
+        },
         "text" => %{"type" => "string"},
         "value" => %{},
         "visible" => %{"type" => "boolean"},
@@ -859,6 +937,11 @@ defmodule GPUI.Inspector.Server do
         "health" => %{
           "type" => "boolean",
           "description" => "Check the app's health around the flow (default true)."
+        },
+        "update_screenshots" => %{
+          "type" => "boolean",
+          "description" =>
+            "Write screenshot expectations' captures as their baselines where they don't match."
         }
       }
     }
@@ -891,7 +974,10 @@ defmodule GPUI.Inspector.Server do
   def commands, do: @commands
 
   @doc false
-  def run(runtime, cmd, args) do
+  # `context` is options from the caller rather than the request: where a trace keeps a
+  # failed screenshot comparison's images (`results_dir`) and a flow's update mode
+  # (`update_screenshots`).
+  def run(runtime, cmd, args, context \\ []) do
     if cmd not in @commands,
       do:
         raise(
@@ -899,8 +985,26 @@ defmodule GPUI.Inspector.Server do
           "unknown command #{inspect(cmd)} (commands: #{Enum.join(@commands, ", ")})"
         )
 
-    command(runtime, cmd, args, opts(args))
+    command(runtime, cmd, args, opts(args) ++ context)
   end
+
+  defp clock_action(args) do
+    case Enum.filter(
+           [:pause, :resume, :finish, :advance],
+           &(args[Atom.to_string(&1)] not in [nil, false])
+         ) do
+      [] -> :status
+      [:advance] -> {:advance, args["advance"]}
+      [action] -> action
+      actions -> raise ArgumentError, "clock takes one action, got: #{Enum.join(actions, ", ")}"
+    end
+  end
+
+  defp clock_caret("hide"), do: :hide
+  defp clock_caret("initial"), do: :initial
+
+  defp clock_caret(other),
+    do: raise(ArgumentError, "caret must be hide or initial, got: #{inspect(other)}")
 
   @option_keys ~w(window timeout force modifiers button click_count exact)
 
@@ -989,6 +1093,15 @@ defmodule GPUI.Inspector.Server do
   defp command(runtime, "opened", args, _opts),
     do: Inspector.opened(runtime, clear: args["clear"] == true)
 
+  defp command(runtime, "clock", args, _opts) do
+    caret_opts = if caret = args["caret"], do: [caret: clock_caret(caret)], else: []
+
+    case Inspector.clock(runtime, clock_action(args), caret_opts) do
+      {:error, :unsupported} -> raise ArgumentError, "this display has no animation clock"
+      status -> status
+    end
+  end
+
   defp command(runtime, "expect", args, opts) do
     assertion = Map.drop(args, ~w(target window timeout force modifiers button click_count))
     Inspector.expect(runtime, args["target"], assertion, opts)
@@ -1033,7 +1146,8 @@ defmodule GPUI.Inspector.Server do
         Flow.run(runtime, flow,
           health: args["health"] != false,
           trace: args["trace"],
-          screenshots: args["screenshots"] != false
+          screenshots: args["screenshots"] != false,
+          update_screenshots: args["update_screenshots"] == true
         )
 
       {:error, message} ->

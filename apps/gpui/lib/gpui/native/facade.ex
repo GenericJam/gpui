@@ -140,6 +140,10 @@ defmodule GPUI.Native.Facade do
         apply(GPUI.Native.Backend.module(), :capture_window, [_runtime, _window_id, _rect])
       end
 
+      def clock(_runtime, _action, _milliseconds, _caret) do
+        apply(GPUI.Native.Backend.module(), :clock, [_runtime, _action, _milliseconds, _caret])
+      end
+
       def put_resource(_runtime, _resource_id, _resource) do
         apply(GPUI.Native.Backend.module(), :put_resource, [_runtime, _resource_id, _resource])
       end

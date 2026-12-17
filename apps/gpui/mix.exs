@@ -167,6 +167,8 @@ defmodule GPUI.MixProject do
           GPUI.Inspector.Log,
           GPUI.Inspector.Trace,
           GPUI.Inspector.Flow,
+          GPUI.Inspector.Screenshot,
+          GPUI.Inspector.PNG,
           Mix.Tasks.Gpui.Inspect
         ]
       ]
@@ -244,6 +246,8 @@ defmodule GPUI.MixProject do
       GPUI.Inspector.Log,
       GPUI.Inspector.Trace,
       GPUI.Inspector.Flow,
+      GPUI.Inspector.Screenshot,
+      GPUI.Inspector.PNG,
       Mix.Tasks.Gpui.Inspect,
       Mix.Tasks.Gpui.Release.Check
     ]

@@ -24,6 +24,7 @@ defmodule Mix.Tasks.Gpui.Test.E2e do
     {"remote display", ~w(apps/gpui_native/test/e2e/gpui/remote)},
     {"agent tooling", ~w(apps/gpui_dev/test/e2e)},
     {"native controls and examples", ~w(
+       apps/gpui_native/test/e2e/gpui/native/clock_test.exs
        apps/gpui_native/test/e2e/gpui/native/code_viewer_test.exs
        apps/gpui_native/test/e2e/gpui/native/components_test.exs
        apps/gpui_native/test/e2e/gpui/native/data_table_test.exs
@@ -36,6 +37,7 @@ defmodule Mix.Tasks.Gpui.Test.E2e do
        apps/gpui_native/test/e2e/gpui/native/interactivity_test.exs
        apps/gpui_native/test/e2e/gpui/native/lifecycle_test.exs
        apps/gpui_native/test/e2e/gpui/native/menus_test.exs
+       apps/gpui_native/test/e2e/gpui/native/screenshot_compare_test.exs
        apps/gpui_native/test/e2e/gpui/native/tree_test.exs
        apps/gpui_native/test/e2e/gpui/native/ui_scale_test.exs
        apps/gpui_native/test/e2e/gpui/native/virtual_list_test.exs

@@ -177,7 +177,9 @@ pub(crate) fn checkbox_check_icon(
                 cx.spawn({
                     let toggle_state = toggle_state.clone();
                     async move |cx| {
-                        cx.background_executor().timer(duration).await;
+                        // GPUI-ELIXIR PATCH: the transition ends on animation clock time.
+                        gpui::animation_clock::transition_timer(cx.background_executor(), duration)
+                            .await;
                         _ = toggle_state.update(cx, |this, _| *this = checked);
                     }
                 })

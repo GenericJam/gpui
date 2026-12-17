@@ -50,6 +50,13 @@ defmodule Mix.Tasks.Gpui.Inspect do
       mix gpui.inspect expect TARGET text Saved [--exact]  # also value, visible, hidden,
                                                  # enabled, disabled, checked, focused, count
       mix gpui.inspect expect assigns PATH VALUE # e.g. expect assigns user.name '"Ada"'
+      mix gpui.inspect expect screenshot NAME [--target TARGET] [--mask TARGET]...
+                                                 # the window looks like its baseline
+                                                 # test/screenshots/NAME-<platform>.png
+         [--max-diff-pixels N] [--max-diff-pixel-ratio R] [--threshold 0.2]
+         [--animations allow] [--caret initial] [--update] [--dir DIR]
+      mix gpui.inspect clock [pause | resume | finish | advance MS] [--caret initial]
+                                                 # animation time; none: its state
       mix gpui.inspect settle                    # until quiet and drawn
       mix gpui.inspect wait_for QUERY [--gone]
       mix gpui.inspect mark                      # then: logs --since MARK [--level warning]
@@ -62,11 +69,19 @@ defmodule Mix.Tasks.Gpui.Inspect do
 
       mix gpui.inspect trace_start [DIR] [--name NAME] [--no-screenshots]
       mix gpui.inspect trace_stop                # writes DIR/index.html and DIR/flow.json
-      mix gpui.inspect run_flow FLOW.json [--trace DIR] [--no-health]
+      mix gpui.inspect run_flow FLOW.json [--trace DIR] [--no-health] [--update-screenshots]
 
   Every command between `trace_start` and `trace_stop` is a step of the trace; open its
   `index.html` to see them with screenshots, and keep its `flow.json` as a smoke test
   (`mix gpui.smoke` in `gpui_dev` runs a directory of them).
+
+  `expect screenshot` (`GPUI.Inspector.Screenshot`) waits until the window stops
+  changing, finishes animations and hides the caret, and compares it with the baseline in
+  the app's `test/screenshots/` (`--dir` or `GPUI_SCREENSHOTS_DIR` elsewhere), one per
+  platform. A missing baseline is written from the capture and the assertion fails:
+  check the image, run again. `--update` (or `GPUI_UPDATE_SCREENSHOTS=1` in the app's
+  environment) rewrites a baseline that doesn't match. A mismatch writes NAME-expected,
+  -actual and -diff PNGs to the trace step, else the app's `_build/gpui_screenshots/`.
 
   A TARGET is an element id, an accessibility label, a text run's text, `X,Y` in window
   points, or a selector as JSON: `'{"role": "button", "name": "Save"}'` (keys `role`,
@@ -106,7 +121,16 @@ defmodule Mix.Tasks.Gpui.Inspect do
     name: :string,
     screenshots: :boolean,
     trace: :string,
-    health: :boolean
+    health: :boolean,
+    mask: :keep,
+    max_diff_pixels: :integer,
+    max_diff_pixel_ratio: :float,
+    threshold: :float,
+    animations: :string,
+    caret: :string,
+    update: :boolean,
+    dir: :string,
+    update_screenshots: :boolean
   ]
 
   @impl Mix.Task
@@ -181,12 +205,38 @@ defmodule Mix.Tasks.Gpui.Inspect do
 
   defp command_args("opened", [], opts), do: %{clear: opts[:clear] == true}
 
+  defp command_args("clock", [], opts), do: %{caret: opts[:caret]}
+
+  defp command_args("clock", [action], opts) when action in ~w(pause resume finish),
+    do: %{action => true, "caret" => opts[:caret]}
+
+  defp command_args("clock", ["advance", ms], opts) do
+    case Integer.parse(ms) do
+      {ms, ""} when ms >= 0 -> %{advance: ms, caret: opts[:caret]}
+      _ -> Mix.raise("clock advance takes whole milliseconds, got: #{ms}")
+    end
+  end
+
   defp command_args("expect", ["assigns", path, value], _opts),
     do: %{assigns: String.split(path, "."), equals: json_value(value)}
 
   defp command_args("expect", [target, kind], _opts)
        when kind in ~w(visible hidden enabled disabled checked focused),
        do: %{:target => target(target), kind => true}
+
+  defp command_args("expect", ["screenshot", name], opts),
+    do: %{
+      screenshot: name,
+      target: opts[:target] && target(opts[:target]),
+      mask: opts |> Keyword.get_values(:mask) |> Enum.map(&target/1),
+      max_diff_pixels: opts[:max_diff_pixels],
+      max_diff_pixel_ratio: opts[:max_diff_pixel_ratio],
+      threshold: opts[:threshold],
+      animations: opts[:animations],
+      caret: opts[:caret],
+      update: opts[:update],
+      dir: opts[:dir] && Path.expand(opts[:dir])
+    }
 
   defp command_args("expect", [target, kind, value], _opts),
     do: %{:target => target(target), kind => json_value(value)}
@@ -211,7 +261,8 @@ defmodule Mix.Tasks.Gpui.Inspect do
     do: %{
       path: Path.expand(path),
       trace: opts[:trace] && Path.expand(opts[:trace]),
-      health: opts[:health]
+      health: opts[:health],
+      update_screenshots: opts[:update_screenshots]
     }
 
   defp command_args(cmd, [], _opts)

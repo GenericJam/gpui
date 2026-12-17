@@ -4,6 +4,14 @@
 
 ### Added
 
+- Animation clock control, like Playwright's clock: `GPUI.Inspector.clock/3` (the
+  endpoint's `clock`, `mix gpui.inspect clock [pause|resume|finish|advance MS]`)
+  pauses animation time, advances it by exact milliseconds, finishes animations
+  (finite ones at their end, repeating ones at their start) or resumes it, and
+  returns once the windows have drawn the new frame; the text caret is hidden
+  (`caret: :initial` draws it steadily) while time stands still. Displays provide
+  it through the optional `c:GPUI.Display.clock/2` (`GPUI.Runtime.clock/2`);
+  `capabilities` reports `clock`.
 - Window commands accept plain-key shortcuts (`r`, `delete`, `shift-down`) and
   named keys (arrows, Home/End, Page Up/Down, Delete, Backspace). Plain-key
   commands yield to focused text inputs and to controls that handle the key.
@@ -107,6 +115,19 @@
 - Tab and Shift+Tab with nothing focused (a new window, or after a click let go of
   a button) move to the first or last tab stop; click controls with an `id`
   register their focus handle, so focus events and the inspector reach them.
+- Screenshot assertions, like Playwright's `toHaveScreenshot`:
+  `GPUI.Inspector.expect(runtime, target, screenshot: "name")` (the endpoint's
+  `expect {"screenshot": ...}`, `mix gpui.inspect expect screenshot NAME`) waits
+  until the window (or element) stops changing, finishes animations and hides
+  the caret, and compares it with a per-platform baseline
+  (`test/screenshots/<name>-<darwin|linux|windows>.png`, or `GPUI_SCREENSHOTS_DIR`),
+  retrying until it matches. `threshold`, `max_diff_pixels`,
+  `max_diff_pixel_ratio` and `mask` set what counts. A missing baseline is
+  written and the assertion fails; `update: true`, `GPUI_UPDATE_SCREENSHOTS=1` or
+  `run_flow`'s `update_screenshots` rewrite baselines. A mismatch writes the
+  expected, actual and diff images into the trace step (shown side by side in its
+  viewer) or `_build/gpui_screenshots/`. `GPUI.Inspector.Screenshot.compare/3`
+  compares two PNGs; `GPUI.Inspector.PNG` reads and writes PNGs in plain Elixir.
 
 ### Changed
 

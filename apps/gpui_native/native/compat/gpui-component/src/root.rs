@@ -326,7 +326,12 @@ impl Root {
             self.pending_focus_restore = Some(handle.downgrade());
 
             cx.spawn_in(window, async move |this, cx| {
-                cx.background_executor().timer(*ANIMATION_DURATION).await;
+                // GPUI-ELIXIR PATCH: the close animation ends on animation clock time.
+                gpui::animation_clock::transition_timer(
+                    cx.background_executor(),
+                    *ANIMATION_DURATION,
+                )
+                .await;
                 let _ = this.update_in(cx, |this, window, cx| {
                     let current_dialogs_count = this.active_dialogs.len();
                     // Only restore focus if no new dialogs were opened during animation

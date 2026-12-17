@@ -106,6 +106,8 @@ defmodule GPUI.TestSupport.Desktop.Linux do
     command!(["mouseup", "1"])
   end
 
+  def focus!(window_id), do: command!(["windowfocus", "--sync", window_id])
+
   def resize!(window_id, width, height),
     do: command!(["windowsize", window_id, to_string(width), to_string(height)])
 

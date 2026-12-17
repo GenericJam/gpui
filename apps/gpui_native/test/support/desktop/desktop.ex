@@ -96,6 +96,11 @@ defmodule GPUI.TestSupport.Desktop do
   def click!(%__MODULE__{} = desktop, %Window{} = window, opts),
     do: call(desktop, {:click, window, point!(opts)})
 
+  # Gives the window the keyboard focus, which activates it: on Linux, where Xvfb has no
+  # window manager to act on the app's own activation request.
+  def focus!(%__MODULE__{} = desktop, %Window{} = window),
+    do: call(desktop, {:focus, window})
+
   def scroll!(%__MODULE__{} = desktop, %Window{} = window, opts) do
     {x, y} = point!(opts)
     {delta_x, delta_y} = Keyword.fetch!(opts, :delta)
@@ -231,6 +236,8 @@ defmodule GPUI.TestSupport.Desktop do
     do: backend_reply(state, window, :request_frame!, [x, y])
 
   defp command({:click, window, {x, y}}, state), do: backend_reply(state, window, :click!, [x, y])
+
+  defp command({:focus, window}, state), do: backend_reply(state, window, :focus!, [])
 
   defp command({:scroll, window, {x, y}, {dx, dy}}, state),
     do: backend_reply(state, window, :scroll!, [x, y, dx, dy])

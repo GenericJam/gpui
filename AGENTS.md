@@ -73,6 +73,11 @@ mix ci
   visible, unmoved across frames, enabled, not covered); never sleep before them.
 - An action's `effect.verdict` of `no effect: nothing handled` is a finding, not
   noise: wrong target, disabled control or missing handler.
+- Animations and the blinking caret make captures differ: `clock finish` (finite
+  animations at their end, spinners at their start, caret hidden) before a screenshot
+  you compare, `clock pause` / `clock advance MS` to look at an animation frame by frame
+  (one that starts while paused starts at the paused time), `clock resume` when done.
+  The clock is the app's, for every window.
 - Queue `file_chooser` answers before the action that opens a file dialog; with none
   queued the OS dialog opens and only a person can close it. An answer no dialog used
   stays queued for the next one: `file_chooser {"clear": true}` drops them. `menu`
@@ -86,6 +91,17 @@ mix ci
   with `run_flow`, and run them all with `mix gpui.smoke` (launches the app, replays
   every flow, fails naming the failing step or a health problem; `--headless`,
   `--junit`). Failed flows keep their trace under `_build/gpui_smoke/<flow>-<hash>/`.
+- Add a screenshot expectation (`expect {"screenshot": "<name>"}`, optionally with a
+  `target`) to a smoke flow when a change is about how something looks (layout,
+  styling, theme, a visual bug), not for state a text or value `expect` already pins.
+  Mask what varies between runs (`"mask": [...]`); animations are finished and the
+  caret hidden by default. Baselines are per platform,
+  `test/screenshots/<name>-<darwin|linux|windows>.png` in the app, committed with the
+  change: the first run writes a missing one and fails, so look at it and run again.
+  After an intended visual change rerun with `mix gpui.smoke --update-screenshots` (or
+  `update: true`), look at the rewritten images and commit them; a mismatch's
+  expected/actual/diff images are in the failed flow's trace. Only the current
+  platform's baseline can be made locally; leave the others to that platform's run.
 - `reload` recompiles and loads Elixir changes, the app's and its path dependencies'
   (GPUI itself). After a native (Rust) change it compiles nothing and answers
   `restart_required: true`: `restart` the app.

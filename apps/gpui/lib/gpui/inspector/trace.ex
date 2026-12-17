@@ -22,6 +22,9 @@ defmodule GPUI.Inspector.Trace do
       `{"type": "end", ...}` when the trace stops;
     * `shots/NNNN-before.png`, `shots/NNNN-after.png` — the window around each acting or
       asserting step (and a `screenshot` command's own image);
+    * `shots/NNNN/<name>-expected.png`, `-actual.png`, `-diff.png` — a screenshot
+      expectation's baseline, capture and difference when they didn't match
+      (`GPUI.Inspector.Screenshot`);
     * `index.html` — a viewer that needs no server and loads nothing from the network:
       open it in a browser;
     * `flow.json` — the replayable steps that succeeded, as a `GPUI.Inspector.Flow`.
@@ -32,7 +35,8 @@ defmodule GPUI.Inspector.Trace do
 
   A step line has `index` (from 1), `time`, `cmd`, `args`, `window`, `ok` with `result`
   or `error`, `verdict` (an action's `effect.verdict`, an assertion's pass),
-  `duration_ms`, `screenshots` (`{"before": file, "after": file}`, or why there are none),
+  `duration_ms`, `screenshots` (`{"before": file, "after": file}` and a failed screenshot
+  comparison's `expected`, `actual` and `diff`, or why there are none),
   `aria_snapshot` (after the step) and `logs` (warnings and errors logged meanwhile).
   """
 
@@ -87,20 +91,21 @@ defmodule GPUI.Inspector.Trace do
   end
 
   @doc """
-  Runs inspector command `cmd` with `args` (string keys, as on the wire) through
-  `GPUI.Inspector.Server.run/3` and records it as a step. Returns the result or raises
-  the command's error, as the command would untraced. While the trace is stopping the
+  Runs inspector command `cmd` with `args` (string keys, as on the wire) as the endpoint
+  (`GPUI.Inspector.Server`) runs it, and records it as a step. Returns the result or
+  raises the command's error, as the command would untraced. While the trace is stopping the
   command runs unrecorded; when the trace has already ended it exits with
-  `:trace_ended` before running anything.
+  `:trace_ended` before running anything. `context` is passed on to the command
+  (`update_screenshots: true` from a flow in update mode).
   """
-  @spec run(t(), String.t(), map()) :: term()
-  def run(trace, cmd, args \\ %{}) do
+  @spec run(t(), String.t(), map(), keyword()) :: term()
+  def run(trace, cmd, args \\ %{}, context \\ []) do
     args = normalize(args)
 
     case begin(trace) do
       # Stopping: commands that arrive now run unrecorded.
-      {:untraced, runtime} -> Server.run(runtime, cmd, args)
-      step -> run_step(trace, step, cmd, args)
+      {:untraced, runtime} -> Server.run(runtime, cmd, args, context)
+      step -> run_step(trace, step, cmd, args, context)
     end
   end
 
@@ -110,7 +115,7 @@ defmodule GPUI.Inspector.Trace do
     :exit, _ended -> exit(:trace_ended)
   end
 
-  defp run_step(trace, step, cmd, args) do
+  defp run_step(trace, step, cmd, args, context) do
     captured? = Flow.captured?(cmd, args)
     window = args["window"]
     mark = Log.mark()
@@ -118,9 +123,12 @@ defmodule GPUI.Inspector.Trace do
     {before, step} = if captured?, do: shoot(step, window, "before"), else: {nil, step}
     started = System.monotonic_time(:microsecond)
 
+    # A failed screenshot expectation leaves its images in the step's own folder.
+    results = Path.join(step.dir, shot_folder(step.index))
+
     {outcome, stacktrace} =
       try do
-        {{:ok, Server.run(step.runtime, cmd, args)}, nil}
+        {{:ok, Server.run(step.runtime, cmd, args, [results_dir: results] ++ context)}, nil}
       catch
         kind, reason -> {{kind, reason}, __STACKTRACE__}
       end
@@ -140,7 +148,9 @@ defmodule GPUI.Inspector.Trace do
         logs: Enum.map(Log.since(mark, :warning), &Map.take(&1, [:time, :level, :message]))
       }
       |> Map.merge(outcome_fields(cmd, outcome, stacktrace, step))
-      |> Map.merge(capture_fields(captured?, step, window, {before, after_shot}))
+      |> Map.merge(
+        capture_fields(captured?, step, window, {before, after_shot}, compared(step, results))
+      )
 
     try do
       GenServer.call(trace, {:record, step.ref, record, step.capture})
@@ -425,17 +435,39 @@ defmodule GPUI.Inspector.Trace do
   defp verdict(%{pass: true}), do: "pass"
   defp verdict(_result), do: nil
 
-  defp capture_fields(false, _step, _window, _shots), do: %{}
+  defp capture_fields(false, _step, _window, _shots, _compared), do: %{}
 
-  defp capture_fields(true, step, window, {before, after_shot}) do
+  defp capture_fields(true, step, window, {before, after_shot}, compared) do
     screenshots =
-      case {step.capture, before, after_shot} do
-        {{:off, reason}, nil, nil} -> "unavailable: #{reason}"
-        _taken -> %{before: before, after: after_shot} |> Map.reject(&is_nil(elem(&1, 1)))
+      case {step.capture, before, after_shot, map_size(compared)} do
+        {{:off, reason}, nil, nil, 0} ->
+          "unavailable: #{reason}"
+
+        _taken ->
+          %{before: before, after: after_shot}
+          |> Map.reject(&is_nil(elem(&1, 1)))
+          |> Map.merge(compared)
       end
 
     %{screenshots: screenshots, aria_snapshot: aria(step, window)}
   end
+
+  # A failed screenshot comparison's images in the step's folder: `%{expected:, actual:,
+  # diff:}` (those there are), as paths inside the trace.
+  defp compared(step, results) do
+    case File.ls(results) do
+      {:ok, files} ->
+        for file <- files,
+            [_, kind] <- [Regex.run(~r/-(expected|actual|diff)\.png\z/, file)],
+            into: %{},
+            do: {String.to_existing_atom(kind), Path.join(shot_folder(step.index), file)}
+
+      {:error, _none} ->
+        %{}
+    end
+  end
+
+  defp shot_folder(index), do: "shots/" <> String.pad_leading(Integer.to_string(index), 4, "0")
 
   defp aria(step, window) do
     opts = if window, do: [window: window], else: []
@@ -469,6 +501,5 @@ defmodule GPUI.Inspector.Trace do
 
   defp shoot(step, _window, _moment), do: {nil, step}
 
-  defp shot_name(index, moment),
-    do: "shots/#{String.pad_leading(Integer.to_string(index), 4, "0")}-#{moment}.png"
+  defp shot_name(index, moment), do: "#{shot_folder(index)}-#{moment}.png"
 end

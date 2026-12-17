@@ -69,6 +69,12 @@ impl BlinkCursor {
     }
 
     pub fn visible(&self) -> bool {
+        // GPUI-ELIXIR PATCH: the animation clock can hide the caret or hold it steady.
+        match gpui::animation_clock::caret() {
+            gpui::animation_clock::Caret::Hidden => return false,
+            gpui::animation_clock::Caret::Steady => return true,
+            gpui::animation_clock::Caret::Blink => {}
+        }
         // Keep showing the cursor if paused
         self.paused || self.visible
     }

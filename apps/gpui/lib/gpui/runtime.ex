@@ -29,7 +29,14 @@ defmodule GPUI.Runtime do
   @call_timeout 5_000
   @capture_timeout 30_000
   # Display callbacks the runtime forwards for `GPUI.Inspector`.
-  @display_calls [:inspect_layout, :inject_input, :inspect_window, :capture_window, :native_ui]
+  @display_calls [
+    :inspect_layout,
+    :inject_input,
+    :inspect_window,
+    :capture_window,
+    :native_ui,
+    :clock
+  ]
   @event_history_limit 1_000
   @sync_retry_interval 50
 
@@ -195,6 +202,15 @@ defmodule GPUI.Runtime do
           {:ok, map()} | {:error, term()}
   def native_ui(runtime, request),
     do: GenServer.call(runtime, {:display_call, :native_ui, [request]}, @call_timeout)
+
+  @doc """
+  The display's animation clock (see `c:GPUI.Display.clock/2` and `GPUI.Inspector.clock/3`).
+  Displays without one return `{:error, :unsupported}`.
+  """
+  @spec clock(GenServer.server(), GPUI.Display.clock_request()) ::
+          {:ok, map()} | {:error, term()}
+  def clock(runtime, request),
+    do: GenServer.call(runtime, {:display_call, :clock, [request]}, @capture_timeout)
 
   @doc "Dispatches real pointer or key input into a window (see `GPUI.Inspector`)."
   @spec inject_input(GenServer.server(), pos_integer(), map()) :: :ok | {:error, term()}

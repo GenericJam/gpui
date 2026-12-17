@@ -1,6 +1,8 @@
 use std::{cell::Cell, ops::Deref, panic::Location, rc::Rc};
 
-use instant::{Duration, Instant};
+use instant::Duration;
+// GPUI-ELIXIR PATCH: the scrollbar fades on animation clock time.
+use gpui::animation_clock::Instant;
 
 use crate::{ActiveTheme, AxisExt};
 use gpui::{
@@ -129,7 +131,7 @@ struct ScrollbarStateInner {
     last_scroll_offset: Point<Pixels>,
     last_scroll_time: Option<Instant>,
     // Last update offset
-    last_update: Instant,
+    last_update: instant::Instant,
     idle_timer_scheduled: bool,
 }
 
@@ -142,7 +144,7 @@ impl Default for ScrollbarState {
             drag_pos: point(px(0.), px(0.)),
             last_scroll_offset: point(px(0.), px(0.)),
             last_scroll_time: None,
-            last_update: Instant::now(),
+            last_update: instant::Instant::now(),
             idle_timer_scheduled: false,
         })))
     }
@@ -179,7 +181,7 @@ impl ScrollbarStateInner {
         let mut state = *self;
         state.hovered_axis = axis;
         if axis.is_some() {
-            state.last_scroll_time = Some(Instant::now());
+            state.last_scroll_time = Some(gpui::animation_clock::now());
         }
         state
     }
@@ -189,7 +191,7 @@ impl ScrollbarStateInner {
         state.hovered_on_thumb = axis;
         if self.is_scrollbar_visible() {
             if axis.is_some() {
-                state.last_scroll_time = Some(Instant::now());
+                state.last_scroll_time = Some(gpui::animation_clock::now());
             }
         }
         state
@@ -212,7 +214,7 @@ impl ScrollbarStateInner {
         state
     }
 
-    fn with_last_update(&self, t: Instant) -> Self {
+    fn with_last_update(&self, t: instant::Instant) -> Self {
         let mut state = *self;
         state.last_update = t;
         state
@@ -230,8 +232,15 @@ impl ScrollbarStateInner {
             return true;
         }
 
+        // GPUI-ELIXIR PATCH: a finished animation clock has faded the scrollbar out.
+        if gpui::animation_clock::is_finished() {
+            return false;
+        }
+
         if let Some(last_time) = self.last_scroll_time {
-            let elapsed = Instant::now().duration_since(last_time).as_secs_f32();
+            let elapsed = gpui::animation_clock::now()
+                .duration_since(last_time)
+                .as_secs_f32();
             elapsed < FADE_OUT_DURATION
         } else {
             false
@@ -627,16 +636,25 @@ impl Element for Scrollbar {
                 } else {
                     let mut idle_state = self.style_for_idle(cx);
                     // Delay 2s to fade out the scrollbar thumb (in 1s)
+                    // GPUI-ELIXIR PATCH: a finished animation clock has completed the fade:
+                    // the idle appearance (hovering the bar still shows it).
+                    let finished = gpui::animation_clock::is_finished();
                     if let Some(last_time) = state.get().last_scroll_time {
-                        let elapsed = Instant::now().duration_since(last_time).as_secs_f32();
+                        let elapsed = gpui::animation_clock::now()
+                            .duration_since(last_time)
+                            .as_secs_f32();
                         if is_hovered_on_bar {
-                            state.set(state.get().with_last_scroll_time(Some(Instant::now())));
+                            state.set(
+                                state
+                                    .get()
+                                    .with_last_scroll_time(Some(gpui::animation_clock::now())),
+                            );
                             idle_state = if is_hovered_on_thumb {
                                 Self::style_for_hovered_thumb(cx)
                             } else {
                                 Self::style_for_hovered_bar(cx)
                             };
-                        } else if elapsed < FADE_OUT_DELAY {
+                        } else if !finished && elapsed < FADE_OUT_DELAY {
                             idle_state.0 = cx.theme().tokens.scrollbar_thumb.into();
 
                             if !state.get().idle_timer_scheduled {
@@ -652,7 +670,7 @@ impl Element for Scrollbar {
                                     })
                                     .detach();
                             }
-                        } else if elapsed < FADE_OUT_DURATION {
+                        } else if !finished && elapsed < FADE_OUT_DURATION {
                             let opacity = 1.0 - (elapsed - FADE_OUT_DELAY).powi(10);
                             idle_state.0 = cx
                                 .theme()
@@ -661,7 +679,10 @@ impl Element for Scrollbar {
                                 .background
                                 .opacity(opacity);
 
-                            window.request_animation_frame();
+                            // GPUI-ELIXIR PATCH: no frames while the clock stands still.
+                            if !gpui::animation_clock::is_frozen() {
+                                window.request_animation_frame();
+                            }
                         }
                     }
 
@@ -746,11 +767,10 @@ impl Element for Scrollbar {
 
         // Update last_scroll_time when offset is changed.
         if self.scroll_handle.offset() != scrollbar_state.get().last_scroll_offset {
-            scrollbar_state.set(
-                scrollbar_state
-                    .get()
-                    .with_last_scroll(self.scroll_handle.offset(), Some(Instant::now())),
-            );
+            scrollbar_state.set(scrollbar_state.get().with_last_scroll(
+                self.scroll_handle.offset(),
+                Some(gpui::animation_clock::now()),
+            ));
             cx.notify(view_id);
         }
 
@@ -815,7 +835,7 @@ impl Element for Scrollbar {
                                 if scroll_handle.offset() != state.get().last_scroll_offset {
                                     state.set(state.get().with_last_scroll(
                                         scroll_handle.offset(),
-                                        Some(Instant::now()),
+                                        Some(gpui::animation_clock::now()),
                                     ));
                                     cx.notify(view_id);
                                 }
@@ -951,7 +971,9 @@ impl Element for Scrollbar {
                                     // Limit update rate
                                     if state.get().last_update.elapsed() > max_fps_duration {
                                         scroll_handle.set_offset(offset);
-                                        state.set(state.get().with_last_update(Instant::now()));
+                                        state.set(
+                                            state.get().with_last_update(instant::Instant::now()),
+                                        );
                                         notify = true;
                                     }
                                 }

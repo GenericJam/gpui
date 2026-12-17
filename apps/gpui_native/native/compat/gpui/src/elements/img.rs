@@ -318,20 +318,28 @@ impl Element for Img {
 
                             if let Some(state) = &mut state {
                                 state.frame_index = state.frame_index.min(max_frame_index);
-                                if frame_count > 1 && !cx.reduce_motion() {
+                                // GPUI-ELIXIR PATCH: a finished animation clock shows the
+                                // first frame; frames advance on animation clock time.
+                                if frame_count > 1 && crate::animation_clock::is_finished() {
+                                    state.frame_index = 0;
+                                    state.last_frame_time = None;
+                                } else if frame_count > 1 && !cx.reduce_motion() {
                                     if window.is_window_active() {
-                                        let current_time = Instant::now();
+                                        let current_time = crate::animation_clock::now();
                                         if let Some(last_frame_time) = state.last_frame_time {
+                                            // GPUI-ELIXIR PATCH: every frame whose delay
+                                            // passed (an advanced clock can pass many), not
+                                            // one per render.
                                             let elapsed = current_time - last_frame_time;
-                                            let frame_duration =
-                                                Duration::from(data.delay(state.frame_index));
-
-                                            if elapsed >= frame_duration {
-                                                state.frame_index =
-                                                    (state.frame_index + 1) % frame_count;
-                                                state.last_frame_time =
-                                                    Some(current_time - (elapsed - frame_duration));
-                                            }
+                                            let (frame_index, into_frame) =
+                                                crate::animation_clock::step_frames(
+                                                    state.frame_index,
+                                                    frame_count,
+                                                    elapsed,
+                                                    |frame| Duration::from(data.delay(frame)),
+                                                );
+                                            state.frame_index = frame_index;
+                                            state.last_frame_time = Some(current_time - into_frame);
                                         } else {
                                             state.last_frame_time = Some(current_time);
                                         }
@@ -383,6 +391,8 @@ impl Element for Img {
                                 && data.frame_count() > 1
                                 && window.is_window_active()
                                 && !cx.reduce_motion()
+                                // GPUI-ELIXIR PATCH: no frames while the clock stands still.
+                                && !crate::animation_clock::is_frozen()
                             {
                                 window.request_animation_frame();
                             }

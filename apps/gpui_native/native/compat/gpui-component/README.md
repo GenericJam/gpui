@@ -1,0 +1,36 @@
+# gpui-component (patched copy)
+
+gpui-component's `crates/ui` at revision
+[`5c5eb1db04dc1146bdec903a8ac74407bd6c2098`](https://github.com/longbridge/gpui-component/tree/5c5eb1db04dc1146bdec903a8ac74407bd6c2098/crates/ui),
+the revision the manifests and `Cargo.lock` pin, substituted for the git crate through
+`[patch."https://github.com/longbridge/gpui-component"]`. It builds against the patched
+`../gpui` like everything else. Apache-2.0, as upstream. Re-syncing: `../README.md`.
+
+It exists so the text caret and gpui-component's own transitions follow
+`gpui::animation_clock` (`GPUI.Inspector.clock`). Its animations drawn with gpui's
+animation element (spinner, skeleton, progress, dialog, sheet, tabs, notification
+slide-in, switch and checkbox motion) follow the clock through `../gpui` already.
+
+Changes from upstream (each marked `// GPUI-ELIXIR PATCH:`):
+
+- `src/input/blink_cursor.rs`: `BlinkCursor::visible` asks `animation_clock::caret()`:
+  hidden, or steady while time stands still, else blinking as before.
+- `src/switch.rs`, `src/checkbox.rs`, `src/progress/progress.rs`,
+  `src/progress/progress_circle.rs`, `src/sidebar/mod.rs`, `src/root.rs` (dialog close),
+  `src/notification.rs` (dismissal): the timer that ends a transition is
+  `animation_clock::transition_timer`, so it ends on clock time (at once when finished).
+  A notification's 5 s auto-hide is `animation_clock::timer`: it stands still with the
+  clock.
+- `src/scroll/scrollbar.rs`: the scrollbar's fade-out reads `animation_clock::now()` (its
+  `Instant` is the clock's) and requests no frames while time stands still; a finished
+  clock has completed the fade (the idle appearance; dragging, hovering the bar and
+  always-shown scrollbars as before); the drag throttle stays on real time.
+- `Cargo.toml`: workspace inheritance replaced by the values the gpui-component workspace
+  gave (`edition`, `[workspace.lints]`, dependency versions and features; its sibling
+  crates as `git = "https://github.com/longbridge/gpui-component"` at the pinned `rev`,
+  Zed's as `git = "https://github.com/zed-industries/zed"`); `deprecated` lints allowed
+  (as a path dependency its warnings would show in every build); dev-dependencies dropped;
+  `publish = false`, no `readme`.
+
+Not routed through the clock: hover and tooltip delays, the clipboard button's feedback,
+list and auto-scroll timers, syntax highlighting budgets.

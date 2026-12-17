@@ -7,6 +7,8 @@
 extern crate self as gpui;
 #[doc(hidden)]
 pub static GPUI_MANIFEST_DIR: &'static str = env!("CARGO_MANIFEST_DIR");
+// GPUI-ELIXIR PATCH: the animation clock (see compat/gpui/PATCHES.md).
+pub mod animation_clock;
 #[macro_use]
 mod action;
 mod app;

@@ -518,9 +518,12 @@ impl<E: SidebarItem> RenderOnce for Sidebar<E> {
             cx.spawn({
                 let animation_state = animation_state.clone();
                 async move |cx| {
-                    cx.background_executor()
-                        .timer(SIDEBAR_TRANSITION_DURATION)
-                        .await;
+                    // GPUI-ELIXIR PATCH: the transition ends on animation clock time.
+                    gpui::animation_clock::transition_timer(
+                        cx.background_executor(),
+                        SIDEBAR_TRANSITION_DURATION,
+                    )
+                    .await;
                     _ = animation_state.update(cx, |state, cx| {
                         if state.finish_hide(hide_request) {
                             cx.notify();

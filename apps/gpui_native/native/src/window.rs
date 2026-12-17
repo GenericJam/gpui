@@ -1040,6 +1040,15 @@ pub(crate) enum WindowCommand {
         window_id: u64,
         reply: std::sync::mpsc::SyncSender<Result<crate::inspect::CapturedFrame, String>>,
     },
+    /// Pauses, steps, finishes or resumes the animation clock and redraws every window
+    /// (`GPUI.Inspector.clock`).
+    /// Replies with the clock's state and, unless only asked for it, a receiver per window
+    /// of runtime `runtime_id` that completes with the first frame drawn after the change.
+    Clock {
+        runtime_id: u64,
+        request: crate::clock::ClockRequest,
+        reply: std::sync::mpsc::SyncSender<Result<crate::clock::ClockChange, String>>,
+    },
 }
 
 #[cfg(all(feature = "real-gpui", feature = "components"))]
@@ -1414,6 +1423,23 @@ fn handle_window_command(
                 });
             let _ = reply.send(result);
         }
+        WindowCommand::Clock {
+            runtime_id,
+            request,
+            reply,
+        } => {
+            let status = crate::clock::apply(request, cx);
+            let frames = if request == crate::clock::ClockRequest::Status {
+                Vec::new()
+            } else {
+                windows
+                    .iter()
+                    .filter(|((owner_id, _window_id), _window)| *owner_id == runtime_id)
+                    .map(|(_key, window)| next_frame(&window.state))
+                    .collect()
+            };
+            let _ = reply.send(Ok(crate::clock::ClockChange { status, frames }));
+        }
     }
 }
 
@@ -1700,6 +1726,23 @@ fn await_gpui_frame(
         target,
         reply,
     );
+}
+
+/// Completes with the first frame of `state`'s window prepared after now: the frame
+/// that draws what changed since.
+#[cfg(feature = "real-gpui")]
+fn next_frame(state: &WindowState) -> std::sync::mpsc::Receiver<Result<(), String>> {
+    use std::sync::atomic::Ordering;
+
+    let (reply, receiver) = std::sync::mpsc::sync_channel(1);
+    let target = state.scheduled_frame_generation.load(Ordering::Acquire) + 1;
+    await_generation(
+        &state.completed_frame_generation,
+        &state.next_frame_waiters,
+        target,
+        reply,
+    );
+    receiver
 }
 
 #[cfg(feature = "real-gpui")]

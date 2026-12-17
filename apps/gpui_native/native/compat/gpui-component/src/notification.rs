@@ -257,9 +257,12 @@ impl Notification {
         let on_close = self.on_close.clone();
         // Dismiss the notification after 0.15s to show the animation.
         cx.spawn_in(window, async move |view, cx| {
-            cx.background_executor()
-                .timer(Duration::from_secs_f32(0.15))
-                .await;
+            // GPUI-ELIXIR PATCH: the closing animation ends on animation clock time.
+            gpui::animation_clock::transition_timer(
+                cx.background_executor(),
+                Duration::from_secs_f32(0.15),
+            )
+            .await;
             _ = view.update_in(cx, |view, _, cx| {
                 view.closing = false;
                 cx.emit(DismissEvent);
@@ -491,7 +494,9 @@ impl NotificationList {
         if autohide {
             // Sleep for 5 seconds to autohide the notification
             cx.spawn_in(window, async move |_, cx| {
-                cx.background_executor().timer(Duration::from_secs(5)).await;
+                // GPUI-ELIXIR PATCH: the delay stands still with the animation clock.
+                gpui::animation_clock::timer(cx.background_executor(), Duration::from_secs(5))
+                    .await;
 
                 if let Err(err) =
                     notification.update_in(cx, |note, window, cx| note.dismiss(window, cx))

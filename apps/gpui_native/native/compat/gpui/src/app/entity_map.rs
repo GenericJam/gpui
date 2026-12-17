@@ -1090,6 +1090,13 @@ impl Drop for LeakDetector {
         if self.entity_handles.is_empty() || std::thread::panicking() {
             return;
         }
+        // GPUI-ELIXIR PATCH: the inspect builds turn on test-support (and with it leak
+        // detection) for window capture, and the halt hook now drops the App when the VM
+        // exits, so this panicked on every exit of a development build. Report leaks only
+        // when asked to.
+        if std::env::var_os("GPUI_LEAK_DETECTION").is_none_or(|value| value != "1") {
+            return;
+        }
 
         let mut out = String::new();
         for (entity_id, data) in self.entity_handles.drain() {

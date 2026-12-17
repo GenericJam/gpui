@@ -53,7 +53,7 @@ defmodule GPUI.Inspector do
       GPUI.Inspector.expect(runtime, "status", text: "Saved")
   """
 
-  alias GPUI.Inspector.{Locator, Model}
+  alias GPUI.Inspector.{Locator, Model, Screenshot}
   alias GPUI.Runtime
 
   @settle_ms 60
@@ -1026,6 +1026,72 @@ defmodule GPUI.Inspector do
     end
   end
 
+  ## Clock
+
+  @doc """
+  Controls animation time, for stable screenshots and step-by-step animations:
+
+    * `:pause` - animations hold their current frame and the text caret stops
+      blinking (hidden);
+    * `{:advance, ms}` - moves stopped time forward by `ms` milliseconds (pausing first if
+      running), so animations show exactly that much more progress;
+    * `:finish` - time stops with every finite animation (transitions, enter motion,
+      a switch's slide) at its end and every repeating one (spinners, skeleton
+      shimmer) at its start, the caret hidden, until `:resume`;
+    * `:resume` - time runs again from where it stopped;
+    * `:status` - reads the clock.
+
+  It covers animation elements, springs, gpui-component's transitions, spinners,
+  progress, scrollbar fade, notifications and the caret. `caret:` `:hide` or `:initial`
+  (drawn steadily while stopped, blinking while running) overrides the action's default
+  (`:hide`, `:initial` for `:resume`). The clock belongs to the native application, so
+  it applies to every window. Every action but `:status` returns once the app's windows
+  have drawn a frame at the new time. Returns `%{state: "running" | "paused" |
+  "finished", now_ms:, caret: "hide" | "initial"}` (`now_ms` is animation time since
+  the clock was first used), or `{:error, :unsupported}` on a display without a clock.
+  """
+  @spec clock(
+          GenServer.server(),
+          :pause | :resume | :finish | :status | {:advance, non_neg_integer()},
+          keyword()
+        ) ::
+          %{state: String.t(), now_ms: non_neg_integer(), caret: String.t()}
+          | {:error, :unsupported}
+  def clock(runtime, action, opts \\ []) do
+    case Runtime.clock(runtime, clock_request(action, Keyword.get(opts, :caret))) do
+      {:ok, status} ->
+        status
+
+      {:error, :unsupported} ->
+        {:error, :unsupported}
+
+      {:error, reason} ->
+        raise ArgumentError, "clock #{inspect(action)} failed: #{inspect(reason)}"
+    end
+  end
+
+  defp clock_request(:status, _caret), do: :status
+
+  defp clock_request(action, caret) when action in [:pause, :resume, :finish],
+    do: {action, clock_caret(caret, action)}
+
+  defp clock_request({:advance, ms}, caret) when is_integer(ms) and ms >= 0,
+    do: {:advance, ms, clock_caret(caret, :advance)}
+
+  defp clock_request(action, _caret),
+    do:
+      raise(
+        ArgumentError,
+        "clock action must be :pause, :resume, :finish, :status or {:advance, ms}, got: #{inspect(action)}"
+      )
+
+  defp clock_caret(nil, :resume), do: :initial
+  defp clock_caret(nil, _action), do: :hide
+  defp clock_caret(caret, _action) when caret in [:hide, :initial], do: caret
+
+  defp clock_caret(caret, _action),
+    do: raise(ArgumentError, "clock caret must be :hide or :initial, got: #{inspect(caret)}")
+
   ## Waiting and observing
 
   @doc """
@@ -1085,15 +1151,25 @@ defmodule GPUI.Inspector do
     * `checked: boolean`, `focused: boolean`;
     * `count: n` - how many elements `target` matches;
     * `assigns: path, equals: value` - the root assigns at `path` (a list of keys)
-      equal `value` (`target` is ignored; pass nil).
+      equal `value` (`target` is ignored; pass nil);
+    * `screenshot: name` - the window, or `target` when given, looks like the baseline
+      image `name`, with `max_diff_pixels`, `max_diff_pixel_ratio`, `threshold`, `mask`,
+      `animations`, `caret`, `update` and `dir` (see `GPUI.Inspector.Screenshot`).
 
   Returns `%{pass: true, observed: value}`; raises with the last observed value when it
   never held.
   """
   @spec expect(GenServer.server(), target() | nil, keyword() | map(), keyword()) :: map()
   def expect(runtime, target, assertion, opts \\ []) do
-    window_id = window_id(runtime, opts)
     assertion = Map.new(assertion, fn {key, value} -> {to_atom_key(key), value} end)
+
+    if Map.has_key?(assertion, :screenshot),
+      do: Screenshot.expect(runtime, target, assertion, opts),
+      else: expect_state(runtime, target, assertion, opts)
+  end
+
+  defp expect_state(runtime, target, assertion, opts) do
+    window_id = window_id(runtime, opts)
     exact = assertion[:exact] == true or opts[:exact] == true
     {kind, expected, observe, holds?} = expectation(runtime, target, assertion, exact)
 
@@ -1111,11 +1187,16 @@ defmodule GPUI.Inspector do
   end
 
   @assertions ~w(text value visible hidden enabled disabled checked focused count assigns)a
+  @screenshot_options ~w(screenshot max_diff_pixels max_diff_pixel_ratio threshold mask
+                         animations caret update dir)a
 
   defp to_atom_key(key) when is_atom(key), do: key
 
   defp to_atom_key(key) when is_binary(key) do
-    Enum.find(@assertions ++ [:equals, :exact], &(Atom.to_string(&1) == key)) ||
+    Enum.find(
+      @assertions ++ @screenshot_options ++ [:equals, :exact],
+      &(Atom.to_string(&1) == key)
+    ) ||
       raise ArgumentError,
             "unknown assertion #{inspect(key)}; use one of #{Enum.join(@assertions, ", ")}"
   end
@@ -1311,37 +1392,75 @@ defmodule GPUI.Inspector do
   """
   @spec screenshot(GenServer.server(), Path.t() | nil, keyword()) :: map()
   def screenshot(runtime, path, opts \\ []) do
+    %{png: png, width: width, height: height} = capture(runtime, opts)
+    deliver_png(png, path, width, height)
+  end
+
+  @doc false
+  # A capture for `screenshot/3` and `GPUI.Inspector.Screenshot`: the PNG, `width`,
+  # `height` and `scale` of the window or of `:target`, the `window_id`, and in `masks`
+  # the pixel rects `{x0, y0, x1, y1}` of the capture under every element matching one of
+  # the `:mask` targets.
+  @spec capture(GenServer.server(), keyword()) :: map()
+  def capture(runtime, opts) do
     window_id = window_id(runtime, opts)
+    {rect, model} = capture_rect(runtime, window_id, Keyword.get(opts, :target), opts)
 
-    capture_opts =
-      case Keyword.get(opts, :target) do
-        nil ->
-          []
+    case Runtime.capture_window(runtime, window_id, if(rect, do: [rect: rect], else: [])) do
+      {:ok, %{png: _png} = shot} ->
+        scale = Map.get(shot, :scale, 1.0)
+        masks = Keyword.get(opts, :mask, [])
+        model = if masks != [], do: model || model(runtime, window_id)
+        origin = if rect, do: {elem(rect, 0), elem(rect, 1)}, else: {0, 0}
 
-        target ->
-          case locate!(runtime, window_id, target, [:visible], opts) do
-            {nil, _point, _model} ->
-              raise ArgumentError, "a screenshot target is an element"
+        Map.merge(shot, %{
+          scale: scale,
+          window_id: window_id,
+          masks: mask_rects(model, masks, origin, scale)
+        })
 
-            {element, _point, _model} ->
-              [rect: {element.x, element.y, element.width, element.height}]
-          end
-      end
+      {:error, reason} ->
+        capture_failed!(reason)
+    end
+  end
 
-    case Runtime.capture_window(runtime, window_id, capture_opts) do
-      {:ok, %{png: png, width: width, height: height}} ->
-        deliver_png(png, path, width, height)
+  # The window's rect of the element to capture (nil: the whole window), and the model
+  # it was found in.
+  defp capture_rect(_runtime, _window_id, nil, _opts), do: {nil, nil}
 
-      {:error, :unsupported} ->
+  defp capture_rect(runtime, window_id, target, opts) do
+    case locate!(runtime, window_id, target, [:visible], opts) do
+      {nil, _point, _model} -> raise ArgumentError, "a screenshot target is an element"
+      {element, _point, model} -> {rect(element), model}
+    end
+  end
+
+  defp capture_failed!(reason) do
+    case reason do
+      :unsupported ->
         raise ArgumentError, "this display can't take screenshots"
 
-      {:error, :capture_not_built} ->
+      :capture_not_built ->
         raise ArgumentError,
               "screenshots need a development build: this native library was compiled with " <>
                 "MIX_ENV=prod or release, which leaves window capture out"
 
-      {:error, reason} ->
+      reason ->
         raise ArgumentError, "screenshot failed: #{inspect(reason)}"
+    end
+  end
+
+  # Pixels as the capture renders them: from the floor of the left/top edge to the
+  # ceiling of the right/bottom one, relative to the capture's own first pixel, which is
+  # the target's corner clamped into the window as the display crops it.
+  defp mask_rects(model, masks, {ox, oy}, scale) do
+    left = max(floor(ox * scale), 0)
+    top = max(floor(oy * scale), 0)
+
+    for mask <- masks, element <- Locator.all(model, mask) do
+      {floor(element.x * scale) - left, floor(element.y * scale) - top,
+       ceil((element.x + element.width) * scale) - left,
+       ceil((element.y + element.height) * scale) - top}
     end
   end
 

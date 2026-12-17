@@ -4,6 +4,13 @@
 
 ### Added
 
+- Native displays implement the animation clock (`GPUI.Display.Native.clock/2`,
+  `GPUI.Inspector.clock/3`) in every build: gpui's animation elements and springs,
+  animated images, the native spinners and `motion_*` transitions, gpui-component's
+  transitions, notifications, scrollbar fade and text caret read one process-global
+  clock that can be paused, advanced, finished or resumed, and every window redraws
+  at the new time. gpui and gpui-component now build from patched copies under
+  `native/compat/` (`compat/README.md` lists the changes and how to re-sync them).
 - Native hosts capture a window's pixels by rendering its last frame offscreen
   (`GPUI.Runtime.capture_window/3`, `GPUI.Inspector.screenshot/3`) on macOS,
   Windows, and Linux X11 and Wayland, without screen-capture tools or a visible

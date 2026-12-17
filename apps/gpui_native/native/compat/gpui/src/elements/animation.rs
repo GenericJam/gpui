@@ -268,7 +268,8 @@ impl<E: IntoElement + 'static> Element for SpringAnimationElement<E> {
         cx: &mut App,
     ) -> (crate::LayoutId, Self::RequestLayoutState) {
         window.with_element_state(global_id.unwrap(), |state, window| {
-            let now = Instant::now();
+            // GPUI-ELIXIR PATCH: spring time is animation clock time.
+            let now = crate::animation_clock::now();
             let initial = self.initial.unwrap_or(self.target);
             let mut state = state.unwrap_or_else(|| SpringElementState {
                 spring: SpringState {
@@ -298,7 +299,8 @@ impl<E: IntoElement + 'static> Element for SpringAnimationElement<E> {
 
             let done = match self.playback {
                 SpringPlayback::Running => {
-                    if cx.reduce_motion() {
+                    // GPUI-ELIXIR PATCH: a finished clock settles springs.
+                    if cx.reduce_motion() || crate::animation_clock::is_finished() {
                         state.spring = SpringState {
                             position: state.target,
                             velocity: 0.0,
@@ -345,7 +347,8 @@ impl<E: IntoElement + 'static> Element for SpringAnimationElement<E> {
             let animator = self.animator.take().expect("should only be called once");
             let mut element = animator(element, state.spring.position).into_any_element();
 
-            if !done {
+            // GPUI-ELIXIR PATCH: no frames while the animation clock stands still.
+            if !done && !crate::animation_clock::is_frozen() {
                 window.request_animation_frame();
             }
 
@@ -399,12 +402,17 @@ impl<E: IntoElement + 'static> Element for AnimationElement<E> {
         cx: &mut App,
     ) -> (crate::LayoutId, Self::RequestLayoutState) {
         window.with_element_state(global_id.unwrap(), |state, window| {
+            // GPUI-ELIXIR PATCH: animation time is animation clock time.
+            let now = crate::animation_clock::now();
             let mut state = state.unwrap_or_else(|| AnimationState {
-                start: Instant::now(),
+                start: now,
                 animation_ix: 0,
                 delayed_frame_pending: Rc::new(Cell::new(false)),
             });
-            let (animation_ix, delta, done) = if cx.reduce_motion() {
+            // GPUI-ELIXIR PATCH: a finished clock shows the end state, as reduced motion does.
+            let (animation_ix, delta, done) = if cx.reduce_motion()
+                || crate::animation_clock::is_finished()
+            {
                 let animation_ix = self.animations.len() - 1;
                 let delta = if self.animations[animation_ix].oneshot {
                     1.0
@@ -417,11 +425,14 @@ impl<E: IntoElement + 'static> Element for AnimationElement<E> {
                 let duration = self.animations[animation_ix].duration;
 
                 let elapsed = if self.animations[animation_ix].synced && !duration.is_zero() {
-                    let elapsed = cx.background_executor().now() - cx.synced_animation_epoch;
+                    // GPUI-ELIXIR PATCH: on the animation clock.
+                    let elapsed = crate::animation_clock::now_at(cx.background_executor().now())
+                        .saturating_duration_since(cx.synced_animation_epoch);
                     // Reduce modulo the duration before f32 conversion, which loses sub-second precision at scale.
                     Duration::from_nanos((elapsed.as_nanos() % duration.as_nanos()) as u64)
                 } else {
-                    state.start.elapsed()
+                    // GPUI-ELIXIR PATCH: on the animation clock.
+                    now.saturating_duration_since(state.start)
                 };
                 let mut delta = elapsed.as_secs_f32() / duration.as_secs_f32();
 
@@ -431,7 +442,8 @@ impl<E: IntoElement + 'static> Element for AnimationElement<E> {
                         if animation_ix >= self.animations.len() - 1 {
                             done = true;
                         } else {
-                            state.start = Instant::now();
+                            // GPUI-ELIXIR PATCH: on the animation clock.
+                            state.start = now;
                             state.animation_ix += 1;
                         }
                         delta = 1.0;
@@ -448,7 +460,8 @@ impl<E: IntoElement + 'static> Element for AnimationElement<E> {
             let element = self.element.take().expect("should only be called once");
             let mut element = (self.animator)(element, animation_ix, delta).into_any_element();
 
-            if !done {
+            // GPUI-ELIXIR PATCH: no frames while the animation clock stands still.
+            if !done && !crate::animation_clock::is_frozen() {
                 match self.animations[animation_ix].max_fps {
                     Some(max_fps) if max_fps.is_finite() && max_fps > 0.0 => {
                         if !state.delayed_frame_pending.get() {

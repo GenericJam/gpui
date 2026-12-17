@@ -4,6 +4,8 @@
 
 ### Added
 
+- The inspector's `clock` command is a tool: agents pause, advance, finish or resume
+  a running app's animations for stable screenshots.
 - Added `mix gpui.server`, a local development server that agents connect to over
   the Model Context Protocol (`/mcp`, Streamable HTTP, bearer token). Agents can
   launch, stop and restart GPUI apps, read their captured output, and use every
@@ -26,3 +28,6 @@
   through the server, or in the default traces directory) and serves each
   trace's viewer and screenshots at `/traces/ID/index.html`. Its own polling
   and live view stay out of traces.
+- `mix gpui.smoke --update-screenshots` rewrites the baselines of screenshot
+  expectations (`expect` with `screenshot`) that no longer match, or are missing,
+  instead of failing.

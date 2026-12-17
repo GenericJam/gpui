@@ -19,9 +19,9 @@ defmodule GPUI.Inspector.Flow do
 
   A trace (`GPUI.Inspector.Trace`) writes one, `flow.json`, from the steps it recorded
   that change or check the app and succeeded: actions, `expect`, `settle`, `wait_for`,
-  `menu` and `file_chooser` answers. Looking (`aria_snapshot`, `find`, `layout`,
-  `screenshot`, ...), `eval` and `reload` are left out; add an `eval` step by hand to put
-  test data in place, since it runs whatever it is given.
+  `menu` and `file_chooser` answers, and `clock` changes. Looking (`aria_snapshot`,
+  `find`, `layout`, `screenshot`, ...), `eval` and `reload` are left out; add an `eval`
+  step by hand to put test data in place, since it runs whatever it is given.
 
   `run/3` replays a flow, stopping at the first step that fails, and checks the app's
   health around it (`GPUI.Inspector.Diagnostics.health/1`): the run fails when the
@@ -65,11 +65,15 @@ defmodule GPUI.Inspector.Flow do
 
   @doc """
   Whether a recorded step belongs in a flow: actions, assertions, waits and file dialog
-  answers (queued, cancelled or cleared); not looking, `eval` or `reload`.
+  answers (queued, cancelled or cleared), clock changes; not looking, `eval` or `reload`.
   """
   @spec replayable?(String.t(), map()) :: boolean()
   def replayable?("file_chooser", args),
     do: args["cancel"] == true or args["clear"] == true or is_list(args["paths"])
+
+  # Pausing, advancing, finishing or resuming animation time; reading it is looking.
+  def replayable?("clock", args),
+    do: Enum.any?(~w(pause resume finish advance), &(args[&1] not in [nil, false]))
 
   def replayable?(cmd, _args), do: cmd in @acting or cmd in @asserting or cmd == "settle"
 
@@ -175,7 +179,10 @@ defmodule GPUI.Inspector.Flow do
 
     * `:health` — check the app's health before and after (default `true`);
     * `:trace` — a directory to record the replay into (`GPUI.Inspector.Trace`), with
-      `:screenshots` (default `true`).
+      `:screenshots` (default `true`);
+    * `:update_screenshots` — screenshot expectations write the capture as their baseline
+      where it doesn't match (`GPUI.Inspector.Screenshot`), as `GPUI_UPDATE_SCREENSHOTS=1`
+      does.
 
   Returns a report: `passed`, `steps` and `executed`, the `failed` step (`index` from 1,
   `cmd`, `args`, `error`) when one failed, `health` (`checked` and `findings`), the
@@ -190,7 +197,8 @@ defmodule GPUI.Inspector.Flow do
     before = if health?, do: health(runtime)
 
     trace = start_trace(runtime, name, opts)
-    {executed, failed} = replay(runtime, trace && elem(trace, 0), steps)
+    context = if opts[:update_screenshots], do: [update_screenshots: true], else: []
+    {executed, failed} = replay(runtime, trace && elem(trace, 0), steps, context)
     trace_summary = if trace, do: stop_trace(trace)
 
     findings =
@@ -231,12 +239,12 @@ defmodule GPUI.Inspector.Flow do
       end
   end
 
-  defp replay(runtime, trace, steps) do
+  defp replay(runtime, trace, steps, context) do
     steps
     |> Enum.with_index(1)
     |> Enum.reduce_while({0, nil}, fn {%{cmd: cmd, args: args}, index}, {executed, nil} ->
       try do
-        run_step(runtime, trace, cmd, args)
+        run_step(runtime, trace, cmd, args, context)
         {:cont, {executed + 1, nil}}
       catch
         kind, reason ->
@@ -246,13 +254,13 @@ defmodule GPUI.Inspector.Flow do
     end)
   end
 
-  defp run_step(runtime, nil, cmd, args), do: Server.run(runtime, cmd, args)
+  defp run_step(runtime, nil, cmd, args, context), do: Server.run(runtime, cmd, args, context)
 
   # Once the trace has ended (its runtime went away) the step runs, and fails, untraced.
-  defp run_step(runtime, trace, cmd, args) do
-    Trace.run(trace, cmd, args)
+  defp run_step(runtime, trace, cmd, args, context) do
+    Trace.run(trace, cmd, args, context)
   catch
-    :exit, :trace_ended -> Server.run(runtime, cmd, args)
+    :exit, :trace_ended -> Server.run(runtime, cmd, args, context)
   end
 
   ## Health

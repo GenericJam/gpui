@@ -281,6 +281,17 @@ fn inject_input<'a>(
 ) -> NifResult<Term<'a>> {
     inject_input_impl(env, runtime, window_id, names, numbers, modifiers)
 }
+#[rustler::nif(schedule = "DirtyIo")]
+#[allow(unused_variables)]
+fn clock<'a>(
+    env: Env<'a>,
+    runtime: ResourceArc<RuntimeResource>,
+    action: String,
+    milliseconds: u64,
+    caret: String,
+) -> NifResult<Term<'a>> {
+    clock_impl(env, runtime, action, milliseconds, caret)
+}
 fn decode_update<'a>(request: UpdateRequest<'a>) -> NifResult<(u64, ElementNode)> {
     match decode_element_node(request.tree) {
         Ok(tree) => Ok((request.window_id, tree)),

@@ -248,7 +248,8 @@ page behind it doesn't take input: an action aimed there fails, naming the dialo
 - `eval CODE`: evaluates Elixir in the app with `runtime` bound — also the way to put
   test data in place (call the app's own functions) before driving the UI over it.
 - `dialogs`: open dialogs with their titles and buttons.
-- `capabilities`: the commands, the platform, and whether screenshots and input work.
+- `capabilities`: the commands, the platform, and whether screenshots, input and the
+  animation clock work.
 
 ### Screenshots
 
@@ -268,6 +269,95 @@ development builds of the native library include it (any `MIX_ENV` except `prod`
 Inputs are real: a click on Save saves, a drag moves the user's pages. Point the app at
 scratch data (its own environment variables or config for data and export folders)
 before letting an agent drive it, and queue `file_chooser` answers inside those folders.
+
+## Clock and animations
+
+Animations make screenshots differ from run to run and frame to frame. `clock` controls
+animation time, as Playwright's clock does for a page:
+
+```sh
+mix gpui.inspect clock finish        # finite animations at their end, spinners at their start
+mix gpui.inspect clock pause         # everything holds its current frame
+mix gpui.inspect clock advance 250   # exactly 250 ms more of every animation, then held
+mix gpui.inspect clock resume        # time runs again from where it stopped
+mix gpui.inspect clock               # {state, now_ms, caret}
+```
+
+Over the endpoint: `clock {"pause": true}`, `{"advance": 250}`, `{"finish": true}`,
+`{"resume": true}`, `{}` for the state; from Elixir, `GPUI.Inspector.clock(runtime,
+:pause)`, `{:advance, 250}`, `:finish`, `:resume`, `:status`. Each returns `%{state:
+"running" | "paused" | "finished", now_ms:, caret:}` once the app's windows have drawn a
+frame at the new time.
+
+- **Paused** time stands still: nothing moves however long you wait, and an animation
+  that starts while paused (a transition after a click, a new spinner) starts at the
+  paused time, so after `advance 250` it shows exactly its 250 ms frame on every run.
+  Advancing a running clock pauses it first.
+- **Finished** time stands still with every finite animation (enter motion, a switch's
+  slide, a progress bar's change, a dialog opening) at its end and every repeating one
+  (spinners, indeterminate progress, skeletons) at its start: the frame a screenshot
+  comparison wants. Pausing after finishing returns to the paused time it had.
+- **The caret** of text inputs is hidden while paused or finished; `caret: "initial"`
+  (`--caret initial`, `caret: :initial`) draws it steadily instead. While running it
+  blinks, unless resumed with `caret: "hide"`.
+
+The clock covers gpui's animation elements and springs (so every `motion_*` transition
+and the native spinners), animated images, and gpui-component's transitions, spinners,
+progress, skeletons, dialogs, sheets, notifications, scrollbar fade and caret. Timers the
+app starts itself, hover and tooltip delays, and input timing run on real time. It is the
+native application's clock: one for every window, in any build (not only development
+ones). Leave it running when you are done (`clock resume`). A display without a clock
+answers `{:error, :unsupported}`.
+
+## Screenshot comparison
+
+`expect` with `screenshot` asserts that the window, or one element, looks like a
+baseline image, as Playwright's `toHaveScreenshot` does:
+
+```sh
+mix gpui.inspect expect screenshot settings                     # the whole window
+mix gpui.inspect expect screenshot login-form --target login-form --mask clock
+```
+
+Over the endpoint: `expect {"screenshot": "login-form", "target": "login-form", "mask":
+["clock"]}`; from Elixir, `GPUI.Inspector.expect(runtime, "login-form", screenshot:
+"login-form", mask: ["clock"])`. `GPUI.Inspector.Screenshot.compare/3` compares two
+PNGs directly.
+
+It captures the window until two captures in a row are identical, compares that with the
+baseline, and retries until they match or `timeout` passes (default 5000 ms). Before
+capturing it finishes animations (`animations: "disabled"`, the default; `"allow"`
+captures them running) and hides the text caret (`caret: "hide"`; `"initial"` leaves it),
+through `GPUI.Inspector.clock/3`, and puts the clock back afterwards.
+
+- **Comparing.** Two pixels differ when their color distance exceeds `threshold`: the
+  YIQ distance pixelmatch uses (brightness weighs more than hue, alpha is blended over
+  white), from 0 (any change) to 1, default 0.2. There is no anti-aliasing detection.
+  It passes when at most `max_diff_pixels` (default 0) pixels differ, or a
+  `max_diff_pixel_ratio` fraction of them; given both, the smaller limit counts. An
+  image of another size never matches.
+- **Masks.** `mask` is a list of targets; every element each matches is painted magenta
+  in both images before comparing. Mask what changes from run to run: times, avatars,
+  generated ids.
+- **Baselines** are per platform, since fonts and antialiasing differ:
+  `test/screenshots/<name>-<darwin|linux|windows>.png` under the app's working
+  directory. `GPUI_SCREENSHOTS_DIR` in the app's environment or `dir` changes the
+  directory. Commit them with the code.
+- **A missing baseline** is written from the capture and the assertion fails saying so,
+  as Playwright does: look at the image, then run again.
+- **Updating.** `update: true` (`--update`), `GPUI_UPDATE_SCREENSHOTS=1` in the app's
+  environment, `run_flow`'s `update_screenshots` or `mix gpui.smoke
+  --update-screenshots` rewrite a baseline that doesn't match (or is missing) from the
+  capture, and the assertion passes. Review the changed images before committing them.
+- **Failures** write `<name>-expected.png` (the baseline), `<name>-actual.png` and
+  `<name>-diff.png` (differing pixels red over a faded copy of the baseline) into the
+  step's folder of the trace being recorded, `shots/0007/` for step 7, which the trace
+  viewer shows side by side, else into the app's `_build/gpui_screenshots/`. The error
+  gives the number and share of differing pixels and the paths.
+
+PNGs are read, written and compared in plain Elixir, so comparison needs nothing more
+than capture does (a development build of the native library). A 1100×800 capture
+decodes in roughly 10 to 100 ms depending on the encoder's row filters.
 
 ## Tracing
 
@@ -293,7 +383,8 @@ The directory holds:
 
 - `trace.jsonl` — a header line, then one line per step, appended as each step
   finishes: a crash keeps every finished step;
-- `shots/` — the screenshots, `0003-before.png` and `0003-after.png` for step 3;
+- `shots/` — the screenshots, `0003-before.png` and `0003-after.png` for step 3, and a
+  failed screenshot comparison's expected, actual and diff images in `0003/`;
 - `index.html` — a viewer to open in a browser, with no server and nothing fetched from
   the network: each step with its screenshots, arguments, result or error and logs,
   failed steps expanded;
@@ -328,7 +419,7 @@ actions, `expect`, `settle`, `wait_for`, `menu` and `file_chooser` answers. Look
 out. Edit it freely; to put test data in place first, add an `eval` step by hand.
 
 `run_flow` replays one (`--trace DIR` records the replay, `--no-health` skips the health
-check):
+check, `--update-screenshots` rewrites screenshot baselines that don't match):
 
 ```sh
 mix gpui.inspect run_flow smoke/save_profile.json

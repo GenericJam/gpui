@@ -107,7 +107,9 @@ defmodule GPUI.Inspector.Trace.Viewer do
   defp shots(%{} = files) when map_size(files) > 0 do
     [
       ~s(<div class="shots">),
-      for moment <- ["before", "after"], file = files[moment], shot_file?(file) do
+      for moment <- ~w(before after expected actual diff),
+          file = files[moment],
+          shot_file?(file) do
         ~s(<figure><figcaption>#{moment}</figcaption><a href="#{file}"><img src="#{file}" alt="#{moment}"></a></figure>)
       end,
       "</div>"
@@ -119,8 +121,12 @@ defmodule GPUI.Inspector.Trace.Viewer do
 
   defp shots(_none), do: []
 
-  # Only the trace's own screenshots: `shots/0003-after.png`, never another URL.
-  defp shot_file?(file), do: is_binary(file) and file =~ ~r{\Ashots/[0-9]+-[a-z]+\.png\z}
+  # Only the trace's own screenshots: `shots/0003-after.png` or a comparison's
+  # `shots/0003/login-form-diff.png`, never another URL.
+  defp shot_file?(file),
+    do:
+      is_binary(file) and
+        file =~ ~r{\Ashots/[0-9]+(-[a-z]+|/[A-Za-z0-9_][A-Za-z0-9_.-]*-[a-z]+)\.png\z}
 
   defp logs([_ | _] = entries) do
     lines =

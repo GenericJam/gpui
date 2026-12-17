@@ -128,7 +128,12 @@ impl RenderOnce for Progress {
                             cx.spawn({
                                 let state = state.clone();
                                 async move |cx| {
-                                    cx.background_executor().timer(duration).await;
+                                    // GPUI-ELIXIR PATCH: the transition ends on animation clock time.
+                                    gpui::animation_clock::transition_timer(
+                                        cx.background_executor(),
+                                        duration,
+                                    )
+                                    .await;
                                     _ = state.update(cx, |this, _| {
                                         this.value = this.target();
                                     });

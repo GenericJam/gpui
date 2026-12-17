@@ -158,3 +158,13 @@ fn inject_input<'a>(
 ) -> NifResult<Term<'a>> {
     real_gpui_disabled()
 }
+#[rustler::nif(schedule = "DirtyIo")]
+#[allow(unused_variables)]
+fn clock<'a>(
+    _runtime: ResourceArc<RuntimeResource>,
+    _action: String,
+    _milliseconds: u64,
+    _caret: String,
+) -> NifResult<Term<'a>> {
+    real_gpui_disabled()
+}

@@ -186,9 +186,17 @@ defmodule Mix.Tasks.Gpui.SmokeTest do
     on_exit(fn -> FakeInspector.stop(fake) end)
     flow = flow!(flows, "attached", [%{cmd: "settle", args: %{}}])
 
-    Mix.Tasks.Gpui.Smoke.run(["--endpoint", fake.file, "--no-health", flow])
+    Mix.Tasks.Gpui.Smoke.run([
+      "--endpoint",
+      fake.file,
+      "--no-health",
+      "--update-screenshots",
+      flow
+    ])
 
-    assert_received {:inspector_request, "run_flow", %{"health" => false, "name" => "attached"}}
+    assert_received {:inspector_request, "run_flow",
+                     %{"health" => false, "name" => "attached", "update_screenshots" => true}}
+
     refute_received {:inspector_request, "eval", _}
     assert output() =~ "app health not checked for: attached"
     _ = tmp

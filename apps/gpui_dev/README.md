@@ -11,7 +11,8 @@ look at them, and read what the app printed — without anyone clicking around.
   use every inspector command: `aria_snapshot`, `find`, `click`, `fill`, `check`,
   `select_option`, `drag`, `press`, `scroll_to`, `expect`, `wait_for`, `menu`,
   `file_chooser`, `opened` (what the app opened with the system; a headless app opens
-  nothing on the screen), `screenshot` (returned as an image), `logs`, `eval`, and the rest
+  nothing on the screen), `screenshot` (returned as an image), `clock` (pause, advance or
+  finish animations), `logs`, `eval`, and the rest
   (see the [inspector guide](https://hexdocs.pm/gpui/inspector.html)).
 - **`/`** — a dashboard: running apps, launch/stop/restart, each window's screenshot
   or a live view, recent events, Logger messages and process output, and recent
@@ -153,6 +154,7 @@ trace_start {"name": "save profile"}  # every tool call from here is a recorded 
 fill {"target": "display-name", "text": "Grace Hopper"}
 click {"target": "save"}
 expect {"target": {"text": "Saved", "exact": true}, "visible": true}
+expect {"screenshot": "profile-saved", "mask": ["last-login"]}  # looks like its baseline
 trace_stop {}                         # {dir, steps, failed, index, flow}
 run_flow {"path": "/path/to/dir/flow.json"}   # {passed, failed: {index, cmd, error}, health}
 ```
@@ -174,6 +176,7 @@ mix gpui.smoke smoke/save_profile.json --headless
 mix gpui.smoke --command "mix run --no-halt priv/app.exs" --env MY_APP_DATA_DIR=/tmp/scratch
 mix gpui.smoke --retries 1 --junit _build/smoke.xml --fail-fast
 mix gpui.smoke --endpoint /path/to/endpoint.json # an app already running with GPUI_INSPECT=1
+mix gpui.smoke --headless --update-screenshots   # rewrite screenshot baselines that changed
 ```
 
 It launches the app as the `launch` tool does (inspection on; `--headless` adds
@@ -185,6 +188,14 @@ that died or restarted or an error logged meanwhile. Each flow is traced under
 failures are kept and printed, passing ones removed. A launched app that died during a
 flow is restarted for the next. The exit status is non-zero when any flow failed.
 `mix help gpui.smoke` lists every option.
+
+A flow's `expect` with `screenshot` compares the window (or a `target`) with a
+baseline image in the app's `test/screenshots/<name>-<darwin|linux|windows>.png`
+(see "Screenshot comparison" in the inspector guide). The first run writes a missing
+baseline and fails; a mismatch fails with the baseline, the capture and a diff image
+shown side by side in the flow's kept trace. After an intended visual change,
+`--update-screenshots` rewrites the baselines that no longer match; review and commit
+them.
 
 ## Apps not started by the server
 

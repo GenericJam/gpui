@@ -145,6 +145,15 @@ defmodule GPUI.Native.Backend do
     do: call(:capture_window, [runtime, window_id, rect])
 
   @doc """
+  The animation clock of every window (`GPUI.Inspector.clock/3`): `action` is
+  `"status"`, `"pause"`, `"resume"`, `"finish"` or `"advance"` (by `milliseconds`);
+  `caret` is `"hide"`, `"initial"` or `""` for the action's default. Returns
+  `{:ok, %{state:, now_ms:, caret:}}`.
+  """
+  def clock(runtime, action, milliseconds, caret),
+    do: call(:clock, [runtime, action, milliseconds, caret])
+
+  @doc """
   Dispatches pointer or key input into a window as its platform would (`GPUI.Inspector`):
   `names` is `[kind, button, key]`, `numbers` is `[x, y, delta_x, delta_y]`.
   """

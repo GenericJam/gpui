@@ -20,9 +20,13 @@ mod component_host;
 mod component_options;
 #[cfg(feature = "components")]
 use component_options::{radio_options_to_owner, select_options_to_owner};
+#[cfg(feature = "real-gpui")]
+mod clock;
 #[cfg(not(feature = "real-gpui"))]
 mod disabled;
 mod event;
+#[cfg(feature = "real-gpui")]
+use clock::clock_impl;
 #[cfg(feature = "real-gpui")]
 mod headless;
 #[cfg(feature = "real-gpui")]

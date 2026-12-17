@@ -232,6 +232,20 @@ defmodule GPUI.Codegen.Native.Window do
     inject_input_impl(nif_env(), runtime, window_id, names, numbers, modifiers)
   end
 
+  # The animation clock of every window: `action` is "status", "pause", "resume",
+  # "finish" or "advance" (by `milliseconds`); `caret` is "hide", "initial" or "" for the
+  # action's default.
+  @nif schedule: :dirty_io
+  @spec clock(
+          R.resource(RuntimeResource.t()),
+          String.t(),
+          R.u64(),
+          String.t()
+        ) :: R.nif_result(term())
+  defnif clock(runtime, action, milliseconds, caret) do
+    clock_impl(nif_env(), runtime, action, milliseconds, caret)
+  end
+
   @type root :: %{
           required(:tree) => term()
         }

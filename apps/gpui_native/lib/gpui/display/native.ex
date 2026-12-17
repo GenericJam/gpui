@@ -155,6 +155,25 @@ defmodule GPUI.Display.Native do
   @impl GPUI.Display
   def native_ui(display, request), do: GenServer.call(display, {:native_ui, request})
 
+  @doc """
+  The animation clock (`c:GPUI.Display.clock/2`, `GPUI.Inspector.clock/3`). It is the
+  native application's, so it applies to every window of every native display; the
+  call returns once this display's windows have drawn a frame at the new time.
+  """
+  @impl GPUI.Display
+  def clock(display, request),
+    do: GenServer.call(display, {:clock, clock_args(request)}, 20_000)
+
+  defp clock_args(:status), do: {"status", 0, ""}
+
+  defp clock_args({action, caret}) when action in [:pause, :resume, :finish],
+    do: {Atom.to_string(action), 0, clock_caret(caret)}
+
+  defp clock_args({:advance, ms, caret}) when is_integer(ms) and ms >= 0,
+    do: {"advance", ms, clock_caret(caret)}
+
+  defp clock_caret(caret) when caret in [:hide, :initial], do: Atom.to_string(caret)
+
   @doc "Changes the process-global native component theme and refreshes every window."
   @spec set_theme(GenServer.server(), :light | :dark) :: :ok | {:error, term()}
   def set_theme(display, mode) when mode in [:light, :dark],
@@ -519,6 +538,22 @@ defmodule GPUI.Display.Native do
   def handle_call({:native_ui, :clear_answers}, _from, state) do
     native_ui = NativeUI.clear(state.native_ui)
     {:reply, {:ok, NativeUI.describe(native_ui)}, %{state | native_ui: native_ui}}
+  end
+
+  def handle_call({:clock, {action, ms, caret}}, from, state) do
+    runtime = state.runtime
+
+    GPUI.Display.Support.async_reply(from, fn ->
+      case GPUI.Native.Backend.clock(runtime, action, ms, caret) do
+        {:ok, status} -> {:ok, status}
+        {:error, "frame_timeout" <> _} -> {:error, :timeout}
+        {:error, "gpui_command_timeout"} -> {:error, :timeout}
+        {:error, "gpui_runtime_stopped"} -> {:error, :runtime_stopped}
+        {:error, reason} -> {:error, reason}
+      end
+    end)
+
+    {:noreply, state}
   end
 
   def handle_call({:set_theme, mode}, _from, state) do

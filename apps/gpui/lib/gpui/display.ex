@@ -83,6 +83,24 @@ defmodule GPUI.Display do
             ) ::
               {:ok, map()} | {:error, term()}
 
+  @typedoc "A request to the animation clock (see `c:clock/2`)."
+  @type clock_request ::
+          :status
+          | {:pause | :resume | :finish, :hide | :initial}
+          | {:advance, non_neg_integer(), :hide | :initial}
+
+  @doc """
+  The animation clock, for `GPUI.Inspector.clock/3`: `{:pause, caret}` stops animation
+  time, `{:advance, ms, caret}` moves stopped time forward, `{:finish, caret}` stops it
+  with every finite animation at its end and every repeating one at its start,
+  `{:resume, caret}` lets it run again from where it stopped, `:status` reads it.
+  `caret` is `:hide` (text carets not drawn) or `:initial` (drawn steadily while
+  stopped, blinking while running). Except for `:status`, it returns after every window
+  has drawn a frame at the new time, with `%{state: "running" | "paused" | "finished",
+  now_ms:, caret: "hide" | "initial"}`.
+  """
+  @callback clock(GenServer.server(), clock_request()) :: {:ok, map()} | {:error, term()}
+
   @optional_callbacks await_frame: 3,
                       frame_token: 2,
                       await_frame_after: 4,
@@ -91,5 +109,6 @@ defmodule GPUI.Display do
                       inject_input: 3,
                       inspect_window: 2,
                       capture_window: 3,
-                      native_ui: 2
+                      native_ui: 2,
+                      clock: 2
 end

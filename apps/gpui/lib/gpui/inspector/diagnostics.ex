@@ -250,6 +250,7 @@ defmodule GPUI.Inspector.Diagnostics do
       layout: function_exported?(module, :inspect_layout, 2),
       input: function_exported?(module, :inject_input, 3),
       screenshot: function_exported?(module, :capture_window, 3),
+      clock: function_exported?(module, :clock, 2),
       headless: function_exported?(module, :headless?, 0) and module.headless?(),
       reload: Code.ensure_loaded?(Mix.Project) and Mix.Project.get() != nil,
       os: :os.type() |> Tuple.to_list() |> Enum.map_join("/", &to_string/1)
