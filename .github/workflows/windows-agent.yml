@@ -1,0 +1,82 @@
+name: Windows agent driving
+
+# Builds the development NIF on Windows and drives a real app through the inspector
+# endpoint (`mix gpui.inspect`): the library-level input, state and capture an agent
+# uses, on the one desktop OS the maintainers can't run locally.
+
+on:
+  push:
+    branches: [carascan]
+    paths:
+      - "apps/**"
+      - "mix.exs"
+      - "mix.lock"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      - ".github/workflows/windows-agent.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-agent-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  drive:
+    runs-on: windows-2022
+    timeout-minutes: 120
+    env:
+      MIX_ENV: dev
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.95.0
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: windows-agent
+          workspaces: . -> target
+      - uses: elixir-vibe/actions/setup-elixir@v1
+        with:
+          otp-version: "29.0.2"
+          elixir-version: "1.20.2"
+          cache-prefix: windows-agent-v1
+          restore-plt-cache: "false"
+      - run: mix compile
+      - name: Drive the controlled form example
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts
+          GPUI_INSPECT=1 mix run --no-halt apps/gpui/examples/getting_started/04_controlled_form.exs \
+            > artifacts/app.log 2>&1 &
+
+          inspect() { echo "+ gpui.inspect $*"; mix gpui.inspect "$@"; echo; }
+
+          for _ in $(seq 1 180); do
+            if mix gpui.inspect windows > /dev/null 2>&1; then break; fi
+            sleep 2
+          done
+
+          inspect windows
+          inspect capabilities
+          inspect aria_snapshot
+          inspect fill display-name "Grace Hopper"
+          inspect expect display-name value "Grace Hopper"
+          inspect check notifications
+          inspect expect notifications checked
+          inspect click save
+          inspect expect Saved visible
+          inspect screenshot "$PWD/artifacts/form.png"
+          inspect resize 640 480
+          inspect screenshot "$PWD/artifacts/form-640.png"
+          inspect health
+          inspect close
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-agent
+          path: artifacts/
