@@ -10,6 +10,13 @@ const COMMAND_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 #[cfg(feature = "native-test")]
 const MAX_PENDING_COMMANDS: usize = 64;
 
+/// Moves a simulated drag makes between press and release. A pointer reports a drag as many
+/// moves: GPUI starts a drag (`on_drag`) on the first move past its threshold and reports
+/// `on_drag_move` only on the moves after it, so a single move would press and release
+/// without dragging anything.
+#[cfg(feature = "native-test")]
+const DRAG_STEPS: u16 = 8;
+
 #[cfg(feature = "native-test")]
 type TestCommandReply<T> = std::sync::mpsc::SyncSender<Result<T, String>>;
 
@@ -186,11 +193,14 @@ fn initialize(width: f32, height: f32) -> TestSession {
     // phx-blur) only inside the active window.
     context.update(|window, _cx| window.activate_window());
     context.run_until_parked();
-    context.draw(
-        gpui::Point::default(),
-        gpui::size(gpui::px(width), gpui::px(height)),
-        |_window, _cx| root.clone().into_any_element(),
-    );
+    // The window itself takes the session's size (a test window opens at the test
+    // display's size): every later frame, and anything `w-full`, is laid out in it.
+    let size = gpui::size(gpui::px(width), gpui::px(height));
+    context.simulate_resize(size);
+    context.run_until_parked();
+    context.draw(gpui::Point::default(), size, |_window, _cx| {
+        root.clone().into_any_element()
+    });
 
     TestSession {
         runtime,
@@ -345,11 +355,14 @@ fn handle_non_stop_command(session: &mut TestSession, command: TestCommand) {
                 gpui::MouseButton::Left,
                 gpui::Modifiers::default(),
             );
-            session.context.simulate_mouse_move(
-                end,
-                Some(gpui::MouseButton::Left),
-                gpui::Modifiers::default(),
-            );
+            for step in 1..=DRAG_STEPS {
+                let progress = f32::from(step) / f32::from(DRAG_STEPS);
+                session.context.simulate_mouse_move(
+                    start + (end - start) * progress,
+                    Some(gpui::MouseButton::Left),
+                    gpui::Modifiers::default(),
+                );
+            }
             session.context.simulate_mouse_up(
                 end,
                 gpui::MouseButton::Left,

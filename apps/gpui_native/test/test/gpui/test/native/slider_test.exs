@@ -20,10 +20,11 @@ defmodule GPUI.Test.Native.SliderTest do
     %{x: x, y: y, width: width, height: height} = bounds(ui, "volume")
     drag(ui, {x + width * 0.25, y + height / 2}, {x + width * 0.75, y + height / 2})
 
-    assert_receive {:gpui, ^ui, {:event, %{type: :change, event: "changed", value: value}}}
+    assert_receive {:gpui, ^ui, {:event, %{type: :release, event: "released", value: value}}}
                    when value > 25.0
 
-    assert_receive {:gpui, ^ui, {:event, %{type: :release, event: "released", value: ^value}}}
+    # A drag reports a change per move it makes; the last is the value it releases at.
+    assert value == List.last(changes(ui))
     render(ui, SliderView, value: value, disabled: false)
     settle(ui)
     refute_receive {:gpui, ^ui, {:event, %{event: "changed"}}}
@@ -35,5 +36,14 @@ defmodule GPUI.Test.Native.SliderTest do
     %{x: x, y: y, width: width, height: height} = bounds(ui, "volume")
     drag(ui, {x + width * 0.25, y + height / 2}, {x + width * 0.75, y + height / 2})
     refute_receive {:gpui, ^ui, {:event, _}}
+  end
+
+  defp changes(ui) do
+    receive do
+      {:gpui, ^ui, {:event, %{type: :change, event: "changed", value: value}}} ->
+        [value | changes(ui)]
+    after
+      0 -> []
+    end
   end
 end
