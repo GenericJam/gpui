@@ -104,6 +104,33 @@ defmodule GPUI.DevServer.LauncherTest do
     Launcher.stop("again")
   end
 
+  test "headless runs the app with GPUI_HEADLESS=1, and restart keeps it" do
+    launch!(%{"command" => "elixir #{@fake_app}", "name" => "hidden", "headless" => true})
+    assert {:ok, endpoint} = Apps.endpoint("hidden")
+
+    assert {:ok, %{"value" => "1"}} =
+             Client.request(endpoint, "getenv", %{"name" => "GPUI_HEADLESS"})
+
+    assert {:ok, %{status: :running}} = Launcher.restart("hidden", 30_000)
+    assert {:ok, endpoint} = Apps.endpoint("hidden")
+
+    assert {:ok, %{"value" => "1"}} =
+             Client.request(endpoint, "getenv", %{"name" => "GPUI_HEADLESS"})
+
+    Launcher.stop("hidden")
+
+    launch!(%{"command" => "elixir #{@fake_app}", "name" => "shown"})
+    assert {:ok, endpoint} = Apps.endpoint("shown")
+
+    assert {:ok, %{"value" => nil}} =
+             Client.request(endpoint, "getenv", %{"name" => "GPUI_HEADLESS"})
+
+    Launcher.stop("shown")
+
+    assert {:error, "headless must be true or false"} =
+             Launcher.launch(%{"command" => "elixir #{@fake_app}", "headless" => "yes"})
+  end
+
   test "default handles count up" do
     a = launch!(%{"command" => "elixir #{@fake_app}"})
     b = launch!(%{"command" => "elixir #{@fake_app}"})

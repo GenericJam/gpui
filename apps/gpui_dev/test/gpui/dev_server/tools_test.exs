@@ -33,10 +33,23 @@ defmodule GPUI.DevServer.ToolsTest do
   end
 
   test "the server's own inspector specs all map to valid tools" do
-    for spec <- GPUI.Inspector.Server.specs() |> JSON.encode!() |> JSON.decode!() do
-      tool = Tools.app_tool(spec)
-      assert is_binary(tool["name"]) and tool["description"] not in [nil, ""]
-      assert tool["inputSchema"]["type"] == "object"
-    end
+    tools =
+      for spec <- GPUI.Inspector.Server.specs() |> JSON.encode!() |> JSON.decode!() do
+        tool = Tools.app_tool(spec)
+        assert is_binary(tool["name"]) and tool["description"] not in [nil, ""]
+        assert tool["inputSchema"]["type"] == "object"
+        tool
+      end
+
+    # Recording and replaying are tools like any other command.
+    by_name = Map.new(tools, &{&1["name"], &1})
+
+    assert %{"path" => _, "screenshots" => _} =
+             by_name["trace_start"]["inputSchema"]["properties"]
+
+    assert by_name["trace_stop"]
+
+    assert %{"steps" => _, "trace" => _, "health" => _} =
+             by_name["run_flow"]["inputSchema"]["properties"]
   end
 end

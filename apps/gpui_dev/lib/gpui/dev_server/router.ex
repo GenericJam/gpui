@@ -14,6 +14,7 @@ defmodule GPUI.DevServer.Router do
   end
 
   forward("/stream", GPUI.DevServer.FrameStream)
+  forward("/traces", GPUI.DevServer.TraceFiles)
 
   scope "/" do
     pipe_through(:browser)

@@ -13,7 +13,8 @@ look at them, and read what the app printed — without anyone clicking around.
   `file_chooser`, `screenshot` (returned as an image), `logs`, `eval`, and the rest
   (see the [inspector guide](https://hexdocs.pm/gpui/inspector.html)).
 - **`/`** — a dashboard: running apps, launch/stop/restart, each window's screenshot
-  or a live view, recent events, Logger messages and process output.
+  or a live view, recent events, Logger messages and process output, and recent
+  traces, each opening its step-by-step viewer.
 - **`/stream?app=HANDLE&window=ID&fps=4`** — a window as a live
   `multipart/x-mixed-replace` PNG stream (open it in a browser or an `<img>`).
 
@@ -105,7 +106,7 @@ Host tools manage app processes:
 | Tool | What it does |
 | --- | --- |
 | `apps` | Apps the server can drive: those it launched, and any other app running with `GPUI_INSPECT=1`. Each has a `handle`. |
-| `launch` | Starts an app (`command`, default `mix run --no-halt`; `cwd`; `env`; `name`) with inspection on, waits until it can be driven, and captures its stdout/stderr. |
+| `launch` | Starts an app (`command`, default `mix run --no-halt`; `cwd`; `env`; `name`; `headless: true` for windows that never appear on screen or take the user's mouse and keyboard) with inspection on, waits until it can be driven, and captures its stdout/stderr. |
 | `stop` | Asks the app to stop, then kills it after 5 s. |
 | `restart` | Stops and starts it again with the same command. |
 | `output` | Captured stdout/stderr; pass the returned `next` as `since` to read only newer lines. |
@@ -122,7 +123,7 @@ carrying its message.
 A typical session:
 
 ```text
-launch {"cwd": "/path/to/app", "env": {"MY_APP_DATA_DIR": "/tmp/scratch"}}
+launch {"cwd": "/path/to/app", "headless": true, "env": {"MY_APP_DATA_DIR": "/tmp/scratch"}}
 aria_snapshot {}                      # what is on screen, with #ids to target
 fill {"target": {"role": "textbox", "name": "Title"}, "text": "Invoice 8"}
 file_chooser {"paths": ["/tmp/scratch/invoice.pdf"]}   # before the click that asks
@@ -136,8 +137,53 @@ Actions wait until their target can take the input, then report what the app did
 with it; `expect` retries until its condition holds. Inputs change the app's real
 data, so point it at scratch folders through `env`.
 
-After editing the app's own code, `reload` loads it into the running app. Changes to a
-dependency it uses by path (GPUI itself) or to native code need `restart`.
+After editing Elixir code, the app's own or a dependency it uses by path (GPUI itself),
+`reload` loads it into the running app. Native (Rust) changes need `restart`; `reload`
+says so with `restart_required: true`.
+
+## Traces and flows
+
+`trace_start`, `trace_stop` and `run_flow` are tools like the other inspector
+commands (see "Tracing" and "Flows and smoke tests" in the
+[inspector guide](https://hexdocs.pm/gpui/inspector.html)):
+
+```text
+trace_start {"name": "save profile"}  # every tool call from here is a recorded step
+fill {"target": "display-name", "text": "Grace Hopper"}
+click {"target": "save"}
+expect {"target": {"text": "Saved", "exact": true}, "visible": true}
+trace_stop {}                         # {dir, steps, failed, index, flow}
+run_flow {"path": "/path/to/dir/flow.json"}   # {passed, failed: {index, cmd, error}, health}
+```
+
+`trace_stop` writes `index.html`, a viewer of every step with its before/after
+screenshots, arguments, result or error and logs, and `flow.json`, the steps worth
+replaying. The dashboard's Traces list shows the traces recorded through the server
+(and any in the default `gpui/traces` cache directory); each opens its viewer at
+`/traces/ID/index.html`, also while it is still recording. The dashboard's own
+polling and live view never become steps of a trace.
+
+## Smoke tests: `mix gpui.smoke`
+
+Save the flows worth keeping in `smoke/` and replay them all against a fresh app:
+
+```bash
+mix gpui.smoke                                   # smoke/*.json, app started with `mix run --no-halt`
+mix gpui.smoke smoke/save_profile.json --headless
+mix gpui.smoke --command "mix run --no-halt priv/app.exs" --env MY_APP_DATA_DIR=/tmp/scratch
+mix gpui.smoke --retries 1 --junit _build/smoke.xml --fail-fast
+mix gpui.smoke --endpoint /path/to/endpoint.json # an app already running with GPUI_INSPECT=1
+```
+
+It launches the app as the `launch` tool does (inspection on; `--headless` adds
+`GPUI_HEADLESS=1`), waits until it can be driven, replays each flow and stops the app.
+A flow fails at its first failing step, reported with its number, command and error,
+or when the app's health (compared before and after each flow) shows a runtime process
+that died or restarted or an error logged meanwhile. Each flow is traced under
+`--artifacts-dir` (default `_build/gpui_smoke/<flow>-<hash of its file>/`); traces of
+failures are kept and printed, passing ones removed. A launched app that died during a
+flow is restarted for the next. The exit status is non-zero when any flow failed.
+`mix help gpui.smoke` lists every option.
 
 ## Apps not started by the server
 

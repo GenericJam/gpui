@@ -40,7 +40,8 @@ defmodule Mix.Tasks.Gpui.Inspect do
 
       mix gpui.inspect menus
       mix gpui.inspect menu File Save
-      mix gpui.inspect file_chooser [PATH...] [--cancel]  # queue an answer, or list them
+      mix gpui.inspect file_chooser [PATH...] [--cancel | --clear]  # queue an answer,
+                                                 # drop unused ones, or list them
 
   Asserting, waiting and the application:
 
@@ -54,6 +55,16 @@ defmodule Mix.Tasks.Gpui.Inspect do
       mix gpui.inspect health | attest | capabilities | specs
       mix gpui.inspect reload                    # recompile edited code into the running app
       mix gpui.inspect eval 'CODE'               # Elixir in the app; `runtime` is bound
+
+  Recording and replaying (`GPUI.Inspector.Trace`, `GPUI.Inspector.Flow`):
+
+      mix gpui.inspect trace_start [DIR] [--name NAME] [--no-screenshots]
+      mix gpui.inspect trace_stop                # writes DIR/index.html and DIR/flow.json
+      mix gpui.inspect run_flow FLOW.json [--trace DIR] [--no-health]
+
+  Every command between `trace_start` and `trace_stop` is a step of the trace; open its
+  `index.html` to see them with screenshots, and keep its `flow.json` as a smoke test
+  (`mix gpui.smoke` in `gpui_dev` runs a directory of them).
 
   A TARGET is an element id, an accessibility label, a text run's text, `X,Y` in window
   points, or a selector as JSON: `'{"role": "button", "name": "Save"}'` (keys `role`,
@@ -84,11 +95,16 @@ defmodule Mix.Tasks.Gpui.Inspect do
     format: :string,
     gone: :boolean,
     cancel: :boolean,
+    clear: :boolean,
     exact: :boolean,
     force: :boolean,
     timeout: :integer,
     since: :integer,
-    level: :string
+    level: :string,
+    name: :string,
+    screenshots: :boolean,
+    trace: :string,
+    health: :boolean
   ]
 
   @impl Mix.Task
@@ -154,6 +170,7 @@ defmodule Mix.Tasks.Gpui.Inspect do
 
   defp command_args("file_chooser", paths, opts) do
     cond do
+      opts[:clear] -> %{clear: true}
       opts[:cancel] -> %{cancel: true}
       paths == [] -> %{}
       true -> %{paths: Enum.map(paths, &Path.expand/1)}
@@ -177,6 +194,21 @@ defmodule Mix.Tasks.Gpui.Inspect do
   defp command_args("events", [n], _opts), do: %{limit: String.to_integer(n)}
   defp command_args("logs", [], opts), do: %{since: opts[:since], level: opts[:level]}
   defp command_args("eval", [code], _opts), do: %{code: code}
+
+  defp command_args("trace_start", [], opts),
+    do: %{name: opts[:name], screenshots: opts[:screenshots]}
+
+  defp command_args("trace_start", [dir], opts),
+    do: Map.put(command_args("trace_start", [], opts), :path, Path.expand(dir))
+
+  defp command_args("trace_stop", [], _opts), do: %{}
+
+  defp command_args("run_flow", [path], opts),
+    do: %{
+      path: Path.expand(path),
+      trace: opts[:trace] && Path.expand(opts[:trace]),
+      health: opts[:health]
+    }
 
   defp command_args(cmd, [], _opts)
        when cmd in ~w(windows layout assigns dialogs settle mark health attest reload

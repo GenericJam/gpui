@@ -1,11 +1,12 @@
 defmodule GPUI.DevServer.DashboardLive do
   @moduledoc false
   # The dev server dashboard: running apps, launch/stop/restart, each window's latest
-  # screenshot (or a live stream of it), recent events, Logger messages and process output.
+  # screenshot (or a live stream of it), recent events, Logger messages and process output,
+  # and recent traces (served by `GPUI.DevServer.TraceFiles`).
 
   use Phoenix.LiveView
 
-  alias GPUI.DevServer.{Apps, FrameStream, Launcher}
+  alias GPUI.DevServer.{Apps, FrameStream, Launcher, Traces}
   alias GPUI.Inspector.Client
 
   @tick_ms 2_000
@@ -14,6 +15,7 @@ defmodule GPUI.DevServer.DashboardLive do
   def mount(_params, _session, socket) do
     if connected?(socket) do
       Phoenix.PubSub.subscribe(GPUI.DevServer.PubSub, "apps")
+      Phoenix.PubSub.subscribe(GPUI.DevServer.PubSub, "traces")
       :timer.send_interval(@tick_ms, :tick)
     end
 
@@ -30,6 +32,7 @@ defmodule GPUI.DevServer.DashboardLive do
         notice: nil,
         busy: MapSet.new(),
         output_pending: false,
+        traces: Traces.list(),
         form: %{"command" => Launcher.default_command(), "cwd" => File.cwd!(), "name" => ""}
       )
 
@@ -40,6 +43,9 @@ defmodule GPUI.DevServer.DashboardLive do
   def handle_info(:tick, socket), do: {:noreply, refresh(socket)}
 
   def handle_info({:app, :changed, _handle}, socket), do: {:noreply, refresh(socket)}
+
+  def handle_info({:traces, :changed}, socket),
+    do: {:noreply, assign(socket, traces: Traces.list())}
 
   def handle_info({:app, :output, handle}, %{assigns: %{selected: handle}} = socket) do
     if socket.assigns.output_pending do
@@ -82,6 +88,9 @@ defmodule GPUI.DevServer.DashboardLive do
     socket = assign(socket, notice: "Restarting #{handle}…")
     {:noreply, start_async(socket, {:host, handle}, fn -> Launcher.restart(handle) end)}
   end
+
+  def handle_event("traces", _params, socket),
+    do: {:noreply, assign(socket, traces: Traces.list())}
 
   def handle_event("shot", %{"window" => window}, socket),
     do: {:noreply, shoot(socket, String.to_integer(window))}
@@ -173,7 +182,7 @@ defmodule GPUI.DevServer.DashboardLive do
   end
 
   defp request(endpoint, cmd, args, default) do
-    case Client.request(endpoint, cmd, args, 10_000) do
+    case Client.request(endpoint, cmd, args, 10_000, trace: false) do
       {:ok, result} when is_list(result) -> result
       _failed -> default
     end
@@ -254,6 +263,25 @@ defmodule GPUI.DevServer.DashboardLive do
               <button phx-click="restart" phx-value-handle={app.handle} class="text-xs bg-zinc-800 hover:bg-zinc-700 rounded px-2">Restart</button>
             </div>
           </div>
+        </div>
+        <div class="flex flex-col gap-2">
+          <div class="flex items-center gap-2">
+            <h2 class="text-sm text-zinc-400">Traces</h2>
+            <button phx-click="traces" class="text-xs bg-zinc-800 hover:bg-zinc-700 rounded px-2">Refresh</button>
+          </div>
+          <p :if={@traces == []} class="text-sm text-zinc-500">No traces yet: trace_start, act, trace_stop.</p>
+          <a
+            :for={trace <- @traces}
+            href={"/traces/#{trace.id}/index.html"}
+            target="_blank"
+            class="rounded border border-zinc-800 hover:border-zinc-600 p-2 text-sm block"
+          >
+            <span class="font-semibold">{trace.name}</span>
+            <span class="text-zinc-400">{trace.steps} steps</span>
+            <span :if={trace.failed > 0} class="text-red-400">{trace.failed} failed</span>
+            <span :if={trace.recording} class="text-amber-300">recording</span>
+            <div class="mono text-zinc-500 truncate">{trace.started_at}</div>
+          </a>
         </div>
       </aside>
       <main class="flex-1 flex flex-col min-w-0">

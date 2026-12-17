@@ -85,12 +85,17 @@ defmodule GPUI.Inspector.Client do
 
   @doc """
   Sends `cmd` with `args` (a map; `nil` values are dropped) and returns the result, or the
-  application's error message. `timeout` bounds the whole reply in ms.
+  application's error message. `timeout` bounds the whole reply in ms. Options:
+  `trace: false` keeps the request out of a trace the application is recording (for
+  tools that poll it).
   """
-  @spec request(endpoint(), String.t(), map(), timeout()) :: {:ok, term()} | {:error, String.t()}
-  def request(endpoint, cmd, args \\ %{}, timeout \\ 120_000) do
+  @spec request(endpoint(), String.t(), map(), timeout(), keyword()) ::
+          {:ok, term()} | {:error, String.t()}
+  def request(endpoint, cmd, args \\ %{}, timeout \\ 120_000, opts \\ []) do
     args = Map.reject(args, fn {_key, value} -> is_nil(value) end)
-    line = JSON.encode!(%{token: endpoint["token"], cmd: cmd, args: args})
+    request = %{token: endpoint["token"], cmd: cmd, args: args}
+    request = if opts[:trace] == false, do: Map.put(request, :trace, false), else: request
+    line = JSON.encode!(request)
 
     case :gen_tcp.connect(
            ~c"127.0.0.1",

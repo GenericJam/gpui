@@ -1,0 +1,474 @@
+defmodule GPUI.Inspector.Trace do
+  @moduledoc """
+  Records what is done to a running application, step by step, as Playwright's traces
+  do: each inspector command (`GPUI.Inspector.Server`'s protocol) with its arguments,
+  result or error, duration and the action's verdict; for acting and asserting commands
+  a screenshot before and after (development builds; otherwise the step says capture was
+  unavailable) and the accessibility outline after; and the `Logger` warnings and errors
+  emitted while it ran.
+
+  The endpoint's `trace_start` / `trace_stop` commands record everything sent to it in
+  between. From Elixir:
+
+      {:ok, trace} = GPUI.Inspector.Trace.start(runtime, path: "tmp/trace")
+      GPUI.Inspector.Trace.run(trace, "fill", %{"target" => "display-name", "text" => "Ada"})
+      GPUI.Inspector.Trace.run(trace, "expect", %{"target" => "display-name", "value" => "Ada"})
+      %{dir: dir} = GPUI.Inspector.Trace.stop(trace)
+
+  A trace directory holds:
+
+    * `trace.jsonl` — a `{"type": "trace", ...}` header, then one `{"type": "step", ...}`
+      line per command, appended as each finishes, so a crash keeps every finished step;
+      `{"type": "end", ...}` when the trace stops;
+    * `shots/NNNN-before.png`, `shots/NNNN-after.png` — the window around each acting or
+      asserting step (and a `screenshot` command's own image);
+    * `index.html` — a viewer that needs no server and loads nothing from the network:
+      open it in a browser;
+    * `flow.json` — the replayable steps that succeeded, as a `GPUI.Inspector.Flow`.
+
+  `index.html` and `flow.json` are written when the trace stops, also when the runtime
+  or the process that started the trace goes away; `write_report/1` writes them again
+  from `trace.jsonl` (a trace cut short by a crash, say).
+
+  A step line has `index` (from 1), `time`, `cmd`, `args`, `window`, `ok` with `result`
+  or `error`, `verdict` (an action's `effect.verdict`, an assertion's pass),
+  `duration_ms`, `screenshots` (`{"before": file, "after": file}`, or why there are none),
+  `aria_snapshot` (after the step) and `logs` (warnings and errors logged meanwhile).
+  """
+
+  use GenServer
+
+  alias GPUI.Inspector
+  alias GPUI.Inspector.{Flow, Log, Server}
+  alias GPUI.Inspector.Trace.Viewer
+
+  @version 1
+  @stop_wait_ms 30_000
+
+  @typedoc "A running trace."
+  @type t :: pid()
+
+  @typedoc "What `stop/1` reports."
+  @type summary :: %{
+          dir: Path.t(),
+          steps: non_neg_integer(),
+          failed: non_neg_integer(),
+          screenshots: non_neg_integer(),
+          files: [String.t()],
+          index: Path.t(),
+          flow: Path.t()
+        }
+
+  @doc "Where traces go unless told otherwise: `<user cache>/gpui/traces`."
+  @spec root() :: Path.t()
+  def root, do: Path.join(:filename.basedir(:user_cache, "gpui"), "traces")
+
+  @doc """
+  Starts recording steps for `runtime`. Options:
+
+    * `:path` — the trace directory (created; default a new one under `root/0` named by
+      the time);
+    * `:screenshots` — capture the window around acting and asserting steps (default
+      `true`; builds without window capture record that it was unavailable);
+    * `:app` — the application's name for the viewer.
+
+  The trace stops by itself, writing its report, when `runtime` or the calling process
+  exits.
+  """
+  @spec start(GenServer.server(), keyword()) :: {:ok, t()} | {:error, String.t()}
+  def start(runtime, opts \\ []) do
+    case GenServer.whereis(runtime) do
+      pid when is_pid(pid) ->
+        GenServer.start(__MODULE__, Keyword.merge(opts, runtime: pid, owner: self()))
+
+      _ ->
+        {:error, "no such runtime: #{inspect(runtime)}"}
+    end
+  end
+
+  @doc """
+  Runs inspector command `cmd` with `args` (string keys, as on the wire) through
+  `GPUI.Inspector.Server.run/3` and records it as a step. Returns the result or raises
+  the command's error, as the command would untraced. While the trace is stopping the
+  command runs unrecorded; when the trace has already ended it exits with
+  `:trace_ended` before running anything.
+  """
+  @spec run(t(), String.t(), map()) :: term()
+  def run(trace, cmd, args \\ %{}) do
+    args = normalize(args)
+
+    case begin(trace) do
+      # Stopping: commands that arrive now run unrecorded.
+      {:untraced, runtime} -> Server.run(runtime, cmd, args)
+      step -> run_step(trace, step, cmd, args)
+    end
+  end
+
+  defp begin(trace) do
+    GenServer.call(trace, :begin)
+  catch
+    :exit, _ended -> exit(:trace_ended)
+  end
+
+  defp run_step(trace, step, cmd, args) do
+    captured? = Flow.captured?(cmd, args)
+    window = args["window"]
+    mark = Log.mark()
+    time = DateTime.utc_now()
+    {before, step} = if captured?, do: shoot(step, window, "before"), else: {nil, step}
+    started = System.monotonic_time(:microsecond)
+
+    {outcome, stacktrace} =
+      try do
+        {{:ok, Server.run(step.runtime, cmd, args)}, nil}
+      catch
+        kind, reason -> {{kind, reason}, __STACKTRACE__}
+      end
+
+    duration_ms = div(System.monotonic_time(:microsecond) - started, 1_000)
+    {after_shot, step} = if captured?, do: shoot(step, window, "after"), else: {nil, step}
+
+    record =
+      %{
+        type: "step",
+        index: step.index,
+        time: DateTime.to_iso8601(time),
+        cmd: cmd,
+        args: args,
+        window: window,
+        duration_ms: duration_ms,
+        logs: Enum.map(Log.since(mark, :warning), &Map.take(&1, [:time, :level, :message]))
+      }
+      |> Map.merge(outcome_fields(cmd, outcome, stacktrace, step))
+      |> Map.merge(capture_fields(captured?, step, window, {before, after_shot}))
+
+    try do
+      GenServer.call(trace, {:record, step.ref, record, step.capture})
+    catch
+      # The trace ended meanwhile (its runtime or owner went away, or a stop gave up
+      # waiting): the step can't be kept, the command's answer still can.
+      :exit, _gone -> :ok
+    end
+
+    case outcome do
+      {:ok, result} -> result
+      {kind, reason} -> :erlang.raise(kind, reason, stacktrace)
+    end
+  end
+
+  @doc "The trace's directory."
+  @spec dir(t()) :: Path.t()
+  def dir(trace), do: GenServer.call(trace, :dir)
+
+  @doc """
+  Stops recording and writes `index.html` and `flow.json`. Returns the directory, the
+  number of steps, how many failed, how many screenshots were taken and the files written.
+
+  Steps still running when it is called are waited for (up to #{div(@stop_wait_ms, 1_000)}
+  s) and recorded; commands that start meanwhile run unrecorded.
+  """
+  @spec stop(t()) :: summary()
+  def stop(trace), do: GenServer.call(trace, :stop, @stop_wait_ms + 30_000)
+
+  @doc """
+  What `stop/1` reports, read from a trace directory: for a trace that already ended
+  (its runtime or owner went away) or one cut short.
+  """
+  @spec summary(Path.t()) :: {:ok, summary()} | {:error, String.t()}
+  def summary(dir) do
+    with {:ok, %{steps: steps}} <- read(dir) do
+      shots =
+        Enum.reduce(steps, 0, fn
+          %{"screenshots" => %{} = files}, sum -> sum + map_size(files)
+          _step, sum -> sum
+        end)
+
+      {:ok,
+       %{
+         dir: dir,
+         steps: length(steps),
+         failed: Enum.count(steps, &(&1["ok"] != true)),
+         screenshots: shots,
+         files:
+           ["trace.jsonl", "index.html", "flow.json"] ++ if(shots > 0, do: ["shots/"], else: []),
+         index: Path.join(dir, "index.html"),
+         flow: Path.join(dir, "flow.json")
+       }}
+    end
+  end
+
+  @doc """
+  Reads a trace directory: `%{trace: header, steps: [step], ended: end_line | nil}`, steps
+  in index order. A line cut short by a crash is skipped.
+  """
+  @spec read(Path.t()) :: {:ok, map()} | {:error, String.t()}
+  def read(dir) do
+    case File.read(Path.join(dir, "trace.jsonl")) do
+      {:ok, body} ->
+        lines =
+          for line <- String.split(body, "\n", trim: true),
+              {:ok, %{"type" => _} = decoded} <- [JSON.decode(line)],
+              do: decoded
+
+        {:ok,
+         %{
+           trace: Enum.find(lines, %{}, &(&1["type"] == "trace")),
+           steps: lines |> Enum.filter(&(&1["type"] == "step")) |> Enum.sort_by(& &1["index"]),
+           ended: Enum.find(lines, &(&1["type"] == "end"))
+         }}
+
+      {:error, reason} ->
+        {:error, "no trace in #{dir}: #{:file.format_error(reason)}"}
+    end
+  end
+
+  @doc """
+  (Re)writes `index.html` and `flow.json` from the directory's `trace.jsonl`. Returns
+  their paths.
+  """
+  @spec write_report(Path.t()) :: {:ok, %{index: Path.t(), flow: Path.t()}} | {:error, String.t()}
+  def write_report(dir) do
+    with {:ok, trace} <- read(dir) do
+      index = Path.join(dir, "index.html")
+      flow = Path.join(dir, "flow.json")
+      File.write!(index, Viewer.render(trace))
+      Flow.write!(flow, Flow.from_steps(trace.steps, flow_name(dir, trace.trace)))
+      {:ok, %{index: index, flow: flow}}
+    end
+  end
+
+  @doc """
+  The viewer page for a trace directory as its `trace.jsonl` is now (also while it is
+  still recording), without writing it.
+  """
+  @spec render_html(Path.t()) :: {:ok, iodata()} | {:error, String.t()}
+  def render_html(dir) do
+    with {:ok, trace} <- read(dir), do: {:ok, Viewer.render(trace)}
+  end
+
+  defp flow_name(dir, header), do: header["name"] || Path.basename(dir)
+
+  ## The recorder
+
+  @impl GenServer
+  def init(opts) do
+    runtime = Keyword.fetch!(opts, :runtime)
+    dir = Path.expand(opts[:path] || default_dir())
+
+    with :ok <- File.mkdir_p(dir),
+         :ok <- clean(dir) do
+      runtime_ref = Process.monitor(runtime)
+      owner_ref = Process.monitor(Keyword.fetch!(opts, :owner))
+
+      capture =
+        if Keyword.get(opts, :screenshots, true), do: :on, else: {:off, "screenshots: false"}
+
+      header = %{
+        type: "trace",
+        version: @version,
+        name: opts[:name],
+        app: opts[:app],
+        started_at: DateTime.to_iso8601(DateTime.utc_now()),
+        os: :os.type() |> Tuple.to_list() |> Enum.map_join("/", &to_string/1),
+        screenshots: capture == :on
+      }
+
+      append!(dir, header)
+      Log.install()
+
+      {:ok,
+       %{
+         runtime: runtime,
+         dir: dir,
+         next: 1,
+         steps: 0,
+         capture: capture,
+         ends: %{runtime_ref => "the runtime stopped", owner_ref => "its owner stopped"},
+         running: %{},
+         stopping: nil
+       }}
+    else
+      {:error, reason} -> {:stop, "can't write a trace to #{dir}: #{format_error(reason)}"}
+    end
+  end
+
+  # A reused directory starts empty of an earlier trace's files.
+  defp clean(dir) do
+    for name <- ~w(trace.jsonl index.html flow.json), do: File.rm(Path.join(dir, name))
+    File.rm_rf(Path.join(dir, "shots"))
+    :ok
+  end
+
+  defp format_error(reason) when is_atom(reason), do: :file.format_error(reason)
+  defp format_error(reason), do: inspect(reason)
+
+  defp default_dir do
+    stamp = Calendar.strftime(DateTime.utc_now(), "%Y%m%d-%H%M%S")
+    Path.join(root(), "#{stamp}-#{System.unique_integer([:positive])}")
+  end
+
+  # Each running step is watched through its caller, so a stop waits for it to be
+  # recorded, or for its caller to exit.
+  @impl GenServer
+  def handle_call(:begin, _from, %{stopping: %{}} = state),
+    do: {:reply, {:untraced, state.runtime}, state}
+
+  def handle_call(:begin, {caller, _tag}, state) do
+    ref = Process.monitor(caller)
+
+    step = %{
+      index: state.next,
+      ref: ref,
+      runtime: state.runtime,
+      dir: state.dir,
+      capture: state.capture
+    }
+
+    {:reply, step,
+     %{state | next: state.next + 1, running: Map.put(state.running, ref, step.index)}}
+  end
+
+  def handle_call({:record, ref, record, capture}, _from, state) do
+    Process.demonitor(ref, [:flush])
+    append!(state.dir, record)
+
+    state = %{
+      state
+      | steps: state.steps + 1,
+        capture: if(state.capture == :on, do: capture, else: state.capture),
+        running: Map.delete(state.running, ref)
+    }
+
+    {:reply, :ok, state, {:continue, :maybe_finish}}
+  end
+
+  def handle_call(:dir, _from, state), do: {:reply, state.dir, state}
+
+  def handle_call(:stop, from, %{stopping: %{waiters: waiters}} = state),
+    do: {:noreply, put_in(state.stopping.waiters, [from | waiters])}
+
+  def handle_call(:stop, from, state) do
+    timer = Process.send_after(self(), :stop_timeout, @stop_wait_ms)
+    state = %{state | stopping: %{waiters: [from], timer: timer}}
+    {:noreply, state, {:continue, :maybe_finish}}
+  end
+
+  @impl GenServer
+  def handle_continue(:maybe_finish, %{stopping: %{}, running: running} = state)
+      when map_size(running) == 0,
+      do: finish(state, "stopped")
+
+  def handle_continue(:maybe_finish, state), do: {:noreply, state}
+
+  @impl GenServer
+  def handle_info({:DOWN, ref, :process, _pid, _reason}, state) do
+    case state.ends do
+      %{^ref => reason} ->
+        finish(state, reason)
+
+      _step_caller ->
+        {:noreply, %{state | running: Map.delete(state.running, ref)}, {:continue, :maybe_finish}}
+    end
+  end
+
+  def handle_info(:stop_timeout, state) do
+    n = map_size(state.running)
+    finish(state, "stopped; #{n} step(s) still running were not recorded")
+  end
+
+  defp finish(state, reason) do
+    append!(state.dir, %{
+      type: "end",
+      reason: reason,
+      stopped_at: DateTime.to_iso8601(DateTime.utc_now()),
+      steps: state.steps
+    })
+
+    {:ok, _report} = write_report(state.dir)
+    {:ok, summary} = summary(state.dir)
+
+    with %{waiters: waiters, timer: timer} <- state.stopping do
+      Process.cancel_timer(timer)
+      Enum.each(waiters, &GenServer.reply(&1, summary))
+    end
+
+    {:stop, :normal, state}
+  end
+
+  defp append!(dir, record),
+    do: File.write!(Path.join(dir, "trace.jsonl"), [JSON.encode!(record), "\n"], [:append])
+
+  ## Steps
+
+  defp normalize(args) when is_map(args), do: args |> JSON.encode!() |> JSON.decode!()
+
+  defp outcome_fields(cmd, {:ok, result}, _stacktrace, step) do
+    result = keep_png(cmd, result, step)
+    json = Server.jsonable(result)
+    %{ok: true, result: json, verdict: verdict(json)}
+  end
+
+  defp outcome_fields(_cmd, {kind, reason}, stacktrace, _step),
+    do: %{ok: false, error: Server.error_message(kind, reason, stacktrace)}
+
+  # A screenshot's own image is kept as a file, not as base64 in the step line.
+  defp keep_png("screenshot", %{png: png} = shot, step) when is_binary(png) do
+    name = shot_name(step.index, "screenshot")
+    File.mkdir_p!(Path.join(step.dir, "shots"))
+    File.write!(Path.join(step.dir, name), Base.decode64!(png))
+    shot |> Map.delete(:png) |> Map.put(:file, name)
+  end
+
+  defp keep_png(_cmd, result, _step), do: result
+
+  defp verdict(%{effect: %{verdict: verdict}}), do: verdict
+  defp verdict(%{pass: true}), do: "pass"
+  defp verdict(_result), do: nil
+
+  defp capture_fields(false, _step, _window, _shots), do: %{}
+
+  defp capture_fields(true, step, window, {before, after_shot}) do
+    screenshots =
+      case {step.capture, before, after_shot} do
+        {{:off, reason}, nil, nil} -> "unavailable: #{reason}"
+        _taken -> %{before: before, after: after_shot} |> Map.reject(&is_nil(elem(&1, 1)))
+      end
+
+    %{screenshots: screenshots, aria_snapshot: aria(step, window)}
+  end
+
+  defp aria(step, window) do
+    opts = if window, do: [window: window], else: []
+    Inspector.aria_snapshot(step.runtime, opts).snapshot
+  rescue
+    error in ArgumentError -> "unavailable: #{Exception.message(error)}"
+  catch
+    :exit, reason -> "unavailable: #{inspect(reason)}"
+  end
+
+  # A capture that fails because this build or display has none turns capture off for the
+  # rest of the trace; another failure (the window just closed) costs only that shot.
+  defp shoot(%{capture: :on} = step, window, moment) do
+    name = shot_name(step.index, moment)
+    opts = if window, do: [window: window], else: []
+
+    try do
+      Inspector.screenshot(step.runtime, Path.join(step.dir, name), opts)
+      {name, step}
+    rescue
+      error in ArgumentError ->
+        message = Exception.message(error)
+
+        if message =~ ~r/development build|can't take screenshots/,
+          do: {nil, %{step | capture: {:off, message}}},
+          else: {nil, step}
+    catch
+      :exit, _reason -> {nil, step}
+    end
+  end
+
+  defp shoot(step, _window, _moment), do: {nil, step}
+
+  defp shot_name(index, moment),
+    do: "shots/#{String.pad_leading(Integer.to_string(index), 4, "0")}-#{moment}.png"
+end

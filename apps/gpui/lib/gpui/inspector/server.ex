@@ -29,7 +29,13 @@ defmodule GPUI.Inspector.Server do
       `file_chooser`;
     * asserting and waiting: `expect`, `settle`, `wait_for`;
     * the application: `logs`, `mark`, `health`, `attest`, `reload`, `eval`,
-      `capabilities`, `specs`.
+      `capabilities`, `specs`;
+    * recording and replaying: `trace_start` / `trace_stop` record every command the
+      endpoint handles in between as a trace (`GPUI.Inspector.Trace`) and write a viewer
+      and a replayable flow; `run_flow` replays one (`GPUI.Inspector.Flow`).
+
+  A request may carry `"trace": false` to stay out of a trace being recorded (a
+  dashboard polling the app, say).
 
   The endpoint also keeps a buffer of recent `Logger` messages (`GPUI.Inspector.Log`).
   """
@@ -38,7 +44,7 @@ defmodule GPUI.Inspector.Server do
   require Logger
 
   alias GPUI.Inspector
-  alias GPUI.Inspector.Diagnostics
+  alias GPUI.Inspector.{Diagnostics, Flow, Trace}
 
   @doc "Starts an endpoint for `runtime` when inspection is turned on; otherwise nothing."
   @spec maybe_start(pid(), module()) :: :ok
@@ -66,7 +72,7 @@ defmodule GPUI.Inspector.Server do
   def init(opts) do
     runtime = Keyword.fetch!(opts, :runtime)
     Process.flag(:trap_exit, true)
-    Process.monitor(runtime)
+    runtime_ref = Process.monitor(runtime)
 
     {:ok, socket} =
       :gen_tcp.listen(0, [
@@ -79,16 +85,74 @@ defmodule GPUI.Inspector.Server do
 
     {:ok, port} = :inet.port(socket)
     token = :crypto.strong_rand_bytes(24) |> Base.url_encode64(padding: false)
-    file = write_endpoint(port, token, Keyword.fetch!(opts, :app))
+    app = Keyword.fetch!(opts, :app)
+    file = write_endpoint(port, token, app)
     server = self()
     acceptor = spawn_link(fn -> accept(socket, runtime, token, server) end)
     GPUI.Inspector.Log.install()
     Logger.info("GPUI inspector listening on 127.0.0.1:#{port} (#{file})")
-    {:ok, %{socket: socket, file: file, acceptor: acceptor}}
+
+    {:ok,
+     %{
+       socket: socket,
+       file: file,
+       acceptor: acceptor,
+       runtime: runtime,
+       runtime_ref: runtime_ref,
+       app: inspect(app),
+       trace: nil
+     }}
   end
 
   @impl GenServer
-  def handle_info({:DOWN, _ref, :process, _runtime, _reason}, state), do: {:stop, :normal, state}
+  def handle_call(:trace, _from, state), do: {:reply, state.trace && elem(state.trace, 0), state}
+
+  def handle_call({:trace_start, _args}, _from, %{trace: {trace, _ref}} = state) do
+    error = "a trace is already recording to #{Trace.dir(trace)}; trace_stop it first"
+    {:reply, {:error, error}, state}
+  end
+
+  def handle_call({:trace_start, args}, _from, state) do
+    opts =
+      [path: args["path"], screenshots: args["screenshots"] != false, app: state.app]
+      |> Keyword.merge(if args["name"], do: [name: args["name"]], else: [])
+
+    case Trace.start(state.runtime, opts) do
+      {:ok, trace} ->
+        ref = Process.monitor(trace)
+        reply = %{dir: Trace.dir(trace), screenshots: opts[:screenshots]}
+        {:reply, {:ok, reply}, %{state | trace: {trace, ref}}}
+
+      {:error, message} ->
+        {:reply, {:error, message}, state}
+    end
+  end
+
+  def handle_call(:trace_stop, _from, %{trace: nil} = state),
+    do: {:reply, {:error, "no trace is recording; trace_start one first"}, state}
+
+  # The trace waits for steps still running before it finishes; the endpoint doesn't wait
+  # with it, so commands arriving meanwhile run (untraced) at once.
+  def handle_call(:trace_stop, from, %{trace: {trace, ref}} = state) do
+    Process.demonitor(ref, [:flush])
+    spawn(fn -> GenServer.reply(from, stop_trace(trace)) end)
+    {:noreply, %{state | trace: nil}}
+  end
+
+  defp stop_trace(trace) do
+    {:ok, Trace.stop(trace)}
+  catch
+    :exit, reason -> {:error, "the trace ended before it could be stopped: #{inspect(reason)}"}
+  end
+
+  @impl GenServer
+  def handle_info({:DOWN, ref, :process, trace, _reason}, %{trace: {trace, ref}} = state),
+    do: {:noreply, %{state | trace: nil}}
+
+  def handle_info({:DOWN, ref, :process, _runtime, _reason}, %{runtime_ref: ref} = state),
+    do: {:stop, :normal, state}
+
+  def handle_info({:DOWN, _ref, :process, _other, _reason}, state), do: {:noreply, state}
   def handle_info({:EXIT, _pid, _reason}, state), do: {:stop, :normal, state}
 
   @impl GenServer
@@ -132,7 +196,7 @@ defmodule GPUI.Inspector.Server do
   defp accept(socket, runtime, token, server) do
     case :gen_tcp.accept(socket) do
       {:ok, client} ->
-        pid = spawn(fn -> serve(client, runtime, token) end)
+        pid = spawn(fn -> serve(client, runtime, token, server) end)
         :gen_tcp.controlling_process(client, pid)
         accept(socket, runtime, token, server)
 
@@ -144,25 +208,24 @@ defmodule GPUI.Inspector.Server do
     end
   end
 
-  defp serve(client, runtime, token) do
+  defp serve(client, runtime, token, server) do
     case :gen_tcp.recv(client, 0) do
       {:ok, line} ->
-        reply = line |> handle_line(runtime, token) |> JSON.encode!()
+        reply = line |> handle_line(runtime, token, server) |> JSON.encode!()
         :gen_tcp.send(client, [reply, "\n"])
-        serve(client, runtime, token)
+        serve(client, runtime, token, server)
 
       {:error, _closed} ->
         :gen_tcp.close(client)
     end
   end
 
-  defp handle_line(line, runtime, token) do
+  defp handle_line(line, runtime, token, server) do
     with {:ok, %{} = request} <- JSON.decode(line),
          ^token <- request["token"] do
-      %{
-        ok: true,
-        result: reply(request["cmd"], run(runtime, request["cmd"], request["args"] || %{}))
-      }
+      cmd = request["cmd"]
+      result = dispatch(server, runtime, cmd, request["args"] || %{}, request["trace"] != false)
+      %{ok: true, result: reply(cmd, result)}
     else
       {:error, _decode} -> %{ok: false, error: "the request is not a JSON object"}
       {:ok, _not_an_object} -> %{ok: false, error: "the request is not a JSON object"}
@@ -170,12 +233,44 @@ defmodule GPUI.Inspector.Server do
     end
   catch
     # Any failure is the client's answer, whatever raised it.
-    :error, reason ->
-      %{ok: false, error: Exception.message(Exception.normalize(:error, reason, __STACKTRACE__))}
-
-    :exit, reason ->
-      %{ok: false, error: "the application didn't answer: #{inspect(reason)}"}
+    kind, reason -> %{ok: false, error: error_message(kind, reason, __STACKTRACE__)}
   end
+
+  # Starting and stopping a trace is the endpoint's own state; every other command is
+  # recorded while a trace runs, unless the request opted out.
+  defp dispatch(server, _runtime, cmd, args, _traced?) when cmd in ~w(trace_start trace_stop) do
+    request = if cmd == "trace_start", do: {:trace_start, args}, else: :trace_stop
+
+    case GenServer.call(server, request, 120_000) do
+      {:ok, result} -> result
+      {:error, message} -> raise ArgumentError, message
+    end
+  end
+
+  defp dispatch(server, runtime, cmd, args, traced?) do
+    case traced? && GenServer.call(server, :trace) do
+      trace when is_pid(trace) -> traced(trace, runtime, cmd, args)
+      _untraced -> run(runtime, cmd, args)
+    end
+  end
+
+  # A trace that finished between looking it up and starting the step: run untraced.
+  defp traced(trace, runtime, cmd, args) do
+    Trace.run(trace, cmd, args)
+  catch
+    :exit, :trace_ended -> run(runtime, cmd, args)
+  end
+
+  @doc false
+  # The message a client gets for a command that failed in any way.
+  @spec error_message(:error | :exit | :throw, term(), Exception.stacktrace()) :: String.t()
+  def error_message(:error, reason, stacktrace),
+    do: Exception.message(Exception.normalize(:error, reason, stacktrace))
+
+  def error_message(:exit, reason, _stacktrace),
+    do: "the application didn't answer: #{inspect(reason)}"
+
+  def error_message(:throw, value, _stacktrace), do: "uncaught throw: #{inspect(value)}"
 
   @window %{"type" => "integer", "description" => "Window id (default: the first window)."}
   @timeout %{
@@ -587,10 +682,12 @@ defmodule GPUI.Inspector.Server do
         "Answers the app's next system file dialog (open/save/folder): paths (chosen files) or " <>
           "cancel: true. Call it BEFORE the action that opens the dialog; that dialog then doesn't " <>
           "open and the app receives the answer. A dialog opened with nothing queued is the OS's " <>
-          "own, which an agent can't answer. Without arguments, reports the queued answers.",
+          "own, which an agent can't answer. An answer no dialog used stays queued for the next " <>
+          "one: clear: true drops them all. Without arguments, reports the queued answers.",
       args: %{
         "paths" => %{"type" => "array", "items" => %{"type" => "string"}},
-        "cancel" => %{"type" => "boolean"}
+        "cancel" => %{"type" => "boolean"},
+        "clear" => %{"type" => "boolean"}
       }
     },
     %{
@@ -666,7 +763,10 @@ defmodule GPUI.Inspector.Server do
     %{
       name: "reload",
       description:
-        "Recompile edited project code into the running app and redraw; reports diagnostics.",
+        "Recompile edited code (the app's project and its path dependencies, e.g. a GPUI " <>
+          "checkout) into the running app and redraw; reports diagnostics and the modules " <>
+          "reloaded. Native (Rust) changes can't be loaded into a running app: then nothing " <>
+          "is compiled and it returns restart_required: true with what changed; restart the app.",
       args: %{}
     },
     %{
@@ -677,8 +777,77 @@ defmodule GPUI.Inspector.Server do
     },
     %{
       name: "capabilities",
-      description: "The commands, platform, and whether screenshots and input work here.",
+      description:
+        "The commands, platform, whether screenshots and input work here, and whether windows are headless (never on screen).",
       args: %{}
+    },
+    %{
+      name: "trace_start",
+      description:
+        "Start recording a trace: from now until trace_stop, every command sent to this app " <>
+          "is a step written to <dir>/trace.jsonl as it finishes (args, result or error, " <>
+          "duration, verdict, warnings/errors logged), with screenshots before and after each " <>
+          "action or assertion (development builds) and the aria snapshot after. Use it while " <>
+          "exploring or reproducing a bug, then trace_stop for a viewer and a replayable " <>
+          "flow.json. Returns {dir}. One trace at a time.",
+      args: %{
+        "path" => %{
+          "type" => "string",
+          "description" =>
+            "Absolute directory to write the trace to (default: a new one under the user " <>
+              "cache's gpui/traces)."
+        },
+        "name" => %{
+          "type" => "string",
+          "description" => "Name for the viewer and the flow (default: the directory's)."
+        },
+        "screenshots" => %{
+          "type" => "boolean",
+          "description" => "Capture before/after screenshots (default true)."
+        }
+      }
+    },
+    %{
+      name: "trace_stop",
+      description:
+        "Stop the trace trace_start began and write index.html (a viewer to open in a " <>
+          "browser: each step with its screenshots, args, result or error and logs) and " <>
+          "flow.json (the actions, expects, waits and file_chooser answers that succeeded, " <>
+          "replayable with run_flow or mix gpui.smoke; save it as a regression test). Returns " <>
+          "{dir, steps, failed, screenshots, files, index, flow}.",
+      args: %{}
+    },
+    %{
+      name: "run_flow",
+      description:
+        ~s(Replay a flow: {"name": ..., "steps": [{"cmd": "fill", "args": {...}}, ...]} with ) <>
+          "this protocol's commands and args (a trace's flow.json). Steps run in order and the " <>
+          "run stops at the first that fails. Health is checked before and after: dead or " <>
+          "restarted runtime processes or errors logged during the flow fail it. Returns " <>
+          "{passed, steps, executed, failed: {index (from 1), cmd, args, error} or null, " <>
+          "health: {checked, findings}, trace, duration_ms}; a failed flow is passed: false, " <>
+          "not a command error.",
+      args: %{
+        "path" => %{"type" => "string", "description" => "Absolute path of a flow JSON file."},
+        "steps" => %{
+          "type" => "array",
+          "items" => %{"type" => "object"},
+          "description" => ~s(The steps inline instead of path: [{"cmd": ..., "args": {...}}].)
+        },
+        "name" => %{"type" => "string", "description" => "The flow's name, with inline steps."},
+        "trace" => %{
+          "type" => "string",
+          "description" => "Absolute directory to record the replay into as a trace."
+        },
+        "screenshots" => %{
+          "type" => "boolean",
+          "description" => "With trace: capture screenshots (default true)."
+        },
+        "health" => %{
+          "type" => "boolean",
+          "description" => "Check the app's health around the flow (default true)."
+        }
+      }
     }
   ]
 
@@ -795,6 +964,7 @@ defmodule GPUI.Inspector.Server do
   defp command(runtime, "file_chooser", args, opts) do
     answer =
       cond do
+        args["clear"] == true -> :clear
         args["cancel"] == true -> :cancel
         is_list(args["paths"]) -> args["paths"]
         true -> nil
@@ -826,6 +996,34 @@ defmodule GPUI.Inspector.Server do
   defp command(runtime, "reload", _args, _opts), do: Diagnostics.reload(runtime)
   defp command(runtime, "eval", args, _opts), do: Diagnostics.eval(runtime, fetch!(args, "code"))
   defp command(runtime, "capabilities", _args, _opts), do: Diagnostics.capabilities(runtime)
+
+  defp command(_runtime, cmd, _args, _opts) when cmd in ~w(trace_start trace_stop),
+    do:
+      raise(
+        ArgumentError,
+        "#{cmd} is the endpoint's; from Elixir use GPUI.Inspector.Trace.start/2 and stop/1"
+      )
+
+  defp command(runtime, "run_flow", args, _opts) do
+    loaded =
+      case args do
+        %{"steps" => steps} when is_list(steps) -> Flow.parse(steps, args["name"] || "flow")
+        %{"path" => path} when is_binary(path) -> Flow.load(path)
+        _neither -> {:error, "run_flow needs path or steps"}
+      end
+
+    case loaded do
+      {:ok, flow} ->
+        Flow.run(runtime, flow,
+          health: args["health"] != false,
+          trace: args["trace"],
+          screenshots: args["screenshots"] != false
+        )
+
+      {:error, message} ->
+        raise ArgumentError, message
+    end
+  end
 
   # A screenshot's base64 PNG is the reply's payload, not a blob to elide.
   defp reply("screenshot", %{png: png} = shot),

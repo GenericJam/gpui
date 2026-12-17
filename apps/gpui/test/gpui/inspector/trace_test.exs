@@ -1,0 +1,570 @@
+defmodule GPUI.Inspector.TraceTest do
+  # The display reports to and reads settings from one shared owner.
+  use GPUI.Test, async: false
+
+  alias GPUI.Inspector.{Client, Flow, Trace}
+
+  @moduletag :capture_log
+
+  @png <<137, 80, 78, 71, 13, 10, 26, 10, "trace-test">>
+
+  # Plays the native renderer's part for a small form: a fixed layout, typing that changes
+  # the controlled input through the app, a click on the checkbox that toggles it, and
+  # window capture when the test turns it on.
+  defmodule FormDisplay do
+    @behaviour GPUI.Display
+
+    @impl GPUI.Display
+    defdelegate start_link(opts), to: GPUI.Test.Display
+    @impl GPUI.Display
+    defdelegate sync(display, snapshot), to: GPUI.Test.Display
+    @impl GPUI.Display
+    defdelegate drain_events(display), to: GPUI.Test.Display
+    @impl GPUI.Display
+    defdelegate inject_event(display, event), to: GPUI.Test.Display
+    @impl GPUI.Display
+    defdelegate presentation_capabilities(display), to: GPUI.Test.Display
+    @impl GPUI.Display
+    defdelegate await_frame(display, window_id, timeout), to: GPUI.Test.Display
+    @impl GPUI.Display
+    defdelegate frame_token(display, window_id), to: GPUI.Test.Display
+
+    @impl GPUI.Display
+    def inspect_layout(_display, window_id) do
+      elements = [
+        element(nil, 1, "div", {0, 0, 400, 300}, 0, []),
+        element("name", 2, "input", {10, 10, 200, 30}, 1, ["focus"], role: "textbox"),
+        element("agree", 3, "div", {10, 50, 100, 30}, 2, ["click"], label: "Agree"),
+        element(nil, 4, "text", {15, 55, 50, 20}, 3, [], text: "Agree")
+      ]
+
+      {:ok,
+       %{
+         window_id: window_id,
+         frame: System.unique_integer([:positive, :monotonic]),
+         newly_enabled: false,
+         width: 400.0,
+         height: 300.0,
+         elements: elements
+       }}
+    end
+
+    @impl GPUI.Display
+    def inject_input(_display, _window_id, input) do
+      handle_input(input, setting(:runtime))
+      :ok
+    end
+
+    @impl GPUI.Display
+    def capture_window(_display, _window_id, _opts) do
+      if setting(:capture),
+        do: {:ok, %{png: setting(:png), width: 4, height: 3}},
+        else: {:error, :capture_not_built}
+    end
+
+    defp handle_input(%{kind: "up", x: x, y: y}, runtime)
+         when x >= 10 and x < 110 and y >= 50 and y < 80,
+         do: GPUI.Test.click(runtime, "toggle")
+
+    defp handle_input(%{kind: "key", key: "secondary-a"}, _runtime),
+      do: :persistent_term.put({__MODULE__, :selected}, true)
+
+    defp handle_input(%{kind: "text", key: character}, runtime) do
+      selected = :persistent_term.get({__MODULE__, :selected}, false)
+      :persistent_term.put({__MODULE__, :selected}, false)
+      name = if selected, do: "", else: GPUI.Inspector.assigns(runtime).name
+      GPUI.Test.change(runtime, "named", name <> character)
+    end
+
+    defp handle_input(_input, _runtime), do: :ok
+
+    defp setting(key), do: :persistent_term.get({__MODULE__, key})
+
+    defp element(id, index, tag, {x, y, w, h}, order, features, extra \\ []),
+      do: %{
+        id: id,
+        index: index,
+        tag: tag,
+        x: x / 1,
+        y: y / 1,
+        width: w / 1,
+        height: h / 1,
+        order: order,
+        features: features,
+        role: extra[:role],
+        label: extra[:label],
+        text: extra[:text]
+      }
+  end
+
+  defmodule FormView do
+    use GPUI.View
+
+    @impl GPUI.View
+    def render(assigns) do
+      ~GPUI"""
+      <div class="flex flex-col">
+        <text_input id="name" value={assigns.name} placeholder="Name" phx-change="named" />
+        <div id="agree" accessibility_role="checkbox" accessibility_label="Agree" accessibility_checked={assigns.agree} phx-click="toggle"><text>Agree</text></div>
+      </div>
+      """
+    end
+
+    @impl GPUI.View
+    def handle_event("named", %{value: value}, assigns), do: {:noreply, %{assigns | name: value}}
+
+    def handle_event("toggle", _event, assigns),
+      do: {:noreply, %{assigns | agree: not assigns.agree}}
+  end
+
+  defmodule FormApp do
+    use GPUI.Application
+
+    @impl GPUI.Application
+    def mount(_args) do
+      {:ok,
+       [
+         window "Form" do
+           root(FormView, name: "", agree: false)
+         end
+       ]}
+    end
+  end
+
+  setup context do
+    :persistent_term.put({FormDisplay, :capture}, Map.get(context, :capture, true))
+    :persistent_term.put({FormDisplay, :png}, @png)
+    :persistent_term.erase({FormDisplay, :selected})
+
+    dir = Path.join(System.tmp_dir!(), "gpui-trace-test-#{System.unique_integer([:positive])}")
+    on_exit(fn -> File.rm_rf(dir) end)
+
+    if context[:endpoint] do
+      file = Path.join(dir, "endpoint.json")
+      System.put_env("GPUI_INSPECT_FILE", file)
+      Application.put_env(:gpui, :inspect, true)
+
+      on_exit(fn ->
+        Application.delete_env(:gpui, :inspect)
+        System.delete_env("GPUI_INSPECT_FILE")
+      end)
+    end
+
+    runtime = start_runtime!(FormApp, display: FormDisplay)
+    :persistent_term.put({FormDisplay, :runtime}, runtime)
+    %{runtime: runtime, dir: dir}
+  end
+
+  defp lines(dir) do
+    dir
+    |> Path.join("trace.jsonl")
+    |> File.read!()
+    |> String.split("\n", trim: true)
+    |> Enum.map(&JSON.decode!/1)
+  end
+
+  describe "a trace" do
+    test "records each step as it finishes, with screenshots and the outline around actions",
+         %{runtime: runtime, dir: dir} do
+      {:ok, trace} = Trace.start(runtime, path: dir, name: "profile")
+
+      assert %{value: "Ada"} =
+               Trace.run(trace, "fill", %{"target" => %{"role" => "textbox"}, "text" => "Ada"})
+
+      assert %{pass: true} = Trace.run(trace, "expect", %{"target" => "name", "value" => "Ada"})
+      assert [_, _] = Trace.run(trace, "find", %{"query" => "agree"})
+
+      assert_raise ArgumentError, ~r/observed "Ada"/, fn ->
+        Trace.run(trace, "expect", %{"target" => "name", "value" => "Bo", "timeout" => 50})
+      end
+
+      Trace.run(trace, "eval", %{"code" => ~s[require Logger; Logger.warning("careful")]})
+
+      # Written as each step finished: a crash now would keep them all.
+      assert [%{"type" => "trace", "name" => "profile", "screenshots" => true} | steps] =
+               lines(dir)
+
+      assert Enum.map(steps, & &1["cmd"]) == ~w(fill expect find expect eval)
+      refute File.exists?(Path.join(dir, "index.html"))
+
+      [fill, expect, find, failed, eval] = steps
+
+      assert %{
+               "index" => 1,
+               "ok" => true,
+               "args" => %{"target" => %{"role" => "textbox"}, "text" => "Ada"},
+               "verdict" => "changed state",
+               "screenshots" => %{
+                 "before" => "shots/0001-before.png",
+                 "after" => "shots/0001-after.png"
+               }
+             } = fill
+
+      assert is_integer(fill["duration_ms"])
+      assert fill["aria_snapshot"] =~ ~s(- textbox "Name" #name: Ada)
+      assert File.read!(Path.join(dir, "shots/0001-after.png")) == @png
+      assert %{"verdict" => "pass", "screenshots" => %{"after" => _}} = expect
+
+      # Looking takes no pictures.
+      refute Map.has_key?(find, "screenshots")
+      refute Map.has_key?(find, "aria_snapshot")
+
+      assert %{"ok" => false, "error" => error} = failed
+      assert error =~ ~s(observed "Ada")
+      assert [%{"level" => "warning", "message" => "careful"}] = eval["logs"]
+
+      assert %{dir: ^dir, steps: 5, failed: 1, screenshots: 6} = summary = Trace.stop(trace)
+      assert summary.files == ["trace.jsonl", "index.html", "flow.json", "shots/"]
+      assert %{"type" => "end", "reason" => "stopped", "steps" => 5} = List.last(lines(dir))
+
+      html = File.read!(summary.index)
+      assert html =~ ~s(<img src="shots/0001-before.png")
+      assert html =~ ~s(<span class="cmd">fill</span>)
+      assert html =~ "1 failed"
+      assert html =~ "observed &quot;Ada&quot;"
+      assert html =~ "careful"
+      refute html =~ ~r/<(script|link)\b/
+
+      # Only what changed or checked the app and succeeded is replayed.
+      assert %{"name" => "profile", "steps" => flow_steps} =
+               summary.flow |> File.read!() |> JSON.decode!()
+
+      assert flow_steps == [
+               %{
+                 "cmd" => "fill",
+                 "args" => %{"target" => %{"role" => "textbox"}, "text" => "Ada"}
+               },
+               %{"cmd" => "expect", "args" => %{"target" => "name", "value" => "Ada"}}
+             ]
+    end
+
+    @tag capture: false
+    test "a build without window capture records that, and still outlines the window",
+         %{runtime: runtime, dir: dir} do
+      {:ok, trace} = Trace.start(runtime, path: dir)
+      Trace.run(trace, "check", %{"target" => "agree"})
+      Trace.run(trace, "uncheck", %{"target" => "agree"})
+      assert %{steps: 2, screenshots: 0} = Trace.stop(trace)
+
+      [_header, check, uncheck, _end] = lines(dir)
+      assert check["screenshots"] =~ "unavailable: screenshots need a development build"
+      assert uncheck["screenshots"] =~ "unavailable"
+      assert check["aria_snapshot"] =~ ~s(- checkbox "Agree" #agree [checked])
+    end
+
+    test "stops and writes its report when the process that started it exits",
+         %{runtime: runtime, dir: dir} do
+      owner =
+        spawn(fn ->
+          {:ok, trace} = Trace.start(runtime, path: dir)
+          Trace.run(trace, "check", %{"target" => "agree"})
+        end)
+
+      ref = Process.monitor(owner)
+      assert_receive {:DOWN, ^ref, :process, _, _}, 5_000
+      index = Path.join(dir, "index.html")
+      wait_until(fn -> File.exists?(Path.join(dir, "flow.json")) end)
+      assert File.read!(index) =~ "its owner stopped"
+
+      assert {:ok, %{steps: [%{"cmd" => "check"}], ended: %{"reason" => "its owner stopped"}}} =
+               Trace.read(dir)
+    end
+
+    test "a report can be rebuilt from trace.jsonl cut short", %{runtime: runtime, dir: dir} do
+      {:ok, trace} = Trace.start(runtime, path: dir)
+      Trace.run(trace, "check", %{"target" => "agree"})
+      Trace.stop(trace)
+
+      # As if the app died mid-write: a torn last line and no end.
+      body = dir |> lines() |> Enum.reject(&(&1["type"] == "end")) |> Enum.map(&JSON.encode!/1)
+      File.write!(Path.join(dir, "trace.jsonl"), Enum.join(body, "\n") <> "\n{\"type\": \"st")
+      File.rm!(Path.join(dir, "index.html"))
+
+      assert {:ok, %{index: index, flow: flow}} = Trace.write_report(dir)
+      assert File.read!(index) =~ "still recording, or cut short"
+      assert %{"steps" => [%{"cmd" => "check"}]} = flow |> File.read!() |> JSON.decode!()
+    end
+
+    test "a stop waits for a step another process is still running, and records it",
+         %{runtime: runtime, dir: dir} do
+      Process.register(self(), :trace_test_owner)
+      {:ok, trace} = Trace.start(runtime, path: dir)
+      code = "send(:trace_test_owner, :running); Process.sleep(300); :slept"
+      task = Task.async(fn -> Trace.run(trace, "eval", %{"code" => code}) end)
+      assert_receive :running, 5_000
+
+      assert %{steps: 1} = Trace.stop(trace)
+      assert %{result: ":slept"} = Task.await(task)
+
+      assert {:ok, %{steps: [%{"cmd" => "eval", "ok" => true}], ended: %{"reason" => "stopped"}}} =
+               Trace.read(dir)
+    end
+
+    test "a stop doesn't wait for a step whose caller died", %{runtime: runtime, dir: dir} do
+      Process.register(self(), :trace_test_owner)
+      {:ok, trace} = Trace.start(runtime, path: dir)
+      code = "send(:trace_test_owner, :running); Process.sleep(60_000)"
+      caller = spawn(fn -> Trace.run(trace, "eval", %{"code" => code}) end)
+      assert_receive :running, 5_000
+      Process.exit(caller, :kill)
+
+      {micros, summary} = :timer.tc(fn -> Trace.stop(trace) end)
+      assert %{steps: 0} = summary
+      assert micros < 5_000_000
+    end
+
+    test "the viewer escapes whatever a step line holds and links only its own screenshots",
+         %{dir: dir} do
+      File.mkdir_p!(dir)
+      xss = ~s[<img src=x onerror="alert(1)">]
+
+      File.write!(Path.join(dir, "trace.jsonl"), [
+        JSON.encode!(%{type: "trace", app: ~s(<span onmouseover="x">), os: xss}),
+        "\n",
+        JSON.encode!(%{
+          type: "step",
+          index: xss,
+          cmd: "<script>alert(1)</script>",
+          args: %{"window" => xss},
+          window: xss,
+          ok: false,
+          error: %{"nested" => xss},
+          duration_ms: xss,
+          time: xss,
+          screenshots: %{before: "javascript:alert(1)", after: "shots/0001-after.png"},
+          logs: [%{level: ~s("><script>), message: xss}, "not a log"]
+        }),
+        "\n",
+        JSON.encode!(%{type: "end", reason: xss}),
+        "\n"
+      ])
+
+      assert {:ok, html} = Trace.render_html(dir)
+      html = IO.iodata_to_binary(html)
+      refute html =~ "<img src=x"
+      refute html =~ "<script"
+      refute html =~ "<span onmouseover"
+      refute html =~ "javascript:"
+      assert html =~ ~s(<img src="shots/0001-after.png")
+      assert html =~ "window &lt;img src=x"
+    end
+  end
+
+  defp wait_until(fun, attempts \\ 100) do
+    cond do
+      fun.() -> :ok
+      attempts == 0 -> flunk("condition never held")
+      true -> Process.sleep(20) && wait_until(fun, attempts - 1)
+    end
+  end
+
+  describe "a flow" do
+    defp flow!(steps), do: elem(Flow.parse(%{"name" => "test", "steps" => steps}, "x"), 1)
+
+    test "replays its steps and stops at the first that fails", %{runtime: runtime} do
+      flow =
+        flow!([
+          %{"cmd" => "fill", "args" => %{"target" => "name", "text" => "Grace"}},
+          %{
+            "cmd" => "expect",
+            "args" => %{"target" => "name", "value" => "Ada", "timeout" => 50}
+          },
+          %{"cmd" => "check", "args" => %{"target" => "agree"}}
+        ])
+
+      report = Flow.run(runtime, flow)
+
+      assert %{passed: false, steps: 3, executed: 2, failed: failed} = report
+      assert %{index: 2, cmd: "expect", error: error} = failed
+      assert error =~ ~s(observed "Grace")
+      # The step after the failure never ran.
+      assert GPUI.Inspector.assigns(runtime).agree == false
+      assert report.health.checked
+    end
+
+    test "passes when every step does and the app stays healthy", %{runtime: runtime} do
+      flow =
+        flow!([
+          %{"cmd" => "check", "args" => %{"target" => "agree"}},
+          %{"cmd" => "expect", "args" => %{"target" => "agree", "checked" => true}}
+        ])
+
+      assert %{passed: true, executed: 2, failed: nil, health: %{checked: true, findings: []}} =
+               Flow.run(runtime, flow)
+    end
+
+    test "errors logged while it runs fail it; warnings are reported", %{runtime: runtime} do
+      erroring =
+        flow!([
+          %{"cmd" => "eval", "args" => %{"code" => ~s[require Logger; Logger.error("db gone")]}}
+        ])
+
+      assert %{passed: false, failed: nil, health: %{findings: [finding]}} =
+               Flow.run(runtime, erroring)
+
+      assert %{level: "failure", message: "1 error logged during the flow, first: db gone"} =
+               finding
+
+      warning =
+        flow!([
+          %{"cmd" => "eval", "args" => %{"code" => ~s[require Logger; Logger.warning("slow")]}}
+        ])
+
+      assert %{passed: true, health: %{findings: [%{level: "warning"}]}} =
+               Flow.run(runtime, warning)
+
+      assert %{passed: true, health: %{checked: false, findings: []}} =
+               Flow.run(runtime, erroring, health: false)
+    end
+
+    test "a runtime that dies during the flow fails it", %{runtime: runtime} do
+      kill =
+        flow!([
+          %{
+            "cmd" => "eval",
+            "args" => %{"code" => "Process.exit(:sys.get_state(runtime).display, :kill)"}
+          }
+        ])
+
+      assert %{passed: false, health: %{findings: findings}} = Flow.run(runtime, kill)
+
+      assert [%{level: "failure", message: "the runtime died or stopped answering" <> _}] =
+               findings
+    end
+
+    test "traced, a runtime that dies keeps the failure report and the trace's summary",
+         %{runtime: runtime, dir: dir} do
+      kill =
+        flow!([
+          %{"cmd" => "settle", "args" => %{}},
+          %{"cmd" => "eval", "args" => %{"code" => "Process.exit(runtime, :kill)"}},
+          %{"cmd" => "settle", "args" => %{}}
+        ])
+
+      report = Flow.run(runtime, kill, trace: dir)
+
+      assert %{passed: false, trace: %{dir: ^dir, steps: steps}, health: %{findings: findings}} =
+               report
+
+      assert steps >= 1
+
+      assert [%{level: "failure", message: "the runtime died or stopped answering" <> _}] =
+               findings
+
+      assert {:ok, %{ended: %{"reason" => "the runtime stopped"}}} = Trace.read(dir)
+    end
+
+    test "file dialog answers are kept in a recorded flow, a clear included" do
+      steps =
+        for {args, index} <-
+              Enum.with_index(
+                [%{"paths" => ["/a"]}, %{"clear" => true}, %{"cancel" => true}, %{}],
+                1
+              ),
+            do: %{"ok" => true, "index" => index, "cmd" => "file_chooser", "args" => args}
+
+      assert %{"steps" => kept} = Flow.from_steps(steps, "dialogs")
+
+      assert Enum.map(kept, & &1["args"]) == [
+               %{"paths" => ["/a"]},
+               %{"clear" => true},
+               %{"cancel" => true}
+             ]
+    end
+
+    test "is traced into a directory when asked", %{runtime: runtime, dir: dir} do
+      flow = flow!([%{"cmd" => "check", "args" => %{"target" => "agree"}}])
+
+      assert %{passed: true, trace: %{dir: ^dir, steps: 1}} = Flow.run(runtime, flow, trace: dir)
+      assert File.exists?(Path.join(dir, "shots/0001-after.png"))
+    end
+
+    test "files are checked: known commands, objects for args, no endpoint commands", %{dir: dir} do
+      assert {:error, "x: the flow has no steps"} = Flow.parse(%{"steps" => []}, "x")
+
+      assert {:error, "x: step 1: unknown command \"explode\""} =
+               Flow.parse([%{"cmd" => "explode"}], "x")
+
+      assert {:error, "x: step 2: run_flow can't run inside a flow"} =
+               Flow.parse([%{"cmd" => "settle"}, %{"cmd" => "run_flow"}], "x")
+
+      assert {:error, "x: step 1: args must be an object"} =
+               Flow.parse([%{"cmd" => "click", "args" => ["save"]}], "x")
+
+      path = Path.join(dir, "saved.json")
+      Flow.write!(path, %{"name" => "saved", "steps" => [%{"cmd" => "settle", "args" => %{}}]})
+      assert {:ok, %{name: "saved", steps: [%{cmd: "settle", args: %{}}]}} = Flow.load(path)
+      assert {:error, "can't read flow" <> _} = Flow.load(Path.join(dir, "missing.json"))
+    end
+  end
+
+  describe "over the endpoint" do
+    @describetag :endpoint
+
+    setup %{dir: dir} do
+      {:ok, endpoint} = Client.endpoint(file: Path.join(dir, "endpoint.json"))
+      %{endpoint: endpoint}
+    end
+
+    test "trace_start records every command until trace_stop, except those opting out",
+         %{endpoint: endpoint, dir: dir} do
+      trace_dir = Path.join(dir, "trace")
+
+      assert {:ok, %{"dir" => ^trace_dir}} =
+               Client.request(endpoint, "trace_start", %{"path" => trace_dir})
+
+      assert {:error, "a trace is already recording" <> _} =
+               Client.request(endpoint, "trace_start", %{})
+
+      {:ok, _} = Client.request(endpoint, "fill", %{"target" => "name", "text" => "Lin"})
+      {:ok, _} = Client.request(endpoint, "windows", %{}, 5_000, trace: false)
+      {:error, _} = Client.request(endpoint, "click", %{"target" => "nowhere", "timeout" => 50})
+      {:ok, _} = Client.request(endpoint, "aria_snapshot", %{})
+
+      assert {:ok, %{"steps" => 3, "failed" => 1, "flow" => flow, "index" => index}} =
+               Client.request(endpoint, "trace_stop", %{})
+
+      assert {:ok, %{steps: steps}} = Trace.read(trace_dir)
+      assert Enum.map(steps, & &1["cmd"]) == ~w(fill click aria_snapshot)
+      assert File.read!(index) =~ "Lin"
+
+      assert %{"steps" => [%{"cmd" => "fill", "args" => %{"target" => "name", "text" => "Lin"}}]} =
+               flow |> File.read!() |> JSON.decode!()
+
+      assert {:error, "no trace is recording" <> _} = Client.request(endpoint, "trace_stop", %{})
+
+      # The flow it wrote replays over the wire.
+      assert {:ok, %{"passed" => true, "executed" => 1}} =
+               Client.request(endpoint, "run_flow", %{"path" => flow})
+    end
+
+    test "trace_stop records a command another connection is still running",
+         %{endpoint: endpoint, dir: dir} do
+      Process.register(self(), :trace_test_owner)
+      trace_dir = Path.join(dir, "trace")
+      {:ok, _} = Client.request(endpoint, "trace_start", %{"path" => trace_dir})
+      code = "send(:trace_test_owner, :running); Process.sleep(300); :slept"
+      slow = Task.async(fn -> Client.request(endpoint, "eval", %{"code" => code}) end)
+      assert_receive :running, 5_000
+
+      assert {:ok, %{"steps" => 1}} = Client.request(endpoint, "trace_stop", %{})
+      assert {:ok, %{"result" => ":slept"}} = Task.await(slow)
+      assert {:ok, %{steps: [%{"cmd" => "eval", "ok" => true}]}} = Trace.read(trace_dir)
+    end
+
+    test "run_flow takes inline steps and reports the failing one", %{endpoint: endpoint} do
+      steps = [
+        %{"cmd" => "check", "args" => %{"target" => "agree"}},
+        %{
+          "cmd" => "expect",
+          "args" => %{"target" => "agree", "checked" => false, "timeout" => 50}
+        }
+      ]
+
+      assert {:ok, %{"passed" => false, "failed" => %{"index" => 2, "cmd" => "expect"}}} =
+               Client.request(endpoint, "run_flow", %{"steps" => steps, "name" => "inline"})
+
+      assert {:error, "run_flow needs path or steps"} = Client.request(endpoint, "run_flow", %{})
+    end
+  end
+end

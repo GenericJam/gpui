@@ -104,6 +104,77 @@ defmodule GPUI.DevServer.ServerTest do
     assert page =~ "Launch"
   end
 
+  test "traces recorded through the tools are listed on the dashboard and served",
+       %{info: info} do
+    dir = Path.join(System.tmp_dir!(), "gpui-dev-trace-#{System.unique_integer([:positive])}")
+    File.mkdir_p!(Path.join(dir, "shots"))
+    on_exit(fn -> File.rm_rf(dir) end)
+    png = <<137, 80, 78, 71, 13, 10, 26, 10, "shot">>
+    File.write!(Path.join(dir, "shots/0001-after.png"), png)
+
+    File.write!(Path.join(dir, "trace.jsonl"), [
+      JSON.encode!(%{type: "trace", name: "checkout", app: "Shop"}),
+      "\n",
+      JSON.encode!(%{
+        type: "step",
+        index: 1,
+        cmd: "click",
+        args: %{target: "pay"},
+        ok: false,
+        error: "timed out waiting for \"pay\" to be enabled",
+        screenshots: %{after: "shots/0001-after.png"}
+      }),
+      "\n"
+    ])
+
+    # trace_stop through the MCP tools makes the trace known, wherever it was written.
+    fake =
+      GPUI.TestSupport.DevServer.FakeInspector.start(fn "trace_stop", _args ->
+        {:ok, %{dir: dir, steps: 1, failed: 1}}
+      end)
+
+    on_exit(fn -> GPUI.TestSupport.DevServer.FakeInspector.stop(fake) end)
+    assert {:ok, _content} = GPUI.DevServer.Tools.call("trace_stop", %{"app" => fake.app})
+
+    id = GPUI.DevServer.Traces.id(dir)
+    auth = [{~c"authorization", ~c"Bearer server-test-token"}]
+
+    # Still recording (no index.html yet): the viewer is rendered from trace.jsonl.
+    {:ok, {{_, 200, _}, headers, page}} =
+      :httpc.request(:get, {~c"#{info.url}/traces/#{id}/index.html", auth}, [],
+        body_format: :binary
+      )
+
+    assert {~c"content-type", ~c"text/html" ++ _} = List.keyfind(headers, ~c"content-type", 0)
+    assert page =~ "checkout"
+    assert page =~ ~s(<img src="shots/0001-after.png")
+    assert page =~ "timed out waiting for &quot;pay&quot;"
+
+    {:ok, {{_, 200, _}, _, ^png}} =
+      :httpc.request(:get, {~c"#{info.url}/traces/#{id}/shots/0001-after.png", auth}, [],
+        body_format: :binary
+      )
+
+    for path <- [
+          "/traces/#{id}/../../etc/passwd",
+          "/traces/#{GPUI.DevServer.Traces.id("/etc")}/passwd"
+        ] do
+      {:ok, {{_, 404, _}, _, _}} = :httpc.request(:get, {~c"#{info.url}#{path}", auth}, [], [])
+    end
+
+    {:ok, {{_, 401, _}, _, _}} =
+      :httpc.request(:get, {~c"#{info.url}/traces/#{id}/index.html", []}, [], [])
+
+    assert [%{name: "checkout", steps: 1, failed: 1, recording: true} | _] =
+             GPUI.DevServer.Traces.list()
+
+    {:ok, {{_, 200, _}, _, dashboard}} =
+      :httpc.request(:get, {~c"#{info.url}/", auth}, [], body_format: :binary)
+
+    assert dashboard =~ ~s(href="/traces/#{id}/index.html")
+    assert dashboard =~ "checkout"
+  end
+
   defp receive_until(socket, acc, done?) do
     if done?.(acc) do
       acc

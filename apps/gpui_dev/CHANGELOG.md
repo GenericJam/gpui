@@ -14,3 +14,15 @@
   process output, and a live window stream at `/stream`.
 - The server prints the `claude mcp add` command and a generic MCP configuration
   on start, and writes its URL and token to a connection file agents can read.
+- `launch` takes `headless: true` (sets `GPUI_HEADLESS=1`): the app's windows never
+  appear on screen or take the user's mouse and keyboard while an agent drives it.
+  `restart` keeps it.
+- Added `mix gpui.smoke`: launches the app (or attaches to a running one),
+  replays recorded flows (`smoke/*.json` by default) through its inspector,
+  checks the app's health around each, and exits non-zero on a failure naming
+  the failing step. Retries, JUnit output, `--fail-fast`, `--headless` and a
+  kept trace of each failing flow.
+- The dashboard lists recent traces (`trace_start` / `trace_stop` / `run_flow`
+  through the server, or in the default traces directory) and serves each
+  trace's viewer and screenshots at `/traces/ID/index.html`. Its own polling
+  and live view stay out of traces.

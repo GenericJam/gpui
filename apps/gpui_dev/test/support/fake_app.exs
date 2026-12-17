@@ -2,7 +2,7 @@
 # serves the inspector protocol on 127.0.0.1 and announces it in GPUI_INSPECT_FILE.
 # `eval` stops the VM (what the dev server asks for to stop an app); with
 # FAKE_APP_SIGNAL_GROUP=1 it first sends SIGTERM to its whole process group, as some
-# teardown code does. `echo` returns its arguments.
+# teardown code does. `echo` returns its arguments; `getenv` an environment variable.
 
 {:ok, socket} =
   :gen_tcp.listen(0, [:binary, packet: :line, active: false, reuseaddr: true, ip: {127, 0, 0, 1}])
@@ -49,7 +49,68 @@ defmodule FakeApp do
   def reply(%{"token" => token, "cmd" => "echo", "args" => args}, token),
     do: %{ok: true, result: args}
 
+  def reply(%{"token" => token, "cmd" => "getenv", "args" => %{"name" => name}}, token),
+    do: %{ok: true, result: %{value: System.get_env(name)}}
+
+  # `run_flow` as GPUI.Inspector.Server answers it. A step fails when its args carry
+  # "fake_error" (always) or "fake_error_once" (the first time this app sees it), or
+  # "fake_headless" while GPUI_HEADLESS isn't 1; "fake_log_error" fails the health check.
+  # A trace directory gets a trace.jsonl.
+  def reply(%{"token" => token, "cmd" => "run_flow", "args" => args}, token) do
+    steps = args["steps"]
+
+    if dir = args["trace"] do
+      File.mkdir_p!(dir)
+      File.write!(Path.join(dir, "trace.jsonl"), ~s({"type": "trace"}\n))
+    end
+
+    failed =
+      steps
+      |> Enum.with_index(1)
+      |> Enum.find_value(fn {step, index} ->
+        case fake_error(step["args"] || %{}) do
+          nil -> nil
+          error -> %{index: index, cmd: step["cmd"], args: step["args"], error: error}
+        end
+      end)
+
+    findings =
+      if Enum.any?(steps, &(&1["args"]["fake_log_error"] == true)),
+        do: [%{level: "failure", message: "1 error logged during the flow, first: boom"}],
+        else: []
+
+    %{
+      ok: true,
+      result: %{
+        name: args["name"],
+        passed: failed == nil and findings == [],
+        steps: length(steps),
+        executed: if(failed, do: failed.index, else: length(steps)),
+        failed: failed,
+        health: %{checked: args["health"] != false, findings: findings},
+        trace: args["trace"] && %{dir: args["trace"]},
+        duration_ms: 5
+      }
+    }
+  end
+
   def reply(_request, _token), do: %{ok: false, error: "unknown command"}
+
+  def fake_error(%{"fake_error" => error}), do: error
+
+  def fake_error(%{"fake_error_once" => error}) do
+    if :persistent_term.get({:seen, error}, false) do
+      nil
+    else
+      :persistent_term.put({:seen, error}, true)
+      error
+    end
+  end
+
+  def fake_error(%{"fake_headless" => true}),
+    do: if(System.get_env("GPUI_HEADLESS") != "1", do: "not headless")
+
+  def fake_error(_args), do: nil
 
   def signal_own_group do
     {pgid, 0} = System.cmd("ps", ["-o", "pgid=", "-p", System.pid()])

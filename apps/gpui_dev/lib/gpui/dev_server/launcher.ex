@@ -36,9 +36,10 @@ defmodule GPUI.DevServer.Launcher do
 
   `spec` (string keys): `command` (a string split like a shell would, or a list; default
   `mix run --no-halt`), `cwd` (default the server's), `env` (a map of extra environment
-  variables), `name` (the handle; `app-N` otherwise), `timeout` (ms to wait for the
-  endpoint). Returns the application's info; its `status` is still `starting` when the
-  wait timed out.
+  variables), `headless` (`true` runs it with `GPUI_HEADLESS=1`: windows the user never
+  sees and their mouse and keyboard can't reach), `name` (the handle; `app-N` otherwise),
+  `timeout` (ms to wait for the endpoint). Returns the application's info; its `status`
+  is still `starting` when the wait timed out. `restart/2` keeps all of these.
   """
   @spec launch(map()) :: {:ok, map()} | {:error, String.t()}
   def launch(spec) do
@@ -160,10 +161,15 @@ defmodule GPUI.DevServer.Launcher do
     with {:ok, [program | args] = argv} <- argv(spec["command"] || @default_command),
          true <- File.dir?(cwd) || {:error, "no such directory: #{cwd}"},
          {:ok, executable} <- executable(program, cwd),
-         {:ok, env} <- env(spec["env"]) do
+         {:ok, env} <- env(spec["env"]),
+         {:ok, env} <- headless(env, spec["headless"]) do
       {:ok, %{cwd: cwd, argv: argv, executable: executable, args: args, env: env}}
     end
   end
+
+  defp headless(env, headless) when headless in [nil, false], do: {:ok, env}
+  defp headless(env, true), do: {:ok, Map.put(env, "GPUI_HEADLESS", "1")}
+  defp headless(_env, _other), do: {:error, "headless must be true or false"}
 
   defp argv(command) when is_binary(command), do: argv(OptionParser.split(command))
 

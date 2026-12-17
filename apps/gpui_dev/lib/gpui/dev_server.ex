@@ -13,6 +13,8 @@ defmodule GPUI.DevServer do
       screenshots or a live view, recent events, logs and process output.
     * `/stream?app=HANDLE&window=ID&fps=4` — a window's frames as a
       `multipart/x-mixed-replace` PNG stream.
+    * `/traces/ID/index.html` — a trace's viewer (`GPUI.Inspector.Trace`) and its
+      screenshots, for the traces the dashboard lists.
 
   Applications are reached through their inspector endpoints (`GPUI.Inspector.Server`,
   turned on by `GPUI_INSPECT=1`), so everything works the same on macOS, Windows and
@@ -116,6 +118,7 @@ defmodule GPUI.DevServer do
   defp children do
     [
       {Phoenix.PubSub, name: GPUI.DevServer.PubSub},
+      GPUI.DevServer.Traces,
       GPUI.DevServer.Launcher,
       Endpoint
     ]

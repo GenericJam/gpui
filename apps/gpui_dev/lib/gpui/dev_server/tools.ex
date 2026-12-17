@@ -3,7 +3,7 @@ defmodule GPUI.DevServer.Tools do
   # The MCP tools: host tools that manage application processes, and one tool per
   # inspector command, described by the application's own `specs` command.
 
-  alias GPUI.DevServer.{Apps, Launcher}
+  alias GPUI.DevServer.{Apps, Launcher, Traces}
   alias GPUI.Inspector.Client
 
   @app_arg %{
@@ -45,6 +45,11 @@ defmodule GPUI.DevServer.Tools do
             "type" => "object",
             "additionalProperties" => %{"type" => "string"},
             "description" => "Extra environment variables, e.g. {\"MIX_ENV\": \"dev\"}."
+          },
+          "headless" => %{
+            "type" => "boolean",
+            "description" =>
+              "Run the app headless (GPUI_HEADLESS=1): its windows never appear on the user's screen or take focus, and the user's mouse and keyboard can't reach them, while every inspector tool works as usual. Prefer it unless the user wants to watch. `restart` keeps it."
           },
           "name" => %{
             "type" => "string",
@@ -125,7 +130,8 @@ defmodule GPUI.DevServer.Tools do
 
   defp specs do
     with {:ok, endpoint} <- Apps.endpoint(nil),
-         {:ok, [_ | _] = specs} <- Client.request(endpoint, "specs", %{}, 10_000) do
+         {:ok, [_ | _] = specs} <-
+           Client.request(endpoint, "specs", %{}, 10_000, trace: false) do
       specs
     else
       _no_app -> local_specs()
@@ -155,13 +161,25 @@ defmodule GPUI.DevServer.Tools do
     {app, args} = Map.pop(args, "app")
 
     with {:ok, endpoint} <- Apps.endpoint(app) do
-      endpoint |> Client.request(name, args) |> result()
+      reply = Client.request(endpoint, name, args)
+      remember_trace(name, reply)
+      result(reply)
     end
     |> case do
       {:error, "unknown command" <> _} -> :unknown
       other -> other
     end
   end
+
+  # Traces recorded through these tools show up on the dashboard wherever they were written.
+  defp remember_trace(name, {:ok, %{"dir" => dir}})
+       when name in ["trace_start", "trace_stop"] and is_binary(dir),
+       do: Traces.register(dir)
+
+  defp remember_trace("run_flow", {:ok, %{"trace" => %{"dir" => dir}}}) when is_binary(dir),
+    do: Traces.register(dir)
+
+  defp remember_trace(_name, _reply), do: :ok
 
   defp with_handle(%{"app" => handle}, fun) when is_binary(handle) and handle != "",
     do: handle |> fun.() |> result()

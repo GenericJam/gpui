@@ -42,7 +42,8 @@ defmodule GPUI.DevServer.FrameStream do
   def capture(endpoint, window) do
     args = if window, do: %{"window" => window}, else: %{}
 
-    with {:ok, %{"png" => png}} <- Client.request(endpoint, "screenshot", args, 10_000),
+    with {:ok, %{"png" => png}} <-
+           Client.request(endpoint, "screenshot", args, 10_000, trace: false),
          {:ok, bytes} <- Base.decode64(png) do
       {:ok, bytes}
     else
