@@ -36,6 +36,12 @@ def deps do
 end
 ```
 
+Your app needs nothing else: apps the server launches run with `GPUI_INSPECT=1`, and
+`mix run` builds GPUI's native library in development mode, with window capture. To
+drive an app you start yourself, run it with `GPUI_INSPECT=1` (or put
+`config :gpui, inspect: true` in `config/dev.exs`); see "Turning it on" in the
+[inspector guide](https://hexdocs.pm/gpui/inspector.html).
+
 ## Start the server
 
 ```bash

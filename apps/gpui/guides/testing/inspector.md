@@ -79,14 +79,26 @@ system dialog opens. With nothing queued the system dialog opens as usual, and o
 person can answer it. `file_chooser` alone lists the queued answers. `menus` lists the
 application menus and `menu File Save` chooses an item as the menu bar would.
 
-## Turning it on
+## Turning it on (development mode)
 
-Start the application with `GPUI_INSPECT=1` (or `config :gpui, inspect: true` in a dev
-config):
+Two switches, both meant for development only:
+
+1. **A development build of the native library.** Any `MIX_ENV` except `prod` and
+   `release` builds it with window capture (gpui's test-support features), into its own
+   `priv/native/gpui_nif_*-inspect` library next to the production one. That is what
+   `mix run`, `iex -S mix` and `mix test` give you; nothing to configure. A production
+   build (`MIX_ENV=prod`, a release, a precompiled archive) leaves capture out:
+   everything below still works there except `screenshot` and the live view.
+2. **Inspection at run time:** `GPUI_INSPECT=1`, or for every development run
+   `config :gpui, inspect: true` in `config/dev.exs`. Never turn it on in production:
+   the endpoint runs `eval`.
 
 ```sh
-GPUI_INSPECT=1 mix run --no-halt
+GPUI_INSPECT=1 mix run --no-halt          # then: mix gpui.inspect aria_snapshot
 ```
+
+`mix gpui.server` (the `gpui_dev` package) sets `GPUI_INSPECT=1` itself for the apps it
+launches. `mix gpui.dev` is unrelated: it runs the bundled examples with source reload.
 
 Each runtime then records its windows' layout every frame and opens a local endpoint
 (127.0.0.1, a random port and token, written owner-only to

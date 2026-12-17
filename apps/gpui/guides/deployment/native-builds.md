@@ -45,6 +45,16 @@ On a supported precompiled target, compilation proceeds as follows:
 RustQ runs only in the source umbrella. Its generated Rust decoders and Elixir
 stubs/facade are committed before release.
 
+## Development and production builds
+
+A source build for any `MIX_ENV` except `prod` and `release` adds the `inspect` cargo
+feature: window capture for `GPUI.Inspector.screenshot/3`, which needs gpui's
+test-support features (they make gpui draw every change as it happens and track entity
+leaks). It is written to its own `priv/native/gpui_nif_<host>-inspect` library, so
+development and production builds don't overwrite each other. Production builds,
+releases and the precompiled archives leave the feature out. See the
+[inspector guide](../testing/inspector.md) for turning inspection on.
+
 ## Current platform status
 
 Source builds and native window lifecycle behavior are validated on:
