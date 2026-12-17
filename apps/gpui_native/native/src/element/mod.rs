@@ -912,6 +912,8 @@ mod accessibility_tests {
 }
 
 #[cfg(feature = "real-gpui")]
+// Windows handles window controls by hit-testing (`WindowControlArea`), not listeners.
+#[cfg_attr(target_os = "windows", allow(unused_variables, unused_imports))]
 pub(crate) fn apply_window_control(
     mut element: gpui::Stateful<gpui::Div>,
     control: Option<String>,

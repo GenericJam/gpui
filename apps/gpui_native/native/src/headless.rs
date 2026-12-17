@@ -255,7 +255,17 @@ impl Platform for HeadlessPlatform {
     ) -> anyhow::Result<Box<dyn PlatformWindow>> {
         options.show = false;
         options.focus = false;
+        #[cfg(target_os = "windows")]
+        let bounds = options.bounds;
         let inner = self.inner.open_window(handle, options)?;
+        // gpui_windows creates windows at `CW_USEDEFAULT` and places them when first shown.
+        #[cfg(target_os = "windows")]
+        win32::set_client_bounds(
+            inner.get_raw_handle(),
+            Some(bounds.origin),
+            bounds.size,
+            inner.scale_factor(),
+        );
 
         let shared = Rc::new(WindowShared {
             handle,
@@ -486,6 +496,69 @@ fn leave_the_dock() {
     }
 }
 
+#[cfg(target_os = "windows")]
+mod win32 {
+    use super::{Pixels, Point, Size};
+    use windows::Win32::{
+        Foundation::{HWND, RECT},
+        UI::WindowsAndMessaging::{
+            GetClientRect, GetWindowRect, SetWindowPos, SET_WINDOW_POS_FLAGS, SWP_NOACTIVATE,
+            SWP_NOMOVE, SWP_NOZORDER,
+        },
+    };
+
+    /// Gives a hidden window a client area of `size` (at `origin`, if given) without
+    /// showing or activating it. The window's `WM_SIZE` and `WM_MOVE` then update gpui's
+    /// bounds, content size and renderer as for a shown window.
+    pub(super) fn set_client_bounds(
+        hwnd: HWND,
+        origin: Option<Point<Pixels>>,
+        size: Size<Pixels>,
+        scale_factor: f32,
+    ) {
+        let size = size.to_device_pixels(scale_factor);
+        let (x, y, keep_place) = match origin {
+            Some(origin) => (
+                (f32::from(origin.x) * scale_factor).round() as i32,
+                (f32::from(origin.y) * scale_factor).round() as i32,
+                SET_WINDOW_POS_FLAGS(0),
+            ),
+            None => (0, 0, SWP_NOMOVE),
+        };
+        // The frame around the client area is known once the window has a size: size the
+        // window, measure, then size it again with the frame added.
+        for _ in 0..2 {
+            let (frame_width, frame_height) = frame(hwnd);
+            unsafe {
+                let _ = SetWindowPos(
+                    hwnd,
+                    None,
+                    x,
+                    y,
+                    size.width.0 + frame_width,
+                    size.height.0 + frame_height,
+                    keep_place | SWP_NOZORDER | SWP_NOACTIVATE,
+                );
+            }
+        }
+    }
+
+    /// The window's size beyond its client area, or none while it has no usable size.
+    fn frame(hwnd: HWND) -> (i32, i32) {
+        let (mut window, mut client) = (RECT::default(), RECT::default());
+        unsafe {
+            if GetWindowRect(hwnd, &mut window).is_err()
+                || GetClientRect(hwnd, &mut client).is_err()
+            {
+                return (0, 0);
+            }
+        }
+        let width = (window.right - window.left) - (client.right - client.left);
+        let height = (window.bottom - window.top) - (client.bottom - client.top);
+        (width.max(0), height.max(0))
+    }
+}
+
 /// Requests a frame whenever GPUI wakes the window (it became dirty, or wants another
 /// frame for an animation or a next-frame callback), at most once per frame interval.
 async fn request_frames(
@@ -580,35 +653,12 @@ impl PlatformWindow for HeadlessWindow {
     /// activate the hidden window; this resizes it the same way without activating it.
     #[cfg(target_os = "windows")]
     fn resize(&mut self, size: Size<Pixels>) {
-        use windows::Win32::{
-            Foundation::RECT,
-            UI::WindowsAndMessaging::{
-                GetClientRect, GetWindowRect, SetWindowPos, SWP_NOACTIVATE, SWP_NOMOVE,
-                SWP_NOZORDER,
-            },
-        };
-
-        let hwnd = self.inner.get_raw_handle();
-        let size = size.to_device_pixels(self.inner.scale_factor());
-        let (mut window, mut client) = (RECT::default(), RECT::default());
-        unsafe {
-            if GetWindowRect(hwnd, &mut window).is_err()
-                || GetClientRect(hwnd, &mut client).is_err()
-            {
-                return;
-            }
-            let frame_width = (window.right - window.left) - (client.right - client.left);
-            let frame_height = (window.bottom - window.top) - (client.bottom - client.top);
-            let _ = SetWindowPos(
-                hwnd,
-                None,
-                0,
-                0,
-                size.width.0 + frame_width,
-                size.height.0 + frame_height,
-                SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
-            );
-        }
+        win32::set_client_bounds(
+            self.inner.get_raw_handle(),
+            None,
+            size,
+            self.inner.scale_factor(),
+        );
     }
 
     fn scale_factor(&self) -> f32 {
