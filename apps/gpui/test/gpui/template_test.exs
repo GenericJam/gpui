@@ -311,6 +311,65 @@ defmodule GPUI.TemplateTest do
     refute Map.has_key?(structural.attrs, :"phx-click")
   end
 
+  test "a live region is named by its text unless it has a label" do
+    status =
+      ~GPUI"""
+      <div id="status" accessibility_role="status" accessibility_live="polite">
+        <text>Saved to</text>
+        <span>  Documents</span>
+        <button id="undo" phx-click="undo"><text>Undo</text></button>
+      </div>
+      """
+      |> GPUI.Element.to_payload()
+
+    assert status.attrs.accessibility_role == "status"
+    assert status.attrs.accessibility_live == "polite"
+    assert status.attrs.accessibility_label == "Saved to Documents Undo"
+
+    labelled =
+      ~GPUI"""
+      <div id="alert" accessibility_role="status" accessibility_live="assertive" accessibility_label="Out of paper">
+        <text>The scanner is out of paper</text>
+      </div>
+      """
+      |> GPUI.Element.to_payload()
+
+    assert labelled.attrs.accessibility_label == "Out of paper"
+    assert labelled.attrs.accessibility_live == "assertive"
+
+    long =
+      %GPUI.Element{
+        type: :div,
+        attrs: [id: "long", accessibility_role: "status", accessibility_live: "polite"],
+        children: [String.duplicate("é", 300)]
+      }
+      |> GPUI.Element.to_payload()
+
+    assert byte_size(long.attrs.accessibility_label) == 512
+
+    empty =
+      ~GPUI"""
+      <div id="empty" accessibility_role="status" accessibility_live="polite" />
+      """
+      |> GPUI.Element.to_payload()
+
+    refute Map.has_key?(empty.attrs, :accessibility_label)
+
+    assert_raise ArgumentError, ~r/accessibility_live requires :accessibility_role/, fn ->
+      ~GPUI"""
+      <div id="unannounced" accessibility_live="polite"><text>Saved</text></div>
+      """
+      |> GPUI.Element.to_payload()
+    end
+
+    assert_raise ArgumentError, ~r/accessibility_live/, fn ->
+      ~GPUI"""
+      <div id="shouting" accessibility_role="status" accessibility_live="rude" />
+      """
+      |> GPUI.Element.to_payload()
+    end
+  end
+
   test "serializes disabled accessibility state only for supported roles" do
     disabled =
       ~GPUI"""

@@ -1876,6 +1876,7 @@ pub(crate) enum AccessibilityRole {
     Radio,
     Slider,
     Splitter,
+    Status,
     Switch,
     Tab,
     TabList,
@@ -1898,6 +1899,12 @@ pub(crate) enum AccessibilityOrientation {
     Horizontal,
     Vertical,
 }
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[allow(dead_code)]
+pub(crate) enum AccessibilityLive {
+    Polite,
+    Assertive,
+}
 #[derive(Clone, Debug, Default)]
 #[allow(dead_code)]
 pub(crate) struct AccessibilitySemantics {
@@ -1910,6 +1917,7 @@ pub(crate) struct AccessibilitySemantics {
     pub(crate) checked: Option<AccessibilityChecked>,
     pub(crate) orientation: Option<AccessibilityOrientation>,
     pub(crate) disabled: bool,
+    pub(crate) live: Option<AccessibilityLive>,
 }
 #[cfg(feature = "real-gpui")]
 pub(crate) fn decode_accessibility_role<'a>(
@@ -1932,6 +1940,7 @@ pub(crate) fn decode_accessibility_role<'a>(
                 "radio" => Ok(Some(AccessibilityRole::Radio)),
                 "slider" => Ok(Some(AccessibilityRole::Slider)),
                 "splitter" => Ok(Some(AccessibilityRole::Splitter)),
+                "status" => Ok(Some(AccessibilityRole::Status)),
                 "switch" => Ok(Some(AccessibilityRole::Switch)),
                 "tab" => Ok(Some(AccessibilityRole::Tab)),
                 "tab_list" => Ok(Some(AccessibilityRole::TabList)),
@@ -1981,6 +1990,22 @@ pub(crate) fn decode_accessibility_orientation<'a>(
     }
 }
 #[cfg(feature = "real-gpui")]
+pub(crate) fn decode_accessibility_live<'a>(
+    term: Term<'a>,
+) -> NifResult<Option<AccessibilityLive>> {
+    match component_string_attr(term, atoms::accessibility_live()) {
+        Ok(Some(value)) => {
+            match value.as_str() {
+                "polite" => Ok(Some(AccessibilityLive::Polite)),
+                "assertive" => Ok(Some(AccessibilityLive::Assertive)),
+                _unknown => Err(rustler::Error::BadArg),
+            }
+        }
+        Ok(None) => Ok(None),
+        Err(reason) => Err(reason),
+    }
+}
+#[cfg(feature = "real-gpui")]
 pub(crate) fn decode_accessibility<'a>(
     term: Term<'a>,
 ) -> NifResult<AccessibilitySemantics> {
@@ -1995,6 +2020,7 @@ pub(crate) fn decode_accessibility<'a>(
         orientation: decode_accessibility_orientation(term)?,
         disabled: component_bool_attr(term, atoms::accessibility_disabled())?
             .unwrap_or(false),
+        live: decode_accessibility_live(term)?,
     })
 }
 #[cfg(feature = "real-gpui")]
@@ -2015,6 +2041,7 @@ impl AccessibilityRole {
             AccessibilityRole::Radio => gpui::Role::RadioButton,
             AccessibilityRole::Slider => gpui::Role::Slider,
             AccessibilityRole::Splitter => gpui::Role::Splitter,
+            AccessibilityRole::Status => gpui::Role::Status,
             AccessibilityRole::Switch => gpui::Role::Switch,
             AccessibilityRole::Tab => gpui::Role::Tab,
             AccessibilityRole::TabList => gpui::Role::TabList,
@@ -2045,6 +2072,15 @@ impl AccessibilityOrientation {
         }
     }
 }
+#[cfg(feature = "real-gpui")]
+impl AccessibilityLive {
+    fn gpui_live(&self) -> gpui::accesskit::Live {
+        match self {
+            AccessibilityLive::Polite => gpui::accesskit::Live::Polite,
+            AccessibilityLive::Assertive => gpui::accesskit::Live::Assertive,
+        }
+    }
+}
 #[allow(dead_code)]
 impl AccessibilityRole {
     fn is_activatable(&self) -> bool {
@@ -2063,6 +2099,7 @@ impl AccessibilityRole {
             AccessibilityRole::Radio => true,
             AccessibilityRole::Slider => false,
             AccessibilityRole::Splitter => false,
+            AccessibilityRole::Status => false,
             AccessibilityRole::Switch => true,
             AccessibilityRole::Tab => false,
             AccessibilityRole::TabList => false,

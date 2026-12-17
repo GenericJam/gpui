@@ -118,6 +118,7 @@ defmodule GPUI.Inspector.Model do
       checked: element.checked,
       selected: element.selected,
       expanded: element.expanded,
+      live: element[:live],
       focused: element.focused || nil,
       enabled: if(element.enabled, do: nil, else: false),
       value: if(element.role in ~w(textbox combobox slider), do: element.value),
@@ -264,6 +265,7 @@ defmodule GPUI.Inspector.Model do
       checked: checked(attrs, role),
       selected: selected(attrs),
       expanded: flag(attrs[:accessibility_expanded]),
+      live: attrs[:accessibility_live],
       value: value(element, attrs),
       editable: editable(type, disabled, attrs),
       focused: focused(element, type)

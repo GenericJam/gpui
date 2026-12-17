@@ -248,6 +248,7 @@ pub(crate) struct ElixirRoot {
     #[cfg(feature = "components")]
     pub(crate) components: crate::element::component_registry::ComponentRegistry,
     command_subscription: Option<gpui::Subscription>,
+    tab_subscription: Option<gpui::Subscription>,
     activation_subscription: Option<gpui::Subscription>,
     appearance_subscription: Option<gpui::Subscription>,
     focus_window: bool,
@@ -283,6 +284,7 @@ impl ElixirRoot {
             #[cfg(feature = "components")]
             components: crate::element::component_registry::ComponentRegistry::default(),
             command_subscription: None,
+            tab_subscription: None,
             activation_subscription: None,
             appearance_subscription: None,
             focus_window,
@@ -389,6 +391,37 @@ impl ElixirRoot {
         primitive_input_focused || component_input_focused
     }
 
+    /// Tab and Shift+Tab move keyboard focus through the window's tab stops. A focused
+    /// element takes them through gpui-component's `Root` bindings; with nothing focused
+    /// (a new window, or after a mouse click let go of a button) the keystroke reaches no
+    /// binding, so the first (or last) tab stop takes the focus here.
+    fn observe_tab_traversal(&mut self, window: &gpui::Window, cx: &mut gpui::Context<Self>) {
+        if !self.observe_commands || self.tab_subscription.is_some() {
+            return;
+        }
+
+        let expected_window = window.window_handle();
+        self.tab_subscription = Some(cx.observe_keystrokes(move |_root, event, window, cx| {
+            let keystroke = &event.keystroke;
+            let modifiers = &keystroke.modifiers;
+            if window.window_handle() != expected_window
+                || keystroke.key != "tab"
+                || modifiers.control
+                || modifiers.alt
+                || modifiers.platform
+                || event.action.is_some()
+                || window.focused(cx).is_some()
+            {
+                return;
+            }
+            if modifiers.shift {
+                window.focus_prev(cx);
+            } else {
+                window.focus_next(cx);
+            }
+        }));
+    }
+
     fn observe_commands(&mut self, window: &gpui::Window, cx: &mut gpui::Context<Self>) {
         if !self.observe_commands
             || self.command_subscription.is_some()
@@ -475,6 +508,7 @@ impl gpui::Render for ElixirRoot {
         cx: &mut gpui::Context<Self>,
     ) -> impl gpui::IntoElement {
         self.observe_commands(_window, cx);
+        self.observe_tab_traversal(_window, cx);
         self.observe_window_activation(_window, cx);
         self.observe_window_appearance(_window, cx);
 

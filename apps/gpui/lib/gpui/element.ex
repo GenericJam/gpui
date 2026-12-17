@@ -39,6 +39,7 @@ defmodule GPUI.Element do
   defp payload(%__MODULE__{} = element) do
     attrs =
       element
+      |> name_live_region()
       |> validated_primitive_attrs()
       |> normalize_class_attr()
       |> attrs_to_payload()
@@ -52,6 +53,21 @@ defmodule GPUI.Element do
   end
 
   defp payload(value), do: to_payload(value)
+
+  # A live region is announced by its accessible name; without an explicit label that
+  # name is the text inside it (`GPUI.Accessibility.live_region_label/1`).
+  defp name_live_region(%__MODULE__{attrs: attrs, children: children} = element)
+       when is_list(attrs) do
+    with true <- Keyword.has_key?(attrs, :accessibility_live),
+         false <- Keyword.has_key?(attrs, :accessibility_label),
+         label when label != "" <- GPUI.Accessibility.live_region_label(children) do
+      %{element | attrs: attrs ++ [accessibility_label: label]}
+    else
+      _unnamed -> element
+    end
+  end
+
+  defp name_live_region(element), do: element
 
   defp put_extension_version(attrs, type) do
     case Enum.find(GPUI.Schema.components(), &(&1.tag == type)) do

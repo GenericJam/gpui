@@ -488,6 +488,9 @@ fn write_accessibility_info(
     if accessibility.disabled {
         node.set_disabled();
     }
+    if let Some(live) = &accessibility.live {
+        node.set_live(live.gpui_live());
+    }
 }
 
 #[cfg(feature = "real-gpui")]
@@ -521,9 +524,19 @@ pub(crate) fn apply_accessibility_semantics(
     if let Some(orientation) = accessibility.orientation {
         element = element.aria_orientation(orientation.gpui_orientation());
     }
-    if accessibility.disabled {
-        element = element.a11y_synthetic_children(|builder| {
-            builder.parent_node().set_disabled();
+    // GPUI has no builders for these: they go straight onto the element's AccessKit node.
+    // A live region (AccessKit `live`) is announced by screen readers when its name changes.
+    let disabled = accessibility.disabled;
+    let live = accessibility.live.map(|live| live.gpui_live());
+    if disabled || live.is_some() {
+        element = element.a11y_synthetic_children(move |builder| {
+            let node = builder.parent_node();
+            if disabled {
+                node.set_disabled();
+            }
+            if let Some(live) = live {
+                node.set_live(live);
+            }
         });
     }
     element
@@ -847,6 +860,43 @@ mod motion_tests {
     }
 }
 
+#[cfg(all(test, feature = "real-gpui"))]
+mod accessibility_tests {
+    use super::write_accessibility_info;
+    use crate::gpui::accesskit::{Live, Node, Role};
+    use crate::{AccessibilityLive, AccessibilityRole, AccessibilitySemantics};
+
+    #[test]
+    fn a_live_region_reports_its_politeness_and_name() {
+        let mut node = Node::new(Role::Status);
+        write_accessibility_info(
+            &mut node,
+            &AccessibilitySemantics {
+                role: Some(AccessibilityRole::Status),
+                label: Some("Saved to Documents".to_string()),
+                live: Some(AccessibilityLive::Polite),
+                ..Default::default()
+            },
+        );
+        assert_eq!(node.live(), Some(Live::Polite));
+        assert_eq!(node.label(), Some("Saved to Documents"));
+
+        let mut urgent = Node::new(Role::Status);
+        write_accessibility_info(
+            &mut urgent,
+            &AccessibilitySemantics {
+                live: Some(AccessibilityLive::Assertive),
+                ..Default::default()
+            },
+        );
+        assert_eq!(urgent.live(), Some(Live::Assertive));
+
+        let mut quiet = Node::new(Role::Group);
+        write_accessibility_info(&mut quiet, &AccessibilitySemantics::default());
+        assert_eq!(quiet.live(), None);
+    }
+}
+
 #[cfg(feature = "real-gpui")]
 pub(crate) fn apply_window_control(
     mut element: gpui::Stateful<gpui::Div>,
@@ -1109,7 +1159,19 @@ pub(crate) fn render_container_primitive(
         accessibility.role = Some(AccessibilityRole::Button);
     }
 
-    if focus_request > 0 || focus.is_some() || blur.is_some() {
+    // A button, link, radio, switch… that answers clicks is a Tab stop (`apply_click_event`).
+    // With a stable id its focus handle is registered under that id, as a focus contract's
+    // is: the inspector reports and moves its focus, and focus events reach it if asked for.
+    let keyboard_control = click.is_some()
+        && !accessibility.disabled
+        && accessibility.role.as_ref().is_some_and(|role| {
+            role.is_activatable() || matches!(role, AccessibilityRole::ListItem)
+        });
+    if focus_request > 0
+        || focus.is_some()
+        || blur.is_some()
+        || (keyboard_control && stable_id.is_some())
+    {
         let id = stable_id
             .clone()
             .expect("focus-enabled containers require stable IDs");

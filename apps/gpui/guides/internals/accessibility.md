@@ -165,6 +165,19 @@ ordinary controlled close event only when both `keyboard` and `closable` are
 true; Rust does not independently own `open` state. The trigger continues to
 report the title and controlled expanded state.
 
+`accessibility_live` (`polite` or `assertive`) marks a generic element with a
+role (usually `status`) as a live region: AccessKit's `live` property, which the
+Windows (UIA LiveRegionChanged) and Linux (AT-SPI announcement) adapters
+announce whenever the node's name changes. Without an explicit
+`accessibility_label`, the region is named by the text inside it (whitespace
+collapsed, cut to 512 bytes), so its changing text is what gets read out.
+
+Tab and Shift+Tab move through Tab stops in document order. With nothing
+focused (a new window, or after a mouse click let go of a button) the first or
+last Tab stop takes focus. Activatable generic controls with a stable `id`
+register their focus handle under that id, so tests and the inspector can
+focus them and see their focus.
+
 ## Validation rules
 
 A future schema must reject misleading combinations instead of silently
@@ -219,7 +232,7 @@ Until separately implemented and validated, gpui_ex must not claim:
 
 - arbitrary ARIA attribute compatibility;
 - browser accessibility-tree or DOM behavior;
-- live regions, relationships such as `labelledby`/`describedby`, or arbitrary
+- relationships such as `labelledby`/`describedby`, or arbitrary
   ownership graphs;
 - portable disabled, read-only, modal, hidden, or invalid state solely because
   similarly named HTML attributes exist;

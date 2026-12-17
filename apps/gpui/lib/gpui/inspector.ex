@@ -375,6 +375,7 @@ defmodule GPUI.Inspector do
             selected: node[:selected],
             expanded: node[:expanded],
             focused: node[:focused],
+            live: node[:live],
             disabled: node[:enabled] == false
           ],
           value not in [nil, false],

@@ -22,6 +22,7 @@ defmodule GPUI.Accessibility do
     radio: %{gpui: :RadioButton, interaction: :activate},
     slider: %{gpui: :Slider, interaction: :value},
     splitter: %{gpui: :Splitter, interaction: :value},
+    status: %{gpui: :Status, interaction: :structural},
     switch: %{gpui: :Switch, interaction: :activate},
     tab: %{gpui: :Tab, interaction: :composite},
     tab_list: %{gpui: :TabList, interaction: :composite},
@@ -44,7 +45,8 @@ defmodule GPUI.Accessibility do
     accessibility_expanded: :boolean,
     accessibility_checked: :accessibility_checked,
     accessibility_orientation: {:enum, ~w(horizontal vertical)},
-    accessibility_disabled: :boolean
+    accessibility_disabled: :boolean,
+    accessibility_live: {:enum, ~w(polite assertive)}
   ]
 
   @state_roles [
@@ -91,7 +93,8 @@ defmodule GPUI.Accessibility do
         :accessibility_expanded,
         :accessibility_checked,
         :accessibility_orientation,
-        :accessibility_disabled
+        :accessibility_disabled,
+        :accessibility_live
       ],
       &Map.has_key?(attrs, &1)
     )
@@ -126,10 +129,47 @@ defmodule GPUI.Accessibility do
     named? = Map.has_key?(attrs, :accessibility_label)
     described? = Map.has_key?(attrs, :accessibility_description)
 
+    if Map.has_key?(attrs, :accessibility_live) and not role? do
+      raise ArgumentError, "#{tag} accessibility_live requires :accessibility_role"
+    end
+
     if (named? or described?) and not role? do
       raise ArgumentError,
             "#{tag} accessibility label or description requires :accessibility_role"
     end
+  end
+
+  @doc """
+  The accessible name of a live region (`accessibility_live`) without an explicit
+  `accessibility_label`: the text inside it, with whitespace collapsed, cut to the
+  512-byte label bound. Assistive technology announces a live region's name whenever it
+  changes, so the region's text is what gets read out.
+  """
+  @spec live_region_label([GPUI.Element.child()]) :: String.t()
+  def live_region_label(children) when is_list(children) do
+    children
+    |> Enum.flat_map(&texts/1)
+    |> Enum.join(" ")
+    |> String.split()
+    |> Enum.join(" ")
+    |> bounded(512)
+  end
+
+  defp texts(%{children: children}) when is_list(children), do: Enum.flat_map(children, &texts/1)
+  defp texts(text) when is_binary(text), do: [text]
+  defp texts(value) when is_number(value), do: [to_string(value)]
+  defp texts(_other), do: []
+
+  defp bounded(text, max) when byte_size(text) <= max, do: text
+
+  defp bounded(text, max) do
+    text
+    |> String.graphemes()
+    |> Enum.reduce_while({"", 0}, fn grapheme, {acc, size} ->
+      size = size + byte_size(grapheme)
+      if size <= max, do: {:cont, {acc <> grapheme, size}}, else: {:halt, {acc, size}}
+    end)
+    |> elem(0)
   end
 
   defp validate_interaction!(tag, attrs) do

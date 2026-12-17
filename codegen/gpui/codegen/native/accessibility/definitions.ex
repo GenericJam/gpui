@@ -16,6 +16,7 @@ defmodule GPUI.Codegen.Native.Accessibility.Definitions do
       @type accessibility_role :: R.enum(unquote(role_variants))
       @type accessibility_checked :: R.enum(false: [], true: [], mixed: [])
       @type accessibility_orientation :: R.enum(horizontal: [], vertical: [])
+      @type accessibility_live :: R.enum(polite: [], assertive: [])
 
       @type accessibility_semantics :: %{
               required(:role) => R.option(accessibility_role()),
@@ -26,7 +27,8 @@ defmodule GPUI.Codegen.Native.Accessibility.Definitions do
               required(:expanded) => R.option(boolean()),
               required(:checked) => R.option(accessibility_checked()),
               required(:orientation) => R.option(accessibility_orientation()),
-              required(:disabled) => boolean()
+              required(:disabled) => boolean(),
+              required(:live) => R.option(accessibility_live())
             }
 
       @spec decode_accessibility_role(term()) :: R.nif_result(R.option(accessibility_role()))
@@ -84,6 +86,24 @@ defmodule GPUI.Codegen.Native.Accessibility.Definitions do
         end
       end
 
+      @spec decode_accessibility_live(term()) :: R.nif_result(R.option(accessibility_live()))
+      defrust decode_accessibility_live(term) do
+        case component_string_attr(term, Atoms.accessibility_live()) do
+          {:ok, {:some, value}} ->
+            case value.as_str() do
+              "polite" -> {:ok, some(enum_variant(AccessibilityLive, :polite))}
+              "assertive" -> {:ok, some(enum_variant(AccessibilityLive, :assertive))}
+              _unknown -> {:error, badarg()}
+            end
+
+          {:ok, nil} ->
+            {:ok, nil}
+
+          {:error, reason} ->
+            {:error, reason}
+        end
+      end
+
       @spec decode_accessibility(term()) :: R.nif_result(accessibility_semantics())
       defrust decode_accessibility(term) do
         {:ok,
@@ -98,7 +118,8 @@ defmodule GPUI.Codegen.Native.Accessibility.Definitions do
            checked: unwrap!(decode_accessibility_checked(term)),
            orientation: unwrap!(decode_accessibility_orientation(term)),
            disabled:
-             unwrap!(component_bool_attr(term, Atoms.accessibility_disabled())).unwrap_or(false)
+             unwrap!(component_bool_attr(term, Atoms.accessibility_disabled())).unwrap_or(false),
+           live: unwrap!(decode_accessibility_live(term))
          )}
       end
     end

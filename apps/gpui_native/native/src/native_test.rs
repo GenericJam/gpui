@@ -182,6 +182,10 @@ fn initialize(width: f32, height: f32) -> TestSession {
         .borrow_mut()
         .take()
         .expect("native test window should install the Elixir view");
+    // An active window, as on a desktop: GPUI reports focus changes (phx-focus /
+    // phx-blur) only inside the active window.
+    context.update(|window, _cx| window.activate_window());
+    context.run_until_parked();
     context.draw(
         gpui::Point::default(),
         gpui::size(gpui::px(width), gpui::px(height)),

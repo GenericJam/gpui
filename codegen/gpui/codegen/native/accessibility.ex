@@ -16,17 +16,26 @@ defmodule GPUI.Codegen.Native.Accessibility do
     type_items = MetaAST.generated_type_items(__MODULE__)
 
     enums =
-      Enum.map([:AccessibilityRole, :AccessibilityChecked, :AccessibilityOrientation], fn name ->
-        enum =
-          Enum.find(type_items, &match?(%AST.Enum{name: ^name}, &1)) || raise "missing #{name}"
+      Enum.map(
+        [
+          :AccessibilityRole,
+          :AccessibilityChecked,
+          :AccessibilityOrientation,
+          :AccessibilityLive
+        ],
+        fn name ->
+          enum =
+            Enum.find(type_items, &match?(%AST.Enum{name: ^name}, &1)) ||
+              raise "missing #{name}"
 
-        %{
-          enum
-          | derive: [:Clone, :Copy, :Debug, :Eq, :PartialEq],
-            vis: :crate,
-            attrs: [A.attr(:allow, [:dead_code]) | enum.attrs]
-        }
-      end)
+          %{
+            enum
+            | derive: [:Clone, :Copy, :Debug, :Eq, :PartialEq],
+              vis: :crate,
+              attrs: [A.attr(:allow, [:dead_code]) | enum.attrs]
+          }
+        end
+      )
 
     semantics =
       MetaAST.struct_type_items(__MODULE__, [:accessibility_semantics],
@@ -74,6 +83,10 @@ defmodule GPUI.Codegen.Native.Accessibility do
           [:gpui, :Orientation, :Horizontal]
         ),
         conversion_arm(:AccessibilityOrientation, :vertical, [:gpui, :Orientation, :Vertical])
+      ]),
+      conversion_impl(:AccessibilityLive, :gpui_live, [:gpui, :accesskit, :Live], [
+        conversion_arm(:AccessibilityLive, :polite, [:gpui, :accesskit, :Live, :Polite]),
+        conversion_arm(:AccessibilityLive, :assertive, [:gpui, :accesskit, :Live, :Assertive])
       ])
     ]
   end
