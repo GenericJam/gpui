@@ -2262,7 +2262,6 @@ dependencies = [
 [[package]]
 name = "gpui"
 version = "0.2.2"
-source = "git+https://github.com/zed-industries/zed#1662f5f3f6497c5f80830ccdca1edfd1fc0c6c6a"
 dependencies = [
  "accesskit",
  "anyhow",
@@ -2333,7 +2332,6 @@ dependencies = [
 [[package]]
 name = "gpui-component"
 version = "0.5.2"
-source = "git+https://github.com/longbridge/gpui-component?rev=5c5eb1db04dc1146bdec903a8ac74407bd6c2098#5c5eb1db04dc1146bdec903a8ac74407bd6c2098"
 dependencies = [
  "aho-corasick",
  "anyhow",

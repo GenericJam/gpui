@@ -14,3 +14,7 @@ async-process = { git = "https://github.com/zed-industries/async-process.git", r
 ztracing = { path = "apps/gpui_native/native/compat/ztracing" }
 gpui_linux = { path = "apps/gpui_native/native/compat/gpui_linux" }
 gpui_wgpu = { path = "apps/gpui_native/native/compat/gpui_wgpu" }
+gpui = { path = "apps/gpui_native/native/compat/gpui" }
+
+[patch."https://github.com/longbridge/gpui-component"]
+gpui-component = { path = "apps/gpui_native/native/compat/gpui-component" }

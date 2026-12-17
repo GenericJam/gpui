@@ -70,3 +70,7 @@ async-process = { git = "https://github.com/zed-industries/async-process.git", r
 ztracing = { path = "compat/ztracing" }
 gpui_linux = { path = "compat/gpui_linux" }
 gpui_wgpu = { path = "compat/gpui_wgpu" }
+gpui = { path = "compat/gpui" }
+
+[patch."https://github.com/longbridge/gpui-component"]
+gpui-component = { path = "compat/gpui-component" }
