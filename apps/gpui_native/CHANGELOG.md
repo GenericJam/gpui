@@ -20,6 +20,10 @@
   answer queued with `GPUI.Inspector.file_chooser/3` instead of opening the system
   dialog; with nothing queued, the system dialog opens. The
   display keeps the installed menus for `GPUI.Inspector.menus/2` and `menu/3`.
+- `ui_scale:` display option and `GPUI.Display.Native.set_ui_scale/2`: every template
+  length, font size and component length is multiplied by the scale (like a browser's
+  zoom); positions sent back to the app are divided by it, and the inspector and window
+  sizes stay in window points.
 
 ### Fixed
 
@@ -28,6 +32,14 @@
   branch, which no longer has the crates it needs.
 - Text inputs select all, copy, cut and paste with Ctrl on Windows and Linux (Cmd
   on macOS); they answered only Cmd everywhere.
+- `mix gpui.test.native` runs the deterministic native suite from the repository root;
+  it did nothing there. Its harness lays the test window out at the session's size
+  (it used the test display's) and moves a drag in steps (one move never started a GPUI
+  drag), and buttons, checkboxes and sliders carry their id as test targets.
+- Radio groups answer the arrow keys: the next or previous enabled option is checked,
+  wrapping and skipping disabled options.
+- `mix gpui.test.e2e` on Linux selects Lavapipe for Vulkan as well as GL; with a GPU's
+  driver (NVIDIA) the test VM crashed on exit after every test had passed.
 
 ### Compatibility
 

@@ -165,11 +165,12 @@ defmodule GPUI.Accessibility do
   defp bounded(text, max) do
     text
     |> String.graphemes()
-    |> Enum.reduce_while({"", 0}, fn grapheme, {acc, size} ->
+    |> Enum.reduce_while({[], 0}, fn grapheme, {acc, size} ->
       size = size + byte_size(grapheme)
-      if size <= max, do: {:cont, {acc <> grapheme, size}}, else: {:halt, {acc, size}}
+      if size <= max, do: {:cont, {[acc | grapheme], size}}, else: {:halt, {acc, size}}
     end)
     |> elem(0)
+    |> IO.iodata_to_binary()
   end
 
   defp validate_interaction!(tag, attrs) do

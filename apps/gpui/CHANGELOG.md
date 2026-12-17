@@ -76,6 +76,19 @@
   keeping its shape, centred.
 - `GPUI.Display.Native` accepts `fonts:` (font files to register) and
   `font_family:` (default family for every window).
+- Live regions: `accessibility_live` (`"polite"`/`"assertive"`) and the `status`
+  role; screen readers announce a live region when its name (its text, when it has
+  no label) changes.
+- Tab and Shift+Tab with nothing focused (a new window, or after a click let go of
+  a button) move to the first or last tab stop; click controls with an `id`
+  register their focus handle, so focus events and the inspector reach them.
+
+### Changed
+
+- Geometry the application hears is labelled with the space it is in:
+  `coordinate_space: "template_points"` on bounds events and
+  `:template_points` on `GPUI.Transfer.Event` (was `window_native_pixels`). Template
+  points are window points divided by the display's UI scale, the same at a scale of 1.
 
 ### Fixed
 

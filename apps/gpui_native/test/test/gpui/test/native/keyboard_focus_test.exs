@@ -53,4 +53,13 @@ defmodule GPUI.Test.Native.KeyboardFocusTest do
     press(ui, :space)
     assert_receive {:gpui, ^ui, {:event, %{type: :click, event: "scan"}}}
   end
+
+  test "Shift+Tab with nothing focused reaches the last tab stop", %{ui: ui} do
+    render(ui, FormView, value: "Ada")
+    settle(ui)
+
+    press(ui, "shift-tab")
+    assert_receive {:gpui, ^ui, {:event, %{type: :focus, event: "focused", value: %{id: "save"}}}}
+    refute_received {:gpui, ^ui, {:event, %{type: :focus, event: "name_focused"}}}
+  end
 end

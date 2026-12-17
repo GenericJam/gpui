@@ -43,6 +43,12 @@ defmodule GPUI.Components.FullSchemaTest do
     assert %{item_height: 40.0, total_count: 0, disabled: false} =
              GPUI.Components.Schema.defaults(:ui_tree)
 
+    # The open list is the box's own width unless a select asks for a wider one.
+    assert %{menu_width: 0.0, cleanable: false} = GPUI.Components.Schema.defaults(:ui_select)
+
+    assert %{menu_width: 320} =
+             GPUI.Components.Schema.apply_defaults(%{menu_width: 320}, :ui_select)
+
     assert %{max: 250.0, value: 10.0} =
              GPUI.Components.Schema.apply_defaults(
                %{max: 250.0, value: 10.0},

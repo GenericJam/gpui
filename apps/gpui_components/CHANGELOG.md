@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Added
+
+- `UI.select` `menu_width:`: the open list's width in template points, for options
+  longer than the box (default `0.0`, the box's own width); scaled with the display's
+  UI scale.
+- Radio groups (`UI.radio_group`) check the next or previous enabled option with the
+  arrow keys, wrapping and skipping disabled options.
+
 ## 0.2.0-rc.1 - 2026-09-02
 
 ### Breaking changes
