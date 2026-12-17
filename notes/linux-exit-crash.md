@@ -1,3 +1,35 @@
+# Linux exit crash: verified fixed on the NVIDIA laptop (17 December)
+
+## Outcome
+
+The halt shutdown (4ac2f80) fixes it. Measured on the x86_64 Pop!_OS laptop: NVIDIA
+GeForce RTX 3050 Ti Laptop GPU, driver 580.178.04, Xvfb, Vulkan on the NVIDIA ICD
+(`VK_LOADER_DEBUG=driver`: `Using "NVIDIA GeForce RTX 3050 Ti Laptop GPU" with driver:
+"libGLX_nvidia.so.0"`), the `linux_env/0` environment without the Lavapipe and software-GL
+variables, as step 2 below says.
+
+| Build | Runs | Exit 0 | Exit 139 (SIGSEGV) | Exit 134 (SIGABRT) | Kernel `gpui-application` faults |
+| --- | --- | --- | --- | --- | --- |
+| a926a29, before the fix: `ui_scale_test.exs` | 30 | 8 | 14 | 8 | 22, in `libnvidia-glcore.so`, `libGLX_nvidia.so` and at small addresses (`ip 0x24`, `0xb1`, `0x0`) |
+| 1e1dadb: `ui_scale_test.exs` | 30 | 30 | 0 | 0 | 0 |
+| 1e1dadb: `lifecycle_test.exs` | 30 | 30 | 0 | 0 | 0 |
+| 1e1dadb: `halt_test.exs` | 30 | 30 | 0 | 0 | 0 |
+| 1e1dadb: whole `mix gpui.test.e2e` (Lavapipe, as CI) | 3 | 3 | 0 | 0 | 0 |
+
+Every `ui_scale_test` and `lifecycle_test` run on 1e1dadb printed `gpui: the application
+stopped and its thread finished N ms after the VM began halting`, with N between 3 and
+22 ms; none printed `still running`. (`halt_test`'s own VM never starts GPUI, so it prints
+no line itself; its child VMs do, and the test checks them.) Each build started with
+`Compiling crate gpui_nif` after `_build/e2e/lib/gpui_native` was deleted.
+
+The kernel log also shows how often this hit everyday work here before the fix: about a
+hundred `gpui-application` faults since 15 December, from CaraScan's own test runs on the
+older GPUI.
+
+---
+
+The original note follows.
+
 # Linux exit crash: verify on the NVIDIA laptop
 
 For the agent picking this up on the x86_64 Linux laptop with an NVIDIA GPU. Nobody has
