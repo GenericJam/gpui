@@ -114,7 +114,18 @@ defmodule Mix.Tasks.Gpui.Test.E2e do
       {"RUST_FONTCONFIG_DLOPEN", "1"},
       {"LIBGL_ALWAYS_SOFTWARE", "1"},
       {"GALLIUM_DRIVER", "llvmpipe"}
-    ]
+    ] ++ lavapipe_vulkan_env()
+  end
+
+  # Lavapipe for Vulkan too, not only GL: GPUI renders with Vulkan, and on a machine with a
+  # GPU the loader picks the hardware ICD even under Xvfb. NVIDIA's crashes in its exit
+  # handlers while GPUI's thread still renders, so `mix test` died with SIGSEGV/SIGABRT after
+  # every test passed and the task reported failure.
+  defp lavapipe_vulkan_env do
+    case Path.wildcard("/usr/share/vulkan/icd.d/lvp_icd*.json") do
+      [icd | _] -> [{"VK_DRIVER_FILES", icd}, {"VK_ICD_FILENAMES", icd}]
+      [] -> []
+    end
   end
 
   defp ensure_macos_permission!(name, expression) do
