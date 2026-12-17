@@ -108,7 +108,6 @@ impl Drop for NativeTestSessionResource {
 struct TestSession {
     runtime: SharedRuntime,
     view: gpui::Entity<ElixirRoot>,
-    root: gpui::Entity<gpui_component::Root>,
     context: gpui::VisualTestContext,
 }
 
@@ -166,8 +165,6 @@ fn selector(
 
 #[cfg(feature = "native-test")]
 fn initialize(width: f32, height: f32) -> TestSession {
-    use gpui::IntoElement as _;
-
     let mut app = gpui::TestAppContext::single();
     app.update(gpui_component::init);
     let runtime = Arc::new(crate::runtime::RuntimeState::new());
@@ -178,7 +175,7 @@ fn initialize(width: f32, height: f32) -> TestSession {
     let runtime_for_view = runtime.clone();
     let view_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
     let view_for_window = view_slot.clone();
-    let (root, context) = app.add_window_view(move |window, cx| {
+    let (_root, context) = app.add_window_view(move |window, cx| {
         use gpui::AppContext as _;
 
         let view = cx.new(|_cx| ElixirRoot::new(state, runtime_for_view, 1, false, false, false));
@@ -198,29 +195,28 @@ fn initialize(width: f32, height: f32) -> TestSession {
     let size = gpui::size(gpui::px(width), gpui::px(height));
     context.simulate_resize(size);
     context.run_until_parked();
-    context.draw(gpui::Point::default(), size, |_window, _cx| {
-        root.clone().into_any_element()
-    });
+    let mut context = context.clone();
+    redraw(&mut context);
 
     TestSession {
         runtime,
         view,
-        root,
         context: context.clone(),
     }
 }
 
+/// Has the window draw its root view, as a frame on a desktop would. (Drawing the root by
+/// hand as well, with `VisualTestContext::draw`, left overlays such as an open select's
+/// list pointing into a frame arena GPUI had already cleared: a crash on the next frame.)
+#[cfg(feature = "native-test")]
+fn redraw(context: &mut gpui::VisualTestContext) {
+    context.update(|window, _cx| window.refresh());
+    context.run_until_parked();
+}
+
 #[cfg(feature = "native-test")]
 fn draw_root(session: &mut TestSession) {
-    use gpui::IntoElement as _;
-
-    let root = session.root.clone();
-    let viewport_size = session.context.update(|window, _cx| window.viewport_size());
-    session
-        .context
-        .draw(gpui::Point::default(), viewport_size, |_window, _cx| {
-            root.into_any_element()
-        });
+    redraw(&mut session.context);
 }
 
 #[cfg(feature = "native-test")]

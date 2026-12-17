@@ -463,8 +463,10 @@ pub(crate) fn render_select_component(
         _ => element,
     };
 
+    let selector = node.id.clone();
     let mut accessible_element = gpui::div()
         .id(format!("select-accessibility-{}", node.id))
+        .debug_selector(move || selector)
         .role(gpui::Role::ComboBox)
         .aria_label(accessibility.label)
         .track_focus(&focus_handle.tab_stop(!node.disabled))
