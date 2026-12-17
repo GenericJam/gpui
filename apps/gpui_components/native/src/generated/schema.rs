@@ -2877,6 +2877,7 @@ pub(crate) struct SelectComponentNode {
     pub(crate) size: Option<String>,
     pub(crate) disabled: bool,
     pub(crate) cleanable: bool,
+    pub(crate) menu_width: f64,
     pub(crate) change: Option<String>,
 }
 #[cfg(feature = "real-gpui")]
@@ -2895,6 +2896,7 @@ pub(crate) fn decode_generated_select_component<'a>(
         size: component_enum_attr(term, atoms::size(), &vec!["xs", "sm", "md", "lg"])?,
         disabled: component_bool_attr(term, atoms::disabled())?.unwrap_or(false),
         cleanable: component_bool_attr(term, atoms::cleanable())?.unwrap_or(false),
+        menu_width: component_number_attr(term, atoms::menu_width())?.unwrap_or(0.0),
         change: component_string_attr(term, atoms::phx_change())?,
     })
 }

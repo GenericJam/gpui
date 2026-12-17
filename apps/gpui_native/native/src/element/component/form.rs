@@ -448,6 +448,11 @@ pub(crate) fn render_select_component(
     let mut element = Select::new(&select.state)
         .disabled(node.disabled)
         .cleanable(node.cleanable);
+    // A list wider than its box, for options longer than the box (0: the box's width).
+    if node.menu_width > 0.0 {
+        let ui_scale = context.runtime.ui_scale();
+        element = element.menu_width(gpui::px(node.menu_width as f32 * ui_scale));
+    }
     if let Some(placeholder) = node.placeholder {
         element = element.placeholder(placeholder);
     }

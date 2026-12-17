@@ -377,7 +377,9 @@ defmodule GPUI.Components.Schema.Declarations do
         placeholder: :string,
         size: {:enum, ["xs", "sm", "md", "lg"]},
         disabled: :boolean,
-        cleanable: :boolean
+        cleanable: :boolean,
+        # The open list's width in points; 0 (default) is the box's own width.
+        menu_width: {:default, :number, 0.0}
       ],
       children: false,
       events: [change: :"phx-change"],

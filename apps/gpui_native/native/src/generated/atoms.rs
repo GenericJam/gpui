@@ -50,11 +50,11 @@ mod atoms {
         "margin_right", margin_top = "margin_top", margin_x = "margin_x", margin_y =
         "margin_y", masked = "masked", max = "max", max_columns = "max_columns",
         max_height = "max_height", max_lines = "max_lines", max_sizes = "max_sizes",
-        max_width = "max_width", menu = "menu", min = "min", min_height = "min_height",
-        min_lines = "min_lines", min_sizes = "min_sizes", min_width = "min_width",
-        missing_resource = "missing_resource", mode = "mode", motion_delay =
-        "motion_delay", motion_duration = "motion_duration", motion_easing =
-        "motion_easing", motion_from_opacity = "motion_from_opacity", motion_from_x =
+        max_width = "max_width", menu = "menu", menu_width = "menu_width", min = "min",
+        min_height = "min_height", min_lines = "min_lines", min_sizes = "min_sizes",
+        min_width = "min_width", missing_resource = "missing_resource", mode = "mode",
+        motion_delay = "motion_delay", motion_duration = "motion_duration", motion_easing
+        = "motion_easing", motion_from_opacity = "motion_from_opacity", motion_from_x =
         "motion_from_x", motion_from_y = "motion_from_y", motion_policy =
         "motion_policy", motion_request = "motion_request", multiple = "multiple", name =
         "name", nil = "nil", nothing_to_redo = "nothing_to_redo", nothing_to_undo =
