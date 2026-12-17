@@ -40,8 +40,11 @@ defmodule GPUI.Native.HeadlessE2ETest do
 
     {:os_pid, os_pid} = Port.info(port, :os_pid)
 
+    # Gone before the next test starts: its windows closing mid-way through another test's
+    # window lookup make that lookup fail (X11 BadWindow).
     on_exit(fn ->
       System.cmd("kill", [to_string(os_pid)], stderr_to_stdout: true)
+      await_exit(os_pid, System.monotonic_time(:millisecond) + 10_000)
       File.rm(endpoint)
     end)
 
@@ -208,6 +211,16 @@ defmodule GPUI.Native.HeadlessE2ETest do
               do: flunk("the headless app didn't start:\n#{output}"),
               else: connect!(port, endpoint, deadline, output)
         end
+    end
+  end
+
+  defp await_exit(os_pid, deadline) do
+    alive? = match?({_, 0}, System.cmd("kill", ["-0", to_string(os_pid)], stderr_to_stdout: true))
+
+    cond do
+      not alive? -> :ok
+      System.monotonic_time(:millisecond) > deadline -> flunk("the headless app didn't exit")
+      true -> Process.sleep(50) && await_exit(os_pid, deadline)
     end
   end
 
