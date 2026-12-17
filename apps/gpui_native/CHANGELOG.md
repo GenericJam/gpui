@@ -27,6 +27,10 @@
 
 ### Fixed
 
+- The native test harness lets the window draw its own root instead of drawing it a
+  second time by hand. Opening a select (or any overlay drawn with `deferred`) in a
+  native test no longer crashes the next frame ("ArenaRef after its Arena was cleared").
+  `UI.select` is a test target by its id, like buttons, checkboxes and sliders.
 - The package ships the workspace `Cargo.lock`, so building the NIF from source
   uses the Zed revision GPUI is tested against instead of Zed's current main
   branch, which no longer has the crates it needs.
