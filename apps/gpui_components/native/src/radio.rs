@@ -1,6 +1,6 @@
-use crate::controls::emit_string_change;
+use crate::controls::{emit_string_change, radio_key_target};
 use crate::host::ComponentHost;
-use crate::rendered_control::{Accessibility, RenderedControl};
+use crate::rendered_control::{Accessibility, KeyDownHandler, RenderedControl};
 use crate::RadioGroupNode;
 use zed_gpui as gpui;
 
@@ -46,6 +46,36 @@ pub fn render(node: RadioGroupNode, context: &mut RadioContext<'_>) -> RenderedC
     let event = node.change.clone();
     let window_id = context.window_id;
     let size = node.size.clone();
+    let key_down = (!node.disabled).then(|| {
+        // Arrow keys check the next or previous enabled option, from the checked one, as in
+        // a native radio group. The app's value stays authoritative: it rerenders the group
+        // with what it accepted.
+        let values = node
+            .options
+            .iter()
+            .map(|option| option.value.clone())
+            .collect::<Vec<_>>();
+        let enabled = node
+            .options
+            .iter()
+            .map(|option| !option.disabled)
+            .collect::<Vec<_>>();
+        let current = values
+            .iter()
+            .position(|value| selected.as_ref() == Some(value));
+        let host = host.clone();
+        let event = event.clone();
+        Box::new(
+            move |key: &gpui::KeyDownEvent, _: &mut gpui::Window, cx: &mut gpui::App| {
+                let Some(target) = radio_key_target(key.keystroke.key.as_str(), current, &enabled)
+                else {
+                    return;
+                };
+                emit_string_change(&host, window_id, event.as_ref(), &values[target]);
+                cx.stop_propagation();
+            },
+        ) as KeyDownHandler
+    });
     let radios = node.options.into_iter().enumerate().map(|(index, option)| {
         let value = option.value;
         let host = host.clone();
@@ -90,5 +120,6 @@ pub fn render(node: RadioGroupNode, context: &mut RadioContext<'_>) -> RenderedC
             },
             node.disabled,
         ),
+        key_down,
     }
 }

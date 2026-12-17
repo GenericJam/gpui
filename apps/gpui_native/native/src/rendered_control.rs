@@ -23,6 +23,11 @@ pub(crate) fn attach_rendered_control(
     if let Some(toggled) = accessibility.toggled {
         element = element.aria_toggled(toggled);
     }
+    // On the element that takes the control's focus, so its keys reach the handler whether
+    // the control or something inside it (a radio the user tabbed to) has the focus.
+    if let Some(key_down) = rendered.key_down {
+        element = element.on_key_down(move |event, window, cx| key_down(event, window, cx));
+    }
     let focus = rendered.primary_focus.clone();
     let element = if accessibility.disabled {
         element.tab_index(-1)
