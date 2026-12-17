@@ -211,6 +211,9 @@ func key(windowID: String, description: String) throws {
         }
         event.flags = flags
         event.post(tap: .cghidEventTap)
+        // Paced like typeText: a press and release posted back to back, with the driver
+        // exiting right after, can be dropped before the window server delivers them.
+        Thread.sleep(forTimeInterval: down ? 0.02 : 0.05)
     }
 }
 
