@@ -184,6 +184,15 @@ fn set_fonts<'a>(
 }
 #[rustler::nif(schedule = "DirtyIo")]
 #[allow(unused_variables)]
+fn set_ui_scale<'a>(
+    env: Env<'a>,
+    runtime: ResourceArc<RuntimeResource>,
+    scale: f64,
+) -> NifResult<Term<'a>> {
+    set_ui_scale_impl(env, runtime, scale)
+}
+#[rustler::nif(schedule = "DirtyIo")]
+#[allow(unused_variables)]
 fn set_menus<'a>(
     env: Env<'a>,
     runtime: ResourceArc<RuntimeResource>,

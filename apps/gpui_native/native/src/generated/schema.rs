@@ -120,12 +120,12 @@ pub(crate) fn color_vector_value<'a>(term: Term<'a>) -> Option<u32> {
 #[cfg(feature = "real-gpui")]
 pub(crate) fn px_value<'a>(term: Term<'a>) -> Option<f32> {
     match term.decode::<(Term<'a>, Term<'a>)>() {
-        Ok((unit, value)) => if atom_eq(unit, "px") { number_value(value) } else { None }
+        Ok((unit, value)) => if atom_eq(unit, "px") { points_value(value) } else { None }
         Err(_reason) => {
             match term.decode::<Vec<Term<'a>>>() {
                 Ok(values) => {
                     if values.len() == 2 && atom_eq(values[0], "px") {
-                        number_value(values[1])
+                        points_value(values[1])
                     } else {
                         None
                     }
@@ -133,6 +133,14 @@ pub(crate) fn px_value<'a>(term: Term<'a>) -> Option<f32> {
                 Err(_reason) => None,
             }
         }
+    }
+}
+#[cfg(feature = "real-gpui")]
+#[allow(clippy::manual_map)]
+pub(crate) fn points_value<'a>(term: Term<'a>) -> Option<f32> {
+    match number_value(term) {
+        Some(value) => Some(template_points(value)),
+        None => None,
     }
 }
 #[cfg(feature = "real-gpui")]

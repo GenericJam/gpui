@@ -3,7 +3,7 @@ use crate::{gpui, PaintComponentNode};
 
 pub(crate) fn render_paint(
     node: PaintComponentNode,
-    _context: &mut ElementRenderContext<'_, '_>,
+    context: &mut ElementRenderContext<'_, '_>,
 ) -> gpui::AnyElement {
     use gpui::{
         canvas, fill, point, px, Bounds, InteractiveElement, IntoElement, ParentElement,
@@ -11,6 +11,9 @@ pub(crate) fn render_paint(
     };
 
     let selector = node.id.clone();
+    // Commands are in template points: they grow with the display's UI scale.
+    let scale = context.runtime.ui_scale();
+    let at = move |value: f64| px(value as f32 * scale);
     let canvas = canvas(
         move |_, _, _| {},
         move |bounds, _, window, _| {
@@ -19,22 +22,22 @@ pub(crate) fn render_paint(
                     "rect" => window.paint_quad(fill(
                         Bounds::new(
                             point(
-                                bounds.origin.x + px(command.x as f32),
-                                bounds.origin.y + px(command.y as f32),
+                                bounds.origin.x + at(command.x),
+                                bounds.origin.y + at(command.y),
                             ),
-                            gpui::size(px(command.width as f32), px(command.height as f32)),
+                            gpui::size(at(command.width), at(command.height)),
                         ),
                         gpui::rgba(command.color),
                     )),
                     "line" => {
-                        let mut path = PathBuilder::stroke(px(command.width as f32));
+                        let mut path = PathBuilder::stroke(at(command.width));
                         path.move_to(point(
-                            bounds.origin.x + px(command.x as f32),
-                            bounds.origin.y + px(command.y as f32),
+                            bounds.origin.x + at(command.x),
+                            bounds.origin.y + at(command.y),
                         ));
                         path.line_to(point(
-                            bounds.origin.x + px(command.x2 as f32),
-                            bounds.origin.y + px(command.y2 as f32),
+                            bounds.origin.x + at(command.x2),
+                            bounds.origin.y + at(command.y2),
                         ));
                         if let Ok(path) = path.build() {
                             window.paint_path(path, gpui::rgba(command.color));

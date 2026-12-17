@@ -33,6 +33,9 @@ pub(crate) fn render(
     } else {
         gpui::Axis::Horizontal
     };
+    // Panel sizes are template points (the display's UI scale applies, both ways).
+    let ui_scale = context.runtime.ui_scale();
+    let panel = |size: f64| gpui::px(size as f32 * ui_scale);
     let rebuild = context
         .components
         .split_mut(&node.id)
@@ -60,7 +63,7 @@ pub(crate) fn render(
         *event = node.change.clone();
     }
     if node.resize_request > split.resize_request {
-        let first_size = gpui::px(node.sizes[0] as f32);
+        let first_size = panel(node.sizes[0]);
         split.state.update(context.cx, |state, cx| {
             state.resize_panel(0, first_size, context.window, cx)
         });
@@ -76,12 +79,12 @@ pub(crate) fn render(
     let second = children[1].clone().render(context);
 
     let first_panel = resizable_panel()
-        .size(gpui::px(node.sizes[0] as f32))
-        .size_range(gpui::px(node.min_sizes[0] as f32)..gpui::px(node.max_sizes[0] as f32))
+        .size(panel(node.sizes[0]))
+        .size_range(panel(node.min_sizes[0])..panel(node.max_sizes[0]))
         .child(first);
     let second_panel = resizable_panel()
-        .size(gpui::px(node.sizes[1] as f32))
-        .size_range(gpui::px(node.min_sizes[1] as f32)..gpui::px(node.max_sizes[1] as f32))
+        .size(panel(node.sizes[1]))
+        .size_range(panel(node.min_sizes[1])..panel(node.max_sizes[1]))
         .child(second);
 
     let element = ResizablePanelGroup::new(node.id)
@@ -95,7 +98,7 @@ pub(crate) fn render(
                     .read(_cx)
                     .sizes()
                     .iter()
-                    .map(|size| f64::from(*size))
+                    .map(|size| f64::from(*size) / f64::from(ui_scale))
                     .collect::<Vec<_>>();
                 let _ = push_event(
                     &runtime,

@@ -152,7 +152,7 @@ pub(crate) fn render(
         change_event: node.change.clone().unwrap_or_default(),
         toggle_event: node.toggle.clone().unwrap_or_default(),
         range_event: node.range.clone(),
-        item_height: (node.item_height as f32).max(1.0),
+        item_height: context.points(node.item_height).max(1.0),
     };
     let processor = context.cx.processor(move |root, range, window, cx| {
         render_visible(root, &visible_tree, range, window, cx)

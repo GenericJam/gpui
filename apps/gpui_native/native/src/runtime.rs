@@ -9,7 +9,7 @@ use futures::channel::mpsc;
 use std::{
     collections::HashMap,
     sync::{
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
         OnceLock,
     },
 };
@@ -54,6 +54,9 @@ pub(crate) struct RuntimeState {
     /// Layout recording for `GPUI.Inspector`.
     #[cfg(feature = "real-gpui")]
     pub(crate) inspector: crate::inspect::Inspector,
+    /// The display's UI scale (`crate::ui_scale`), as `f32` bits.
+    #[cfg(feature = "real-gpui")]
+    ui_scale: AtomicU32,
 }
 
 pub(crate) type SharedRuntime = Arc<RuntimeState>;
@@ -86,6 +89,8 @@ impl RuntimeState {
             pointer_held: Mutex::new(std::collections::HashMap::new()),
             #[cfg(feature = "real-gpui")]
             inspector: crate::inspect::Inspector::new(),
+            #[cfg(feature = "real-gpui")]
+            ui_scale: AtomicU32::new(crate::ui_scale::DEFAULT.to_bits()),
         }
     }
 
@@ -96,6 +101,17 @@ impl RuntimeState {
                 crate::component_host::NifComponentEventSink::new(self.clone()),
             ))
         })
+    }
+
+    /// The display's UI scale: how much bigger than written its templates' lengths are.
+    #[cfg(feature = "real-gpui")]
+    pub(crate) fn ui_scale(&self) -> f32 {
+        f32::from_bits(self.ui_scale.load(Ordering::Relaxed))
+    }
+
+    #[cfg(feature = "real-gpui")]
+    pub(crate) fn set_ui_scale(&self, scale: f32) {
+        self.ui_scale.store(scale.to_bits(), Ordering::Relaxed);
     }
 }
 

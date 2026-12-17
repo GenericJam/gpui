@@ -22,7 +22,7 @@ pub(crate) fn render_edge_fade(
         opacity,
         children,
     } = node;
-    let size = (size as f32).clamp(1.0, MAX_EDGE_FADE_SIZE);
+    let size = context.points(size.clamp(1.0, f64::from(MAX_EDGE_FADE_SIZE)));
     #[cfg(feature = "components")]
     let opacity = (opacity as f32).clamp(0.0, 1.0);
     #[cfg(not(feature = "components"))]

@@ -34,6 +34,12 @@ impl ElementRenderContext<'_, '_> {
         self.next_element_id += 1;
         element_id
     }
+
+    /// A component's length attribute (a row height, a panel size, an offset) in window
+    /// points at the display's UI scale, as style lengths are (`crate::ui_scale`).
+    pub(crate) fn points(&self, value: f64) -> f32 {
+        value as f32 * self.runtime.ui_scale()
+    }
 }
 
 #[cfg(feature = "real-gpui")]
@@ -157,13 +163,16 @@ pub(crate) fn render_anchored_layer_primitive(
         } else {
             AnchoredPositionMode::Local
         })
-        .offset(point(px(layer.offset_x as f32), px(layer.offset_y as f32)));
+        .offset(point(
+            px(context.points(layer.offset_x)),
+            px(context.points(layer.offset_y)),
+        ));
     if let (Some(x), Some(y)) = (layer.position_x, layer.position_y) {
-        element = element.position(point(px(x as f32), px(y as f32)));
+        element = element.position(point(px(context.points(x)), px(context.points(y))));
     }
     element = match layer.fit.as_str() {
         "snap_to_window" => element.snap_to_window(),
-        "snap_with_margin" => element.snap_to_window_with_margin(px(layer.margin as f32)),
+        "snap_with_margin" => element.snap_to_window_with_margin(px(context.points(layer.margin))),
         _ => element,
     };
     for child in layer.children {
@@ -383,13 +392,15 @@ pub(crate) fn render_image_primitive(
     };
 
     // A sized image element scales its raster to fit; an unsized one keeps the
-    // raster's own dimensions. gpui's img lays itself out at the raster's aspect
+    // raster's own dimensions (at the display's UI scale, like any template length).
+    // gpui's img lays itself out at the raster's aspect
     // ratio, so given the element's size (or 100% of it) a raster of another shape
     // spilled out of the element. With both sides in points, the image gets the
     // largest size of its own shape that fits, centred in the element. (Pinning
     // the img's aspect ratio to the element's instead stopped the element's
     // ancestors from starting item drags.)
     let (width, height) = (style.width, style.height);
+    let ui_scale = runtime.ui_scale();
     let fit = move |image: gpui::Img, size: gpui::Size<gpui::DevicePixels>| match (
         points(width),
         points(height),
@@ -402,6 +413,9 @@ pub(crate) fn render_image_primitive(
         _ if width.is_some() || height.is_some() => {
             image.size_full().object_fit(ObjectFit::Contain)
         }
+        _ if ui_scale != 1.0 && size.width.0 > 0 && size.height.0 > 0 => image
+            .w(gpui::px(size.width.0 as f32 * ui_scale))
+            .h(gpui::px(size.height.0 as f32 * ui_scale)),
         _ => image,
     };
 
@@ -1009,12 +1023,16 @@ pub(crate) fn render_container_primitive(
         let runtime_for_bounds = runtime.clone();
         let observer = gpui::canvas(
             move |bounds, _window, _cx| {
+                // In template points, the space the app's lengths are in: what it sizes or
+                // places from them is scaled with the display's UI scale like any template
+                // length (window points at the default scale of 1).
+                let scale = f64::from(runtime_for_bounds.ui_scale());
                 let value = crate::event::ElementBoundsGeometry {
                     id: id.clone(),
-                    x: f32::from(bounds.origin.x) as f64,
-                    y: f32::from(bounds.origin.y) as f64,
-                    width: f32::from(bounds.size.width) as f64,
-                    height: f32::from(bounds.size.height) as f64,
+                    x: f32::from(bounds.origin.x) as f64 / scale,
+                    y: f32::from(bounds.origin.y) as f64 / scale,
+                    width: f32::from(bounds.size.width) as f64 / scale,
+                    height: f32::from(bounds.size.height) as f64 / scale,
                     coordinate_space: "window_native_pixels".to_string(),
                 };
                 let changed = runtime_for_bounds
@@ -1142,6 +1160,7 @@ pub(crate) fn render_container_primitive(
         end_event: item_drag_end,
     });
 
+    let ui_scale = f64::from(context.runtime.ui_scale());
     let motion = |stable_id: String| ContainerMotion {
         stable_id,
         request: motion_request,
@@ -1150,8 +1169,8 @@ pub(crate) fn render_container_primitive(
         easing: motion_easing,
         enabled: motion_request > 0 && motion_policy != "disabled",
         from_opacity: motion_from_opacity,
-        from_x: motion_from_x,
-        from_y: motion_from_y,
+        from_x: motion_from_x * ui_scale,
+        from_y: motion_from_y * ui_scale,
     };
 
     let mut accessibility = accessibility;

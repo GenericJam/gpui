@@ -39,6 +39,8 @@ mod resource;
 mod runtime;
 mod text_buffer;
 #[cfg(feature = "real-gpui")]
+mod ui_scale;
+#[cfg(feature = "real-gpui")]
 mod window_codec;
 #[cfg(not(feature = "real-gpui"))]
 use disabled::*;

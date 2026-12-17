@@ -1,6 +1,7 @@
 //! `phx-pointer` containers: a press, the moves while held, and the release of the primary
 //! button that started on the container, as `[phase, x, y, width, height]` (phase 0 down,
-//! 1 move, 2 up), relative to the container's top-left in logical pixels. Moves keep coming
+//! 1 move, 2 up), relative to the container's top-left in template points (logical pixels
+//! divided by the display's UI scale, the space the app's lengths are in). Moves keep coming
 //! when the pointer leaves the container (a drag can overshoot); queued moves coalesce.
 
 use crate::event::{push_event, EventValue, InputKind, NativeEvent};
@@ -128,10 +129,11 @@ fn send(
     position: gpui::Point<gpui::Pixels>,
     bounds: gpui::Bounds<gpui::Pixels>,
 ) {
-    let x = f32::from(position.x - bounds.origin.x) as f64;
-    let y = f32::from(position.y - bounds.origin.y) as f64;
-    let w = f32::from(bounds.size.width) as f64;
-    let h = f32::from(bounds.size.height) as f64;
+    let scale = f64::from(runtime.ui_scale());
+    let x = f32::from(position.x - bounds.origin.x) as f64 / scale;
+    let y = f32::from(position.y - bounds.origin.y) as f64 / scale;
+    let w = f32::from(bounds.size.width) as f64 / scale;
+    let h = f32::from(bounds.size.height) as f64 / scale;
     let _ = push_event(
         runtime,
         NativeEvent::Input {

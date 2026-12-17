@@ -9,7 +9,11 @@ defmodule GPUI.Display.Native do
 
     * `:theme` - `:light` or `:dark` component theme;
     * `:fonts` - font files (TTF/OTF paths) to register with the native text system;
-    * `:font_family` - default font family for every window, e.g. a family from `:fonts`.
+    * `:font_family` - default font family for every window, e.g. a family from `:fonts`;
+    * `:ui_scale` - how much bigger than written every window's template lengths are, like
+      a browser's zoom (default `1.0`): sizes, font sizes, spacing, radii and borders are
+      multiplied by it, so text and its boxes grow together. Window sizes, layout bounds
+      and inspector points stay in window points. `set_ui_scale/2` changes it later.
 
   Fonts are registered when the display starts; the family applies to every native
   window (component host).
@@ -124,6 +128,14 @@ defmodule GPUI.Display.Native do
   def set_theme(display, mode) when mode in [:light, :dark],
     do: GenServer.call(display, {:set_theme, mode})
 
+  @doc """
+  Changes the display's UI scale (see the `:ui_scale` option) and lays every window out
+  again at it.
+  """
+  @spec set_ui_scale(GenServer.server(), number()) :: :ok | {:error, term()}
+  def set_ui_scale(display, scale) when is_number(scale) and scale > 0,
+    do: GenServer.call(display, {:set_ui_scale, scale}, @sync_timeout)
+
   @typedoc "A menu item: `{label, command, shortcut | nil}` or `:separator`."
   @type menu_item :: {String.t(), String.t(), String.t() | nil} | :separator
 
@@ -214,9 +226,12 @@ defmodule GPUI.Display.Native do
              Keyword.get(opts, :fonts, []),
              Keyword.get(opts, :font_family)
            ),
-         :ok <- initialize_theme(runtime, Keyword.get(opts, :theme)) do
+         :ok <- initialize_theme(runtime, Keyword.get(opts, :theme)),
+         :ok <- initialize_ui_scale(runtime, Keyword.get(opts, :ui_scale)) do
       native_ui = if GPUI.Inspector.Server.enabled?(), do: NativeUI.new()
-      {:ok, %{runtime: runtime, windows: %{}, resources: %{}, native_ui: native_ui}}
+
+      {:ok,
+       %{runtime: runtime, windows: %{}, resources: %{}, snapshot: nil, native_ui: native_ui}}
     else
       {:error, reason} -> {:stop, reason}
     end
@@ -246,7 +261,17 @@ defmodule GPUI.Display.Native do
   @impl GenServer
   def handle_call({:sync, snapshot}, _from, state) do
     case sync_snapshot(state, snapshot) do
-      {:ok, state} -> {:reply, :ok, state}
+      {:ok, state} -> {:reply, :ok, %{state | snapshot: snapshot}}
+      {:error, reason} -> {:reply, {:error, reason}, state}
+    end
+  end
+
+  # The windows' trees were read at the old scale: they are sent again to take the new one.
+  def handle_call({:set_ui_scale, scale}, _from, state) do
+    with :ok <- apply_ui_scale(state.runtime, scale),
+         {:ok, state} <- resync(state) do
+      {:reply, :ok, state}
+    else
       {:error, reason} -> {:reply, {:error, reason}, state}
     end
   end
@@ -467,6 +492,25 @@ defmodule GPUI.Display.Native do
   end
 
   defp initialize_theme(_runtime, mode), do: {:error, {:invalid_theme, mode}}
+
+  defp initialize_ui_scale(_runtime, nil), do: :ok
+
+  defp initialize_ui_scale(runtime, scale) when is_number(scale) and scale > 0,
+    do: apply_ui_scale(runtime, scale)
+
+  defp initialize_ui_scale(_runtime, scale), do: {:error, {:invalid_ui_scale, scale}}
+
+  defp apply_ui_scale(runtime, scale) do
+    case GPUI.Native.Backend.set_ui_scale(runtime, scale / 1) do
+      {:ok, _scale} -> :ok
+      {:error, reason} -> {:error, {:invalid_ui_scale, reason}}
+    end
+  end
+
+  defp resync(%{snapshot: nil} = state), do: {:ok, state}
+
+  defp resync(%{snapshot: snapshot} = state),
+    do: sync_windows(state, Enum.filter(snapshot.windows, &Map.has_key?(state.windows, &1.id)))
 
   defp forget_closed_windows(state, events) do
     closed_ids =

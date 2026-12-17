@@ -511,6 +511,7 @@ impl gpui::Render for ElixirRoot {
         self.observe_tab_traversal(_window, cx);
         self.observe_window_activation(_window, cx);
         self.observe_window_appearance(_window, cx);
+        scale_rem_size(self.runtime.ui_scale(), _window, cx);
 
         let tree = self
             .window_state
@@ -594,6 +595,23 @@ impl gpui::Render for ElixirRoot {
 
         acknowledge_frame(element, self, _window)
     }
+}
+
+/// Text a template gives no size (and anything measured in rems) grows with the display's
+/// UI scale too: the window's rem is its usual size (gpui-component's theme font size, or
+/// gpui's 16 px) times the scale.
+#[cfg(feature = "real-gpui")]
+fn scale_rem_size(scale: f32, window: &mut gpui::Window, cx: &gpui::App) {
+    #[cfg(feature = "components")]
+    let theme_size = cx
+        .try_global::<gpui_component::Theme>()
+        .map(|theme| theme.font_size);
+    #[cfg(not(feature = "components"))]
+    let theme_size = {
+        let _ = cx;
+        None
+    };
+    window.set_rem_size(theme_size.unwrap_or(gpui::px(16.)) * scale);
 }
 
 #[cfg(feature = "real-gpui")]

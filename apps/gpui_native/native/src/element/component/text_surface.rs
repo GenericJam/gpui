@@ -818,6 +818,9 @@ fn emit_geometry_events(
         .event_revision
         .load(std::sync::atomic::Ordering::Acquire);
 
+    // Geometry goes to the app in template points, like its own lengths (window points at
+    // the default UI scale of 1).
+    let scale = f64::from(runtime.ui_scale());
     if let (Some(event), Some(range)) = (&surface.viewport_event, state.visible_row_range()) {
         let scroll = state.scroll_offset();
         let line_height = state.line_height().unwrap_or(gpui::px(0.));
@@ -838,9 +841,9 @@ fn emit_geometry_events(
                     value: TextViewportGeometry {
                         first_visible_row: range.start as u64,
                         last_visible_row: range.end.saturating_sub(1) as u64,
-                        scroll_x: f32::from(scroll.x) as f64,
-                        scroll_y: f32::from(scroll.y) as f64,
-                        line_height: f32::from(line_height) as f64,
+                        scroll_x: f32::from(scroll.x) as f64 / scale,
+                        scroll_y: f32::from(scroll.y) as f64 / scale,
+                        line_height: f32::from(line_height) as f64 / scale,
                     },
                     revision,
                 },
@@ -871,10 +874,10 @@ fn emit_geometry_events(
                             value: TextCaretGeometry {
                                 line: selection.head.line,
                                 utf16_offset: selection.head.utf16_offset,
-                                x: f32::from(bounds.origin.x) as f64,
-                                y: f32::from(bounds.origin.y) as f64,
-                                width: f32::from(bounds.size.width) as f64,
-                                height: f32::from(bounds.size.height) as f64,
+                                x: f32::from(bounds.origin.x) as f64 / scale,
+                                y: f32::from(bounds.origin.y) as f64 / scale,
+                                width: f32::from(bounds.size.width) as f64 / scale,
+                                height: f32::from(bounds.size.height) as f64 / scale,
                             },
                             revision,
                         },
@@ -913,10 +916,10 @@ fn emit_geometry_events(
                 rectangles: rectangles
                     .into_iter()
                     .map(|rectangle| crate::TextRectangle {
-                        x: f32::from(rectangle.origin.x) as f64,
-                        y: f32::from(rectangle.origin.y) as f64,
-                        width: f32::from(rectangle.size.width) as f64,
-                        height: f32::from(rectangle.size.height) as f64,
+                        x: f32::from(rectangle.origin.x) as f64 / scale,
+                        y: f32::from(rectangle.origin.y) as f64 / scale,
+                        width: f32::from(rectangle.size.width) as f64 / scale,
+                        height: f32::from(rectangle.size.height) as f64 / scale,
                     })
                     .collect(),
             });

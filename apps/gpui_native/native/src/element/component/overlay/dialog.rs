@@ -29,6 +29,7 @@ pub(crate) fn render_dialog(
         None => return invalid_slots(),
     };
     let content_tree = dialog_content_tree(content);
+    let width = context.points(node.width.clamp(1.0, 4096.0));
 
     if context.components.dialog_mut(&node.id).is_none() {
         let content_state = Arc::new(crate::WindowState::new(content_tree.clone(), Vec::new()));
@@ -44,7 +45,7 @@ pub(crate) fn render_dialog(
         let content_focus = context.cx.focus_handle();
         let config = Arc::new(Mutex::new(DialogConfig {
             title: node.title.clone(),
-            width: node.width.clamp(1.0, 4096.0) as f32,
+            width,
             overlay: node.overlay,
             closable: node.closable,
             keyboard: node.keyboard,
@@ -137,7 +138,7 @@ pub(crate) fn render_dialog(
     if let Ok(mut config) = dialog.config.lock() {
         *config = DialogConfig {
             title: node.title.clone(),
-            width: node.width.clamp(1.0, 4096.0) as f32,
+            width,
             overlay: node.overlay,
             closable: node.closable,
             keyboard: node.keyboard,

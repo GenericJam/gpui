@@ -280,6 +280,8 @@ fn emit_transfer(
         text: None,
         external_paths,
     });
+    // Template points, like the app's own lengths (window points at UI scale 1).
+    let scale = f64::from(runtime.ui_scale());
     let _ = crate::push_event(
         runtime,
         crate::NativeEvent::Transfer {
@@ -289,8 +291,8 @@ fn emit_transfer(
             value: crate::TransferEventValue {
                 session_id: emission.session_id,
                 target_id: emission.target_id.to_string(),
-                x: f32::from(emission.position.x) as f64,
-                y: f32::from(emission.position.y) as f64,
+                x: f32::from(emission.position.x) as f64 / scale,
+                y: f32::from(emission.position.y) as f64 / scale,
                 coordinate_space: "window_native_pixels".to_string(),
                 payload,
             },

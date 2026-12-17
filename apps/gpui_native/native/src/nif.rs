@@ -204,7 +204,7 @@ pub(crate) fn open_window_impl<'a>(
         commands,
         tree,
     } = config;
-    let tree = decode_element_node(tree)?;
+    let tree = ui_scale::decoding(runtime.state.ui_scale(), || decode_element_node(tree))?;
     let min_size = min_width.zip(min_height);
     let commands = validate_window_commands(commands)?;
     let shared_window = Arc::new(WindowState::new(tree, commands));
@@ -275,7 +275,8 @@ pub(crate) fn update_window_impl<'a>(
     runtime: ResourceArc<RuntimeResource>,
     request: UpdateRequest<'a>,
 ) -> NifResult<Term<'a>> {
-    let (window_id, tree) = decode_update(request)?;
+    let (window_id, tree) =
+        ui_scale::decoding(runtime.state.ui_scale(), || decode_update(request))?;
     let (reply, receiver) = std::sync::mpsc::sync_channel(1);
     let command = WindowCommand::Update {
         runtime_id: runtime.id,
@@ -489,6 +490,27 @@ pub(crate) fn set_fonts_impl<'a>(
         env,
         execute_window_command(&runtime, command, receiver).map(|()| atoms::ok()),
     )
+}
+
+/// Sets the display's UI scale for the trees it decodes from now on (the display sends its
+/// windows' trees again so they take it).
+#[cfg(feature = "real-gpui")]
+pub(crate) fn set_ui_scale_impl<'a>(
+    env: Env<'a>,
+    runtime: ResourceArc<RuntimeResource>,
+    scale: f64,
+) -> NifResult<Term<'a>> {
+    if !ui_scale::valid(scale) {
+        return Ok((atoms::error(), "invalid_ui_scale").encode(env));
+    }
+    runtime.state.set_ui_scale(scale as f32);
+    Ok((atoms::ok(), scale).encode(env))
+}
+
+/// A template's `px` length in window points at the display's UI scale (`ui_scale`).
+#[cfg(feature = "real-gpui")]
+pub(crate) fn template_points(value: f32) -> f32 {
+    ui_scale::points(value)
 }
 
 pub(crate) fn activate_window_impl<'a>(

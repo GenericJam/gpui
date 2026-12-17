@@ -195,7 +195,7 @@ pub(crate) fn render(
         mode: node.mode.clone().unwrap_or_else(|| "plain".to_string()),
         show_line_numbers: node.show_line_numbers,
         tab_width,
-        item_height: (node.item_height as f32).max(1.0),
+        item_height: context.points(node.item_height).max(1.0),
         gutter_width,
         dark: theme.is_dark(),
         background: theme.background,

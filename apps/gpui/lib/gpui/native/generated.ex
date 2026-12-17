@@ -78,6 +78,10 @@ defmodule GPUI.Native.Generated do
         :erlang.nif_error(:nif_not_loaded)
       end
 
+      def set_ui_scale(_runtime, _scale) do
+        :erlang.nif_error(:nif_not_loaded)
+      end
+
       def set_menus(_runtime, _lines) do
         :erlang.nif_error(:nif_not_loaded)
       end

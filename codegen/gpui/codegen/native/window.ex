@@ -133,6 +133,12 @@ defmodule GPUI.Codegen.Native.Window do
   end
 
   @nif schedule: :dirty_io
+  @spec set_ui_scale(R.resource(RuntimeResource.t()), R.f64()) :: R.nif_result(term())
+  defnif set_ui_scale(runtime, scale) do
+    set_ui_scale_impl(nif_env(), runtime, scale)
+  end
+
+  @nif schedule: :dirty_io
   @spec set_menus(
           R.resource(RuntimeResource.t()),
           R.vec(String.t())

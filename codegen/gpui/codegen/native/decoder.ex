@@ -81,12 +81,14 @@ defmodule GPUI.Codegen.Native.Decoder do
     end
   end
 
+  # A `px` length is read in window points at the display's UI scale (`template_points`),
+  # so every template length, from sizes and spacing to font sizes, grows with it.
   @spec px_value(term()) :: R.option(R.f32())
   defrust px_value(term) do
     case decode_as(term, {term(), term()}) do
       {:ok, {unit, value}} ->
         if atom_eq(unit, "px") do
-          number_value(value)
+          points_value(value)
         else
           nil
         end
@@ -95,7 +97,7 @@ defmodule GPUI.Codegen.Native.Decoder do
         case decode_as(term, R.vec(term())) do
           {:ok, values} ->
             if values.len() == 2 and atom_eq(index(values, 0), "px") do
-              number_value(index(values, 1))
+              points_value(index(values, 1))
             else
               nil
             end
@@ -103,6 +105,15 @@ defmodule GPUI.Codegen.Native.Decoder do
           {:error, _reason} ->
             nil
         end
+    end
+  end
+
+  @allow RustQ.Clippy.lint(:manual_map)
+  @spec points_value(term()) :: R.option(R.f32())
+  defrustp points_value(term) do
+    case number_value(term) do
+      {:some, value} -> some(template_points(value))
+      :none -> nil
     end
   end
 

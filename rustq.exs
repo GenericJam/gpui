@@ -271,6 +271,7 @@ generate "native-stubs", "apps/gpui/lib/gpui/native/generated.ex" do
           await_frame_after: MetaAST.function!(GPUI.Codegen.Native.Window, :await_frame_after),
           set_theme: MetaAST.function!(GPUI.Codegen.Native.Window, :set_theme),
           set_fonts: MetaAST.function!(GPUI.Codegen.Native.Window, :set_fonts),
+          set_ui_scale: MetaAST.function!(GPUI.Codegen.Native.Window, :set_ui_scale),
           set_menus: MetaAST.function!(GPUI.Codegen.Native.Window, :set_menus),
           activate_window: MetaAST.function!(GPUI.Codegen.Native.Window, :activate_window),
           request_window_attention:
