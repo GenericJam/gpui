@@ -47,6 +47,23 @@ func windows() throws -> [WindowInfo] {
     }
 }
 
+/// Prints whether process `pid` has a window titled `title` (`on_screen`, `off_screen` or
+/// `missing`) and whether the process is the active application (`active`, `inactive`).
+func windowPresence(pid: String, title: String) throws {
+    guard let pid = pid_t(pid) else { throw DriverError(description: "invalid pid: \(pid)") }
+    guard let values = CGWindowListCopyWindowInfo([.optionAll], kCGNullWindowID) as? [[String: Any]] else {
+        throw DriverError(description: "unable to enumerate windows")
+    }
+    let matches = values.filter {
+        ($0[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value == pid
+            && ($0[kCGWindowName as String] as? String) == title
+    }
+    let onScreen = matches.contains { ($0[kCGWindowIsOnscreen as String] as? Bool) == true }
+    let presence = matches.isEmpty ? "missing" : (onScreen ? "on_screen" : "off_screen")
+    let active = NSRunningApplication(processIdentifier: pid)?.isActive == true
+    print("\(presence)\t\(active ? "active" : "inactive")")
+}
+
 func window(id: String) throws -> WindowInfo {
     guard let parsed = UInt32(id), let match = try windows().first(where: { $0.id == parsed }) else {
         throw DriverError(description: "window not found: \(id)")
@@ -381,6 +398,7 @@ func main() async throws {
     case 6 where args[0] == "drag": try drag(windowID: args[1], fromX: args[2], fromY: args[3], toX: args[4], toY: args[5])
     case 5 where args[0] == "repeat-click": try repeatClick(windowID: args[1], x: args[2], y: args[3], count: args[4])
     case 4 where args[0] == "resize": try resize(windowID: args[1], width: args[2], height: args[3])
+    case 3 where args[0] == "window-presence": try windowPresence(pid: args[1], title: args[2])
     case 3 where args[0] == "capture": try await capture(windowID: args[1], path: args[2])
     case 2 where args[0] == "close": try close(windowID: args[1])
     default:

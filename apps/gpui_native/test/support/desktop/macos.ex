@@ -11,6 +11,18 @@ defmodule GPUI.TestSupport.Desktop.MacOS do
 
   def window_id!(title), do: driver!("find-window", [title])
 
+  def window_presence!(os_pid, title) do
+    [presence, activity] = "window-presence" |> driver!([os_pid, title]) |> String.split("\t")
+
+    window =
+      Map.fetch!(
+        %{"on_screen" => :on_screen, "off_screen" => :off_screen, "missing" => :missing},
+        presence
+      )
+
+    %{window: window, app_active: activity == "active"}
+  end
+
   def request_frame!(window_id, x, y),
     do: driver_ok!("move", [window_id, to_string(x), to_string(y)])
 

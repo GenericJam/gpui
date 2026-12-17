@@ -895,7 +895,14 @@ pub(crate) fn run_gpui(
 ) {
     use gpui::App;
 
-    let application = gpui_platform::application().with_quit_mode(gpui::QuitMode::Explicit);
+    let platform = gpui_platform::current_platform(false);
+    let platform = if crate::headless::enabled() {
+        crate::headless::platform(platform)
+    } else {
+        platform
+    };
+    let application =
+        gpui::Application::with_platform(platform).with_quit_mode(gpui::QuitMode::Explicit);
 
     #[cfg(feature = "components")]
     let application = application.with_assets(gpui_component_assets::Assets);
@@ -1492,11 +1499,13 @@ fn inject_gpui_input(
         .ok_or_else(|| "unknown_window".to_string())?;
     let runtime = window.runtime.clone();
     let handle: gpui::AnyWindowHandle = window.handle.into();
+    let window_id = handle.window_id();
     handle
         .update(cx, |_root, native_window, cx| {
             for input in inputs {
                 match input {
                     InjectedAction::Platform(input) => {
+                        crate::headless::note_input(window_id, &input);
                         native_window.dispatch_event(input, cx);
                     }
                     InjectedAction::Keystroke(keystroke) => {

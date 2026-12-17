@@ -24,6 +24,9 @@ defmodule GPUI.Display.Native do
   While inspection is on (`GPUI.Inspector.Server.enabled?/0`) the display keeps the
   installed menus and file dialog answers an agent queued (`GPUI.Inspector.NativeUI`):
   `prompt_path/4` takes a queued answer instead of opening the system dialog.
+
+  With `GPUI_HEADLESS=1` (or `config :gpui, headless: true`) windows are never shown:
+  see `headless?/0`.
   """
 
   use GenServer
@@ -37,6 +40,24 @@ defmodule GPUI.Display.Native do
   def start_link(opts) do
     GenServer.start_link(__MODULE__, opts, name: Keyword.get(opts, :name))
   end
+
+  @doc """
+  Whether native windows are headless: `GPUI_HEADLESS=1` or `config :gpui, headless: true`.
+
+  Headless windows are real platform windows that are never shown, never take
+  activation or focus from the system and never receive the system's mouse or keyboard;
+  the app has no Dock icon on macOS. Layout, input injected by `GPUI.Inspector`, focus,
+  dialogs, menus, resizing, closing and (in development builds) screenshots work as with
+  visible windows. Activating a window makes it the app's active window without
+  bringing anything forward. System file dialogs are not shown: an unanswered one reads
+  as cancelled (queue answers with `GPUI.Inspector.file_chooser/2`). The clipboard is
+  the process's own. The native application reads this once, when it starts.
+  """
+  @spec headless?() :: boolean()
+  def headless?,
+    do:
+      System.get_env("GPUI_HEADLESS") == "1" or
+        Application.get_env(:gpui, :headless, false) == true
 
   # A sync that opens a window waits (natively, up to 30 s) for it to be created, which
   # software rendering can be slow at; every other native command keeps its own 5 s limit.
@@ -220,6 +241,9 @@ defmodule GPUI.Display.Native do
   def init(opts) do
     identity = Keyword.get(opts, :application_identity)
 
+    # The native application reads the environment when the first display starts it.
+    if headless?(), do: System.put_env("GPUI_HEADLESS", "1")
+
     with :ok <- native_compiled(),
          :ok <- initialize_identity(identity),
          {:ok, runtime} <- GPUI.Native.Backend.start_runtime(),
@@ -336,7 +360,13 @@ defmodule GPUI.Display.Native do
         {:reply, deliver(state, request, value), %{state | native_ui: native_ui}}
 
       :system_dialog ->
-        Logger.info("GPUI inspector: no file_chooser answer queued; the system dialog opens")
+        Logger.info(
+          if headless?(),
+            do:
+              "GPUI inspector: no file_chooser answer queued; headless, so it reads as cancelled",
+            else: "GPUI inspector: no file_chooser answer queued; the system dialog opens"
+        )
+
         {:reply, system_prompt(state, window_id, [event, mode, directory, name]), state}
 
       nil ->
@@ -422,6 +452,11 @@ defmodule GPUI.Display.Native do
 
   def handle_call({:native_ui, {:queue_answer, answer}}, _from, state) do
     native_ui = NativeUI.queue(state.native_ui, answer)
+    {:reply, {:ok, NativeUI.describe(native_ui)}, %{state | native_ui: native_ui}}
+  end
+
+  def handle_call({:native_ui, :clear_answers}, _from, state) do
+    native_ui = NativeUI.clear(state.native_ui)
     {:reply, {:ok, NativeUI.describe(native_ui)}, %{state | native_ui: native_ui}}
   end
 

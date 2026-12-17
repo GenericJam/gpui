@@ -16,6 +16,16 @@
   so `GPUI.Inspector` knows what is focused, filled in and scrolled out of view.
   Injected input adds double clicks, window resize and activation, and moving or
   clearing keyboard focus.
+- Headless windows: with `GPUI_HEADLESS=1` (or `config :gpui, headless: true`;
+  `GPUI.Display.Native.headless?/0`) native windows are real platform windows that are
+  never shown (macOS, Linux X11 and Wayland, Windows), never activate the app or take
+  focus (no Dock icon on macOS) and never receive the system's mouse or keyboard,
+  while layout, `GPUI.Inspector` input, focus, dialogs, menus, resizing, closing and
+  development-build screenshots work as with visible windows. Activating a window
+  makes it the app's active window without bringing anything forward; system file
+  dialogs aren't shown (an unanswered one reads as cancelled), prompts render in the
+  window, and the clipboard is the process's own. The inspector's `capabilities`
+  reports `headless`.
 - While inspected (`GPUI_INSPECT=1`), `GPUI.Display.Native.prompt_path/4` takes an
   answer queued with `GPUI.Inspector.file_chooser/3` instead of opening the system
   dialog; with nothing queued, the system dialog opens. The

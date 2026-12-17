@@ -24,6 +24,8 @@ use component_options::{radio_options_to_owner, select_options_to_owner};
 mod disabled;
 mod event;
 #[cfg(feature = "real-gpui")]
+mod headless;
+#[cfg(feature = "real-gpui")]
 mod host;
 #[cfg(feature = "real-gpui")]
 mod input;

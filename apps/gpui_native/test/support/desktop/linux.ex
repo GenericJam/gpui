@@ -20,6 +20,26 @@ defmodule GPUI.TestSupport.Desktop.Linux do
     end
   end
 
+  # X11 only: a window that exists but isn't mapped has no visible match. Application
+  # activation has no X11 equivalent.
+  def window_presence!(_os_pid, title) do
+    window =
+      cond do
+        search?(["--onlyvisible", "--name", "^#{title}$"]) -> :on_screen
+        search?(["--name", "^#{title}$"]) -> :off_screen
+        true -> :missing
+      end
+
+    %{window: window, app_active: nil}
+  end
+
+  defp search?(arguments) do
+    case System.cmd("xdotool", ["search" | arguments], stderr_to_stdout: true) do
+      {output, 0} -> String.trim(output) != ""
+      {_output, _status} -> false
+    end
+  end
+
   def request_frame!(window_id, x, y),
     do: command!(["mousemove", "--window", window_id, to_string(x), to_string(y)])
 

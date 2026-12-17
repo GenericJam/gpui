@@ -12,7 +12,7 @@ crate-type = ["cdylib"]
 [features]
 default = ["gpui-component-host"]
 nif_version_2_15 = ["rustler/nif_version_2_15"]
-real-gpui = ["dep:zed_gpui", "gpui_core/native-render", "dep:gpui_platform", "dep:futures", "dep:unicode-segmentation"]
+real-gpui = ["dep:zed_gpui", "gpui_core/native-render", "dep:gpui_platform", "dep:futures", "dep:unicode-segmentation", "dep:anyhow"]
 desktop = ["real-gpui", "gpui_platform/font-kit", "gpui_platform/wayland", "gpui_platform/x11"]
 # Window capture for GPUI.Inspector screenshots (`Window::render_to_image`), which gpui
 # keeps behind its test-support features; gpui_linux's comes from compat/gpui_linux.
@@ -38,6 +38,7 @@ image = { version = "0.25.10", default-features = false, features = ["bmp", "gif
 futures = { version = "0.3", optional = true }
 unicode-segmentation = { version = "1.12", optional = true }
 raw-window-handle = "0.6"
+anyhow = { version = "1", optional = true }
 
 [dev-dependencies]
 zed_gpui = { git = "https://github.com/zed-industries/zed", package = "gpui", features = ["test-support"] }
@@ -49,6 +50,12 @@ gpui_linux = { git = "https://github.com/zed-industries/zed", package = "gpui_li
 
 [target.'cfg(target_os = "macos")'.dependencies]
 libc = "0.2"
+# Headless mode takes the app out of the Dock (`NSApplication.activationPolicy`).
+objc = "0.2"
+
+[target.'cfg(target_os = "windows")'.dependencies]
+# Headless mode resizes its hidden windows without activating them. Zed's version.
+windows = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }
 
 # These patches are declared here, rather than only in the repository workspace,
 # so an unpacked gpui_native Hex package has the same dependency identities when

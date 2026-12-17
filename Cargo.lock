@@ -2550,6 +2550,7 @@ dependencies = [
 name = "gpui_nif"
 version = "0.2.0"
 dependencies = [
+ "anyhow",
  "futures",
  "gpui",
  "gpui-component",
@@ -2560,10 +2561,12 @@ dependencies = [
  "gpui_platform",
  "image",
  "libc",
+ "objc",
  "raw-window-handle",
  "rustler",
  "smallvec",
  "unicode-segmentation",
+ "windows 0.61.3",
 ]
 
 [[package]]

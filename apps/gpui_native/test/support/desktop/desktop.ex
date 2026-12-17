@@ -80,6 +80,13 @@ defmodule GPUI.TestSupport.Desktop do
   def window_info!(%__MODULE__{} = desktop, %Window{} = window),
     do: call(desktop, {:window_info, window})
 
+  # Whether OS process `os_pid` has a window titled `title` on screen: `%{window: :on_screen
+  # | :off_screen | :missing, app_active: boolean() | nil}` (`nil` where the platform has
+  # no application activation).
+  def window_presence!(%__MODULE__{} = desktop, os_pid, title)
+      when is_binary(os_pid) and is_binary(title),
+      do: call(desktop, {:window_presence, os_pid, title})
+
   def request_frame!(%__MODULE__{} = desktop, %Window{} = window),
     do: call(desktop, {:request_frame, window})
 
@@ -213,6 +220,9 @@ defmodule GPUI.TestSupport.Desktop do
   end
 
   defp command({:window_info, window}, state), do: backend_reply(state, window, :window_info!, [])
+
+  defp command({:window_presence, os_pid, title}, state),
+    do: {:reply, state.backend.window_presence!(os_pid, title), state}
 
   defp command({:request_frame, window}, state),
     do: backend_reply(state, window, :request_frame!, [1, 1])
