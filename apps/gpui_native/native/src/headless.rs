@@ -16,7 +16,11 @@
 //! - nothing appears on the screen: system file dialogs fail (answer them with the
 //!   inspector's `file_chooser`), prompts render inside the window, minimize, zoom,
 //!   fullscreen, attention requests, the cursor and the system bell are left alone,
-//!   and the clipboard is the process's own.
+//!   and the clipboard is the process's own;
+//! - nothing outside the app is opened or changed: URLs and files the app opens or
+//!   reveals are not handed to the system (the display records them for the
+//!   inspector's `opened`), system notifications are not posted, and the Dock menu,
+//!   recent documents and URL scheme registration are left as they were.
 
 use crate::gpui;
 use futures::{channel::mpsc, StreamExt};
@@ -25,9 +29,10 @@ use gpui::{
     DispatchEventResult, ForegroundExecutor, GpuSpecs, Keymap, Menu, MenuItem, Modifiers,
     OwnedMenu, PathPromptOptions, Pixels, Platform, PlatformAtlas, PlatformDisplay, PlatformInput,
     PlatformInputHandler, PlatformKeyboardLayout, PlatformKeyboardMapper, PlatformTextSystem,
-    PlatformWindow, Point, PromptButton, PromptLevel, RequestFrameOptions, Scene, Size, Task,
-    ThermalState, WindowAppearance, WindowBackgroundAppearance, WindowBounds, WindowButtonLayout,
-    WindowControlArea, WindowControls, WindowDecorations, WindowId, WindowParams,
+    PlatformWindow, Point, PromptButton, PromptLevel, RequestFrameOptions, Scene, Size,
+    SystemNotification, Task, ThermalState, WindowAppearance, WindowBackgroundAppearance,
+    WindowBounds, WindowButtonLayout, WindowControlArea, WindowControls, WindowDecorations,
+    WindowId, WindowParams,
 };
 use std::{
     cell::{Cell, RefCell},
@@ -310,16 +315,16 @@ impl Platform for HeadlessPlatform {
         self.inner.button_layout()
     }
 
-    fn open_url(&self, url: &str) {
-        self.inner.open_url(url);
-    }
+    // A browser, mail client or other handler would open on the person's screen.
+    fn open_url(&self, _url: &str) {}
 
     fn on_open_urls(&self, callback: Box<dyn FnMut(Vec<String>)>) {
         self.inner.on_open_urls(callback);
     }
 
-    fn register_url_scheme(&self, url: &str) -> Task<anyhow::Result<()>> {
-        self.inner.register_url_scheme(url)
+    // Would make this app the system's handler for the scheme.
+    fn register_url_scheme(&self, _scheme: &str) -> Task<anyhow::Result<()>> {
+        Task::ready(Ok(()))
     }
 
     fn prompt_for_paths(
@@ -341,13 +346,11 @@ impl Platform for HeadlessPlatform {
         self.inner.can_select_mixed_files_and_dirs()
     }
 
-    fn reveal_path(&self, path: &Path) {
-        self.inner.reveal_path(path);
-    }
+    // The file manager would show it.
+    fn reveal_path(&self, _path: &Path) {}
 
-    fn open_with_system(&self, path: &Path) {
-        self.inner.open_with_system(path);
-    }
+    // Its default application would open it.
+    fn open_with_system(&self, _path: &Path) {}
 
     fn on_quit(&self, callback: Box<dyn FnMut() -> bool>) {
         self.inner.on_quit(callback);
@@ -369,9 +372,14 @@ impl Platform for HeadlessPlatform {
         self.inner.get_menus()
     }
 
-    fn set_dock_menu(&self, menu: Vec<MenuItem>, keymap: &Keymap) {
-        self.inner.set_dock_menu(menu, keymap);
-    }
+    // There is no Dock icon to hold it; on Windows it would rewrite the jump list.
+    fn set_dock_menu(&self, _menu: Vec<MenuItem>, _keymap: &Keymap) {}
+
+    fn add_recent_document(&self, _path: &Path) {}
+
+    fn show_system_notification(&self, _notification: SystemNotification) {}
+
+    fn dismiss_system_notification(&self, _tag: &str) {}
 
     fn on_app_menu_action(&self, callback: Box<dyn FnMut(&dyn Action)>) {
         self.inner.on_app_menu_action(callback);

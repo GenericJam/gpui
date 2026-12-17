@@ -106,4 +106,9 @@ use window::*;
 #[cfg(feature = "real-gpui")]
 use window_codec::*;
 
-rustler::init!("Elixir.GPUI.Native.NIF");
+fn load(env: Env, _load_info: Term) -> bool {
+    runtime::stop_gpui_on_halt(env);
+    true
+}
+
+rustler::init!("Elixir.GPUI.Native.NIF", load = load);

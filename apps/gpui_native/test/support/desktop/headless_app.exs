@@ -1,9 +1,14 @@
 # The app GPUI.Native.HeadlessE2ETest drives. Headless mode is chosen once per OS process,
 # when GPUI starts, so the test runs this in its own process (`mix run --no-halt`) with
-# GPUI_HEADLESS=1, GPUI_INSPECT=1 and the window title in GPUI_HEADLESS_E2E_TITLE.
+# GPUI_HEADLESS=1, GPUI_INSPECT=1, the window title in GPUI_HEADLESS_E2E_TITLE and, in
+# GPUI_HEADLESS_E2E_OPEN, the path its Help, Open and Show buttons hand to the system.
 
 defmodule GPUI.TestSupport.HeadlessApp.View do
   use GPUI.View
+
+  alias GPUI.Display.Native
+
+  @display GPUI.TestSupport.HeadlessApp.Display
 
   @impl GPUI.View
   def render(assigns) do
@@ -17,6 +22,11 @@ defmodule GPUI.TestSupport.HeadlessApp.View do
         <div id="bin" phx-item-drop="dropped" class="w-[120px] h-[40px] bg-[#334155]"><text>Bin</text></div>
       </div>
       <text id="status">Count: {assigns.count}; Dropped: {assigns.dropped}</text>
+      <div class="flex gap-3">
+        <GPUI.UI.button id="help" label="Help" phx-click="help" />
+        <GPUI.UI.button id="open" label="Open" phx-click="open" />
+        <GPUI.UI.button id="show" label="Show" phx-click="show" />
+      </div>
     </div>
     """
   end
@@ -30,6 +40,23 @@ defmodule GPUI.TestSupport.HeadlessApp.View do
 
   def handle_event("dropped", %{value: [drag_id, _target, _side]}, assigns),
     do: {:noreply, %{assigns | dropped: drag_id}}
+
+  def handle_event("help", _event, assigns) do
+    :ok = Native.open_url(@display, "file://" <> URI.encode(target()))
+    {:noreply, assigns}
+  end
+
+  def handle_event("open", _event, assigns) do
+    :ok = Native.open_path(@display, target())
+    {:noreply, assigns}
+  end
+
+  def handle_event("show", _event, assigns) do
+    :ok = Native.reveal_path(@display, target())
+    {:noreply, assigns}
+  end
+
+  defp target, do: System.fetch_env!("GPUI_HEADLESS_E2E_OPEN")
 end
 
 defmodule GPUI.TestSupport.HeadlessApp do
@@ -54,5 +81,10 @@ defmodule GPUI.TestSupport.HeadlessApp do
 end
 
 # The supervisor is linked to the process running this script, which must stay alive.
-{:ok, _supervisor} = Supervisor.start_link([GPUI.TestSupport.HeadlessApp], strategy: :one_for_one)
+{:ok, _supervisor} =
+  Supervisor.start_link(
+    [{GPUI.TestSupport.HeadlessApp, display_opts: [name: GPUI.TestSupport.HeadlessApp.Display]}],
+    strategy: :one_for_one
+  )
+
 Process.sleep(:infinity)

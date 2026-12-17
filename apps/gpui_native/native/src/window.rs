@@ -215,6 +215,11 @@ pub(crate) struct WindowState {
     completed_frame_generation: std::sync::atomic::AtomicU64,
     frame_waiters: Mutex<Vec<(u64, WindowCommandReply)>>,
     next_frame_waiters: Mutex<Vec<(u64, WindowCommandReply)>>,
+    /// The decorations the floating window was last sized for (none when it opens: the
+    /// requested size is the content's), and the window size a resize for new ones asked
+    /// for: until the window has it, frames have the wrong size and complete no frame waits.
+    decorations: Mutex<gpui::Edges<gpui::Pixels>>,
+    fit_target: Arc<Mutex<Option<gpui::Size<gpui::Pixels>>>>,
 }
 
 #[cfg(feature = "real-gpui")]
@@ -229,6 +234,8 @@ impl WindowState {
             completed_frame_generation: std::sync::atomic::AtomicU64::new(0),
             frame_waiters: Mutex::new(Vec::new()),
             next_frame_waiters: Mutex::new(Vec::new()),
+            decorations: Mutex::default(),
+            fit_target: Arc::default(),
         }
     }
 }
@@ -439,11 +446,14 @@ impl ElixirRoot {
                 return;
             }
 
-            // A menu shortcut already reported its command through MenuCommand.
+            // A menu shortcut already reported its command through MenuCommand. A shortcut
+            // whose menus are gone stays in the keymap but reports nothing; the window's
+            // own command for the chord still runs.
             if event
                 .action
                 .as_ref()
-                .is_some_and(|action| action.as_any().downcast_ref::<MenuCommand>().is_some())
+                .and_then(|action| action.as_any().downcast_ref::<MenuCommand>())
+                .is_some_and(|command| menu_command_installed(cx, &command.id))
             {
                 return;
             }
@@ -630,8 +640,12 @@ fn acknowledge_frame(
         root.inspect_layer(),
     );
     let window_state = root.window_state.clone();
+    let content_root = root.inspect_layer() != crate::inspect::DIALOG_LAYER;
     let barrier = gpui::canvas(
-        move |_bounds, window, _cx| {
+        move |_bounds, window, cx| {
+            if content_root && !fit_decorations(window, &window_state, cx) {
+                return;
+            }
             let generation = window_state.requested_generation.load(Ordering::Acquire);
             let frame_generation = window_state
                 .scheduled_frame_generation
@@ -654,11 +668,184 @@ fn acknowledge_frame(
     let root_div = if root.inspect_layer() == crate::inspect::DIALOG_LAYER {
         root_div.size_full()
     } else {
-        let size = window.viewport_size();
+        let size = content_bounds(window).size;
         root_div.w(size.width).h(size.height)
     };
 
     root_div.child(barrier).child(element).into_any_element()
+}
+
+/// Where a window's content (its root view) is in the window, in points: all of it, but
+/// for the client-side decorations gpui-component's `Root` draws around the content when
+/// the window system leaves them to the app (Wayland without server decorations): a
+/// shadow (the window's client inset) and a frame inside it, on each side not tiled.
+/// The inspector's positions, input and captures are the content's.
+#[cfg(feature = "real-gpui")]
+pub(crate) fn content_bounds(window: &gpui::Window) -> gpui::Bounds<gpui::Pixels> {
+    let viewport = window.viewport_size();
+    let insets = decoration_insets(window);
+    gpui::Bounds {
+        origin: gpui::point(insets.left, insets.top),
+        size: gpui::size(
+            viewport.width - insets.left - insets.right,
+            viewport.height - insets.top - insets.bottom,
+        ),
+    }
+}
+
+/// `window_border`'s frame inside its shadow (gpui-component's `BORDER_SIZE`).
+#[cfg(feature = "components")]
+const DECORATION_FRAME: gpui::Pixels = gpui::px(1.0);
+
+#[cfg(feature = "components")]
+fn decoration_insets(window: &gpui::Window) -> gpui::Edges<gpui::Pixels> {
+    let gpui::Decorations::Client { tiling } = window.window_decorations() else {
+        return gpui::Edges::default();
+    };
+    // The shadow on each side not tiled; it counts the client inset before the first
+    // frame sets it, so this holds for the frame being laid out too.
+    let shadow = gpui_component::window_paddings(window);
+    let side = |tiled: bool, shadow: gpui::Pixels| {
+        if tiled {
+            gpui::px(0.0)
+        } else {
+            shadow + DECORATION_FRAME
+        }
+    };
+    gpui::Edges {
+        top: side(tiling.top, shadow.top),
+        right: side(tiling.right, shadow.right),
+        bottom: side(tiling.bottom, shadow.bottom),
+        left: side(tiling.left, shadow.left),
+    }
+}
+
+/// Without gpui-component the app draws no decorations: the content is the window.
+#[cfg(all(feature = "real-gpui", not(feature = "components")))]
+fn decoration_insets(_window: &gpui::Window) -> gpui::Edges<gpui::Pixels> {
+    gpui::Edges::default()
+}
+
+/// The window size that gives `window` content of `size`: `size` plus its decorations.
+#[cfg(feature = "real-gpui")]
+fn window_size_for_content(
+    window: &gpui::Window,
+    size: gpui::Size<gpui::Pixels>,
+) -> gpui::Size<gpui::Pixels> {
+    size + window.viewport_size() - content_bounds(window).size
+}
+
+/// How long frames wait for a resize to fit decorations before going on at whatever size
+/// the window system gave (one that refuses or clamps the size never confirms it).
+#[cfg(feature = "real-gpui")]
+const FIT_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// Keeps a floating window's content the size it was given (when opened, the requested
+/// size) when the app starts or stops drawing decorations around it: on Wayland the
+/// compositor settles them only after the window exists, after its first frame. False
+/// while the window is the wrong size: a resize for them is still landing (on Wayland on
+/// the next turn of the event loop, on X11 when the server's configure notify arrives).
+#[cfg(feature = "real-gpui")]
+fn fit_decorations(
+    window: &mut gpui::Window,
+    window_state: &SharedWindow,
+    cx: &mut gpui::App,
+) -> bool {
+    let Ok(mut target) = window_state.fit_target.lock() else {
+        return true;
+    };
+    match *target {
+        Some(size) if !same_size(window.viewport_size(), size) => return false,
+        Some(_) => *target = None,
+        None => {}
+    }
+    drop(target);
+
+    // A maximized, fullscreen or tiled window's size is the window system's.
+    let tiled = matches!(
+        window.window_decorations(),
+        gpui::Decorations::Client { tiling } if tiling.is_tiled()
+    );
+    let floating = !(tiled || window.is_maximized() || window.is_fullscreen());
+    let Ok(mut sized_for) = window_state.decorations.lock() else {
+        return true;
+    };
+    let fit = decoration_fit(
+        floating,
+        window.viewport_size(),
+        *sized_for,
+        decoration_insets(window),
+    );
+    *sized_for = fit.sized_for;
+    drop(sized_for);
+    let Some(size) = fit.resize else {
+        return true;
+    };
+
+    window.resize(size);
+    *window_state
+        .fit_target
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(size);
+    let fit_target = window_state.fit_target.clone();
+    let executor = cx.background_executor().clone();
+    window
+        .spawn(cx, async move |cx| {
+            executor.timer(FIT_TIMEOUT).await;
+            let mut target = fit_target
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if *target == Some(size) {
+                *target = None;
+                drop(target);
+                cx.update(|window, _cx| window.refresh()).ok();
+            }
+        })
+        .detach();
+    false
+}
+
+/// Window sizes equal but for rounding to device pixels.
+#[cfg(feature = "real-gpui")]
+fn same_size(a: gpui::Size<gpui::Pixels>, b: gpui::Size<gpui::Pixels>) -> bool {
+    (a.width - b.width).abs() < gpui::px(1.0) && (a.height - b.height).abs() < gpui::px(1.0)
+}
+
+/// What a frame does about the decorations around the content: the decorations the
+/// window is now sized for, and the size to resize it to, if any.
+#[cfg(feature = "real-gpui")]
+#[derive(Debug, PartialEq)]
+struct DecorationFit {
+    sized_for: gpui::Edges<gpui::Pixels>,
+    resize: Option<gpui::Size<gpui::Pixels>>,
+}
+
+/// A floating window whose decorations changed from `sized_for` to `insets` grows (or
+/// shrinks) by the difference, so its content keeps its size. A tiled, maximized or
+/// fullscreen window is sized by the window system and its tiled sides have no
+/// decorations: it neither resizes nor changes what it is sized for, so going back to
+/// floating (where the window system restores the floating size) changes nothing either.
+#[cfg(feature = "real-gpui")]
+fn decoration_fit(
+    floating: bool,
+    viewport: gpui::Size<gpui::Pixels>,
+    sized_for: gpui::Edges<gpui::Pixels>,
+    insets: gpui::Edges<gpui::Pixels>,
+) -> DecorationFit {
+    if !floating || sized_for == insets {
+        return DecorationFit {
+            sized_for,
+            resize: None,
+        };
+    }
+    let resize = gpui::size(
+        viewport.width + insets.left - sized_for.left + insets.right - sized_for.right,
+        viewport.height + insets.top - sized_for.top + insets.bottom - sized_for.bottom,
+    );
+    DecorationFit {
+        sized_for: insets,
+        resize: Some(resize),
+    }
 }
 
 #[cfg(feature = "real-gpui")]
@@ -774,6 +961,9 @@ pub(crate) enum WindowCommand {
         runtime_id: u64,
         reply: Option<WindowCommandReply>,
     },
+    /// The VM is halting (`crate::runtime::shutdown_gpui`): closes every window and ends the
+    /// application loop. Commands sent after it fail with `gpui_runtime_stopped`.
+    Quit,
     SetAppIdentity {
         identifier: String,
         name: String,
@@ -807,8 +997,18 @@ pub(crate) enum WindowCommand {
         request: PathRequest,
         reply: WindowCommandReply,
     },
-    /// Installs the application menus (`set_menus` lines).
+    /// Hands a URL or path to the system (`system_open`): `kind` is `url` (its handler
+    /// opens it), `path` (its default application opens it) or `reveal` (the file manager
+    /// shows it). Headless, the platform hands nothing over.
+    SystemOpen {
+        kind: String,
+        target: String,
+        reply: WindowCommandReply,
+    },
+    /// Installs the application menus (`set_menus` lines) for runtime `runtime_id`: they
+    /// stay until menus are set again or that runtime shuts down. No lines remove them.
     SetMenus {
+        runtime_id: u64,
         lines: Vec<String>,
         reply: WindowCommandReply,
     },
@@ -930,7 +1130,12 @@ pub(crate) fn run_gpui(
             let mut identity: Option<(String, String)> = None;
 
             while let Some(command) = commands.next().await {
+                let quit = matches!(command, WindowCommand::Quit);
                 cx.update(|cx| handle_window_command(command, &mut windows, &mut identity, cx));
+                if quit {
+                    // Dropping the receiver closes the channel: later commands are refused.
+                    break;
+                }
             }
         })
         .detach();
@@ -1045,10 +1250,17 @@ fn handle_window_command(
             let result = keys
                 .into_iter()
                 .try_for_each(|key| close_gpui_window(windows, key, cx));
+            uninstall_menus_of(runtime_id, windows, cx);
 
             if let Some(reply) = reply {
                 send_reply(reply, result);
             }
+        }
+        WindowCommand::Quit => {
+            for (_key, window) in windows.drain() {
+                let _ = close_managed_window(window, cx);
+            }
+            crate::host::quit(cx);
         }
         WindowCommand::SetAppIdentity {
             identifier,
@@ -1102,11 +1314,39 @@ fn handle_window_command(
             let result = prompt_path(windows, (runtime_id, window_id), request, cx);
             send_reply(reply, result);
         }
-        WindowCommand::SetMenus { lines, reply } => {
-            let result = set_application_menus(&lines, windows, cx);
+        WindowCommand::SetMenus {
+            runtime_id,
+            lines,
+            reply,
+        } => {
+            let result = set_application_menus(runtime_id, &lines, windows, cx);
             send_reply(reply, result);
         }
-        WindowCommand::MenuAction { id } => {
+        WindowCommand::SystemOpen {
+            kind,
+            target,
+            reply,
+        } => {
+            let path = std::path::Path::new(&target);
+            let result = match kind.as_str() {
+                "url" => {
+                    cx.open_url(&target);
+                    Ok(())
+                }
+                "path" => {
+                    cx.open_with_system(path);
+                    Ok(())
+                }
+                "reveal" => {
+                    cx.reveal_path(path);
+                    Ok(())
+                }
+                _ => Err(format!("unknown system_open kind: {kind}")),
+            };
+            send_reply(reply, result);
+        }
+        // A shortcut left bound by menus since replaced or removed reports nothing.
+        WindowCommand::MenuAction { id } if menu_command_installed(cx, &id) => {
             let active = cx.active_window();
             let target = windows
                 .values()
@@ -1123,6 +1363,7 @@ fn handle_window_command(
                 );
             }
         }
+        WindowCommand::MenuAction { .. } => {}
         WindowCommand::DropImages { images } => {
             for image in images {
                 cx.drop_image(image, None);
@@ -1178,11 +1419,16 @@ fn handle_window_command(
 
 #[cfg(feature = "real-gpui")]
 fn set_application_menus(
+    runtime_id: u64,
     lines: &[String],
     windows: &mut HashMap<WindowKey, ManagedWindow>,
     cx: &mut gpui::App,
 ) -> Result<(), String> {
     let specs = parse_menu_lines(lines)?;
+    if specs.is_empty() {
+        uninstall_menus(windows, cx);
+        return Ok(());
+    }
     let build = |specs: &[MenuSpec]| -> Vec<gpui::Menu> {
         specs
             .iter()
@@ -1211,7 +1457,15 @@ fn set_application_menus(
     #[cfg(not(feature = "components"))]
     let menu_context = None;
     let installed = cx.default_global::<InstalledMenus>();
-    installed.installed = true;
+    installed.owner = Some(runtime_id);
+    installed.commands = specs
+        .iter()
+        .flat_map(|spec| spec.items.iter())
+        .filter_map(|item| match item {
+            MenuItemSpec::Command { id, .. } => Some(id.clone()),
+            MenuItemSpec::Separator => None,
+        })
+        .collect();
     let mut bindings = Vec::new();
     for item in specs.iter().flat_map(|spec| spec.items.iter()) {
         if let MenuItemSpec::Command {
@@ -1260,17 +1514,67 @@ fn set_application_menus(
     Ok(())
 }
 
-/// What `set_menus` installed: windows opened afterwards get the in-window menu bar too,
-/// and the shortcuts already bound (menu command id and shortcut).
+/// What `set_menus` installed: the runtime they belong to (windows opened afterwards get
+/// the in-window menu bar too), their command ids, and the shortcuts already bound (menu
+/// command id and shortcut; the keymap keeps them after the menus change).
 #[cfg(feature = "real-gpui")]
 #[derive(Default)]
 struct InstalledMenus {
-    installed: bool,
+    owner: Option<u64>,
+    commands: std::collections::HashSet<String>,
     bound: std::collections::HashSet<(String, String)>,
 }
 
 #[cfg(feature = "real-gpui")]
 impl gpui::Global for InstalledMenus {}
+
+/// Whether the installed menus have an item for command `id`.
+#[cfg(feature = "real-gpui")]
+fn menu_command_installed(cx: &gpui::App, id: &str) -> bool {
+    cx.try_global::<InstalledMenus>()
+        .is_some_and(|menus| menus.commands.contains(id))
+}
+
+/// Removes the menus runtime `runtime_id` installed, which describe its commands: the app
+/// outlives a runtime, and the next one's windows must not show them.
+#[cfg(feature = "real-gpui")]
+fn uninstall_menus_of(
+    runtime_id: u64,
+    windows: &mut HashMap<WindowKey, ManagedWindow>,
+    cx: &mut gpui::App,
+) {
+    if cx
+        .try_global::<InstalledMenus>()
+        .is_some_and(|menus| menus.owner == Some(runtime_id))
+    {
+        uninstall_menus(windows, cx);
+    }
+}
+
+/// No application menus: none in the system menu bar, no in-window menu bar, and their
+/// shortcuts report nothing.
+#[cfg(feature = "real-gpui")]
+fn uninstall_menus(windows: &mut HashMap<WindowKey, ManagedWindow>, cx: &mut gpui::App) {
+    let installed = cx.default_global::<InstalledMenus>();
+    installed.owner = None;
+    installed.commands.clear();
+
+    #[cfg(feature = "components")]
+    gpui_component::GlobalState::global_mut(cx).set_app_menus(Vec::new());
+
+    cx.set_menus(Vec::new());
+
+    #[cfg(all(feature = "components", not(target_os = "macos")))]
+    for window in windows.values() {
+        window.view.update(cx, |root, cx| {
+            if root.menu_bar.take().is_some() {
+                cx.notify();
+            }
+        });
+    }
+    #[cfg(not(all(feature = "components", not(target_os = "macos"))))]
+    let _ = windows;
+}
 
 /// Gives a newly opened window the in-window menu bar when menus were already set
 /// (Windows and Linux; macOS uses the system menu bar).
@@ -1279,7 +1583,7 @@ fn attach_menu_bar(view: &gpui::Entity<ElixirRoot>, cx: &mut gpui::App) {
     #[cfg(all(feature = "components", not(target_os = "macos")))]
     if cx
         .try_global::<InstalledMenus>()
-        .is_some_and(|menus| menus.installed)
+        .is_some_and(|menus| menus.owner.is_some())
     {
         view.update(cx, |root, cx| {
             root.menu_bar = Some(gpui_component::menu::AppMenuBar::new(cx));
@@ -1505,13 +1809,20 @@ fn inject_gpui_input(
             for input in inputs {
                 match input {
                     InjectedAction::Platform(input) => {
+                        let input = crate::inspect::to_window_position(
+                            input,
+                            content_bounds(native_window).origin,
+                        );
                         crate::headless::note_input(window_id, &input);
                         native_window.dispatch_event(input, cx);
                     }
                     InjectedAction::Keystroke(keystroke) => {
                         native_window.dispatch_keystroke(keystroke, cx);
                     }
-                    InjectedAction::Resize(size) => native_window.resize(size),
+                    InjectedAction::Resize(size) => {
+                        let size = window_size_for_content(native_window, size);
+                        native_window.resize(size)
+                    }
                     InjectedAction::Activate => {
                         cx.activate(true);
                         native_window.activate_window();
@@ -1807,6 +2118,75 @@ pub(crate) fn fit_to_work_area(
             (width.min(max_width), height.min(max_height), min_size)
         }
         _ => (width, height, min_size),
+    }
+}
+
+#[cfg(all(test, feature = "real-gpui"))]
+mod decoration_fit_tests {
+    use super::{decoration_fit, gpui};
+    use gpui::{px, size, Edges, Pixels};
+
+    fn decorated(tiled_left: bool) -> Edges<Pixels> {
+        Edges {
+            left: if tiled_left { px(0.0) } else { px(13.0) },
+            ..Edges::all(px(13.0))
+        }
+    }
+
+    #[test]
+    fn decorations_appearing_or_going_resize_the_window_by_them() {
+        let opened = decoration_fit(
+            true,
+            size(px(301.), px(203.)),
+            Edges::default(),
+            decorated(false),
+        );
+        assert_eq!(opened.resize, Some(size(px(327.), px(229.))));
+        assert_eq!(opened.sized_for, decorated(false));
+
+        let server = decoration_fit(
+            true,
+            size(px(327.), px(229.)),
+            decorated(false),
+            Edges::default(),
+        );
+        assert_eq!(server.resize, Some(size(px(301.), px(203.))));
+    }
+
+    #[test]
+    fn tiling_maximizing_and_restoring_never_resize() {
+        let mut sized_for = decorated(false);
+        for _round in 0..2 {
+            // Snapped to the left edge: the window system sizes it, its left has no shadow.
+            let snapped =
+                decoration_fit(false, size(px(640.), px(1024.)), sized_for, decorated(true));
+            assert_eq!(snapped.resize, None);
+            // Restored to its floating size, which already has room for the decorations.
+            let unsnapped = decoration_fit(
+                true,
+                size(px(327.), px(229.)),
+                snapped.sized_for,
+                decorated(false),
+            );
+            assert_eq!(unsnapped.resize, None);
+            // Maximized (no decorations at all) and restored.
+            let maximized = decoration_fit(
+                false,
+                size(px(1280.), px(1024.)),
+                unsnapped.sized_for,
+                Edges::default(),
+            );
+            assert_eq!(maximized.resize, None);
+            let restored = decoration_fit(
+                true,
+                size(px(327.), px(229.)),
+                maximized.sized_for,
+                decorated(false),
+            );
+            assert_eq!(restored.resize, None);
+            sized_for = restored.sized_for;
+        }
+        assert_eq!(sized_for, decorated(false));
     }
 }
 

@@ -44,7 +44,8 @@ defmodule GPUI.Inspector do
   display records layout once anything asks). A renderer-independent test display has a
   tree and assigns but no layout. With `GPUI_INSPECT=1` each runtime opens a local
   endpoint for `mix gpui.inspect` and agents (`GPUI.Inspector.Server`), keeps a log of
-  recent `Logger` messages (`logs/1`), and holds file dialogs for `file_chooser/3`.
+  recent `Logger` messages (`logs/1`), holds file dialogs for `file_chooser/3` and
+  records what the app opens with the system for `opened/2`.
 
       runtime = hd(GPUI.Inspector.runtimes())
       GPUI.Inspector.fill(runtime, [role: "textbox", name: "Title"], "Invoice")
@@ -925,7 +926,7 @@ defmodule GPUI.Inspector do
     end
   end
 
-  ## Menus and file dialogs
+  ## Menus, file dialogs and what the app opens
 
   @doc """
   The application menus (`set_menus`): each `name` and its `items` (`label`, `command`,
@@ -981,16 +982,32 @@ defmodule GPUI.Inspector do
           map()
   def file_chooser(runtime, answer \\ nil, opts \\ [])
 
-  def file_chooser(runtime, nil, _opts), do: Map.delete(native_ui!(runtime, :describe), :menus)
+  def file_chooser(runtime, nil, _opts), do: Map.take(native_ui!(runtime, :describe), [:queued])
 
   def file_chooser(runtime, :clear, _opts),
-    do: Map.delete(native_ui!(runtime, :clear_answers), :menus)
+    do: Map.take(native_ui!(runtime, :clear_answers), [:queued])
 
   def file_chooser(runtime, :cancel, _opts),
-    do: Map.delete(native_ui!(runtime, {:queue_answer, :cancel}), :menus)
+    do: Map.take(native_ui!(runtime, {:queue_answer, :cancel}), [:queued])
 
   def file_chooser(runtime, paths, _opts) when is_list(paths),
-    do: Map.delete(native_ui!(runtime, {:queue_answer, Enum.map(paths, &Path.expand/1)}), :menus)
+    do: Map.take(native_ui!(runtime, {:queue_answer, Enum.map(paths, &Path.expand/1)}), [:queued])
+
+  @doc """
+  What the application asked the system to open while inspection is on, oldest first
+  (the last 100): `%{opened: [%{kind: :url | :path | :reveal, target: String.t()}]}` for
+  `GPUI.Display.Native.open_url/2` (a URL for its handler, the browser say),
+  `open_path/2` (a file or folder for its default application) and `reveal_path/2` (a
+  path to show in the file manager). A headless app (`GPUI_HEADLESS=1`) hands none of
+  them to the system: nothing opens on the screen, and this is how to see that it would
+  have. `clear: true` also forgets them, so the next call lists only newer ones.
+  """
+  @spec opened(GenServer.server(), keyword()) :: %{opened: [map()]}
+  def opened(runtime, opts \\ []) do
+    if Keyword.get(opts, :clear, false),
+      do: %{opened: native_ui!(runtime, :take_opened)},
+      else: Map.take(native_ui!(runtime, :describe), [:opened])
+  end
 
   defp native_ui!(runtime, request) do
     case Runtime.native_ui(runtime, request) do
@@ -998,10 +1015,11 @@ defmodule GPUI.Inspector do
         result
 
       {:error, :inspection_off} ->
-        raise ArgumentError, "menus and file dialogs are driveable only with GPUI_INSPECT=1"
+        raise ArgumentError,
+              "menus, file dialogs and what the app opened are available only with GPUI_INSPECT=1"
 
       {:error, :unsupported} ->
-        raise ArgumentError, "this display has no native menus or file dialogs"
+        raise ArgumentError, "this display has no native menus, file dialogs or system opener"
 
       {:error, reason} ->
         raise ArgumentError, "native UI unavailable: #{inspect(reason)}"

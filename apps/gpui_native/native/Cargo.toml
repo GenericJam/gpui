@@ -48,8 +48,11 @@ smallvec = "1"
 # Only to turn on its test-support feature (`inspect`); gpui_platform brings it in.
 gpui_linux = { git = "https://github.com/zed-industries/zed", package = "gpui_linux", default-features = false, optional = true }
 
-[target.'cfg(target_os = "macos")'.dependencies]
+[target.'cfg(unix)'.dependencies]
+# Finds the BEAM's main-thread bridge (macOS) and `enif_set_option` (`runtime.rs`).
 libc = "0.2"
+
+[target.'cfg(target_os = "macos")'.dependencies]
 # Headless mode takes the app out of the Dock (`NSApplication.activationPolicy`).
 objc = "0.2"
 

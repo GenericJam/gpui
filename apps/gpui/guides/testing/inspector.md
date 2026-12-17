@@ -80,6 +80,17 @@ person can answer it. `file_chooser` alone lists the queued answers. An answer n
 used stays queued for the next dialog; `file_chooser --clear` drops them all. `menus`
 lists the application menus and `menu File Save` chooses an item as the menu bar would.
 
+### What the app opened
+
+`opened` lists what the app handed to the system, oldest first (the last 100), while
+`GPUI_INSPECT=1`: URLs it opened with `GPUI.Display.Native.open_url/2` (`kind: "url"`),
+files and folders opened with their default application by `open_path/2` (`"path"`) and
+paths shown in the file manager by `reveal_path/2` (`"reveal"`), each with its
+`target`. `opened --clear` lists them and forgets them, so the next `opened` shows only
+what came after. A
+headless app opens none of them on the screen (see below), so this is how to check
+that a link or an "Open in…" button would have worked.
+
 ## Turning it on (development mode)
 
 Two switches, both meant for development only:
@@ -138,7 +149,10 @@ What differs:
   window.
 - Minimize, zoom, fullscreen and attention requests do nothing; the cursor and the
   system bell are left alone. The clipboard is the process's own, not the system's.
-- Opening a URL or a file with the system still opens it.
+- Nothing is handed to the system to open: a URL, a file opened with its default
+  application or a path revealed in the file manager opens no browser, app or file
+  manager window. `opened` lists them instead. System notifications aren't posted,
+  and the Dock menu, recent documents and URL scheme registrations are left alone.
 
 The switch is read once, when the native application starts; every window in that OS
 process is headless. Platform status: macOS, Linux X11 and Wayland are covered by the

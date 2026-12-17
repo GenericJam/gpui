@@ -87,6 +87,9 @@ defmodule GPUI.Native.MultiWindowTopologyE2ETest do
       })
 
     assert {:error, :window_not_found} = GPUI.Runtime.frame_token(runtime, 2)
+    # The system lists a closing window a moment longer; looking the title up before it
+    # goes would find the old window again instead of the reopened one.
+    await_window_gone!(desktop, details_title, System.monotonic_time(:millisecond) + 5_000)
 
     {:ok, _event, %{windows: [_, %{id: 3, key: "details"}]}} =
       GPUI.Runtime.dispatch_event(runtime, %{
@@ -99,5 +102,19 @@ defmodule GPUI.Native.MultiWindowTopologyE2ETest do
     Desktop.await_frame!(desktop, runtime, 3, reopened_native)
     assert reopened_native != details_native
     assert Desktop.window!(desktop, main_title) == main_native
+  end
+
+  defp await_window_gone!(desktop, title, deadline) do
+    case Desktop.window_presence!(desktop, System.pid(), title) do
+      %{window: :missing} ->
+        :ok
+
+      presence ->
+        if System.monotonic_time(:millisecond) > deadline,
+          do: flunk("window #{inspect(title)} still listed after closing: #{inspect(presence)}")
+
+        Process.sleep(20)
+        await_window_gone!(desktop, title, deadline)
+    end
   end
 end

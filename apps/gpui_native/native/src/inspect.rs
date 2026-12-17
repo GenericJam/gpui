@@ -320,17 +320,22 @@ fn observe(
         let values = runtime.input_values.lock().ok()?;
         values.get(value_key).cloned()
     });
+    // Positions are the content's (see `crate::window::content_bounds`), like captures.
+    let origin = crate::window::content_bounds(window).origin;
     let mask = window.content_mask().bounds;
     let clip = vec![
-        f32::from(mask.origin.x) as f64,
-        f32::from(mask.origin.y) as f64,
+        f32::from(mask.origin.x - origin.x) as f64,
+        f32::from(mask.origin.y - origin.y) as f64,
         f32::from(mask.size.width) as f64,
         f32::from(mask.size.height) as f64,
     ];
     runtime.inspector.record(
         key,
         meta,
-        bounds,
+        gpui::Bounds {
+            origin: bounds.origin - origin,
+            size: bounds.size,
+        },
         Observed {
             focused,
             value,
@@ -374,7 +379,7 @@ pub(crate) fn frame_bracket(
     let begin_runtime = runtime.clone();
     let begin = gpui::canvas(
         move |_bounds, window, _cx| {
-            let size = window.viewport_size();
+            let size = crate::window::content_bounds(window).size;
             begin_runtime.inspector.begin_frame(
                 key,
                 (f32::from(size.width) as f64, f32::from(size.height) as f64),
@@ -517,6 +522,22 @@ pub(crate) fn platform_inputs(input: &InjectedInput) -> Result<Vec<InjectedActio
         "blur" => Ok(vec![InjectedAction::Blur]),
         other => Err(format!("unknown_input_kind: {other}")),
     }
+}
+
+/// `input` at its position in the window: injected positions are the content's, which
+/// starts at `content` (see `crate::window::content_bounds`).
+pub(crate) fn to_window_position(
+    mut input: gpui::PlatformInput,
+    content: gpui::Point<gpui::Pixels>,
+) -> gpui::PlatformInput {
+    match &mut input {
+        gpui::PlatformInput::MouseDown(event) => event.position += content,
+        gpui::PlatformInput::MouseUp(event) => event.position += content,
+        gpui::PlatformInput::MouseMove(event) => event.position += content,
+        gpui::PlatformInput::ScrollWheel(event) => event.position += content,
+        _ => {}
+    }
+    input
 }
 
 /// The keystroke typing `character` produces.
@@ -679,23 +700,38 @@ pub(crate) fn inspect_window_impl<'a>(
     )
 }
 
-/// A window's last frame rendered again offscreen (whether or not the window is visible
-/// or covered), in device pixels, with the window's scale factor.
+/// A window's content in its last frame, rendered again offscreen (whether or not the
+/// window is visible or covered), in device pixels, with the window's scale factor.
 pub(crate) struct CapturedFrame {
     pub(crate) image: image::RgbaImage,
     pub(crate) scale: f32,
 }
 
-/// Renders `window`'s last frame offscreen. Runs on the GPUI thread.
+/// Renders `window`'s last frame offscreen and keeps its content: the platform renders
+/// the whole surface, client-side decorations included. Runs on the GPUI thread.
 #[cfg(feature = "inspect")]
 pub(crate) fn capture_frame(window: &gpui::Window) -> Result<CapturedFrame, String> {
     let image = window
         .render_to_image()
         .map_err(|error| format!("capture_failed: {error:#}"))?;
-    Ok(CapturedFrame {
-        image,
-        scale: window.scale_factor(),
-    })
+    let scale = window.scale_factor();
+    let content = crate::window::content_bounds(window);
+    let [x, y, width, height] = crop_region(
+        [
+            f32::from(content.origin.x) as f64,
+            f32::from(content.origin.y) as f64,
+            f32::from(content.size.width) as f64,
+            f32::from(content.size.height) as f64,
+        ],
+        scale as f64,
+        image.dimensions(),
+    )?;
+    let image = if (x, y, width, height) == (0, 0, image.width(), image.height()) {
+        image
+    } else {
+        image::imageops::crop_imm(&image, x, y, width, height).to_image()
+    };
+    Ok(CapturedFrame { image, scale })
 }
 
 #[cfg(not(feature = "inspect"))]

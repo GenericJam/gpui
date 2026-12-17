@@ -25,7 +25,13 @@
   makes it the app's active window without bringing anything forward; system file
   dialogs aren't shown (an unanswered one reads as cancelled), prompts render in the
   window, and the clipboard is the process's own. The inspector's `capabilities`
-  reports `headless`.
+  reports `headless`. Nothing is handed to the system to open: URLs, files and
+  revealed paths open no browser, app or file manager (the inspector's `opened` lists
+  them), system notifications aren't posted, and the Dock menu, recent documents and
+  URL scheme registrations are left alone.
+- `GPUI.Display.Native.open_url/2`, `open_path/2` and `reveal_path/2` hand a URL to its
+  handler, a file or folder to its default application, or a path to the file manager.
+  While inspected, the display records each for `GPUI.Inspector.opened/2`.
 - While inspected (`GPUI_INSPECT=1`), `GPUI.Display.Native.prompt_path/4` takes an
   answer queued with `GPUI.Inspector.file_chooser/3` instead of opening the system
   dialog; with nothing queued, the system dialog opens. The
@@ -54,6 +60,14 @@
   wrapping and skipping disabled options.
 - `mix gpui.test.e2e` on Linux selects Lavapipe for Vulkan as well as GL; with a GPU's
   driver (NVIDIA) the test VM crashed on exit after every test had passed.
+- A VM with native windows exits cleanly. When it halts (`System.stop/1`,
+  `System.halt/1`, the end of `mix test` or `mix run`), GPUI closes its windows and
+  stops before the VM exits, waiting up to 5 seconds (a warning on stderr says when it
+  didn't stop in time; `GPUI_TRACE_HALT=1` reports when it did). Its thread used to keep
+  drawing while the graphics driver shut down, and on Linux the exit sometimes crashed
+  (SIGSEGV or SIGABRT) after every test had passed. `:erlang.halt/2` with `flush: false`
+  and a crashing VM skip this step. On Windows the process exit stops GPUI's thread
+  before anything else is torn down, so it isn't needed there.
 
 ### Compatibility
 

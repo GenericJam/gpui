@@ -2089,6 +2089,25 @@ impl PlatformWindow for WaylandWindow {
         let mut state = self.borrow_mut();
         if Some(inset) != state.client_inset {
             state.client_inset = Some(inset);
+            // The window geometry leaves the inset out. A toplevel's geometry is set before
+            // its first frame (the first configure), so before that frame's decorations set
+            // the inset: without this the shadow counts as part of the window until the
+            // next configure, whose size then grows the window by the inset again.
+            if state.surface_state.toplevel().is_some() {
+                let geometry = inset_by_tiling(
+                    state.bounds.map_origin(|_| px(0.0)),
+                    state.inset(),
+                    state.tiling,
+                )
+                .map(|v| f32::from(v) as i32)
+                .map_size(|v| if v <= 0 { 1 } else { v });
+                state.surface_state.set_geometry(
+                    geometry.origin.x,
+                    geometry.origin.y,
+                    geometry.size.width,
+                    geometry.size.height,
+                );
+            }
             update_window(state);
             self.0.request_redraw();
         }

@@ -21,6 +21,7 @@ defmodule GPUI.Native.HeadlessE2ETest do
     id = System.unique_integer([:positive])
     title = "GPUI Headless E2E #{id}"
     endpoint = Path.join(System.tmp_dir!(), "gpui-headless-#{id}.json")
+    opener = opener!(id)
 
     port =
       Port.open({:spawn_executable, System.find_executable("mix")}, [
@@ -34,7 +35,9 @@ defmodule GPUI.Native.HeadlessE2ETest do
           {~c"GPUI_HEADLESS", ~c"1"},
           {~c"GPUI_INSPECT", ~c"1"},
           {~c"GPUI_INSPECT_FILE", to_charlist(endpoint)},
-          {~c"GPUI_HEADLESS_E2E_TITLE", to_charlist(title)}
+          {~c"GPUI_HEADLESS_E2E_TITLE", to_charlist(title)},
+          {~c"GPUI_HEADLESS_E2E_OPEN", to_charlist(opener.target)},
+          {~c"PATH", to_charlist(opener.bin <> ":" <> System.get_env("PATH"))}
         ]
       ])
 
@@ -46,12 +49,44 @@ defmodule GPUI.Native.HeadlessE2ETest do
       System.cmd("kill", [to_string(os_pid)], stderr_to_stdout: true)
       await_exit(os_pid, System.monotonic_time(:millisecond) + 10_000)
       File.rm(endpoint)
+      File.rm_rf(opener.dir)
     end)
 
     wire = connect!(port, endpoint, System.monotonic_time(:millisecond) + @startup_timeout, "")
     {:ok, desktop: desktop} = Desktop.setup(context, [])
-    %{wire: wire, title: title, desktop: desktop}
+    %{wire: wire, title: title, desktop: desktop, opener: opener}
   end
+
+  # Whatever a URL or path handed to the system would run, logging to `log`: `xdg-open`
+  # (Linux URLs, files and, without a portal, reveals) and `open` (macOS files) first on
+  # the app's PATH, and `target`, an app bundle macOS launches when a URL or open names it.
+  defp opener!(id) do
+    dir = Path.join(System.tmp_dir!(), "gpui-headless-open-#{id}")
+    bin = Path.join(dir, "bin")
+    target = Path.join(dir, "Opener.app")
+    log = Path.join(dir, "opened.log")
+    script = ~s(#!/bin/sh\necho "$0 $*" >> "#{log}"\n)
+
+    for path <- [Path.join(bin, "xdg-open"), Path.join(bin, "open"), executable(target)] do
+      File.mkdir_p!(Path.dirname(path))
+      File.write!(path, script)
+      File.chmod!(path, 0o755)
+    end
+
+    File.write!(Path.join(target, "Contents/Info.plist"), """
+    <?xml version="1.0" encoding="UTF-8"?>
+    <plist version="1.0"><dict>
+    <key>CFBundleExecutable</key><string>opener</string>
+    <key>CFBundleIdentifier</key><string>dev.gpui.headless-e2e.opener-#{id}</string>
+    <key>CFBundlePackageType</key><string>APPL</string>
+    <key>LSUIElement</key><true/>
+    </dict></plist>
+    """)
+
+    %{dir: dir, bin: bin, target: target, log: log}
+  end
+
+  defp executable(app), do: Path.join(app, "Contents/MacOS/opener")
 
   defmodule DecoyView do
     use GPUI.View
@@ -86,13 +121,29 @@ defmodule GPUI.Native.HeadlessE2ETest do
   end
 
   test "a headless app is driven through its inspector while its window is never on screen",
-       %{wire: wire, title: title, desktop: desktop} do
+       %{wire: wire, title: title, desktop: desktop, opener: opener} do
     assert %{"headless" => true, "screenshot" => true} = request!(wire, "capabilities")
     request!(wire, "settle")
 
     # Activated as a shown window would be, without the system's involvement.
     assert [%{"title" => ^title, "focused" => true, "platform" => platform} = window] =
              request!(wire, "windows")
+
+    # What the app hands to the system is recorded for the agent and opens nothing.
+    for name <- ["Help", "Open", "Show"],
+        do: request!(wire, "click", %{"target" => %{"role" => "button", "name" => name}})
+
+    target = opener.target
+
+    opened = [
+      %{"kind" => "url", "target" => "file://" <> URI.encode(target)},
+      %{"kind" => "path", "target" => target},
+      %{"kind" => "reveal", "target" => target}
+    ]
+
+    assert %{"opened" => ^opened} = request!(wire, "opened")
+    assert %{"opened" => ^opened} = request!(wire, "opened", %{"clear" => true})
+    assert %{"opened" => []} = request!(wire, "opened")
 
     title_box = %{"role" => "textbox", "name" => "Title"}
 
@@ -139,6 +190,40 @@ defmodule GPUI.Native.HeadlessE2ETest do
           window,
           request!(wire, "eval", %{"code" => "System.pid()"})
         )
+
+    assert_nothing_opened(wire, opener)
+  end
+
+  # The opens above were handed nowhere: seconds later nothing has run. Not vacuous: the
+  # app finds the logging stand-ins first on its PATH, and on macOS the system launches
+  # the target bundle when asked.
+  defp assert_nothing_opened(wire, opener) do
+    assert {:error, :enoent} = File.read(opener.log)
+
+    for name <- ["xdg-open", "open"] do
+      code = ~s|System.find_executable("#{name}")|
+      expected = inspect(Path.join(opener.bin, name))
+      assert %{"result" => ^expected} = request!(wire, "eval", %{"code" => code})
+    end
+
+    if match?({:unix, :darwin}, :os.type()) do
+      # In the background (-g): activating it would leave the terminal, not this VM, in
+      # front afterwards, covering later tests' windows.
+      {_, 0} = System.cmd("open", ["-g", opener.target])
+      assert await_file(opener.log, System.monotonic_time(:millisecond) + 10_000)
+      # Only this launch: none of the app's.
+      assert [launch] = String.split(File.read!(opener.log), "\n", trim: true)
+      assert String.ends_with?(launch, "Opener.app/Contents/MacOS/opener ")
+    end
+  end
+
+  # Discovery of a process the system launches, bounded by `deadline`.
+  defp await_file(path, deadline) do
+    cond do
+      File.exists?(path) -> true
+      System.monotonic_time(:millisecond) > deadline -> false
+      true -> Process.sleep(50) && await_file(path, deadline)
+    end
   end
 
   # The window is not on screen, the app is not active, and the system's mouse and

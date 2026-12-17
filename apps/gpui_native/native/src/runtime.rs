@@ -186,6 +186,72 @@ pub(crate) fn gpui_command_sender() -> Result<mpsc::UnboundedSender<WindowComman
     }
 }
 
+/// How long a halting VM waits for GPUI to stop before it exits anyway.
+#[cfg(all(feature = "real-gpui", unix))]
+const SHUTDOWN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Ends the GPUI application, if it started: closes every window, ends its loop and waits
+/// up to `timeout` for its thread to finish. `None` when GPUI never started, otherwise
+/// whether it stopped in time.
+#[cfg(feature = "real-gpui")]
+// Windows halts without it (`stop_gpui_on_halt`).
+#[cfg_attr(not(unix), allow(dead_code))]
+pub(crate) fn shutdown_gpui(timeout: std::time::Duration) -> Option<bool> {
+    let sender = GPUI_COMMANDS.get()?;
+    // Refused when the loop already ended; the wait below still sees it stopped.
+    let _ = sender.unbounded_send(WindowCommand::Quit);
+    Some(crate::host::await_stopped(timeout))
+}
+
+/// Stops GPUI (`shutdown_gpui`) when the VM halts with flushing (`System.stop/1`,
+/// `System.halt/1`, the end of `mix test`), before its C exit handlers run: GPUI's thread
+/// rendering while a graphics driver's exit handlers tear it down crashed the exit
+/// (`segfault at 64` in gpui-application). `ERL_NIF_OPT_ON_HALT` (OTP 26) can only be set
+/// while the library loads.
+///
+/// A GPUI still running when the wait ends is reported on stderr; with `GPUI_TRACE_HALT=1`
+/// so is a GPUI that stopped, once its thread has finished.
+///
+/// Not on Windows: there the process exit ends GPUI's thread before any library's exit
+/// handlers run, and the option isn't reachable (Rustler resolves NIF functions from a table
+/// that stops at its NIF version).
+#[cfg(all(feature = "real-gpui", unix))]
+pub(crate) fn stop_gpui_on_halt(env: rustler::Env) {
+    use std::ffi::{c_int, c_void};
+
+    /// `ERL_NIF_OPT_ON_HALT`.
+    const ON_HALT: c_int = 2;
+    // Variadic: the option's argument follows it.
+    type SetOption = unsafe extern "C" fn(*mut rustler::sys::ErlNifEnv, c_int, ...) -> c_int;
+    type OnHalt = unsafe extern "C" fn(*mut c_void);
+
+    unsafe extern "C" fn on_halt(_private_data: *mut c_void) {
+        let started = std::time::Instant::now();
+        let trace = std::env::var_os("GPUI_TRACE_HALT").is_some_and(|value| value == "1");
+        match shutdown_gpui(SHUTDOWN_TIMEOUT) {
+            Some(false) => eprintln!(
+                "gpui: the application or its thread was still running {} s after the VM began halting",
+                SHUTDOWN_TIMEOUT.as_secs()
+            ),
+            Some(true) if trace => eprintln!(
+                "gpui: the application stopped and its thread finished {} ms after the VM began halting",
+                started.elapsed().as_millis()
+            ),
+            Some(true) | None => {}
+        }
+    }
+
+    let symbol = unsafe { libc::dlsym(libc::RTLD_DEFAULT, c"enif_set_option".as_ptr()) };
+    if symbol.is_null() {
+        return;
+    }
+    let set_option = unsafe { std::mem::transmute::<*mut c_void, SetOption>(symbol) };
+    unsafe { set_option(env.as_c_arg(), ON_HALT, on_halt as OnHalt) };
+}
+
+#[cfg(not(all(feature = "real-gpui", unix)))]
+pub(crate) fn stop_gpui_on_halt(_env: rustler::Env) {}
+
 #[cfg(all(test, feature = "real-gpui"))]
 mod tests {
     use super::*;

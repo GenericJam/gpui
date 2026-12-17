@@ -580,13 +580,36 @@ pub(crate) fn prompt_path_impl<'a>(
     )
 }
 
+pub(crate) fn system_open_impl<'a>(
+    env: Env<'a>,
+    runtime: ResourceArc<RuntimeResource>,
+    kind: String,
+    target: String,
+) -> NifResult<Term<'a>> {
+    let (reply, receiver) = std::sync::mpsc::sync_channel(1);
+    let command = WindowCommand::SystemOpen {
+        kind,
+        target,
+        reply,
+    };
+
+    encode_command_result(
+        env,
+        execute_window_command(&runtime, command, receiver).map(|()| atoms::ok()),
+    )
+}
+
 pub(crate) fn set_menus_impl<'a>(
     env: Env<'a>,
     runtime: ResourceArc<RuntimeResource>,
     lines: Vec<String>,
 ) -> NifResult<Term<'a>> {
     let (reply, receiver) = std::sync::mpsc::sync_channel(1);
-    let command = WindowCommand::SetMenus { lines, reply };
+    let command = WindowCommand::SetMenus {
+        runtime_id: runtime.id,
+        lines,
+        reply,
+    };
 
     encode_command_result(
         env,

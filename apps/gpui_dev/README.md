@@ -10,7 +10,8 @@ look at them, and read what the app printed — without anyone clicking around.
   (Streamable HTTP). Agents launch, stop and restart apps, read their output, and
   use every inspector command: `aria_snapshot`, `find`, `click`, `fill`, `check`,
   `select_option`, `drag`, `press`, `scroll_to`, `expect`, `wait_for`, `menu`,
-  `file_chooser`, `screenshot` (returned as an image), `logs`, `eval`, and the rest
+  `file_chooser`, `opened` (what the app opened with the system; a headless app opens
+  nothing on the screen), `screenshot` (returned as an image), `logs`, `eval`, and the rest
   (see the [inspector guide](https://hexdocs.pm/gpui/inspector.html)).
 - **`/`** — a dashboard: running apps, launch/stop/restart, each window's screenshot
   or a live view, recent events, Logger messages and process output, and recent

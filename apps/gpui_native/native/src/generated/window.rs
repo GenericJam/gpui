@@ -233,6 +233,16 @@ fn prompt_path<'a>(
 }
 #[rustler::nif(schedule = "DirtyIo")]
 #[allow(unused_variables)]
+fn system_open<'a>(
+    env: Env<'a>,
+    runtime: ResourceArc<RuntimeResource>,
+    kind: String,
+    target: String,
+) -> NifResult<Term<'a>> {
+    system_open_impl(env, runtime, kind, target)
+}
+#[rustler::nif(schedule = "DirtyIo")]
+#[allow(unused_variables)]
 fn inspect_layout<'a>(
     env: Env<'a>,
     runtime: ResourceArc<RuntimeResource>,

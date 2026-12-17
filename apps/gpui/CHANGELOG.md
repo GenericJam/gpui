@@ -76,6 +76,12 @@
     `GPUI.Inspector.Client.request/5` takes `trace: false`.
 - `file_chooser(runtime, :clear)` (`clear: true` on the endpoint, `--clear` in
   `mix gpui.inspect`) drops queued file-dialog answers no dialog used.
+- `GPUI.Inspector.opened/2` (the `opened` command, `mix gpui.inspect opened`) lists
+  the URLs and paths the app handed to the system to open or reveal while inspected,
+  oldest first (the last 100); `clear: true` (`--clear`) also forgets them. A
+  headless app opens none of them, so this is where an agent sees them.
+  `c:GPUI.Display.native_ui/2` takes `:take_opened`, and `:describe` includes
+  `opened`.
 - The inspector's `reload` also recompiles the application's path dependencies (a
   GPUI checkout), and when a NIF's Rust sources or library changed it compiles
   nothing and answers `restart_required: true` with the changed files instead of
@@ -116,6 +122,10 @@
   it now fills the area below the menu bar.
 - Menu shortcuts no longer take chords a focused text field binds itself
   (select all, undo): inside the field the field's own binding wins.
+- Application menus go away with the runtime that set them. They used to stay installed
+  for the rest of the VM: on Windows and Linux, every window a later runtime opened
+  showed the stopped runtime's menu bar at the top, and its shortcuts still sent that
+  runtime's commands.
 - Drop targets inside drop targets (rows in a card that also takes drops) report the
   innermost target under the pointer once per move, instead of each target in turn
   (two `phx-item-drag-over` events per move, the outer one last).

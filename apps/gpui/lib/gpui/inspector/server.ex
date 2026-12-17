@@ -26,7 +26,7 @@ defmodule GPUI.Inspector.Server do
       `fill`, `clear`, `check`, `uncheck`, `select_option`, `press`, `type`, `focus`,
       `blur`, `drag`, `scroll`, `scroll_to`, and low-level `move` / `down` / `up`;
     * the window and the OS-drawn UI: `resize`, `activate`, `close`, `menus`, `menu`,
-      `file_chooser`;
+      `file_chooser`, `opened`;
     * asserting and waiting: `expect`, `settle`, `wait_for`;
     * the application: `logs`, `mark`, `health`, `attest`, `reload`, `eval`,
       `capabilities`, `specs`;
@@ -691,6 +691,17 @@ defmodule GPUI.Inspector.Server do
       }
     },
     %{
+      name: "opened",
+      description:
+        "What the app asked the system to open, oldest first (the last 100): each " <>
+          "{kind, target} with kind url (a URL for its handler, e.g. the browser), path (a " <>
+          "file or folder for its default app) or reveal (a path to show in the file " <>
+          "manager). A headless app opens " <>
+          "none of them on the screen; this is where they show up. clear: true also forgets " <>
+          "them, so the next call lists only newer ones. Needs GPUI_INSPECT=1.",
+      args: %{"clear" => %{"type" => "boolean"}}
+    },
+    %{
       name: "expect",
       description:
         "Assert, retrying each frame until it holds or timeout (default 5000 ms). Give one of: " <>
@@ -778,7 +789,9 @@ defmodule GPUI.Inspector.Server do
     %{
       name: "capabilities",
       description:
-        "The commands, platform, whether screenshots and input work here, and whether windows are headless (never on screen).",
+        "The commands, platform, whether screenshots and input work here, and whether the app " <>
+          "is headless: its windows never on screen, and URLs and files it opens handed to " <>
+          "nothing (see opened).",
       args: %{}
     },
     %{
@@ -972,6 +985,9 @@ defmodule GPUI.Inspector.Server do
 
     Inspector.file_chooser(runtime, answer, opts)
   end
+
+  defp command(runtime, "opened", args, _opts),
+    do: Inspector.opened(runtime, clear: args["clear"] == true)
 
   defp command(runtime, "expect", args, opts) do
     assertion = Map.drop(args, ~w(target window timeout force modifiers button click_count))

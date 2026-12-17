@@ -9,6 +9,13 @@
   output, and drive and inspect their windows (screenshots arrive as images), plus
   a dashboard with live window views. See `apps/gpui_dev/README.md`.
 
+### Fixed
+
+- On Wayland compositors without server-side decorations (GNOME, Weston), the window's
+  content is the size requested and is no longer cut off at the right and bottom by the
+  decorations drawn around it. Screenshots, inspector positions, input and `resize`
+  all refer to that content: a screenshot shows no decoration shadow or frame.
+
 ## 0.2.0 - 2026-09-08
 
 ### Breaking changes

@@ -111,6 +111,14 @@ defmodule GPUI.Codegen.Native.DisabledWindow do
   )
 
   @nif schedule: :dirty_io
+  @spec system_open(
+          R.resource(RuntimeResource.t()),
+          String.t(),
+          String.t()
+        ) :: R.nif_result(term())
+  defnif(system_open(_runtime, _kind, _target), do: real_gpui_disabled())
+
+  @nif schedule: :dirty_io
   @spec inspect_layout(
           R.resource(RuntimeResource.t()),
           R.u64()

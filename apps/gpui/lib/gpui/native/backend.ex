@@ -122,6 +122,13 @@ defmodule GPUI.Native.Backend do
     do: call(:prompt_path, [runtime, window_id, event, mode, directory, name])
 
   @doc """
+  Hands `target` to the system: `kind` `"url"` opens a URL with its handler, `"path"` a
+  file or folder with its default application, `"reveal"` shows a path in the file
+  manager (see `GPUI.Display.Native.open_url/2`). Headless apps hand nothing over.
+  """
+  def system_open(runtime, kind, target), do: call(:system_open, [runtime, kind, target])
+
+  @doc """
   The last complete frame's layout of a window's identified elements (`GPUI.Inspector`);
   the first call turns layout recording on.
   """

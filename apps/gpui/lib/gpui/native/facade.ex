@@ -114,6 +114,10 @@ defmodule GPUI.Native.Facade do
         ])
       end
 
+      def system_open(_runtime, _kind, _target) do
+        apply(GPUI.Native.Backend.module(), :system_open, [_runtime, _kind, _target])
+      end
+
       def inspect_layout(_runtime, _window_id) do
         apply(GPUI.Native.Backend.module(), :inspect_layout, [_runtime, _window_id])
       end

@@ -62,7 +62,8 @@ mix ci
   keeps the app's windows off the screen while you drive it. They are real windows that
   are never shown or activated and never get the system's mouse or keyboard (no Dock
   icon on macOS); every inspector command, screenshots included, works as with visible
-  ones. Opening a URL or file with the system still shows it. `activate` makes
+  ones. URLs and files the app opens or reveals with the system open nothing: `opened`
+  lists them (`--clear` forgets them), and notifications aren't posted. `activate` makes
   a window the app's active one without bringing it forward, unanswered file dialogs
   read as cancelled, and the clipboard is the process's own. macOS, Linux X11/Wayland
   and Windows; `capabilities` says `headless: true`.

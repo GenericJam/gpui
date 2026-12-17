@@ -98,6 +98,10 @@ defmodule GPUI.Native.Generated do
         :erlang.nif_error(:nif_not_loaded)
       end
 
+      def system_open(_runtime, _kind, _target) do
+        :erlang.nif_error(:nif_not_loaded)
+      end
+
       def inspect_layout(_runtime, _window_id) do
         :erlang.nif_error(:nif_not_loaded)
       end

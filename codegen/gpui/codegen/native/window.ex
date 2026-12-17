@@ -178,6 +178,18 @@ defmodule GPUI.Codegen.Native.Window do
     prompt_path_impl(nif_env(), runtime, window_id, event, mode, directory, name)
   end
 
+  # `kind` is "url" (open with its handler), "path" (open with its default app) or
+  # "reveal" (show in the file manager).
+  @nif schedule: :dirty_io
+  @spec system_open(
+          R.resource(RuntimeResource.t()),
+          String.t(),
+          String.t()
+        ) :: R.nif_result(term())
+  defnif system_open(runtime, kind, target) do
+    system_open_impl(nif_env(), runtime, kind, target)
+  end
+
   @nif schedule: :dirty_io
   @spec inspect_layout(
           R.resource(RuntimeResource.t()),

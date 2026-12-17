@@ -68,13 +68,18 @@ defmodule GPUI.Display do
 
   @doc """
   The application's native UI while inspection is on, for `GPUI.Inspector`
-  (`GPUI.Inspector.NativeUI`): `:describe` returns `%{menus:, queued:}`;
+  (`GPUI.Inspector.NativeUI`): `:describe` returns `%{menus:, queued:, opened:}`;
   `{:queue_answer, paths | :cancel}` queues the answer to the next file prompt and
   `:clear_answers` drops the queued ones; both return the same description.
+  `:take_opened` returns the URLs and paths the app opened (`opened` entries) and forgets
+  them.
   """
   @callback native_ui(
               GenServer.server(),
-              :describe | :clear_answers | {:queue_answer, [String.t()] | :cancel}
+              :describe
+              | :clear_answers
+              | :take_opened
+              | {:queue_answer, [String.t()] | :cancel}
             ) ::
               {:ok, map()} | {:error, term()}
 

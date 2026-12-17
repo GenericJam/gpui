@@ -22,11 +22,17 @@ defmodule GPUI.Display.Native do
   window (component host).
 
   While inspection is on (`GPUI.Inspector.Server.enabled?/0`) the display keeps the
-  installed menus and file dialog answers an agent queued (`GPUI.Inspector.NativeUI`):
+  installed menus, file dialog answers an agent queued and what the app opened with
+  `open_url/2`, `open_path/2` and `reveal_path/2` (`GPUI.Inspector.NativeUI`):
   `prompt_path/4` takes a queued answer instead of opening the system dialog.
 
   With `GPUI_HEADLESS=1` (or `config :gpui, headless: true`) windows are never shown:
   see `headless?/0`.
+
+  On macOS and Linux, when the VM halts (`System.stop/1`, `System.halt/1`, the end of
+  `mix test` or `mix run`), the native application closes every window and stops, for up
+  to 5 seconds, before the VM exits. `:erlang.halt/2` with `flush: false` skips this step.
+  On Windows the process exit ends the application's thread first, so nothing is needed.
   """
 
   use GenServer
@@ -50,8 +56,10 @@ defmodule GPUI.Display.Native do
   dialogs, menus, resizing, closing and (in development builds) screenshots work as with
   visible windows. Activating a window makes it the app's active window without
   bringing anything forward. System file dialogs are not shown: an unanswered one reads
-  as cancelled (queue answers with `GPUI.Inspector.file_chooser/2`). The clipboard is
-  the process's own. The native application reads this once, when it starts.
+  as cancelled (queue answers with `GPUI.Inspector.file_chooser/2`). URLs and files the
+  app opens or reveals are not handed to the system (`GPUI.Inspector.opened/2` lists
+  them), and system notifications are not posted. The clipboard is the process's own.
+  The native application reads this once, when it starts.
   """
   @spec headless?() :: boolean()
   def headless?,
@@ -168,6 +176,10 @@ defmodule GPUI.Display.Native do
   :separator, ...]}, ...]`. On macOS they go in the system menu bar; on Windows and Linux
   a menu bar is drawn at the top of each window. Choosing an item (or pressing its
   shortcut) sends the command to the active window, like a window `shortcut`.
+
+  The application has one set of menus. Setting them, from any runtime, replaces the
+  installed ones and `[]` removes them; they belong to the runtime that set them last and
+  go away when that runtime stops.
   """
   @spec set_menus(GenServer.server(), [{String.t(), [menu_item()]}]) :: :ok | {:error, term()}
   def set_menus(display, menus) when is_list(menus),
@@ -220,6 +232,35 @@ defmodule GPUI.Display.Native do
 
     GenServer.call(display, {:prompt_path, window_id, request})
   end
+
+  @doc """
+  Opens `url` with the system's handler for it: the default browser for `https:`, the
+  mail client for `mailto:`, and so on. Returns at once.
+
+  While inspection is on, the URL is recorded for `GPUI.Inspector.opened/2`. Headless
+  (`headless?/0`), nothing is handed to the system: no browser opens.
+  """
+  @spec open_url(GenServer.server(), String.t()) :: :ok | {:error, term()}
+  def open_url(display, url) when is_binary(url),
+    do: GenServer.call(display, {:system_open, :url, url})
+
+  @doc """
+  Opens the file or folder at `path` with its default application, as double-clicking it
+  in the file manager does. Returns at once. Recorded and, headless, not handed to the
+  system, as with `open_url/2`.
+  """
+  @spec open_path(GenServer.server(), Path.t()) :: :ok | {:error, term()}
+  def open_path(display, path),
+    do: GenServer.call(display, {:system_open, :path, Path.expand(path)})
+
+  @doc """
+  Shows `path` selected in the file manager (Finder, Explorer, the desktop's file
+  manager). Returns at once. Recorded and, headless, not handed to the system, as with
+  `open_url/2`.
+  """
+  @spec reveal_path(GenServer.server(), Path.t()) :: :ok | {:error, term()}
+  def reveal_path(display, path),
+    do: GenServer.call(display, {:system_open, :reveal, Path.expand(path)})
 
   @doc false
   def menu_lines(menus) do
@@ -444,6 +485,21 @@ defmodule GPUI.Display.Native do
     {:reply, reply, state}
   end
 
+  def handle_call({:system_open, kind, target}, _from, state) do
+    reply =
+      case GPUI.Native.Backend.system_open(state.runtime, Atom.to_string(kind), target) do
+        {:ok, _} -> :ok
+        {:error, reason} -> {:error, reason}
+      end
+
+    state =
+      if reply == :ok and state.native_ui,
+        do: %{state | native_ui: NativeUI.record_opened(state.native_ui, kind, target)},
+        else: state
+
+    {:reply, reply, state}
+  end
+
   def handle_call({:native_ui, _request}, _from, %{native_ui: nil} = state),
     do: {:reply, {:error, :inspection_off}, state}
 
@@ -453,6 +509,11 @@ defmodule GPUI.Display.Native do
   def handle_call({:native_ui, {:queue_answer, answer}}, _from, state) do
     native_ui = NativeUI.queue(state.native_ui, answer)
     {:reply, {:ok, NativeUI.describe(native_ui)}, %{state | native_ui: native_ui}}
+  end
+
+  def handle_call({:native_ui, :take_opened}, _from, state) do
+    {opened, native_ui} = NativeUI.take_opened(state.native_ui)
+    {:reply, {:ok, opened}, %{state | native_ui: native_ui}}
   end
 
   def handle_call({:native_ui, :clear_answers}, _from, state) do

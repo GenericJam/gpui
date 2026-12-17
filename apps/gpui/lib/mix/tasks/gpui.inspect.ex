@@ -36,12 +36,14 @@ defmodule Mix.Tasks.Gpui.Inspect do
       mix gpui.inspect blur | activate | close
       mix gpui.inspect resize WIDTH HEIGHT
 
-  Menus and file dialogs (queue the answer before the action that opens the dialog):
+  Menus and file dialogs (queue the answer before the action that opens the dialog), and
+  what the app opened with the system (a headless app opens nothing on the screen):
 
       mix gpui.inspect menus
       mix gpui.inspect menu File Save
       mix gpui.inspect file_chooser [PATH...] [--cancel | --clear]  # queue an answer,
                                                  # drop unused ones, or list them
+      mix gpui.inspect opened [--clear]          # URLs and paths it opened or revealed
 
   Asserting, waiting and the application:
 
@@ -176,6 +178,8 @@ defmodule Mix.Tasks.Gpui.Inspect do
       true -> %{paths: Enum.map(paths, &Path.expand/1)}
     end
   end
+
+  defp command_args("opened", [], opts), do: %{clear: opts[:clear] == true}
 
   defp command_args("expect", ["assigns", path, value], _opts),
     do: %{assigns: String.split(path, "."), equals: json_value(value)}

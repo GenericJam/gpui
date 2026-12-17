@@ -115,6 +115,15 @@ fn prompt_path<'a>(
 }
 #[rustler::nif(schedule = "DirtyIo")]
 #[allow(unused_variables)]
+fn system_open<'a>(
+    _runtime: ResourceArc<RuntimeResource>,
+    _kind: String,
+    _target: String,
+) -> NifResult<Term<'a>> {
+    real_gpui_disabled()
+}
+#[rustler::nif(schedule = "DirtyIo")]
+#[allow(unused_variables)]
 fn inspect_layout<'a>(
     _runtime: ResourceArc<RuntimeResource>,
     _window_id: u64,

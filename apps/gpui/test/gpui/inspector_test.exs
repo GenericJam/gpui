@@ -300,6 +300,12 @@ defmodule GPUI.InspectorTest do
       {:ok, NativeUI.describe(state)}
     end
 
+    def native_ui(_display, :take_opened) do
+      {opened, state} = NativeUI.take_opened(native_state())
+      :persistent_term.put({__MODULE__, :native_ui}, state)
+      {:ok, opened}
+    end
+
     def native_ui(_display, :clear_answers) do
       state = NativeUI.clear(native_state())
       :persistent_term.put({__MODULE__, :native_ui}, state)
@@ -567,6 +573,53 @@ defmodule GPUI.InspectorTest do
       assert %{queued: []} = Inspector.file_chooser(form, :clear)
       state = :persistent_term.get({FormDisplay, :native_ui})
       assert :system_dialog = GPUI.Inspector.NativeUI.prompt(state)
+    end
+
+    test "opened lists what the app handed to the system, oldest first; clear forgets them",
+         %{form: form} do
+      state =
+        GPUI.Inspector.NativeUI.new()
+        |> GPUI.Inspector.NativeUI.queue(["/tmp/a.txt"])
+        |> GPUI.Inspector.NativeUI.record_opened(:url, "https://example.com/help")
+        |> GPUI.Inspector.NativeUI.record_opened(:path, "/tmp/report.pdf")
+
+      :persistent_term.put({FormDisplay, :native_ui}, state)
+
+      opened = [
+        %{kind: :url, target: "https://example.com/help"},
+        %{kind: :path, target: "/tmp/report.pdf"}
+      ]
+
+      assert Inspector.opened(form) == %{opened: opened}
+      # Listing them leaves them, and file dialog answers stay apart.
+      assert Inspector.file_chooser(form) == %{queued: [["/tmp/a.txt"]]}
+
+      assert GPUI.Inspector.Server.run(form, "opened", %{"clear" => true}) == %{opened: opened}
+      assert Inspector.opened(form) == %{opened: []}
+
+      state = :persistent_term.get({FormDisplay, :native_ui})
+
+      :persistent_term.put(
+        {FormDisplay, :native_ui},
+        GPUI.Inspector.NativeUI.record_opened(state, :reveal, "/tmp/out")
+      )
+
+      assert %{opened: [%{kind: :reveal, target: "/tmp/out"}]} = Inspector.opened(form)
+      assert %{queued: [["/tmp/a.txt"]]} = Inspector.file_chooser(form)
+    end
+
+    test "opened keeps only the last 100, oldest first", %{form: form} do
+      state =
+        Enum.reduce(1..105, GPUI.Inspector.NativeUI.new(), fn n, state ->
+          GPUI.Inspector.NativeUI.record_opened(state, :url, "https://example.com/#{n}")
+        end)
+
+      :persistent_term.put({FormDisplay, :native_ui}, state)
+      expected = for n <- 6..105, do: %{kind: :url, target: "https://example.com/#{n}"}
+
+      assert Inspector.opened(form) == %{opened: expected}
+      assert Inspector.opened(form, clear: true) == %{opened: expected}
+      assert Inspector.opened(form) == %{opened: []}
     end
 
     test "menus list what set_menus installed; menu sends an item's command", %{form: form} do

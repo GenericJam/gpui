@@ -1,8 +1,8 @@
 defmodule GPUI.Inspector.NativeUI do
   @moduledoc """
   What a display keeps, while inspection is on (`GPUI.Inspector.Server.enabled?/0`), so
-  an agent can drive the parts of an application the operating system draws: the
-  application menus and file dialogs.
+  an agent can drive the parts of an application the operating system draws (the
+  application menus and file dialogs) and see what it handed to the system to open.
 
     * Menus: the menus last installed, so `GPUI.Inspector.menus/2` can list them and
       `GPUI.Inspector.menu/3` can choose an item.
@@ -10,17 +10,30 @@ defmodule GPUI.Inspector.NativeUI do
       `prompt_path` takes the oldest queued answer instead of opening a system dialog;
       with none queued, the system dialog opens as usual. `clear/1` drops answers no
       dialog used.
+    * Opened: the URLs and paths the application asked the system to open or reveal, in
+      order, the last 100 only (`GPUI.Inspector.opened/2`). A headless application
+      hands none of them to the system, so this is the only place they show up.
 
   Displays hold this state and implement `c:GPUI.Display.native_ui/2` with `describe/1`,
-  `queue/2` and `clear/1`; the functions here are pure.
+  `queue/2`, `clear/1` and `take_opened/1`; the functions here are pure.
   """
 
-  defstruct menus: [], queued: []
+  @opened_limit 100
+
+  # `opened` is newest first, at most `@opened_limit` long.
+  defstruct menus: [], queued: [], opened: []
 
   @typedoc "Chosen paths, or `:cancel`."
   @type answer :: [String.t()] | :cancel
 
-  @type t :: %__MODULE__{menus: [map()], queued: [answer()]}
+  @typedoc """
+  What the application asked the system for: `:url` to open a URL with its handler,
+  `:path` to open a file or folder with its default application, `:reveal` to show a path
+  in the file manager.
+  """
+  @type opened :: %{kind: :url | :path | :reveal, target: String.t()}
+
+  @type t :: %__MODULE__{menus: [map()], queued: [answer()], opened: [opened()]}
 
   @doc "Empty state."
   @spec new() :: t()
@@ -80,9 +93,29 @@ defmodule GPUI.Inspector.NativeUI do
   def event(request, value),
     do: %{type: :change, window_id: request.window_id, event: request.event, value: value}
 
-  @doc "Menus and queued answers."
+  @doc """
+  Records that the application asked the system to open or reveal `target`, keeping
+  the last #{@opened_limit}.
+  """
+  @spec record_opened(t(), :url | :path | :reveal, String.t()) :: t()
+  def record_opened(state, kind, target) when kind in [:url, :path, :reveal],
+    do: %{
+      state
+      | opened: [%{kind: kind, target: target} | Enum.take(state.opened, @opened_limit - 1)]
+    }
+
+  @doc "What was opened (the last #{@opened_limit}, oldest first), and the state with none recorded."
+  @spec take_opened(t()) :: {[opened()], t()}
+  def take_opened(state), do: {Enum.reverse(state.opened), %{state | opened: []}}
+
+  @doc "Menus, queued answers and what was opened (oldest first)."
   @spec describe(t()) :: map()
-  def describe(state), do: %{menus: state.menus, queued: Enum.map(state.queued, &value/1)}
+  def describe(state),
+    do: %{
+      menus: state.menus,
+      queued: Enum.map(state.queued, &value/1),
+      opened: Enum.reverse(state.opened)
+    }
 
   defp value(:cancel), do: nil
   defp value(paths) when is_list(paths), do: paths
