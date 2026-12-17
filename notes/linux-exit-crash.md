@@ -24,7 +24,8 @@ no line itself; its child VMs do, and the test checks them.) Each build started 
 
 The kernel log also shows how often this hit everyday work here before the fix: about a
 hundred `gpui-application` faults since 15 December, from CaraScan's own test runs on the
-older GPUI.
+older GPUI. CaraScan's end-to-end suite on 1e1dadb, run twice: 10 of 10 passed each time
+and no fault in the kernel log.
 
 ---
 
