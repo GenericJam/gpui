@@ -80,4 +80,4 @@ mix ci
   `mix gpui.test.precompiled --host vanilla` and
   `mix gpui.test.precompiled --host gpui_component`.
 - Publish coordinated Hex packages in dependency order: `gpui`, then
-  `gpui_components`, then `gpui_native`.
+  `gpui_components`, then `gpui_native`, then `gpui_dev`.

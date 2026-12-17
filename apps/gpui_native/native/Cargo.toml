@@ -14,10 +14,15 @@ default = ["gpui-component-host"]
 nif_version_2_15 = ["rustler/nif_version_2_15"]
 real-gpui = ["dep:zed_gpui", "gpui_core/native-render", "dep:gpui_platform", "dep:futures", "dep:unicode-segmentation"]
 desktop = ["real-gpui", "gpui_platform/font-kit", "gpui_platform/wayland", "gpui_platform/x11"]
+# Window capture for GPUI.Inspector screenshots (`Window::render_to_image`), which gpui
+# keeps behind its test-support features; gpui_linux's comes from compat/gpui_linux.
+# Those features make gpui draw eagerly and track entity leaks, so only development
+# builds turn this on (GPUI.Native.NIF adds it outside MIX_ENV=prod/release).
+inspect = ["real-gpui", "zed_gpui/test-support", "gpui_platform/test-support", "dep:gpui_linux", "gpui_linux?/test-support"]
 components = ["desktop", "dep:gpui-component", "dep:gpui-component-assets", "dep:gpui_components", "gpui_components/native-render"]
 vanilla-host = ["desktop"]
 gpui-component-host = ["components"]
-native-test = ["gpui-component-host", "zed_gpui/test-support"]
+native-test = ["gpui-component-host", "inspect"]
 
 [dependencies]
 gpui_core = { path = "../../gpui/native" }
@@ -39,8 +44,8 @@ zed_gpui = { git = "https://github.com/zed-industries/zed", package = "gpui", fe
 smallvec = "1"
 
 [target.'cfg(target_os = "linux")'.dependencies]
-# Window capture for GPUI.Inspector screenshots on X11 (already in the tree through gpui).
-x11rb = "0.13"
+# Only to turn on its test-support feature (`inspect`); gpui_platform brings it in.
+gpui_linux = { git = "https://github.com/zed-industries/zed", package = "gpui_linux", default-features = false, optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 libc = "0.2"
@@ -53,3 +58,5 @@ async-process = { git = "https://github.com/zed-industries/async-process.git", r
 
 [patch."https://github.com/zed-industries/zed"]
 ztracing = { path = "compat/ztracing" }
+gpui_linux = { path = "compat/gpui_linux" }
+gpui_wgpu = { path = "compat/gpui_wgpu" }

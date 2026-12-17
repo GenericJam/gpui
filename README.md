@@ -145,7 +145,7 @@ complete catalog.
 
 ## Packages
 
-The repository is a Mix umbrella with three independently publishable packages
+The repository is a Mix umbrella with four independently publishable packages
 and one private maintainer application:
 
 | Package | Purpose |
@@ -153,6 +153,7 @@ and one private maintainer application:
 | [`gpui`](apps/gpui) | Renderer-independent applications, sessions, snapshots, schemas, remote displays, and test APIs |
 | [`gpui_components`](apps/gpui_components) | Conventional declarative controls backed by `gpui-component` |
 | [`gpui_native`](apps/gpui_native) | RustlerPrecompiled vanilla and `gpui-component` native hosts |
+| [`gpui_dev`](apps/gpui_dev) | Development server (`mix gpui.server`): an MCP endpoint and dashboard for agents to launch, drive and inspect running apps |
 | Root tooling | Private RustQ generation, repository checks, native testing, and release validation |
 
 RustQ runs only in the source umbrella. Generated Elixir and Rust are committed,
@@ -195,6 +196,11 @@ renderer rather than attaching a second native library at runtime.
 Renderer-independent sessions, remote servers, and `GPUI.Test`
 require neither Rust nor a native library or display server. See
 [Native builds and deployment](apps/gpui/guides/deployment/native-builds.md).
+
+To let an agent launch, drive and inspect your app while you develop it, add
+`{:gpui_dev, "== 0.2.0", only: :dev, runtime: false}` and run `mix gpui.server`;
+see the [`gpui_dev` README](apps/gpui_dev/README.md) for connecting Claude Code or
+another MCP client.
 
 
 ## Documentation

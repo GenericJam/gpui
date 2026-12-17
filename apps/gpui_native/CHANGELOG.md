@@ -2,6 +2,30 @@
 
 ## Unreleased
 
+### Added
+
+- Native hosts capture a window's pixels by rendering its last frame offscreen
+  (`GPUI.Runtime.capture_window/3`, `GPUI.Inspector.screenshot/3`) on macOS,
+  Windows, and Linux X11 and Wayland, without screen-capture tools or a visible
+  window. Linux capture comes from patched copies of Zed's `gpui_linux` and
+  `gpui_wgpu` crates shipped under `native/compat/`. Capture needs gpui's
+  test-support features, so only development builds have it (any `MIX_ENV` but
+  `prod` and `release`); production builds and precompiled artifacts leave it out.
+- Inspected layouts include text inputs, and report which element has keyboard
+  focus, each text input's current text, and the clip each element is painted in,
+  so `GPUI.Inspector` knows what is focused, filled in and scrolled out of view.
+  Injected input adds double clicks, window resize and activation, and moving or
+  clearing keyboard focus.
+- While inspected (`GPUI_INSPECT=1`), `GPUI.Display.Native.prompt_path/4` takes an
+  answer queued with `GPUI.Inspector.file_chooser/3` instead of opening the system
+  dialog; with nothing queued, the system dialog opens. The
+  display keeps the installed menus for `GPUI.Inspector.menus/2` and `menu/3`.
+
+### Fixed
+
+- Text inputs select all, copy, cut and paste with Ctrl on Windows and Linux (Cmd
+  on macOS); they answered only Cmd everywhere.
+
 ### Compatibility
 
 - Documented that native Windows windows require an interactive desktop session;

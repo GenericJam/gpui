@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Added
+
+- Add the `gpui_dev` package with `mix gpui.server`: a local development server
+  that agents connect to over MCP to launch, stop and restart GPUI apps, read their
+  output, and drive and inspect their windows (screenshots arrive as images), plus
+  a dashboard with live window views. See `apps/gpui_dev/README.md`.
+
 ## 0.2.0 - 2026-09-08
 
 ### Breaking changes

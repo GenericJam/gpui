@@ -617,6 +617,27 @@ pub(crate) fn render_input_primitive(
     };
 
     let focus_handle = input.read(context.cx).native_focus_handle();
+    // Registered under its id, as focusable containers are, so the inspector can focus it.
+    if let Ok(mut handles) = runtime.focus_handles.lock() {
+        handles.insert((window_id, public_id.clone()), focus_handle.clone());
+    }
+    let observer = runtime.inspector.enabled().then(|| {
+        crate::inspect::element_observer(
+            crate::inspect::InspectMeta {
+                id: Some(public_id.clone()),
+                index: element_id as u32,
+                tag: "input".to_string(),
+                features: vec!["focus".to_string()],
+                role: Some("textbox".to_string()),
+                label: placeholder.clone(),
+                text: None,
+                focus: Some(focus_handle.clone()),
+                value_key: Some(input_id.clone()),
+            },
+            runtime.clone(),
+            window_id,
+        )
+    });
     let install = if focus_enabled {
         runtime
             .focus_observers
@@ -647,7 +668,9 @@ pub(crate) fn render_input_primitive(
         );
     }
 
-    let element = apply_generated_render_styles(div(), style).child(input);
+    let element = apply_generated_render_styles(div(), style)
+        .child(input)
+        .children(observer);
     apply_input_events(element, input_id, keydown, keyup, runtime, window_id)
 }
 
@@ -1007,6 +1030,8 @@ pub(crate) fn render_container_primitive(
                     .map(|role| format!("{role:?}").to_lowercase()),
                 label: accessibility.label.clone(),
                 text: None,
+                focus: None,
+                value_key: None,
             },
             runtime.clone(),
             window_id,

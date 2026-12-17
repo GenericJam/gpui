@@ -782,6 +782,12 @@ pub(crate) enum WindowCommand {
         window_id: u64,
         reply: std::sync::mpsc::SyncSender<Result<crate::inspect::WindowInfo, String>>,
     },
+    /// Renders a window's last frame offscreen and reads its pixels (`GPUI.Inspector`).
+    Capture {
+        runtime_id: u64,
+        window_id: u64,
+        reply: std::sync::mpsc::SyncSender<Result<crate::inspect::CapturedFrame, String>>,
+    },
 }
 
 #[cfg(all(feature = "real-gpui", feature = "components"))]
@@ -1087,6 +1093,24 @@ fn handle_window_command(
                             crate::inspect::window_info(native_window)
                         })
                         .map_err(|error| error.to_string())
+                });
+            let _ = reply.send(result);
+        }
+        WindowCommand::Capture {
+            runtime_id,
+            window_id,
+            reply,
+        } => {
+            let result = windows
+                .get(&(runtime_id, window_id))
+                .ok_or_else(|| "unknown_window".to_string())
+                .and_then(|window| {
+                    let handle: gpui::AnyWindowHandle = window.handle.into();
+                    handle
+                        .update(cx, |_root, native_window, _cx| {
+                            crate::inspect::capture_frame(native_window)
+                        })
+                        .map_err(|error| error.to_string())?
                 });
             let _ = reply.send(result);
         }
@@ -1414,6 +1438,7 @@ fn inject_gpui_input(
     let window = windows
         .get(&key)
         .ok_or_else(|| "unknown_window".to_string())?;
+    let runtime = window.runtime.clone();
     let handle: gpui::AnyWindowHandle = window.handle.into();
     handle
         .update(cx, |_root, native_window, cx| {
@@ -1425,10 +1450,26 @@ fn inject_gpui_input(
                     InjectedAction::Keystroke(keystroke) => {
                         native_window.dispatch_keystroke(keystroke, cx);
                     }
+                    InjectedAction::Resize(size) => native_window.resize(size),
+                    InjectedAction::Activate => {
+                        cx.activate(true);
+                        native_window.activate_window();
+                    }
+                    InjectedAction::Focus(id) => {
+                        let focus = runtime
+                            .focus_handles
+                            .lock()
+                            .ok()
+                            .and_then(|handles| handles.get(&(key.1, id.clone())).cloned())
+                            .ok_or_else(|| format!("not_focusable: {id}"))?;
+                        focus.focus(native_window, cx);
+                    }
+                    InjectedAction::Blur => native_window.blur(cx),
                 }
             }
+            Ok(())
         })
-        .map_err(|error| error.to_string())
+        .map_err(|error| error.to_string())?
 }
 
 /// What `prompt_path` asks for: `mode` is `open` (one file), `open_many`, `folder` or `save`

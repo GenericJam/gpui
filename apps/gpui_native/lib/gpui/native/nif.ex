@@ -52,6 +52,14 @@ defmodule GPUI.Native.NIF do
         value -> raise ArgumentError, "unsupported GPUI_NATIVE_HOST: #{inspect(value)}"
       end
 
+    # Window capture (`inspect`) needs gpui's test-support features, which change how it
+    # draws, so only development builds of the application (any MIX_ENV but prod and
+    # release; precompiled artifacts are release builds) carry it.
+    inspect? =
+      System.get_env("ZED_HEADLESS") != "1" and
+        (System.get_env("MIX_TARGET") == "native_test" or
+           System.get_env("MIX_ENV", "dev") not in ["prod", "release"])
+
     source_variant =
       cond do
         System.get_env("MIX_TARGET") == "native_test" -> "native_test"
@@ -61,6 +69,9 @@ defmodule GPUI.Native.NIF do
         true -> raise ArgumentError, "unsupported GPUI native host: #{inspect(host)}"
       end
 
+    # Development and production builds share priv/native, so they load different files.
+    source_variant = if inspect?, do: source_variant <> "-inspect", else: source_variant
+
     features =
       cond do
         System.get_env("MIX_TARGET") == "native_test" -> ["native-test"]
@@ -69,6 +80,8 @@ defmodule GPUI.Native.NIF do
         host == :gpui_component -> ["gpui-component-host"]
         host == :vanilla -> ["vanilla-host"]
       end
+
+    features = if inspect?, do: Enum.uniq(features ++ ["inspect"]), else: features
 
     # Rustler always copies a source build to `gpui_nif`, so copy that result
     # once to a target-specific load path before this module's on-load hook runs.

@@ -237,9 +237,18 @@ fn inspect_window<'a>(
     env: Env<'a>,
     runtime: ResourceArc<RuntimeResource>,
     window_id: u64,
-    capture: String,
 ) -> NifResult<Term<'a>> {
-    inspect_window_impl(env, runtime, window_id, capture)
+    inspect_window_impl(env, runtime, window_id)
+}
+#[rustler::nif(schedule = "DirtyIo")]
+#[allow(unused_variables)]
+fn capture_window<'a>(
+    env: Env<'a>,
+    runtime: ResourceArc<RuntimeResource>,
+    window_id: u64,
+    rect: Vec<f64>,
+) -> NifResult<Term<'a>> {
+    capture_window_impl(env, runtime, window_id, rect)
 }
 #[rustler::nif(schedule = "DirtyIo")]
 #[allow(unused_variables)]

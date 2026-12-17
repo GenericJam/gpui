@@ -1,0 +1,419 @@
+defmodule GPUI.Inspector.Model do
+  @moduledoc false
+  # The window as an agent sees it: each laid-out element joined with its rendered tree
+  # node (attributes and ancestors), and the state derived from both: visibility,
+  # enabled, checked, selected, value, focus, editability, role and accessible name.
+
+  # Tags whose own role an element has unless it sets `accessibility_role`.
+  @tag_roles %{
+    ui_button: "button",
+    ui_checkbox: "checkbox",
+    ui_switch: "switch",
+    ui_input: "textbox",
+    text_input: "textbox",
+    ui_select: "combobox",
+    ui_combobox: "combobox",
+    ui_slider: "slider",
+    ui_radio_group: "radiogroup",
+    ui_tabs: "tablist",
+    ui_dialog: "dialog",
+    ui_dropdown_menu_item: "menuitem",
+    img: "img",
+    scroll: "scrollable"
+  }
+
+  # Roles whose name comes from the text inside them when they have no label.
+  @named_by_content ~w(button link tab menuitem option checkbox radio switch heading cell
+                       listitem treeitem tooltip dialog alert status)
+
+  @editable [:ui_input, :text_input]
+
+  @doc false
+  def build(layout, tree) do
+    nodes = index_tree(tree)
+    viewport = {0.0, 0.0, layout.width / 1, layout.height / 1}
+
+    elements =
+      layout.elements
+      |> Enum.map(&unscroll(&1, nodes, layout.elements, viewport))
+      |> Enum.map(&enrich(&1, nodes, viewport))
+      |> Enum.sort_by(& &1.order)
+
+    %{
+      frame: layout.frame,
+      viewport: viewport,
+      elements: elements,
+      nodes: nodes,
+      dialogs: open_dialogs(nodes)
+    }
+  end
+
+  @doc "The fields of an element an agent reads (no internals)."
+  def public(element) do
+    element
+    |> Map.drop([:attrs, :ancestors, :clip, :visible_rect, :type, :content])
+    |> Map.reject(fn {_key, value} -> value in [nil, []] end)
+  end
+
+  @doc "A short name for messages: `button \"Save\" #save`."
+  def describe(%{} = element) do
+    role = element[:role] || element[:tag]
+
+    [
+      role,
+      element[:name] && inspect(element.name),
+      element[:id] && "##{element.id}"
+    ]
+    |> Enum.reject(&is_nil/1)
+    |> Enum.join(" ")
+  end
+
+  @doc """
+  The accessibility nodes under tree position `root`: visible elements with a role (with
+  their name, state and children) and text runs; elements without a role give way to
+  their children. Text a named element already says is left out of it.
+  """
+  def aria(model, root) do
+    children =
+      model.nodes
+      |> Enum.group_by(fn {_index, node} -> List.first(node.ancestors) end, &elem(&1, 0))
+      |> Map.new(fn {parent, indices} -> {parent, Enum.sort(indices)} end)
+
+    by_index = Map.new(model.elements, &{&1.index, &1})
+    aria_nodes(root, children, by_index, model.nodes)
+  end
+
+  defp aria_nodes(index, children, by_index, nodes) do
+    inner = fn ->
+      Enum.flat_map(children[index] || [], &aria_nodes(&1, children, by_index, nodes))
+    end
+
+    case by_index[index] do
+      # Not laid out: a text node that isn't drawn says nothing; a wrapper may hold some.
+      nil -> if match?(%{type: :text}, nodes[index]), do: [], else: inner.()
+      %{visible: false} -> []
+      %{role: "text"} = element -> text_node(element)
+      %{role: nil} -> inner.()
+      element -> [aria_node(element, unsaid(inner.(), element.name || ""))]
+    end
+  end
+
+  defp text_node(element) do
+    case squish(element[:text] || "") do
+      "" -> []
+      text -> [%{role: "text", name: text}]
+    end
+  end
+
+  defp unsaid(nodes, said),
+    do: Enum.reject(nodes, &(&1.role == "text" and String.contains?(said, &1.name)))
+
+  defp aria_node(element, children) do
+    %{
+      role: element.role,
+      name: element.name,
+      checked: element.checked,
+      selected: element.selected,
+      expanded: element.expanded,
+      focused: element.focused || nil,
+      enabled: if(element.enabled, do: nil, else: false),
+      value: if(element.role in ~w(textbox combobox slider), do: element.value),
+      children: children
+    }
+    |> Map.reject(fn {_key, value} -> value in [nil, []] end)
+  end
+
+  @doc "Whether `element` is `ancestor` or inside it in the rendered tree."
+  def inside?(element, ancestor),
+    do: element.index == ancestor.index or ancestor.index in element.ancestors
+
+  ## The rendered tree
+
+  # Numbers the payload as the native renderer does (pre-order; every element and every
+  # bare text child counts one; a <text> element's own string is part of it) and keeps
+  # each node's type, attributes, ancestors and text content.
+  defp index_tree(tree) do
+    {_next, nodes, _text} = walk(tree, 0, [], %{})
+    nodes
+  end
+
+  defp walk(%{type: :text, attrs: attrs, children: children}, index, ancestors, nodes) do
+    text = children |> Enum.filter(&is_binary/1) |> Enum.join()
+    {index + 1, Map.put(nodes, index, tree_node(:text, attrs, ancestors, text)), text}
+  end
+
+  defp walk(%{type: type, attrs: attrs, children: children}, index, ancestors, nodes) do
+    {next, nodes, texts} =
+      Enum.reduce(children, {index + 1, nodes, []}, fn child, {at, nodes, texts} ->
+        {next, nodes, text} = walk(child, at, [index | ancestors], nodes)
+        {next, nodes, [text | texts]}
+      end)
+
+    content = texts |> Enum.reverse() |> Enum.reject(&(&1 == "")) |> Enum.join(" ")
+    {next, Map.put(nodes, index, tree_node(type, attrs, ancestors, content)), content}
+  end
+
+  defp walk(text, index, ancestors, nodes) when is_binary(text),
+    do: {index + 1, Map.put(nodes, index, tree_node(:text, %{}, ancestors, text)), text}
+
+  defp walk(value, index, ancestors, nodes) when is_number(value) or is_atom(value),
+    do: walk(to_string(value), index, ancestors, nodes)
+
+  defp walk(_other, index, _ancestors, nodes), do: {index, nodes, ""}
+
+  # A rendered node: its type, attributes, ancestors (nearest first) and text content.
+  defp tree_node(type, attrs, ancestors, content),
+    do: %{type: type, attrs: attrs, ancestors: ancestors, content: content}
+
+  defp open_dialogs(nodes) do
+    for {index, %{type: :ui_dialog, attrs: attrs}} <- nodes, attrs[:open] != false, do: index
+  end
+
+  ## Elements
+
+  # A scrolling container is recorded from inside its own scrolled content, so its origin
+  # moves with its scroll offset. Its clip, though, is its true bounds cut by the clip it
+  # sits in (its parent's): where an edge isn't cut, the clip's edge is the true one.
+  defp unscroll(%{clip: [cx, cy, cw, ch]} = element, nodes, elements, viewport) do
+    if "scroll" in element.features do
+      {px, py, pw, ph} = parent_clip(element, nodes, elements) || viewport
+
+      %{
+        element
+        | x: true_origin(cx, cw, px, pw, element.width, element.x),
+          y: true_origin(cy, ch, py, ph, element.height, element.y)
+      }
+    else
+      element
+    end
+  end
+
+  defp unscroll(element, _nodes, _elements, _viewport), do: element
+
+  defp parent_clip(element, nodes, elements) do
+    ancestors = get_in(nodes, [element.index, :ancestors]) || []
+    by_index = Map.new(elements, &{&1.index, &1})
+
+    Enum.find_value(ancestors, fn index ->
+      case by_index[index] do
+        %{clip: [x, y, w, h]} -> {x, y, w, h}
+        _ -> nil
+      end
+    end)
+  end
+
+  defp true_origin(clip_at, clip_size, parent_at, parent_size, size, recorded) do
+    cond do
+      clip_at > parent_at + 0.5 -> clip_at
+      clip_at + clip_size < parent_at + parent_size - 0.5 -> clip_at + clip_size - size
+      abs(clip_size - size) < 0.5 -> clip_at
+      # Cut on both sides by its parent: only the recorded origin is left.
+      true -> recorded
+    end
+  end
+
+  defp enrich(element, nodes, viewport) do
+    node = Map.get_lazy(nodes, element.index, fn -> tree_node(nil, %{}, [], "") end)
+    attrs = node.attrs
+    type = node.type || tag_atom(element.tag)
+    disabled = disabled?(attrs) or Enum.any?(node.ancestors, &disabled?(nodes[&1].attrs))
+    clip = clip(element[:clip]) || viewport
+    visible_rect = element |> rect() |> intersect(clip) |> intersect(viewport)
+    role = role(element, attrs, type)
+    label = label(element, attrs)
+
+    element
+    |> Map.merge(%{
+      # Text runs and images are laid out without their id; the tree has it.
+      id: element.id || attrs[:id],
+      type: type,
+      attrs: attrs,
+      ancestors: node.ancestors,
+      content: if(element[:text], do: element.text, else: node.content),
+      clip: clip,
+      visible_rect: visible_rect,
+      role: role,
+      label: label,
+      name: name(element, role, label, node.content, attrs),
+      visible: visible_rect != nil,
+      enabled: not disabled,
+      checked: checked(attrs, role),
+      selected: selected(attrs),
+      expanded: flag(attrs[:accessibility_expanded]),
+      value: value(element, attrs),
+      editable: editable(type, disabled, attrs),
+      focused: focused(element, type)
+    })
+  end
+
+  defp label(element, attrs),
+    do: element[:label] || attrs[:accessibility_label] || attrs[:label] || attrs[:title]
+
+  defp editable(type, disabled, attrs),
+    do: if(type in @editable, do: not disabled and flag(attrs[:readonly]) != true)
+
+  # Reported for what can take focus (and anything that has it).
+  defp focused(element, type) do
+    if "focus" in element.features or type in @editable or element[:focused],
+      do: element[:focused] == true
+  end
+
+  defp tag_atom(tag) when is_binary(tag) do
+    String.to_existing_atom(tag)
+  rescue
+    ArgumentError -> nil
+  end
+
+  defp tag_atom(_tag), do: nil
+
+  defp disabled?(attrs),
+    do: flag(attrs[:disabled]) == true or flag(attrs[:accessibility_disabled]) == true
+
+  # Rendered attributes carry accessibility state as text ("true", "mixed"), component
+  # attributes as booleans.
+  defp flag(value) when value in [true, "true"], do: true
+  defp flag(value) when value in [false, "false"], do: false
+  defp flag(value) when value in [:mixed, "mixed"], do: "mixed"
+  defp flag(_absent), do: nil
+
+  defp role(element, attrs, type) do
+    explicit = attrs[:accessibility_role] || element[:role]
+
+    cond do
+      # One spelling whichever side named it: `list_item` (attribute), `listitem` (native).
+      explicit -> explicit |> to_string() |> String.downcase() |> String.replace("_", "")
+      role = @tag_roles[type] -> role
+      element.tag == "text" -> "text"
+      # An element answering clicks without a role reads as the button it acts as.
+      "click" in element.features -> "button"
+      true -> nil
+    end
+  end
+
+  defp name(element, role, label, content, attrs) do
+    cond do
+      label not in [nil, ""] -> label
+      element[:text] -> element.text
+      role in @named_by_content and content != "" -> squish(content)
+      attrs[:placeholder] -> attrs[:placeholder]
+      true -> nil
+    end
+  end
+
+  defp squish(text), do: text |> String.split() |> Enum.join(" ")
+
+  # A checkable role reads unchecked when nothing says otherwise (false attributes are
+  # left out of the rendered tree).
+  defp checked(attrs, role) do
+    case flag(attrs[:checked]) || flag(attrs[:accessibility_checked]) do
+      nil -> if role in ~w(checkbox switch radio menuitemcheckbox), do: false
+      checked -> checked
+    end
+  end
+
+  defp selected(attrs), do: flag(attrs[:selected]) || flag(attrs[:accessibility_selected])
+
+  defp value(element, attrs) do
+    cond do
+      is_binary(element[:value]) -> element.value
+      Map.has_key?(attrs, :value) -> attrs.value
+      Map.has_key?(attrs, :accessibility_value) -> attrs.accessibility_value
+      true -> nil
+    end
+  end
+
+  defp clip([x, y, w, h]), do: {x, y, w, h}
+  defp clip(_none), do: nil
+
+  @doc false
+  def intersect(nil, _rect), do: nil
+  def intersect(_rect, nil), do: nil
+
+  def intersect({x1, y1, w1, h1}, {x2, y2, w2, h2}) do
+    left = max(x1, x2)
+    top = max(y1, y2)
+    right = min(x1 + w1, x2 + w2)
+    bottom = min(y1 + h1, y2 + h2)
+    if right > left and bottom > top, do: {left, top, right - left, bottom - top}
+  end
+
+  @doc """
+  The point an action aims at: the centre of what is visible of it. A switch or checkbox
+  is laid out as wide as its row but answers only on its toggle and label, which start
+  at its left edge, so it is aimed at there.
+  """
+  def center(%{tag: tag, visible_rect: {x, y, w, h}}) when tag in ~w(ui_switch ui_checkbox),
+    do: {x + min(w / 2, h), y + h / 2}
+
+  def center(%{visible_rect: {x, y, w, h}}), do: {x + w / 2, y + h / 2}
+  def center(element), do: {element.x + element.width / 2, element.y + element.height / 2}
+
+  @doc "Laid-out elements containing a point, topmost first."
+  def stack(model, {x, y}) do
+    model.elements
+    |> Enum.filter(&(within?({x, y}, rect(&1)) and within?({x, y}, &1.clip)))
+    |> Enum.sort_by(& &1.order, :desc)
+  end
+
+  defp within?({x, y}, {rx, ry, rw, rh}), do: x >= rx and x < rx + rw and y >= ry and y < ry + rh
+  defp rect(element), do: {element.x, element.y, element.width, element.height}
+
+  @doc """
+  What would take pointer input at `point` instead of `element`: an element drawn over it
+  there that handles input and is not inside it, or an open dialog it is not in. Nil when
+  the element receives it.
+  """
+  def covering(model, element, point) do
+    above =
+      model
+      |> stack(point)
+      |> Enum.take_while(&(&1.order > element.order))
+      |> Enum.find(&(&1.features != [] and not inside?(&1, element) and not inside?(element, &1)))
+
+    cond do
+      above ->
+        above
+
+      model.dialogs != [] and
+          not Enum.any?(model.dialogs, &(&1 in [element.index | element.ancestors])) ->
+        dialog = hd(model.dialogs)
+
+        %{
+          tag: "ui_dialog",
+          role: "dialog",
+          index: dialog,
+          name: model.nodes[dialog].attrs[:title],
+          id: model.nodes[dialog].attrs[:id]
+        }
+
+      true ->
+        nil
+    end
+  end
+
+  @doc """
+  The nearest scrollable area holding `element`: among its ancestors, or by geometry for
+  an element the rendered tree doesn't place.
+  """
+  def scroll_area(model, %{ancestors: []} = element) do
+    model.elements
+    |> Enum.filter(
+      &("scroll" in &1.features and &1.index != element.index and contains?(&1, element))
+    )
+    |> Enum.min_by(&(&1.width * &1.height), fn -> nil end)
+  end
+
+  def scroll_area(model, element) do
+    by_index = Map.new(model.elements, &{&1.index, &1})
+
+    Enum.find_value(element.ancestors, &scrolling(by_index[&1]))
+  end
+
+  defp scrolling(%{features: features} = area), do: if("scroll" in features, do: area)
+  defp scrolling(nil), do: nil
+
+  defp contains?(area, element),
+    do:
+      element.x >= area.x - 1 and element.x + element.width <= area.x + area.width + 1 and
+        (area.height == 0 or element.height <= area.height + 1)
+end

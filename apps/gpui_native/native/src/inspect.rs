@@ -33,6 +33,13 @@ pub(crate) struct InspectElement {
     pub(crate) label: Option<String>,
     /// A text run's text.
     pub(crate) text: Option<String>,
+    /// Whether the element (a text input: its field) has keyboard focus.
+    pub(crate) focused: bool,
+    /// A text input's current text.
+    pub(crate) value: Option<String>,
+    /// The clip in force where the element is painted, `[x, y, width, height]`: the
+    /// bounds of its clipping and scrolling ancestors intersected, else the window's.
+    pub(crate) clip: Vec<f64>,
 }
 
 /// What an element contributes to the layout, besides its bounds.
@@ -44,6 +51,17 @@ pub(crate) struct InspectMeta {
     pub(crate) role: Option<String>,
     pub(crate) label: Option<String>,
     pub(crate) text: Option<String>,
+    /// The handle saying whether it is focused; else the one registered under its id.
+    pub(crate) focus: Option<gpui::FocusHandle>,
+    /// The `input_values` key of a text input's current text.
+    pub(crate) value_key: Option<String>,
+}
+
+/// What a record observed while the element was prepainted.
+struct Observed {
+    focused: bool,
+    value: Option<String>,
+    clip: Vec<f64>,
 }
 
 impl InspectMeta {
@@ -62,6 +80,8 @@ impl InspectMeta {
             role: None,
             label,
             text,
+            focus: None,
+            value_key: None,
         }
     }
 }
@@ -139,7 +159,13 @@ impl Inspector {
         }
     }
 
-    fn record(&self, key: LayerKey, meta: &InspectMeta, bounds: gpui::Bounds<gpui::Pixels>) {
+    fn record(
+        &self,
+        key: LayerKey,
+        meta: &InspectMeta,
+        bounds: gpui::Bounds<gpui::Pixels>,
+        observed: Observed,
+    ) {
         if let Ok(mut layers) = self.layers.lock() {
             let layout = layers.entry(key).or_default();
             // Deferred elements (popovers, menus) are prepainted after the root, past the
@@ -163,6 +189,9 @@ impl Inspector {
                 role: meta.role.clone(),
                 label: meta.label.clone(),
                 text: meta.text.clone(),
+                focused: observed.focused,
+                value: observed.value,
+                clip: observed.clip,
             });
         }
     }
@@ -237,6 +266,8 @@ pub(crate) fn component_meta(node: &ElementNode, index: usize) -> Option<Inspect
         role: None,
         label: (!label.is_empty()).then(|| label.clone()),
         text: None,
+        focus: None,
+        value_key: None,
     })
 }
 
@@ -253,13 +284,55 @@ pub(crate) fn children_recorder(
     window_id: u64,
 ) -> impl Fn(Vec<gpui::Bounds<gpui::Pixels>>, &mut gpui::Window, &mut gpui::App) + 'static {
     let key = (window_id, current_layer());
-    move |bounds, _window, _cx| {
+    move |bounds, window, _cx| {
         for (position, meta) in &metas {
             if let Some(child) = bounds.get(*position) {
-                runtime.inspector.record(key, meta, *child);
+                observe(&runtime, key, meta, *child, window);
             }
         }
     }
+}
+
+/// Records `meta` at `bounds` with what the window says about it now: whether it has
+/// focus, a text input's text, and the clip in force.
+fn observe(
+    runtime: &SharedRuntime,
+    key: LayerKey,
+    meta: &InspectMeta,
+    bounds: gpui::Bounds<gpui::Pixels>,
+    window: &gpui::Window,
+) {
+    let registered = || {
+        let id = meta.id.as_ref()?;
+        let handles = runtime.focus_handles.lock().ok()?;
+        handles.get(&(key.0, id.clone())).cloned()
+    };
+    let focused = meta
+        .focus
+        .clone()
+        .or_else(registered)
+        .is_some_and(|handle| handle.is_focused(window));
+    let value = meta.value_key.as_ref().and_then(|value_key| {
+        let values = runtime.input_values.lock().ok()?;
+        values.get(value_key).cloned()
+    });
+    let mask = window.content_mask().bounds;
+    let clip = vec![
+        f32::from(mask.origin.x) as f64,
+        f32::from(mask.origin.y) as f64,
+        f32::from(mask.size.width) as f64,
+        f32::from(mask.size.height) as f64,
+    ];
+    runtime.inspector.record(
+        key,
+        meta,
+        bounds,
+        Observed {
+            focused,
+            value,
+            clip,
+        },
+    );
 }
 
 /// An absolutely positioned, zero-paint child that records its parent's bounds.
@@ -272,7 +345,7 @@ pub(crate) fn element_observer(
 
     let key = (window_id, current_layer());
     gpui::canvas(
-        move |bounds, _window, _cx| runtime.inspector.record(key, &meta, bounds),
+        move |bounds, window, _cx| observe(&runtime, key, &meta, bounds, window),
         |_bounds, _prepaint, _window, _cx| {},
     )
     .absolute()
@@ -330,17 +403,25 @@ pub(crate) struct InjectedInput {
     pub(crate) y: f64,
     pub(crate) button: String,
     pub(crate) modifiers: Vec<String>,
-    /// A keystroke (`key`) or the text to type (`text`).
+    /// A keystroke (`key`), the text to type (`text`) or the id to focus (`focus`).
     pub(crate) key: String,
     pub(crate) delta_x: f64,
     pub(crate) delta_y: f64,
+    /// A press or release's click count: 2 is the second click of a double click.
+    pub(crate) clicks: usize,
 }
 
-/// One step of injected input: a platform event, or a keystroke delivered as the
-/// platform would (key bindings first, then the focused text input, as typing does).
+/// One step of injected input: a platform event, a keystroke delivered as the platform
+/// would (key bindings first, then the focused text input, as typing does), or what the
+/// window system does to a window: resize it (content size in points), bring it to the
+/// front, move keyboard focus to the element registered under an id, or clear focus.
 pub(crate) enum InjectedAction {
     Platform(gpui::PlatformInput),
     Keystroke(gpui::Keystroke),
+    Resize(gpui::Size<gpui::Pixels>),
+    Activate,
+    Focus(String),
+    Blur,
 }
 
 fn mouse_button(name: &str) -> Option<gpui::MouseButton> {
@@ -376,6 +457,7 @@ pub(crate) fn platform_inputs(input: &InjectedInput) -> Result<Vec<InjectedActio
     let position = gpui::point(gpui::px(input.x as f32), gpui::px(input.y as f32));
     let held = modifiers(&input.modifiers);
     let button = mouse_button(&input.button);
+    let click_count = input.clicks.max(1);
 
     match input.kind.as_str() {
         "move" => Ok(vec![Platform(gpui::PlatformInput::MouseMove(
@@ -390,7 +472,7 @@ pub(crate) fn platform_inputs(input: &InjectedInput) -> Result<Vec<InjectedActio
                 button: button.unwrap_or(gpui::MouseButton::Left),
                 position,
                 modifiers: held,
-                click_count: 1,
+                click_count,
                 first_mouse: false,
             },
         ))]),
@@ -399,7 +481,7 @@ pub(crate) fn platform_inputs(input: &InjectedInput) -> Result<Vec<InjectedActio
                 button: button.unwrap_or(gpui::MouseButton::Left),
                 position,
                 modifiers: held,
-                click_count: 1,
+                click_count,
             },
         ))]),
         "scroll" => Ok(vec![Platform(gpui::PlatformInput::ScrollWheel(
@@ -418,6 +500,17 @@ pub(crate) fn platform_inputs(input: &InjectedInput) -> Result<Vec<InjectedActio
             .map(|keystroke| vec![InjectedAction::Keystroke(keystroke)])
             .map_err(|_| format!("invalid_keystroke: {}", input.key)),
         "text" => Ok(input.key.chars().map(typed_keystroke).collect()),
+        "resize" if input.x < 1.0 || input.y < 1.0 => {
+            Err("a resize needs a width and height".to_string())
+        }
+        "resize" => Ok(vec![InjectedAction::Resize(gpui::size(
+            gpui::px(input.x as f32),
+            gpui::px(input.y as f32),
+        ))]),
+        "activate" => Ok(vec![InjectedAction::Activate]),
+        "focus" if input.key.is_empty() => Err("focus needs an element id".to_string()),
+        "focus" => Ok(vec![InjectedAction::Focus(input.key.clone())]),
+        "blur" => Ok(vec![InjectedAction::Blur]),
         other => Err(format!("unknown_input_kind: {other}")),
     }
 }
@@ -476,8 +569,8 @@ struct InspectLayout {
     elements: Vec<InspectElement>,
 }
 
-/// `names` is `[kind, button, key]` and `numbers` is `[x, y, delta_x, delta_y]` (the NIF
-/// boundary takes them packed to keep its arity small).
+/// `names` is `[kind, button, key]` and `numbers` is `[x, y, delta_x, delta_y, clicks]`
+/// (the NIF boundary takes them packed to keep its arity small).
 pub(crate) fn inject_input_impl<'a>(
     env: Env<'a>,
     runtime: ResourceArc<RuntimeResource>,
@@ -486,9 +579,9 @@ pub(crate) fn inject_input_impl<'a>(
     numbers: Vec<f64>,
     modifiers: Vec<String>,
 ) -> NifResult<Term<'a>> {
-    let ([kind, button, key], [x, y, delta_x, delta_y]) = match (
+    let ([kind, button, key], [x, y, delta_x, delta_y, clicks]) = match (
         <[String; 3]>::try_from(names),
-        <[f64; 4]>::try_from(numbers),
+        <[f64; 5]>::try_from(numbers),
     ) {
         (Ok(names), Ok(numbers)) => (names, numbers),
         _ => return Err(rustler::Error::BadArg),
@@ -502,6 +595,7 @@ pub(crate) fn inject_input_impl<'a>(
         key,
         delta_x,
         delta_y,
+        clicks: clicks as usize,
     };
     let inputs = match platform_inputs(&input) {
         Ok(inputs) => inputs,
@@ -521,8 +615,7 @@ pub(crate) fn inject_input_impl<'a>(
     )
 }
 
-/// Where a window is: its platform, its bounds on screen in points, its scale factor,
-/// and on X11 its window id.
+/// Where a window is: its platform, its bounds on screen in points and its scale factor.
 #[derive(Clone, Debug, NifMap)]
 pub(crate) struct WindowInfo {
     pub(crate) platform: String,
@@ -531,7 +624,6 @@ pub(crate) struct WindowInfo {
     pub(crate) width: f64,
     pub(crate) height: f64,
     pub(crate) scale: f64,
-    pub(crate) x11_window: Option<u64>,
     pub(crate) focused: bool,
 }
 
@@ -542,15 +634,12 @@ pub(crate) fn window_info(window: &gpui::Window) -> WindowInfo {
     // gpui's inherent `Window::window_handle` returns its own handle type; the platform
     // handle comes from the raw-window-handle trait.
     let raw = HasWindowHandle::window_handle(window).map(|handle| handle.as_raw());
-    let (platform, x11_window) = match raw {
-        // Xlib's window is a c_ulong, whose width varies by platform.
-        #[allow(clippy::unnecessary_cast)]
-        Ok(RawWindowHandle::Xlib(handle)) => ("x11", Some(handle.window as u64)),
-        Ok(RawWindowHandle::Xcb(handle)) => ("x11", Some(handle.window.get() as u64)),
-        Ok(RawWindowHandle::Wayland(_)) => ("wayland", None),
-        Ok(RawWindowHandle::AppKit(_)) => ("macos", None),
-        Ok(RawWindowHandle::Win32(_)) => ("windows", None),
-        _ => ("unknown", None),
+    let platform = match raw {
+        Ok(RawWindowHandle::Xlib(_) | RawWindowHandle::Xcb(_)) => "x11",
+        Ok(RawWindowHandle::Wayland(_)) => "wayland",
+        Ok(RawWindowHandle::AppKit(_)) => "macos",
+        Ok(RawWindowHandle::Win32(_)) => "windows",
+        _ => "unknown",
     };
     WindowInfo {
         platform: platform.to_string(),
@@ -559,72 +648,15 @@ pub(crate) fn window_info(window: &gpui::Window) -> WindowInfo {
         width: f32::from(bounds.size.width) as f64,
         height: f32::from(bounds.size.height) as f64,
         scale: window.scale_factor() as f64,
-        x11_window,
         focused: window.is_window_active(),
     }
 }
 
-/// Writes an X11 window's current pixels to `path` as PNG; its size in pixels.
-#[cfg(target_os = "linux")]
-fn capture_x11(window: u32, path: &str) -> Result<(u32, u32), String> {
-    use x11rb::protocol::xproto::{ConnectionExt, ImageFormat};
-
-    let failed = |error: &dyn std::fmt::Display| format!("x11_capture_failed: {error}");
-    let (connection, _screen) = x11rb::connect(None).map_err(|e| failed(&e))?;
-    let geometry = connection
-        .get_geometry(window)
-        .map_err(|e| failed(&e))?
-        .reply()
-        .map_err(|e| failed(&e))?;
-    let (width, height) = (geometry.width as u32, geometry.height as u32);
-    let image = connection
-        .get_image(
-            ImageFormat::Z_PIXMAP,
-            window,
-            0,
-            0,
-            geometry.width,
-            geometry.height,
-            !0,
-        )
-        .map_err(|e| failed(&e))?
-        .reply()
-        .map_err(|e| failed(&e))?;
-    if image.data.len() != (width * height * 4) as usize {
-        return Err(format!(
-            "x11_capture_failed: unsupported pixel format (depth {})",
-            image.depth
-        ));
-    }
-    // ZPixmap at depth 24/32 is BGRX, least significant byte first.
-    let rgba = image
-        .data
-        .chunks_exact(4)
-        .flat_map(|pixel| [pixel[2], pixel[1], pixel[0], 255])
-        .collect();
-    image::RgbaImage::from_raw(width, height, rgba)
-        .ok_or_else(|| "x11_capture_failed: bad image size".to_string())?
-        .save_with_format(path, image::ImageFormat::Png)
-        .map_err(|e| failed(&e))?;
-    Ok((width, height))
-}
-
-#[derive(NifMap)]
-struct InspectWindow {
-    window: WindowInfo,
-    /// Set when `capture` wrote the window's pixels (X11); otherwise the caller captures
-    /// the screen rectangle `window` covers with the platform's tool.
-    captured: Option<String>,
-    capture_error: Option<String>,
-}
-
-/// The window's place on screen; with a non-empty `capture` path on X11, also its pixels
-/// written there as PNG.
+/// The window's place on screen.
 pub(crate) fn inspect_window_impl<'a>(
     env: Env<'a>,
     runtime: ResourceArc<RuntimeResource>,
     window_id: u64,
-    capture: String,
 ) -> NifResult<Term<'a>> {
     let (reply, receiver) = std::sync::mpsc::sync_channel(1);
     let command = WindowCommand::Describe {
@@ -632,36 +664,114 @@ pub(crate) fn inspect_window_impl<'a>(
         window_id,
         reply,
     };
-    let window = match execute_window_command_with_timeout(
+    encode_command_result(
+        env,
+        execute_window_command_with_timeout(
+            &runtime,
+            command,
+            receiver,
+            std::time::Duration::from_secs(5),
+        ),
+    )
+}
+
+/// A window's last frame rendered again offscreen (whether or not the window is visible
+/// or covered), in device pixels, with the window's scale factor.
+pub(crate) struct CapturedFrame {
+    pub(crate) image: image::RgbaImage,
+    pub(crate) scale: f32,
+}
+
+/// Renders `window`'s last frame offscreen. Runs on the GPUI thread.
+#[cfg(feature = "inspect")]
+pub(crate) fn capture_frame(window: &gpui::Window) -> Result<CapturedFrame, String> {
+    let image = window
+        .render_to_image()
+        .map_err(|error| format!("capture_failed: {error:#}"))?;
+    Ok(CapturedFrame {
+        image,
+        scale: window.scale_factor(),
+    })
+}
+
+#[cfg(not(feature = "inspect"))]
+pub(crate) fn capture_frame(_window: &gpui::Window) -> Result<CapturedFrame, String> {
+    Err("capture_unsupported: built without the inspect feature".to_string())
+}
+
+/// The device-pixel region `[x, y, width, height]` (window points, scaled by `scale`)
+/// covers in an image of `size` pixels: outward to whole pixels and clipped to the image.
+fn crop_region(rect: [f64; 4], scale: f64, size: (u32, u32)) -> Result<[u32; 4], String> {
+    let [x, y, width, height] = rect;
+    let clamp = |value: f64, max: u32| value.clamp(0.0, max as f64) as u32;
+    let left = clamp((x * scale).floor(), size.0);
+    let top = clamp((y * scale).floor(), size.1);
+    let right = clamp(((x + width) * scale).ceil(), size.0);
+    let bottom = clamp(((y + height) * scale).ceil(), size.1);
+    if right <= left || bottom <= top {
+        return Err("empty_capture: the rect is outside the window".to_string());
+    }
+    Ok([left, top, right - left, bottom - top])
+}
+
+#[derive(NifMap)]
+struct CapturedWindow<'a> {
+    png: rustler::Binary<'a>,
+    width: u32,
+    height: u32,
+    scale: f64,
+}
+
+/// A window's pixels as PNG, rendered by gpui itself (no screen capture): the whole
+/// window for an empty `rect`, else `[x, y, width, height]` of it in window points.
+pub(crate) fn capture_window_impl<'a>(
+    env: Env<'a>,
+    runtime: ResourceArc<RuntimeResource>,
+    window_id: u64,
+    rect: Vec<f64>,
+) -> NifResult<Term<'a>> {
+    let rect = match rect.len() {
+        0 => None,
+        _ => Some(<[f64; 4]>::try_from(rect).map_err(|_| rustler::Error::BadArg)?),
+    };
+    let (reply, receiver) = std::sync::mpsc::sync_channel(1);
+    let command = WindowCommand::Capture {
+        runtime_id: runtime.id,
+        window_id,
+        reply,
+    };
+    let frame = match execute_window_command_with_timeout(
         &runtime,
         command,
         receiver,
-        std::time::Duration::from_secs(5),
+        std::time::Duration::from_secs(10),
     ) {
-        Ok(window) => window,
+        Ok(frame) => frame,
         Err(reason) => return Ok((atoms::error(), reason).encode(env)),
     };
-
-    let (captured, capture_error) = match (capture.is_empty(), window.x11_window) {
-        (true, _) | (false, None) => (None, None),
-        #[cfg(target_os = "linux")]
-        (false, Some(xid)) => match capture_x11(xid as u32, &capture) {
-            Ok(_size) => (Some(capture.clone()), None),
-            Err(reason) => (None, Some(reason)),
-        },
-        #[cfg(not(target_os = "linux"))]
-        (false, Some(_xid)) => (None, None),
+    let size = frame.image.dimensions();
+    let image = match rect.map(|rect| crop_region(rect, frame.scale as f64, size)) {
+        None => frame.image,
+        Some(Ok([x, y, width, height])) => {
+            image::imageops::crop_imm(&frame.image, x, y, width, height).to_image()
+        }
+        Some(Err(reason)) => return Ok((atoms::error(), reason).encode(env)),
     };
 
-    Ok((
-        atoms::ok(),
-        InspectWindow {
-            window,
-            captured,
-            capture_error,
-        },
-    )
-        .encode(env))
+    let mut png = Vec::new();
+    if let Err(error) = image.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+    {
+        return Ok((atoms::error(), format!("png_encode_failed: {error}")).encode(env));
+    }
+    let mut binary = rustler::OwnedBinary::new(png.len()).ok_or(rustler::Error::BadArg)?;
+    binary.as_mut_slice().copy_from_slice(&png);
+    let captured = CapturedWindow {
+        png: binary.release(env),
+        width: image.width(),
+        height: image.height(),
+        scale: frame.scale as f64,
+    };
+    Ok((atoms::ok(), captured).encode(env))
 }
 
 #[cfg(test)]
@@ -678,6 +788,7 @@ mod tests {
             key: key.into(),
             delta_x: 0.0,
             delta_y: -40.0,
+            clicks: 1,
         }
     }
 
@@ -709,7 +820,7 @@ mod tests {
                     keystroke.key_char.clone(),
                     keystroke.modifiers.shift,
                 ),
-                InjectedAction::Platform(_) => panic!("typing is keystrokes"),
+                _other => panic!("typing is keystrokes"),
             })
             .collect();
         assert_eq!(typed.len(), 4);
@@ -728,6 +839,64 @@ mod tests {
         assert!(down.modifiers.shift);
         assert_eq!(down.modifiers.platform, cfg!(target_os = "macos"));
         assert_eq!(down.modifiers.control, !cfg!(target_os = "macos"));
+    }
+
+    #[test]
+    fn a_double_click_is_a_second_press_and_release_with_click_count_two() {
+        let mut second = input("down", "left", "", &[]);
+        second.clicks = 2;
+        let [InjectedAction::Platform(gpui::PlatformInput::MouseDown(down))] =
+            &platform_inputs(&second).unwrap()[..]
+        else {
+            panic!("a press is one mouse down");
+        };
+        assert_eq!(down.click_count, 2);
+
+        second.kind = "up".into();
+        let [InjectedAction::Platform(gpui::PlatformInput::MouseUp(up))] =
+            &platform_inputs(&second).unwrap()[..]
+        else {
+            panic!("a release is one mouse up");
+        };
+        assert_eq!(up.click_count, 2);
+    }
+
+    #[test]
+    fn window_actions_need_their_arguments() {
+        let mut resize = input("resize", "", "", &[]);
+        resize.x = 640.0;
+        resize.y = 480.0;
+        assert!(matches!(
+            &platform_inputs(&resize).unwrap()[..],
+            [InjectedAction::Resize(size)] if *size == gpui::size(gpui::px(640.), gpui::px(480.))
+        ));
+        resize.y = 0.0;
+        assert!(platform_inputs(&resize).is_err());
+
+        assert!(platform_inputs(&input("focus", "", "", &[])).is_err());
+        assert!(matches!(
+            &platform_inputs(&input("focus", "", "name-field", &[])).unwrap()[..],
+            [InjectedAction::Focus(id)] if id == "name-field"
+        ));
+        assert!(matches!(
+            &platform_inputs(&input("blur", "", "", &[])).unwrap()[..],
+            [InjectedAction::Blur]
+        ));
+    }
+
+    #[test]
+    fn a_crop_rect_in_points_covers_whole_device_pixels_inside_the_image() {
+        // A 2x window: points double, fractional edges round outward.
+        assert_eq!(
+            crop_region([10.0, 5.5, 20.25, 10.0], 2.0, (400, 300)),
+            Ok([20, 11, 41, 20])
+        );
+        // Clipped to the image; nothing left is an error.
+        assert_eq!(
+            crop_region([-5.0, 140.0, 400.0, 50.0], 2.0, (400, 300)),
+            Ok([0, 280, 400, 20])
+        );
+        assert!(crop_region([500.0, 0.0, 10.0, 10.0], 1.0, (400, 300)).is_err());
     }
 
     #[test]

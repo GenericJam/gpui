@@ -8,9 +8,9 @@ defmodule Mix.Tasks.Gpui.Test.Packages do
 
   use Mix.Task
 
-  @shortdoc "Builds and validates the three public packages in isolated consumers"
+  @shortdoc "Builds and validates the public packages in isolated consumers"
 
-  @packages [:gpui, :gpui_components, :gpui_native]
+  @packages [:gpui, :gpui_components, :gpui_native, :gpui_dev]
 
   @impl Mix.Task
   def run(_args) do
@@ -34,6 +34,8 @@ defmodule Mix.Tasks.Gpui.Test.Packages do
         [:gpui, :gpui_components, :gpui_native],
         unpacked
       )
+
+      validate_consumer!(workdir, "dev_consumer", [:gpui, :gpui_dev], unpacked)
     after
       File.rm_rf!(workdir)
     end
@@ -63,6 +65,9 @@ defmodule Mix.Tasks.Gpui.Test.Packages do
     assert_file!(packages.gpui_native, "lib/gpui/native/nif.ex")
     assert_file!(packages.gpui_native, "native/Cargo.toml")
     reject_path!(packages.gpui_native, "native/Cargo.lock")
+    assert_file!(packages.gpui_dev, "lib/gpui/dev_server.ex")
+    assert_file!(packages.gpui_dev, "lib/mix/tasks/gpui.server.ex")
+    reject_path!(packages.gpui_dev, "test")
 
     reject_path!(packages.gpui, "codegen")
     reject_path!(packages.gpui, "dev")
@@ -80,6 +85,7 @@ defmodule Mix.Tasks.Gpui.Test.Packages do
     validate_package_project!(packages.gpui, [])
     validate_package_project!(packages.gpui_components, [:gpui])
     validate_package_project!(packages.gpui_native, [:gpui, :gpui_components])
+    validate_package_project!(packages.gpui_dev, [:gpui])
   end
 
   defp validate_package_project!(package, _dependencies) do
@@ -237,6 +243,14 @@ defmodule Mix.Tasks.Gpui.Test.Packages do
       |> maybe_add_assertion(
         :gpui_native in apps,
         quote(do: refute(GPUI.Native.available?()))
+      )
+      |> maybe_add_assertion(
+        :gpui_dev in apps,
+        quote(do: assert(Code.ensure_loaded?(GPUI.DevServer)))
+      )
+      |> maybe_add_assertion(
+        :gpui_dev in apps,
+        quote(do: assert(Code.ensure_loaded?(Mix.Tasks.Gpui.Server)))
       )
 
     quote generated: true do

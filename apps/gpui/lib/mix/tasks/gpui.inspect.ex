@@ -2,61 +2,89 @@ defmodule Mix.Tasks.Gpui.Inspect do
   @shortdoc "Inspects and drives a running GPUI app (started with GPUI_INSPECT=1)"
   @moduledoc """
   Talks to a running GPUI application's inspector endpoint (`GPUI.Inspector.Server`):
-  where its elements are, what is under a point, screenshots, and real clicks, drags,
-  scrolls, keys and typing dispatched into its window whether or not it has focus, each
-  reporting what it changed. Prints JSON.
+  what is on screen and in what state, real clicks, typing, keys, drags and scrolls
+  dispatched into its window whether or not it has focus (each waiting until its target
+  can take it, and reporting what it changed), its menus and file dialogs, assertions
+  that retry until they hold, and screenshots. Prints JSON.
 
   Start the application with `GPUI_INSPECT=1`, e.g. `GPUI_INSPECT=1 mix run --no-halt`.
 
   Looking:
 
       mix gpui.inspect list                      # running inspectable apps
-      mix gpui.inspect windows                   # with screen bounds, scale, focus
-      mix gpui.inspect tree [--all]              # rendered tree with bounds and events
-      mix gpui.inspect layout                    # every laid-out element (and text run)
-      mix gpui.inspect find QUERY                # elements whose id, label or text contains QUERY
+      mix gpui.inspect aria_snapshot [--within TARGET] [--format tree]
+      mix gpui.inspect find QUERY                # by id, label, name or text (or a selector)
+      mix gpui.inspect layout | tree [--all]     # every element with bounds and state
       mix gpui.inspect at X Y                    # what a press / drag / drop at a point reaches
-      mix gpui.inspect dialogs                   # open dialogs and their buttons
-      mix gpui.inspect screenshot PATH           # PNG of the window
-      mix gpui.inspect assigns | events [N]
+      mix gpui.inspect windows | dialogs | assigns | events [N]
+      mix gpui.inspect screenshot PATH [--target TARGET]  # PNG of the window or an element
 
-  Acting (each returns the handled events and an `effect` verdict):
+  Acting (each waits until TARGET is actionable, then returns the handled events and an
+  `effect` verdict):
 
       mix gpui.inspect click TARGET [--modifiers shift,primary] [--button right]
-      mix gpui.inspect drag FROM TO [--steps 12] # reports where it dropped, or why not
-      mix gpui.inspect move|down|up TARGET [--button left]
-      mix gpui.inspect scroll TARGET DY [DX]     # positive DY scrolls down
-      mix gpui.inspect scroll_to TARGET          # until TARGET is inside its scroll area
-      mix gpui.inspect key KEYSTROKE             # enter, down, shift-tab, ctrl-s, cmd-s
+      mix gpui.inspect dblclick | hover | focus TARGET
+      mix gpui.inspect fill TARGET TEXT          # replace an input's text
+      mix gpui.inspect clear | check | uncheck TARGET
+      mix gpui.inspect select_option TARGET OPTION
+      mix gpui.inspect press KEY [--target TARGET] [--modifiers shift]  # enter, ctrl-s, primary-s
       mix gpui.inspect type TEXT [--into TARGET] # typed into the focused (or clicked) input
+      mix gpui.inspect drag FROM TO [--steps 12] # reports where it dropped, or why not
+      mix gpui.inspect scroll TARGET DY [DX]     # positive DY scrolls down
+      mix gpui.inspect scroll_to TARGET
+      mix gpui.inspect move|down|up TARGET [--button left]  # low level, no waiting
+      mix gpui.inspect blur | activate | close
+      mix gpui.inspect resize WIDTH HEIGHT
 
-  Waiting and the application:
+  Menus and file dialogs (queue the answer before the action that opens the dialog):
 
+      mix gpui.inspect menus
+      mix gpui.inspect menu File Save
+      mix gpui.inspect file_chooser [PATH...] [--cancel]  # queue an answer, or list them
+
+  Asserting, waiting and the application:
+
+      mix gpui.inspect expect TARGET text Saved [--exact]  # also value, visible, hidden,
+                                                 # enabled, disabled, checked, focused, count
+      mix gpui.inspect expect assigns PATH VALUE # e.g. expect assigns user.name '"Ada"'
       mix gpui.inspect settle                    # until quiet and drawn
-      mix gpui.inspect wait_for QUERY [--gone] [--timeout 5000]
+      mix gpui.inspect wait_for QUERY [--gone]
       mix gpui.inspect mark                      # then: logs --since MARK [--level warning]
       mix gpui.inspect logs [--since N] [--level LEVEL]
-      mix gpui.inspect health | attest | capabilities
+      mix gpui.inspect health | attest | capabilities | specs
       mix gpui.inspect reload                    # recompile edited code into the running app
       mix gpui.inspect eval 'CODE'               # Elixir in the app; `runtime` is bound
 
-  A TARGET is an element id, an accessibility label, a text run's text, or `X,Y` in window
-  points. Options: `--window ID`; `--app NAME` or `--pid OS_PID` to pick among several
-  running apps (the most recently started one otherwise).
+  A TARGET is an element id, an accessibility label, a text run's text, `X,Y` in window
+  points, or a selector as JSON: `'{"role": "button", "name": "Save"}'` (keys `role`,
+  `name`, `text`, `label`, `test_id`, `tag`, `has_text`, `within`, `nth`, `exact`; text
+  written `/pattern/flags` is a regex). Options: `--window ID`, `--timeout MS` (default
+  5000), `--force` (skip the actionability checks); `--app NAME`, `--pid OS_PID` or
+  `--file ENDPOINT_FILE` to pick among several running apps (the most recently started
+  one otherwise).
   """
 
   use Mix.Task
+
+  alias GPUI.Inspector.Client
 
   @switches [
     window: :integer,
     app: :string,
     pid: :string,
+    file: :string,
     all: :boolean,
     steps: :integer,
     modifiers: :string,
     button: :string,
     into: :string,
+    target: :string,
+    within: :string,
+    format: :string,
     gone: :boolean,
+    cancel: :boolean,
+    exact: :boolean,
+    force: :boolean,
     timeout: :integer,
     since: :integer,
     level: :string
@@ -67,17 +95,44 @@ defmodule Mix.Tasks.Gpui.Inspect do
     {opts, args, _invalid} = OptionParser.parse(argv, strict: @switches)
 
     case args do
-      ["list"] -> print(Enum.map(endpoints(), &Map.drop(&1, ["token"])))
+      ["list"] -> print(Enum.map(Client.endpoints(), &Map.drop(&1, ["token"])))
       [] -> Mix.shell().info(@moduledoc)
-      [cmd | rest] -> print(request(endpoint!(opts), cmd, command_args(cmd, rest, opts)))
+      [cmd | rest] -> print(request(endpoint!(opts), cmd, args(cmd, rest, opts)))
     end
   end
 
+  @actions ~w(click dblclick hover focus clear check uncheck scroll_to)
+
+  defp args(cmd, rest, opts) do
+    cmd
+    |> command_args(rest, opts)
+    |> Map.merge(%{timeout: opts[:timeout], force: opts[:force], exact: opts[:exact]})
+  end
+
   defp command_args("tree", [], opts), do: %{all: opts[:all] == true}
-  defp command_args("find", [query], _opts), do: %{query: query}
+  defp command_args("find", [query], _opts), do: %{query: target(query)}
   defp command_args("at", [x, y], _opts), do: %{x: number(x), y: number(y)}
-  defp command_args("screenshot", [path], _opts), do: %{path: Path.expand(path)}
-  defp command_args("click", [target], opts), do: Map.put(press(opts), :target, target(target))
+
+  defp command_args("aria_snapshot", [], opts),
+    do: %{within: opts[:within] && target(opts[:within]), format: opts[:format]}
+
+  defp command_args("screenshot", [path], opts),
+    do: %{path: Path.expand(path), target: opts[:target] && target(opts[:target])}
+
+  defp command_args(action, [target], opts) when action in @actions,
+    do: Map.put(press(opts), :target, target(target))
+
+  defp command_args("fill", [target, text], _opts), do: %{target: target(target), text: text}
+
+  defp command_args("select_option", [target, option], _opts),
+    do: %{target: target(target), option: option}
+
+  defp command_args("press", [key], opts),
+    do: %{
+      key: key,
+      target: opts[:target] && target(opts[:target]),
+      modifiers: press(opts).modifiers
+    }
 
   defp command_args("drag", [from, to], opts),
     do: %{from: target(from), to: target(to), steps: opts[:steps]}
@@ -88,12 +143,34 @@ defmodule Mix.Tasks.Gpui.Inspect do
   defp command_args("scroll", [target, dy | dx], _opts),
     do: %{target: target(target), dy: number(dy), dx: number(List.first(dx) || "0")}
 
-  defp command_args("scroll_to", [target], _opts), do: %{target: target}
-  defp command_args("key", [key], _opts), do: %{key: key}
-  defp command_args("type", [text], opts), do: %{text: text, into: opts[:into]}
+  defp command_args("type", [text], opts),
+    do: %{text: text, into: opts[:into] && target(opts[:into])}
+
+  defp command_args("resize", [width, height], _opts),
+    do: %{width: number(width), height: number(height)}
+
+  defp command_args("menu", [_menu, _item] = path, _opts), do: %{path: path}
+
+  defp command_args("file_chooser", paths, opts) do
+    cond do
+      opts[:cancel] -> %{cancel: true}
+      paths == [] -> %{}
+      true -> %{paths: Enum.map(paths, &Path.expand/1)}
+    end
+  end
+
+  defp command_args("expect", ["assigns", path, value], _opts),
+    do: %{assigns: String.split(path, "."), equals: json_value(value)}
+
+  defp command_args("expect", [target, kind], _opts)
+       when kind in ~w(visible hidden enabled disabled checked focused),
+       do: %{:target => target(target), kind => true}
+
+  defp command_args("expect", [target, kind, value], _opts),
+    do: %{:target => target(target), kind => json_value(value)}
 
   defp command_args("wait_for", [query], opts),
-    do: %{query: query, gone: opts[:gone] == true, timeout: opts[:timeout]}
+    do: %{query: target(query), gone: opts[:gone] == true}
 
   defp command_args("events", [], _opts), do: %{}
   defp command_args("events", [n], _opts), do: %{limit: String.to_integer(n)}
@@ -101,7 +178,8 @@ defmodule Mix.Tasks.Gpui.Inspect do
   defp command_args("eval", [code], _opts), do: %{code: code}
 
   defp command_args(cmd, [], _opts)
-       when cmd in ~w(windows layout assigns dialogs settle mark health attest reload capabilities),
+       when cmd in ~w(windows layout assigns dialogs settle mark health attest reload
+                      capabilities specs blur activate close menus),
        do: %{}
 
   defp command_args(cmd, args, _opts),
@@ -117,16 +195,28 @@ defmodule Mix.Tasks.Gpui.Inspect do
     }
   end
 
-  defp target(text) do
-    case String.split(text, ",") do
-      [x, y] ->
-        case {Float.parse(x), Float.parse(y)} do
-          {{x, ""}, {y, ""}} -> [x, y]
-          _ -> text
-        end
+  # `X,Y` is a point, `{...}` a JSON selector; anything else an id, label or text.
+  defp target("{" <> _ = json) do
+    case JSON.decode(json) do
+      {:ok, %{} = selector} -> selector
+      _ -> Mix.raise("not a JSON selector: #{json}")
+    end
+  end
 
-      _ ->
-        text
+  defp target(text) do
+    with [x, y] <- String.split(text, ","),
+         {{x, ""}, {y, ""}} <- {Float.parse(x), Float.parse(y)} do
+      [x, y]
+    else
+      _ -> text
+    end
+  end
+
+  # A JSON value when it reads as one (true, 3, "text", [..]); else the text itself.
+  defp json_value(text) do
+    case JSON.decode(text) do
+      {:ok, value} -> value
+      {:error, _} -> text
     end
   end
 
@@ -138,89 +228,19 @@ defmodule Mix.Tasks.Gpui.Inspect do
   end
 
   defp request(endpoint, cmd, args) do
-    args = args |> Map.reject(fn {_k, v} -> is_nil(v) end)
     args = if endpoint["window"], do: Map.put(args, :window, endpoint["window"]), else: args
+    args = Map.reject(args, fn {_key, value} -> is_nil(value) end)
 
-    {:ok, socket} =
-      :gen_tcp.connect(
-        ~c"127.0.0.1",
-        endpoint["port"],
-        [:binary, packet: :line, active: false],
-        5_000
-      )
-
-    line = JSON.encode!(%{token: endpoint["token"], cmd: cmd, args: args})
-    :ok = :gen_tcp.send(socket, [line, "\n"])
-
-    reply =
-      case recv_line(socket, "") do
-        {:ok, body} -> JSON.decode!(body)
-        {:error, reason} -> Mix.raise("no answer from the app: #{inspect(reason)}")
-      end
-
-    :gen_tcp.close(socket)
-
-    case reply do
-      %{"ok" => true, "result" => result} -> result
-      %{"error" => error} -> Mix.raise(error)
-    end
-  end
-
-  # Long replies arrive in several line-mode chunks (the receive buffer is bounded).
-  defp recv_line(socket, acc) do
-    case :gen_tcp.recv(socket, 0, 120_000) do
-      {:ok, data} ->
-        acc = acc <> data
-        if String.ends_with?(acc, "\n"), do: {:ok, acc}, else: recv_line(socket, acc)
-
-      {:error, reason} ->
-        {:error, reason}
+    case Client.request(endpoint, cmd, args) do
+      {:ok, result} -> result
+      {:error, error} -> Mix.raise(error)
     end
   end
 
   defp endpoint!(opts) do
-    candidates =
-      endpoints()
-      |> Enum.filter(fn e -> is_nil(opts[:app]) or String.contains?(e["app"], opts[:app]) end)
-      |> Enum.filter(fn e -> is_nil(opts[:pid]) or e["os_pid"] == opts[:pid] end)
-
-    case candidates do
-      [] ->
-        Mix.raise(
-          "no running GPUI app to inspect: start it with GPUI_INSPECT=1 (mix help gpui.inspect)"
-        )
-
-      found ->
-        found |> Enum.max_by(& &1["started_at"]) |> Map.put("window", opts[:window])
-    end
-  end
-
-  # Endpoint files of apps that still answer; files left by apps that died are removed.
-  defp endpoints do
-    dir = Path.join(:filename.basedir(:user_cache, "gpui"), "inspect")
-
-    for name <- File.ls!(dir) |> Enum.filter(&String.ends_with?(&1, ".json")),
-        path = Path.join(dir, name),
-        {:ok, body} <- [File.read(path)],
-        {:ok, endpoint} <- [JSON.decode(body)],
-        alive?(endpoint, path),
-        do: endpoint
-  rescue
-    File.Error -> []
-  end
-
-  defp alive?(%{"port" => port}, path) do
-    case :gen_tcp.connect(~c"127.0.0.1", port, [:binary], 1_000) do
-      {:ok, socket} ->
-        :gen_tcp.close(socket)
-        true
-
-      {:error, :econnrefused} ->
-        File.rm(path)
-        false
-
-      {:error, _other} ->
-        false
+    case Client.endpoint(Keyword.take(opts, [:app, :pid, :file])) do
+      {:ok, endpoint} -> Map.put(endpoint, "window", opts[:window])
+      {:error, reason} -> Mix.raise("#{reason} (mix help gpui.inspect)")
     end
   end
 

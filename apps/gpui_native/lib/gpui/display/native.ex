@@ -13,9 +13,16 @@ defmodule GPUI.Display.Native do
 
   Fonts are registered when the display starts; the family applies to every native
   window (component host).
+
+  While inspection is on (`GPUI.Inspector.Server.enabled?/0`) the display keeps the
+  installed menus and file dialog answers an agent queued (`GPUI.Inspector.NativeUI`):
+  `prompt_path/4` takes a queued answer instead of opening the system dialog.
   """
 
   use GenServer
+  require Logger
+
+  alias GPUI.Inspector.NativeUI
 
   @behaviour GPUI.Display
 
@@ -89,14 +96,28 @@ defmodule GPUI.Display.Native do
     do: GenServer.call(display, {:inspect_layout, window_id})
 
   @impl GPUI.Display
-  def inspect_window(display, window_id, capture)
-      when is_integer(window_id) and window_id > 0 and is_binary(capture),
-      do: GenServer.call(display, {:inspect_window, window_id, capture}, 30_000)
+  def inspect_window(display, window_id) when is_integer(window_id) and window_id > 0,
+    do: GenServer.call(display, {:inspect_window, window_id})
+
+  @impl GPUI.Display
+  def capture_window(display, window_id, opts)
+      when is_integer(window_id) and window_id > 0 and is_list(opts) do
+    rect =
+      case Keyword.get(opts, :rect) do
+        nil -> []
+        {x, y, w, h} -> Enum.map([x, y, w, h], &(&1 / 1))
+      end
+
+    GenServer.call(display, {:capture_window, window_id, rect}, 30_000)
+  end
 
   @impl GPUI.Display
   def inject_input(display, window_id, input)
       when is_integer(window_id) and window_id > 0 and is_map(input),
       do: GenServer.call(display, {:inject_input, window_id, input})
+
+  @impl GPUI.Display
+  def native_ui(display, request), do: GenServer.call(display, {:native_ui, request})
 
   @doc "Changes the process-global native component theme and refreshes every window."
   @spec set_theme(GenServer.server(), :light | :dark) :: :ok | {:error, term()}
@@ -137,7 +158,9 @@ defmodule GPUI.Display.Native do
   @doc """
   Shows the system file dialog for window `window_id`. When the user closes it, the window's
   view gets `handle_event(event, %{value: paths})`: a list of chosen paths, or nil when
-  cancelled (or the system couldn't show the dialog). Returns at once.
+  cancelled (or the system couldn't show the dialog). Returns at once. While inspection is
+  on, an answer an agent queued (`GPUI.Inspector.file_chooser/3`) is taken instead and no
+  dialog opens; with none queued, the system dialog opens.
 
   Options: `mode:` `:open` (one file, the default), `:open_many`, `:folder` or `:save` (a path
   for a new file; the system asks before replacing one); `directory:` where a save dialog
@@ -192,7 +215,8 @@ defmodule GPUI.Display.Native do
              Keyword.get(opts, :font_family)
            ),
          :ok <- initialize_theme(runtime, Keyword.get(opts, :theme)) do
-      {:ok, %{runtime: runtime, windows: %{}, resources: %{}}}
+      native_ui = if GPUI.Inspector.Server.enabled?(), do: NativeUI.new()
+      {:ok, %{runtime: runtime, windows: %{}, resources: %{}, native_ui: native_ui}}
     else
       {:error, reason} -> {:stop, reason}
     end
@@ -278,30 +302,39 @@ defmodule GPUI.Display.Native do
   end
 
   def handle_call({:prompt_path, window_id, [event, mode, directory, name]}, _from, state) do
-    reply =
-      case GPUI.Native.Backend.prompt_path(
-             state.runtime,
-             window_id,
-             event,
-             mode,
-             directory,
-             name
-           ) do
-        {:ok, _} -> :ok
-        {:error, reason} -> {:error, reason}
-      end
+    case state.native_ui && NativeUI.prompt(state.native_ui) do
+      {:answer, value, native_ui} ->
+        request = %{window_id: window_id, event: event}
+        {:reply, deliver(state, request, value), %{state | native_ui: native_ui}}
 
-    {:reply, reply, state}
+      :system_dialog ->
+        Logger.info("GPUI inspector: no file_chooser answer queued; the system dialog opens")
+        {:reply, system_prompt(state, window_id, [event, mode, directory, name]), state}
+
+      nil ->
+        {:reply, system_prompt(state, window_id, [event, mode, directory, name]), state}
+    end
   end
 
   def handle_call({:inspect_layout, window_id}, _from, state) do
     {:reply, GPUI.Native.Backend.inspect_layout(state.runtime, window_id), state}
   end
 
-  def handle_call({:inspect_window, window_id, capture}, _from, state) do
+  def handle_call({:inspect_window, window_id}, _from, state) do
     reply =
-      case GPUI.Native.Backend.inspect_window(state.runtime, window_id, capture) do
+      case GPUI.Native.Backend.inspect_window(state.runtime, window_id) do
         {:error, "unknown_window"} -> {:error, :window_not_found}
+        other -> other
+      end
+
+    {:reply, reply, state}
+  end
+
+  def handle_call({:capture_window, window_id, rect}, _from, state) do
+    reply =
+      case GPUI.Native.Backend.capture_window(state.runtime, window_id, rect) do
+        {:error, "unknown_window"} -> {:error, :window_not_found}
+        {:error, "capture_unsupported" <> _} -> {:error, :capture_not_built}
         other -> other
       end
 
@@ -310,7 +343,7 @@ defmodule GPUI.Display.Native do
 
   def handle_call({:inject_input, window_id, input}, _from, state) do
     names = [Map.fetch!(input, :kind), Map.get(input, :button) || "", Map.get(input, :key) || ""]
-    numbers = Enum.map([:x, :y, :delta_x, :delta_y], &((Map.get(input, &1) || 0) / 1))
+    numbers = Enum.map([:x, :y, :delta_x, :delta_y, :clicks], &((Map.get(input, &1) || 0) / 1))
 
     reply =
       case GPUI.Native.Backend.inject_input(
@@ -345,7 +378,23 @@ defmodule GPUI.Display.Native do
         {:error, reason} -> {:error, reason}
       end
 
+    state =
+      if reply == :ok and state.native_ui,
+        do: %{state | native_ui: NativeUI.put_menus(state.native_ui, lines)},
+        else: state
+
     {:reply, reply, state}
+  end
+
+  def handle_call({:native_ui, _request}, _from, %{native_ui: nil} = state),
+    do: {:reply, {:error, :inspection_off}, state}
+
+  def handle_call({:native_ui, :describe}, _from, state),
+    do: {:reply, {:ok, NativeUI.describe(state.native_ui)}, state}
+
+  def handle_call({:native_ui, {:queue_answer, answer}}, _from, state) do
+    native_ui = NativeUI.queue(state.native_ui, answer)
+    {:reply, {:ok, NativeUI.describe(native_ui)}, %{state | native_ui: native_ui}}
   end
 
   def handle_call({:set_theme, mode}, _from, state) do
@@ -356,6 +405,21 @@ defmodule GPUI.Display.Native do
       end
 
     {:reply, reply, state}
+  end
+
+  defp system_prompt(state, window_id, [event, mode, directory, name]) do
+    case GPUI.Native.Backend.prompt_path(state.runtime, window_id, event, mode, directory, name) do
+      {:ok, _} -> :ok
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  # A queued answer reaches the view as the system dialog's would: a native change event.
+  defp deliver(state, request, value) do
+    case GPUI.Native.Backend.inject_event(state.runtime, NativeUI.event(request, value)) do
+      {:ok, _} -> :ok
+      {:error, reason} -> {:error, reason}
+    end
   end
 
   defp async_frame_reply(from, call),

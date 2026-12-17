@@ -183,7 +183,10 @@ defmodule GPUI.InspectorTest do
 
   test "find matches ids, labels and text, case-insensitive", %{runtime: runtime} do
     assert Enum.map(Inspector.find(runtime, "ROW"), & &1.id) == ["row-0"]
-    assert Enum.map(Inspector.find(runtime, "take a"), & &1.text) == ["Take apart"]
+
+    # The text run, and the clickable element it names.
+    assert [%{id: "remove-1", role: "button", name: "Take apart"}, %{text: "Take apart"}] =
+             Inspector.find(runtime, "take a")
   end
 
   test "waiting for something that never appears times out with a reason", %{runtime: runtime} do
@@ -194,7 +197,377 @@ defmodule GPUI.InspectorTest do
     end
   end
 
+  # A form whose display plays the native renderer's part: an injected click on the
+  # checkbox toggles it and typing changes the controlled input, through the app.
+  defmodule FormDisplay do
+    @behaviour GPUI.Display
+
+    alias GPUI.Inspector.NativeUI
+
+    @impl GPUI.Display
+    defdelegate start_link(opts), to: GPUI.Test.Display
+    @impl GPUI.Display
+    defdelegate sync(display, snapshot), to: GPUI.Test.Display
+    @impl GPUI.Display
+    defdelegate drain_events(display), to: GPUI.Test.Display
+    @impl GPUI.Display
+    defdelegate presentation_capabilities(display), to: GPUI.Test.Display
+    @impl GPUI.Display
+    defdelegate await_frame(display, window_id, timeout), to: GPUI.Test.Display
+    @impl GPUI.Display
+    defdelegate frame_token(display, window_id), to: GPUI.Test.Display
+
+    @impl GPUI.Display
+    def inject_event(display, event) do
+      send(owner(), {:display_event, event})
+      GPUI.Test.Display.inject_event(display, event)
+    end
+
+    @impl GPUI.Display
+    def inspect_layout(_display, window_id) do
+      elements =
+        [
+          element(nil, 1, "div", {0, 0, 400, 300}, 0, []),
+          element("name", 2, "input", {10, 10, 200, 30}, 1, ["focus"], role: "textbox"),
+          element("agree", 3, "div", {10, 50, 100, 30}, 2, ["click"], label: "Agree"),
+          element(nil, 4, "text", {15, 55, 50, 20}, 3, [], text: "Agree"),
+          element("save", 5, "div", {10, 90, 80, 30}, 4, ["click"]),
+          element(nil, 6, "text", {15, 95, 40, 20}, 5, [], text: "Save")
+        ] ++ :persistent_term.get({__MODULE__, :extra}, [])
+
+      {:ok,
+       %{
+         window_id: window_id,
+         frame: 3,
+         newly_enabled: false,
+         width: 400.0,
+         height: 300.0,
+         elements: elements
+       }}
+    end
+
+    @impl GPUI.Display
+    def inject_input(_display, _window_id, input) do
+      send(owner(), {:injected, input})
+      handle_input(input, :persistent_term.get({__MODULE__, :runtime}))
+      :ok
+    end
+
+    # Releasing over the checkbox toggles it.
+    defp handle_input(%{kind: "up", x: x, y: y}, runtime)
+         when x >= 10 and x < 110 and y >= 50 and y < 80,
+         do: GPUI.Test.click(runtime, "toggle")
+
+    defp handle_input(%{kind: "key", key: "secondary-a"}, _runtime),
+      do: :persistent_term.put({__MODULE__, :selected}, true)
+
+    defp handle_input(%{kind: "key", key: "backspace"}, runtime),
+      do: GPUI.Test.change(runtime, "named", "")
+
+    # Typing replaces the selection, else appends to the input's value.
+    defp handle_input(%{kind: "text", key: character}, runtime) do
+      selected = :persistent_term.get({__MODULE__, :selected}, false)
+      :persistent_term.put({__MODULE__, :selected}, false)
+      name = if selected, do: "", else: Inspector.assigns(runtime).name
+      GPUI.Test.change(runtime, "named", name <> character)
+    end
+
+    defp handle_input(_input, _runtime), do: :ok
+
+    # Menus and file dialogs as GPUI.Display.Native keeps them while inspecting.
+    @impl GPUI.Display
+    def native_ui(_display, :describe),
+      do: {:ok, NativeUI.describe(native_state())}
+
+    def native_ui(_display, {:queue_answer, answer}) do
+      state = NativeUI.queue(native_state(), answer)
+      :persistent_term.put({__MODULE__, :native_ui}, state)
+      {:ok, NativeUI.describe(state)}
+    end
+
+    defp native_state, do: :persistent_term.get({__MODULE__, :native_ui})
+    defp owner, do: :persistent_term.get({LayoutDisplay, :owner})
+
+    defp element(id, index, tag, {x, y, w, h}, order, features, extra \\ []),
+      do: %{
+        id: id,
+        index: index,
+        tag: tag,
+        x: x / 1,
+        y: y / 1,
+        width: w / 1,
+        height: h / 1,
+        order: order,
+        features: features,
+        role: extra[:role],
+        label: extra[:label],
+        text: extra[:text]
+      }
+
+    def covering(id, bounds, order),
+      do: element(id, 99, "div", bounds, order, ["click"])
+  end
+
+  defmodule FormView do
+    use GPUI.View
+
+    @impl GPUI.View
+    def render(assigns) do
+      ~GPUI"""
+      <div class="flex flex-col">
+        <text_input id="name" value={assigns.name} placeholder="Name" phx-change="named" />
+        <div id="agree" accessibility_role="checkbox" accessibility_label="Agree" accessibility_checked={assigns.agree} phx-click="toggle"><text>Agree</text></div>
+        <div id="save" accessibility_role="button" accessibility_disabled={assigns.saving} phx-click="save"><text>Save</text></div>
+      </div>
+      """
+    end
+
+    @impl GPUI.View
+    def handle_event("named", %{value: value}, assigns) do
+      # A controlled input whose app may rewrite what was typed.
+      value = if assigns.shout, do: String.upcase(value), else: value
+      {:noreply, %{assigns | name: value}}
+    end
+
+    def handle_event("toggle", _event, assigns),
+      do: {:noreply, %{assigns | agree: not assigns.agree}}
+
+    def handle_event("save", _event, assigns), do: {:noreply, assigns}
+
+    def handle_event("open_file", %{value: paths}, assigns),
+      do: {:noreply, %{assigns | file: paths}}
+  end
+
+  defmodule FormApp do
+    use GPUI.Application
+
+    @impl GPUI.Application
+    def mount(args) do
+      assigns =
+        Keyword.merge([name: "", agree: false, saving: false, shout: false, file: nil], args)
+
+      {:ok,
+       [
+         window "Form" do
+           root(FormView, assigns)
+         end
+       ]}
+    end
+  end
+
+  describe "a form" do
+    setup %{runtime: _list} = context do
+      :persistent_term.put({FormDisplay, :native_ui}, GPUI.Inspector.NativeUI.new())
+      :persistent_term.erase({FormDisplay, :extra})
+      :persistent_term.erase({FormDisplay, :selected})
+      args = Map.get(context, :form, [])
+      runtime = start_runtime!(FormApp, display: FormDisplay, args: args)
+      :persistent_term.put({FormDisplay, :runtime}, runtime)
+      %{form: runtime}
+    end
+
+    test "elements carry their state, derived from the rendered tree", %{form: form} do
+      layout = Inspector.layout(form)
+      by_id = Map.new(layout.elements, &{&1[:id], &1})
+
+      assert %{role: "textbox", value: "", editable: true, focused: false, visible: true} =
+               by_id["name"]
+
+      assert %{role: "checkbox", name: "Agree", checked: false, enabled: true} = by_id["agree"]
+      assert %{role: "button", name: "Save", enabled: true} = by_id["save"]
+    end
+
+    test "selectors: role and name, exact or regex text, within, nth, and close candidates",
+         %{form: form} do
+      assert [%{id: "save"}] = Inspector.find(form, role: "button", name: "save")
+      assert [] = Inspector.find(form, role: "button", name: "save", exact: true)
+      assert [%{id: "save"}] = Inspector.find(form, role: "button", name: "Save", exact: true)
+      assert [%{text: "Agree"}] = Inspector.find(form, text: "/^agr/i")
+      assert [%{text: "Save"}] = Inspector.find(form, text: "Save", within: "save")
+      assert [%{id: "agree"}] = Inspector.find(form, has_text: "Agree", test_id: "agree")
+
+      assert %{target: ~s(text "Agree")} = Inspector.hover(form, %{"tag" => "text", "nth" => 0})
+      assert %{target: ~s(text "Save")} = Inspector.hover(form, tag: "text", nth: -1)
+
+      error =
+        assert_raise ArgumentError, fn ->
+          Inspector.click(form, [tag: "text"], timeout: 50)
+        end
+
+      assert error.message =~ "matches 2 elements"
+
+      error =
+        assert_raise ArgumentError, fn ->
+          Inspector.click(form, [role: "button", name: "Sav it"], timeout: 50)
+        end
+
+      assert error.message =~ ~r/close: .*button "Save" #save/
+
+      assert_raise ArgumentError, ~r/unknown selector key "colour"/, fn ->
+        Inspector.find(form, %{"colour" => "red"})
+      end
+    end
+
+    @tag form: [saving: true]
+    test "an action waits for its target to be enabled and says which check failed",
+         %{form: form} do
+      error = assert_raise ArgumentError, fn -> Inspector.click(form, "save", timeout: 100) end
+      assert error.message =~ ~r/timed out after 100ms waiting for "save" to be enabled/
+      refute_received {:injected, %{kind: "down"}}
+
+      assert %{point: [50.0, 105.0]} = Inspector.click(form, "save", force: true)
+    end
+
+    test "an element drawn over the target that takes input is named as covering it",
+         %{form: form} do
+      :persistent_term.put({FormDisplay, :extra}, [
+        FormDisplay.covering("toast", {0, 80, 400, 60}, 9)
+      ])
+
+      error = assert_raise ArgumentError, fn -> Inspector.click(form, "save", timeout: 100) end
+
+      assert error.message =~
+               ~s(to be the one receiving input there: button #toast would take input at [50, 105])
+    end
+
+    test "fill replaces a controlled input's text and waits until it shows it", %{form: form} do
+      assert %{value: "Ada"} = Inspector.fill(form, [role: "textbox", name: "Name"], "Ada")
+      assert Inspector.assigns(form).name == "Ada"
+      assert_received {:injected, %{kind: "focus", key: "name"}}
+
+      assert %{value: "Bo", effect: %{assigns_changed: [:name]}} =
+               Inspector.fill(form, "name", "Bo")
+
+      assert %{value: ""} = Inspector.clear(form, "name")
+    end
+
+    @tag form: [shout: true]
+    test "fill fails with the value shown when the app rewrites the input", %{form: form} do
+      error =
+        assert_raise ArgumentError, fn -> Inspector.fill(form, "name", "ada", timeout: 200) end
+
+      assert error.message =~ ~s(it shows "ADA", not "ada")
+    end
+
+    test "check clicks only when needed and verifies the state", %{form: form} do
+      assert %{checked: true, effect: %{assigns_changed: [:agree]}} =
+               Inspector.check(form, role: "checkbox", name: "Agree")
+
+      assert %{checked: true, effect: %{verdict: "no action: already checked"}} =
+               Inspector.check(form, "agree")
+
+      assert %{checked: false} = Inspector.uncheck(form, "agree")
+
+      assert_raise ArgumentError, ~r/has no checked state/, fn ->
+        Inspector.check(form, "save")
+      end
+    end
+
+    test "expect retries until the state holds, and fails with what it last saw", %{form: form} do
+      assert %{pass: true, observed: "Agree"} = Inspector.expect(form, "agree", text: "agr")
+      assert %{pass: true} = Inspector.expect(form, "agree", %{"checked" => false})
+      assert %{pass: true, observed: 2} = Inspector.expect(form, [tag: "text"], count: 2)
+      assert %{pass: true} = Inspector.expect(form, "nowhere", hidden: true)
+      assert %{pass: true} = Inspector.expect(form, nil, assigns: ["agree"], equals: false)
+
+      error =
+        assert_raise ArgumentError, fn ->
+          Inspector.expect(form, "agree", [checked: true], timeout: 100)
+        end
+
+      assert error.message =~ ~s(expect "agree" checked true failed after 100ms; observed false)
+
+      assert_raise ArgumentError, ~r/observed "Agree"/, fn ->
+        Inspector.expect(form, "agree", [text: "agree", exact: true], timeout: 50)
+      end
+    end
+
+    test "the aria snapshot outlines roles, names and state", %{form: form} do
+      assert Inspector.aria_snapshot(form).snapshot ==
+               """
+               - textbox "Name"
+               - checkbox "Agree"
+               - button "Save"
+               """
+
+      Inspector.check(form, "agree")
+
+      assert Inspector.aria_snapshot(form, within: "agree").snapshot ==
+               "- checkbox \"Agree\" [checked]\n"
+    end
+
+    test "queued file answers go to the next prompts in order; none queued means the system dialog",
+         %{form: form} do
+      assert %{queued: [["/tmp/a.txt"]]} = Inspector.file_chooser(form, ["/tmp/a.txt"])
+      assert %{queued: [["/tmp/a.txt"], nil]} = Inspector.file_chooser(form, :cancel)
+      assert %{queued: [["/tmp/a.txt"], nil]} = Inspector.file_chooser(form)
+
+      state = :persistent_term.get({FormDisplay, :native_ui})
+      assert {:answer, ["/tmp/a.txt"], state} = GPUI.Inspector.NativeUI.prompt(state)
+      assert {:answer, nil, state} = GPUI.Inspector.NativeUI.prompt(state)
+      assert :system_dialog = GPUI.Inspector.NativeUI.prompt(state)
+    end
+
+    test "menus list what set_menus installed; menu sends an item's command", %{form: form} do
+      lines = ["menu\tFile", "item\tSave\tsave\tprimary-s", "separator"]
+      state = GPUI.Inspector.NativeUI.put_menus(GPUI.Inspector.NativeUI.new(), lines)
+      :persistent_term.put({FormDisplay, :native_ui}, state)
+
+      assert [%{name: "File", items: [%{label: "Save", command: "save", shortcut: "primary-s"}]}] =
+               Inspector.menus(form)
+
+      assert %{command: "save"} = Inspector.menu(form, ["file", "save"])
+      assert_received {:display_event, %{type: :command, event: "save"}}
+
+      assert_raise ArgumentError, ~r/no item "Quit" in File; items: "Save"/, fn ->
+        Inspector.menu(form, ["File", "Quit"])
+      end
+    end
+
+    test "dblclick, press with modifiers on a target, and window actions reach the display",
+         %{form: form} do
+      Inspector.dblclick(form, "agree")
+      assert_received {:injected, %{kind: "down", clicks: 1}}
+      assert_received {:injected, %{kind: "down", clicks: 2}}
+
+      Inspector.press(form, "s", target: "name", modifiers: ["primary", "shift"])
+      assert_received {:injected, %{kind: "focus", key: "name"}}
+      assert_received {:injected, %{kind: "key", key: "secondary-shift-s"}}
+
+      Inspector.resize(form, {640, 480})
+      assert_received {:injected, %{kind: "resize", x: 640, y: 480}}
+
+      assert %{closed: false} = Inspector.close(form, timeout: 50)
+      assert_received {:display_event, %{type: :window_close_request}}
+    end
+  end
+
   describe "endpoint" do
+    test "every command has an agent-facing spec with a JSON-Schema object of its arguments" do
+      specs = GPUI.Inspector.Server.specs()
+      assert Enum.map(specs, & &1.name) == GPUI.Inspector.Server.commands()
+
+      for %{name: name, description: description, args: args} <- specs do
+        assert String.length(description) > 20, "#{name} needs a description"
+        assert %{"type" => "object", "properties" => properties, "required" => required} = args
+        assert required -- Map.keys(properties) == [], "#{name} requires undeclared args"
+        assert JSON.decode!(JSON.encode!(args)) == args
+      end
+    end
+
+    test "selector targets travel as JSON objects", %{runtime: runtime} do
+      assert [%{id: "remove-1"}] =
+               GPUI.Inspector.Server.run(runtime, "find", %{
+                 "query" => %{"role" => "button", "name" => "take apart"}
+               })
+
+      assert %{pass: true} =
+               GPUI.Inspector.Server.run(runtime, "expect", %{
+                 "target" => "grip-0",
+                 "visible" => true
+               })
+    end
+
     test "commands map onto the inspector; unknown ones raise; values become JSON-safe",
          %{runtime: runtime} do
       assert GPUI.Inspector.Server.run(runtime, "find", %{"query" => "grip"}) |> length() == 1

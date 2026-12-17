@@ -14,17 +14,22 @@ defmodule GPUI.Inspector.Server do
       {"token": "...", "cmd": "drag", "args": {"from": "grip-1", "to": "row-2"}}
       {"ok": true, "result": {...}}            or  {"ok": false, "error": "..."}
 
-  Commands (see `commands/0`), each taking `window`; a target is an element id, an
-  accessibility label, a text run's text, or `[x, y]`:
+  `specs/0` (also the `specs` command) describes every command with a JSON-Schema of its
+  arguments, written for an agent; `commands/0` lists their names. Window commands take
+  `window`; a target is an element id, an accessibility label, a text run's text,
+  `[x, y]`, or a selector object (`GPUI.Inspector.Locator`):
 
-    * looking: `windows`, `layout`, `tree` (`all`), `find` (`query`), `at` (`x`, `y`),
-      `dialogs`, `assigns`, `events` (`limit`), `screenshot` (`path`);
-    * acting: `click` (`target`, `modifiers`, `button`), `drag` (`from`, `to`, `steps`),
-      `move` / `down` / `up` (`target`, `button`), `scroll` (`target`, `dx`, `dy`),
-      `scroll_to` (`target`), `key` (`key`), `type` (`text`, `into`);
-    * waiting: `settle`, `wait_for` (`query`, `gone`, `timeout`);
-    * the application: `logs` (`since`, `level`), `mark`, `health`, `attest`, `reload`,
-      `eval` (`code`), `capabilities`.
+    * looking: `aria_snapshot`, `find`, `layout`, `tree`, `at`, `windows`, `dialogs`,
+      `assigns`, `events`, `screenshot` (without a `path` the reply carries the PNG
+      base64-encoded);
+    * acting (waiting until the target is actionable): `click`, `dblclick`, `hover`,
+      `fill`, `clear`, `check`, `uncheck`, `select_option`, `press`, `type`, `focus`,
+      `blur`, `drag`, `scroll`, `scroll_to`, and low-level `move` / `down` / `up`;
+    * the window and the OS-drawn UI: `resize`, `activate`, `close`, `menus`, `menu`,
+      `file_chooser`;
+    * asserting and waiting: `expect`, `settle`, `wait_for`;
+    * the application: `logs`, `mark`, `health`, `attest`, `reload`, `eval`,
+      `capabilities`, `specs`.
 
   The endpoint also keeps a buffer of recent `Logger` messages (`GPUI.Inspector.Log`).
   """
@@ -33,6 +38,7 @@ defmodule GPUI.Inspector.Server do
   require Logger
 
   alias GPUI.Inspector
+  alias GPUI.Inspector.Diagnostics
 
   @doc "Starts an endpoint for `runtime` when inspection is turned on; otherwise nothing."
   @spec maybe_start(pid(), module()) :: :ok
@@ -153,7 +159,10 @@ defmodule GPUI.Inspector.Server do
   defp handle_line(line, runtime, token) do
     with {:ok, %{} = request} <- JSON.decode(line),
          ^token <- request["token"] do
-      %{ok: true, result: jsonable(run(runtime, request["cmd"], request["args"] || %{}))}
+      %{
+        ok: true,
+        result: reply(request["cmd"], run(runtime, request["cmd"], request["args"] || %{}))
+      }
     else
       {:error, _decode} -> %{ok: false, error: "the request is not a JSON object"}
       {:ok, _not_an_object} -> %{ok: false, error: "the request is not a JSON object"}
@@ -168,9 +177,522 @@ defmodule GPUI.Inspector.Server do
       %{ok: false, error: "the application didn't answer: #{inspect(reason)}"}
   end
 
-  @commands ~w(windows layout tree find at dialogs assigns events screenshot click drag move
-               down up scroll scroll_to key type settle wait_for logs mark health attest
-               reload eval capabilities)
+  @window %{"type" => "integer", "description" => "Window id (default: the first window)."}
+  @timeout %{
+    "type" => "integer",
+    "description" => "Milliseconds to wait for the target to be actionable (default 5000)."
+  }
+  @force %{
+    "type" => "boolean",
+    "description" => "Skip the actionability checks (visible, stable, enabled, receives input)."
+  }
+  @modifiers %{
+    "type" => "array",
+    "items" => %{"type" => "string", "enum" => ~w(shift alt ctrl cmd primary)},
+    "description" => "Modifiers held: primary is cmd on macOS and ctrl elsewhere."
+  }
+  @button %{"type" => "string", "enum" => ~w(left right middle), "description" => "Default left."}
+  @selector_properties %{
+    "role" => %{
+      "type" => "string",
+      "description" =>
+        "Accessibility role: button, textbox, checkbox, switch, combobox, slider, tab, " <>
+          "listitem, dialog, img, text, ... (a clickable element without a role is a button)."
+    },
+    "name" => %{"type" => "string", "description" => "Accessible name (label, else its text)."},
+    "text" => %{"type" => "string", "description" => "A text run's text, or a control's label."},
+    "label" => %{"type" => "string", "description" => "Accessibility label."},
+    "test_id" => %{"type" => "string", "description" => "The element's id, exactly."},
+    "tag" => %{"type" => "string", "description" => "Tag: div, text, input, ui_button, ..."},
+    "has_text" => %{"type" => "string", "description" => "Text anywhere inside the element."},
+    "within" => %{"description" => "Another target the element must be inside."},
+    "nth" => %{
+      "type" => "integer",
+      "description" => "Which match, in document order: 0 first, -1 last."
+    },
+    "exact" => %{
+      "type" => "boolean",
+      "description" =>
+        "Match name/text/label/has_text whole and case-sensitively (default: case-insensitive substring)."
+    }
+  }
+  @target %{
+    "description" =>
+      "The element to act on: an element id, accessibility label or a text run's exact text " <>
+        "(a string); [x, y] window points; or a selector object such as " <>
+        ~s({"role": "button", "name": "Save"} or {"text": "/^Total/i", "within": "summary"}) <>
+        ". Text values written /pattern/flags are regular expressions. A selector must match " <>
+        "one element unless it sets nth; errors list the matches or the closest candidates.",
+    "oneOf" => [
+      %{"type" => "string"},
+      %{"type" => "array", "items" => %{"type" => "number"}, "minItems" => 2, "maxItems" => 2},
+      %{"type" => "object", "properties" => @selector_properties, "additionalProperties" => false}
+    ]
+  }
+  @action_result "Returns the events the app handled and an effect: {handled, assigns_changed, " <>
+                   "redrawn, verdict}; a verdict of \"no effect: nothing handled\" means nothing answered."
+  @waits "Waits (timeout, default 5000 ms) until the target"
+
+  @specs [
+    %{
+      name: "specs",
+      description: "These command descriptions with JSON-Schema arguments.",
+      args: %{}
+    },
+    %{
+      name: "windows",
+      description:
+        "The app's windows: id, title, size, platform, screen bounds (points), scale and whether focused.",
+      args: %{}
+    },
+    %{
+      name: "aria_snapshot",
+      description:
+        ~s(Start here. The window as an accessibility outline, one line per visible element ) <>
+          ~s(with a role: `- button "Save" [disabled]`, `- textbox "Title": value`, ) <>
+          ~s(`- checkbox "Agree" [checked]`, `- text: ...`, nested as on screen. Use the role ) <>
+          ~s(and name in a selector target \({"role": "button", "name": "Save"}\). Returns ) <>
+          ~s({snapshot}; format "tree" returns {nodes} instead.),
+      args: %{
+        "within" => Map.put(@target, "description", "Limit to this element's subtree."),
+        "format" => %{"type" => "string", "enum" => ~w(yaml tree)},
+        "window" => @window
+      }
+    },
+    %{
+      name: "find",
+      description:
+        "Elements matching query, in paint order, each with id, index, tag, x, y, width, height " <>
+          "(window points), features (click, drag_source, drop_target, pointer, focus, scroll), " <>
+          "role, name, label, text and state: visible, enabled, checked, selected, value, " <>
+          "focused, editable. A string query matches id, label, name or text by case-insensitive " <>
+          "substring; a selector object matches as targets do (all matches).",
+      args: %{
+        "query" => Map.put(@target, "description", "String or selector object."),
+        "window" => @window
+      },
+      required: ["query"]
+    },
+    %{
+      name: "layout",
+      description:
+        "Every laid-out element of the last frame (as find returns them) with the window's width and height.",
+      args: %{"window" => @window}
+    },
+    %{
+      name: "tree",
+      description:
+        "The rendered tree: tag, id, text, label, events (phx-* names), drag_id and, when laid out, " <>
+          "bounds, features and state. Without all, nodes without any of those are flattened away.",
+      args: %{"all" => %{"type" => "boolean"}, "window" => @window}
+    },
+    %{
+      name: "at",
+      description:
+        "What is under a window point: the stack of elements topmost first, and per interaction " <>
+          "(click, drag_source, drop_target, pointer, focus, scroll) the element that would take it.",
+      args: %{"x" => %{"type" => "number"}, "y" => %{"type" => "number"}, "window" => @window},
+      required: ["x", "y"]
+    },
+    %{
+      name: "screenshot",
+      description:
+        "PNG of the window, or of one element with `target` (any target; scrolled into view " <>
+          "first). The app renders its last frame offscreen, so it works whether or not the " <>
+          "window is visible or covered, identically on macOS, Windows and Linux. With `path` the " <>
+          "PNG is written there and {path, width, height} returned; without, the reply is {png: " <>
+          "base64, mime: \"image/png\", width, height}. Sizes are pixels (points × the window's scale).",
+      args: %{
+        "path" => %{
+          "type" => "string",
+          "description" => "Absolute file path to write the PNG to; omit to get the PNG inline."
+        },
+        "target" => Map.put(@target, "description", "The element to crop to."),
+        "window" => @window
+      }
+    },
+    %{
+      name: "dialogs",
+      description:
+        "Open in-window dialogs: id, title and their buttons (id, label, text), each clickable.",
+      args: %{"window" => @window}
+    },
+    %{
+      name: "assigns",
+      description: "The window's root view assigns.",
+      args: %{"window" => @window}
+    },
+    %{
+      name: "events",
+      description: "The last events the app handled, newest last.",
+      args: %{"limit" => %{"type" => "integer", "description" => "Default 50."}}
+    },
+    %{
+      name: "click",
+      description:
+        "Click the target's centre (move, press, release). #{@waits} is visible (scrolled into " <>
+          "view), stable, enabled and would receive the click; on timeout the error names the " <>
+          "failing check and what covers it. #{@action_result}",
+      args: %{
+        "target" => @target,
+        "modifiers" => @modifiers,
+        "button" => @button,
+        "click_count" => %{"type" => "integer"},
+        "timeout" => @timeout,
+        "force" => @force,
+        "window" => @window
+      },
+      required: ["target"]
+    },
+    %{
+      name: "dblclick",
+      description: "Double-click the target; waits as click does. #{@action_result}",
+      args: %{
+        "target" => @target,
+        "modifiers" => @modifiers,
+        "button" => @button,
+        "timeout" => @timeout,
+        "force" => @force,
+        "window" => @window
+      },
+      required: ["target"]
+    },
+    %{
+      name: "hover",
+      description:
+        "Move the pointer over the target. #{@waits} is visible, stable and would receive it. #{@action_result}",
+      args: %{
+        "target" => @target,
+        "modifiers" => @modifiers,
+        "timeout" => @timeout,
+        "force" => @force,
+        "window" => @window
+      },
+      required: ["target"]
+    },
+    %{
+      name: "fill",
+      description:
+        "Replace an input's text: focus it, select all, type text a key at a time (controlled " <>
+          "inputs see each keystroke). #{@waits} is visible, enabled and editable, then until it " <>
+          "shows the text; fails with the value shown if the app rewrote it. #{@action_result}",
+      args: %{
+        "target" => @target,
+        "text" => %{"type" => "string"},
+        "timeout" => @timeout,
+        "force" => @force,
+        "window" => @window
+      },
+      required: ["target", "text"]
+    },
+    %{
+      name: "clear",
+      description: "Empty an input (fill with \"\"). #{@action_result}",
+      args: %{"target" => @target, "timeout" => @timeout, "force" => @force, "window" => @window},
+      required: ["target"]
+    },
+    %{
+      name: "check",
+      description:
+        "Check a checkbox or switch: no-op (verdict \"no action: already checked\") when it is; " <>
+          "else click it and wait until it reads checked, failing if it doesn't. #{@action_result}",
+      args: %{"target" => @target, "timeout" => @timeout, "force" => @force, "window" => @window},
+      required: ["target"]
+    },
+    %{
+      name: "uncheck",
+      description: "Uncheck a checkbox or switch; as check. #{@action_result}",
+      args: %{"target" => @target, "timeout" => @timeout, "force" => @force, "window" => @window},
+      required: ["target"]
+    },
+    %{
+      name: "select_option",
+      description:
+        "Choose an option (its value or label) in a select or combobox (ui_select, ui_combobox) " <>
+          "with the keyboard as a person would, then wait until it shows the value. Errors list " <>
+          "the options. #{@action_result}",
+      args: %{
+        "target" => @target,
+        "option" => %{"type" => "string"},
+        "timeout" => @timeout,
+        "force" => @force,
+        "window" => @window
+      },
+      required: ["target", "option"]
+    },
+    %{
+      name: "press",
+      description:
+        "Press a keystroke through the window's key bindings and focused input: enter, escape, " <>
+          "tab, down, backspace, shift-tab, ctrl-s, cmd-s, primary-s (cmd on macOS, ctrl " <>
+          "elsewhere). With target, focus that element first. #{@action_result}",
+      args: %{
+        "key" => %{"type" => "string"},
+        "target" => @target,
+        "modifiers" => @modifiers,
+        "window" => @window
+      },
+      required: ["key"]
+    },
+    %{
+      name: "type",
+      description:
+        "Type text into the focused input, one keystroke per character; with into, click that " <>
+          "target first. Prefer fill to replace a field's text. #{@action_result}",
+      args: %{"text" => %{"type" => "string"}, "into" => @target, "window" => @window},
+      required: ["text"]
+    },
+    %{
+      name: "focus",
+      description:
+        "Move keyboard focus to the target without clicking it; fails if it can't take focus. #{@action_result}",
+      args: %{"target" => @target, "timeout" => @timeout, "window" => @window},
+      required: ["target"]
+    },
+    %{
+      name: "blur",
+      description: "Take keyboard focus away from whatever has it. #{@action_result}",
+      args: %{"window" => @window}
+    },
+    %{
+      name: "drag",
+      description:
+        "Press at from, move to to in steps (default 12, a frame apart), release. Returns an " <>
+          "outcome: where it dropped, or why not (no drag source under the press, never over a " <>
+          "drop target, released over something that is none). #{@action_result}",
+      args: %{
+        "from" => @target,
+        "to" => @target,
+        "steps" => %{"type" => "integer"},
+        "timeout" => @timeout,
+        "force" => @force,
+        "window" => @window
+      },
+      required: ["from", "to"]
+    },
+    %{
+      name: "move",
+      description:
+        "Low-level: move the pointer to the target without actionability checks; with button, " <>
+          "the button counts as held (continuing a down). #{@action_result}",
+      args: %{
+        "target" => @target,
+        "button" => @button,
+        "modifiers" => @modifiers,
+        "window" => @window
+      },
+      required: ["target"]
+    },
+    %{
+      name: "down",
+      description:
+        "Low-level: move to the target and press (and hold) the button. #{@action_result}",
+      args: %{
+        "target" => @target,
+        "button" => @button,
+        "modifiers" => @modifiers,
+        "window" => @window
+      },
+      required: ["target"]
+    },
+    %{
+      name: "up",
+      description:
+        "Low-level: move to the target with the button held and release it. #{@action_result}",
+      args: %{
+        "target" => @target,
+        "button" => @button,
+        "modifiers" => @modifiers,
+        "window" => @window
+      },
+      required: ["target"]
+    },
+    %{
+      name: "scroll",
+      description:
+        "Scroll by dx/dy points with the pointer over the target (positive dy scrolls down). #{@action_result}",
+      args: %{
+        "target" => @target,
+        "dx" => %{"type" => "number"},
+        "dy" => %{"type" => "number"},
+        "window" => @window
+      },
+      required: ["target"]
+    },
+    %{
+      name: "scroll_to",
+      description:
+        "Scroll the scrollable areas holding the target until it is in view; returns its bounds.",
+      args: %{"target" => @target, "timeout" => @timeout, "window" => @window},
+      required: ["target"]
+    },
+    %{
+      name: "resize",
+      description:
+        "Resize the window's content to width × height points, as dragging its edge would. " <>
+          "Returns the size it has after. #{@action_result}",
+      args: %{
+        "width" => %{"type" => "number"},
+        "height" => %{"type" => "number"},
+        "window" => @window
+      },
+      required: ["width", "height"]
+    },
+    %{
+      name: "activate",
+      description: "Bring the window and app to the front with keyboard focus. #{@action_result}",
+      args: %{"window" => @window}
+    },
+    %{
+      name: "close",
+      description:
+        "Ask to close the window, as its close button does; the view may refuse. Returns {closed, events}.",
+      args: %{"timeout" => @timeout, "window" => @window}
+    },
+    %{
+      name: "menus",
+      description:
+        "The application menu bar: each menu's name and items (label, command, shortcut). Needs GPUI_INSPECT=1.",
+      args: %{}
+    },
+    %{
+      name: "menu",
+      description:
+        ~s(Choose a menu item by path [menu, item], e.g. ["File", "Save"] \(case-insensitive\); ) <>
+          "its command reaches the window as choosing it from the menu bar does. #{@action_result}",
+      args: %{
+        "path" => %{
+          "type" => "array",
+          "items" => %{"type" => "string"},
+          "minItems" => 2,
+          "maxItems" => 2
+        },
+        "window" => @window
+      },
+      required: ["path"]
+    },
+    %{
+      name: "file_chooser",
+      description:
+        "Answers the app's next system file dialog (open/save/folder): paths (chosen files) or " <>
+          "cancel: true. Call it BEFORE the action that opens the dialog; that dialog then doesn't " <>
+          "open and the app receives the answer. A dialog opened with nothing queued is the OS's " <>
+          "own, which an agent can't answer. Without arguments, reports the queued answers.",
+      args: %{
+        "paths" => %{"type" => "array", "items" => %{"type" => "string"}},
+        "cancel" => %{"type" => "boolean"}
+      }
+    },
+    %{
+      name: "expect",
+      description:
+        "Assert, retrying each frame until it holds or timeout (default 5000 ms). Give one of: " <>
+          "text (contains, case-insensitive; exact: true for whole-string; /regex/), value, visible, " <>
+          "hidden (absent counts), enabled, disabled, checked, focused, count (matches of target), " <>
+          "or assigns (a key path) with equals (no target). Returns {pass: true, observed}; fails " <>
+          "with the last observed value.",
+      args: %{
+        "target" => @target,
+        "text" => %{"type" => "string"},
+        "value" => %{},
+        "visible" => %{"type" => "boolean"},
+        "hidden" => %{"type" => "boolean"},
+        "enabled" => %{"type" => "boolean"},
+        "disabled" => %{"type" => "boolean"},
+        "checked" => %{"type" => "boolean"},
+        "focused" => %{"type" => "boolean"},
+        "count" => %{"type" => "integer"},
+        "assigns" => %{"type" => "array", "items" => %{"type" => ["string", "integer"]}},
+        "equals" => %{"description" => "The value assigns at the path must equal."},
+        "exact" => %{"type" => "boolean"},
+        "timeout" => @timeout,
+        "window" => @window
+      }
+    },
+    %{
+      name: "settle",
+      description:
+        "Wait until the app is quiet (no queued events) and has drawn its last change.",
+      args: %{"window" => @window}
+    },
+    %{
+      name: "wait_for",
+      description:
+        "Wait until something matching query (as find) is laid out, or with gone until nothing is. Returns the matches.",
+      args: %{
+        "query" => Map.put(@target, "description", "String or selector object."),
+        "gone" => %{"type" => "boolean"},
+        "timeout" => @timeout,
+        "window" => @window
+      },
+      required: ["query"]
+    },
+    %{
+      name: "logs",
+      description: "Recent Logger messages since a mark, at level or above.",
+      args: %{
+        "since" => %{"type" => "integer", "description" => "A mark from the mark command."},
+        "level" => %{"type" => "string", "enum" => ~w(debug info notice warning error)}
+      }
+    },
+    %{
+      name: "mark",
+      description: "A mark to read logs from (logs since), to see what one action logged.",
+      args: %{}
+    },
+    %{
+      name: "health",
+      description:
+        "Whether runtime, session and display are alive, their queues and memory, logged errors and " <>
+          "warnings, and whether the display is in step.",
+      args: %{}
+    },
+    %{
+      name: "attest",
+      description:
+        "Whether every loaded module matches its compiled file (stale lists the rest).",
+      args: %{}
+    },
+    %{
+      name: "reload",
+      description:
+        "Recompile edited project code into the running app and redraw; reports diagnostics.",
+      args: %{}
+    },
+    %{
+      name: "eval",
+      description: "Evaluate Elixir in the app with `runtime` bound; returns the value.",
+      args: %{"code" => %{"type" => "string"}},
+      required: ["code"]
+    },
+    %{
+      name: "capabilities",
+      description: "The commands, platform, and whether screenshots and input work here.",
+      args: %{}
+    }
+  ]
+
+  @commands Enum.map(@specs, & &1.name)
+
+  @doc """
+  Every command: `name`, a `description` written for an agent, and `args`, a JSON-Schema
+  object for its arguments. Development tools turn these into tools one to one.
+  """
+  @spec specs() :: [%{name: String.t(), description: String.t(), args: map()}]
+  def specs do
+    for spec <- @specs do
+      %{
+        name: spec.name,
+        description: spec.description,
+        args: %{
+          "type" => "object",
+          "properties" => spec.args,
+          "required" => Map.get(spec, :required, []),
+          "additionalProperties" => false
+        }
+      }
+    end
+  end
 
   @doc "The commands the endpoint serves."
   @spec commands() :: [String.t()]
@@ -178,144 +700,148 @@ defmodule GPUI.Inspector.Server do
 
   @doc false
   def run(runtime, cmd, args) do
-    opts = if args["window"], do: [window: args["window"]], else: []
-    diagnostics = GPUI.Inspector.Diagnostics
+    if cmd not in @commands,
+      do:
+        raise(
+          ArgumentError,
+          "unknown command #{inspect(cmd)} (commands: #{Enum.join(@commands, ", ")})"
+        )
 
-    case cmd do
-      "windows" ->
-        Inspector.windows(runtime)
+    command(runtime, cmd, args, opts(args))
+  end
 
-      "layout" ->
-        Inspector.layout(runtime, opts)
+  @option_keys ~w(window timeout force modifiers button click_count exact)
 
-      "tree" ->
-        Inspector.tree(runtime, [all: args["all"] == true] ++ opts)
-
-      "find" ->
-        Inspector.find(runtime, fetch!(args, "query"), opts)
-
-      "at" ->
-        Inspector.at(runtime, {fetch!(args, "x"), fetch!(args, "y")}, opts)
-
-      "dialogs" ->
-        Inspector.dialogs(runtime, opts)
-
-      "assigns" ->
-        Inspector.assigns(runtime, opts)
-
-      "events" ->
-        Inspector.events(runtime, args["limit"] || 50)
-
-      "screenshot" ->
-        Inspector.screenshot(runtime, fetch!(args, "path"), opts)
-
-      "click" ->
-        Inspector.click(runtime, target(fetch!(args, "target")), press(args) ++ opts)
-
-      "drag" ->
-        drag(runtime, args, opts)
-
-      "move" ->
-        Inspector.move(runtime, target(fetch!(args, "target")), press(args) ++ opts)
-
-      "down" ->
-        Inspector.down(runtime, target(fetch!(args, "target")), press(args) ++ opts)
-
-      "up" ->
-        Inspector.up(runtime, target(fetch!(args, "target")), press(args) ++ opts)
-
-      "scroll" ->
-        scroll(runtime, args, opts)
-
-      "scroll_to" ->
-        Inspector.scroll_to(runtime, fetch!(args, "target"), opts)
-
-      "key" ->
-        Inspector.key(runtime, fetch!(args, "key"), opts)
-
-      "type" ->
-        type(runtime, args, opts)
-
-      "settle" ->
-        Inspector.settle(runtime, opts)
-
-      "wait_for" ->
-        wait_for(runtime, args, opts)
-
-      "logs" ->
-        logs(args)
-
-      "mark" ->
-        %{mark: GPUI.Inspector.Log.mark()}
-
-      "health" ->
-        diagnostics.health(runtime)
-
-      "attest" ->
-        diagnostics.attest()
-
-      "reload" ->
-        diagnostics.reload(runtime)
-
-      "eval" ->
-        diagnostics.eval(runtime, fetch!(args, "code"))
-
-      "capabilities" ->
-        diagnostics.capabilities(runtime)
-
-      other ->
-        raise ArgumentError,
-              "unknown command #{inspect(other)} (commands: #{Enum.join(@commands, ", ")})"
+  defp opts(args) do
+    for key <- @option_keys, Map.has_key?(args, key), value = args[key], value != nil do
+      {String.to_existing_atom(key), value}
     end
   end
 
-  defp type(runtime, args, opts) do
-    into = if args["into"], do: [into: target(args["into"])], else: []
+  defp command(_runtime, "specs", _args, _opts), do: specs()
+  defp command(runtime, "windows", _args, _opts), do: Inspector.windows(runtime)
+  defp command(runtime, "layout", _args, opts), do: Inspector.layout(runtime, opts)
+
+  defp command(runtime, "aria_snapshot", args, opts) do
+    extra = for key <- ~w(within format)a, value = args[Atom.to_string(key)], do: {key, value}
+    Inspector.aria_snapshot(runtime, extra ++ opts)
+  end
+
+  defp command(runtime, "tree", args, opts),
+    do: Inspector.tree(runtime, [all: args["all"] == true] ++ opts)
+
+  defp command(runtime, "find", args, opts),
+    do: Inspector.find(runtime, fetch!(args, "query"), opts)
+
+  defp command(runtime, "at", args, opts),
+    do: Inspector.at(runtime, {fetch!(args, "x"), fetch!(args, "y")}, opts)
+
+  defp command(runtime, "dialogs", _args, opts), do: Inspector.dialogs(runtime, opts)
+  defp command(runtime, "assigns", _args, opts), do: Inspector.assigns(runtime, opts)
+  defp command(runtime, "events", args, _opts), do: Inspector.events(runtime, args["limit"] || 50)
+  defp command(runtime, "screenshot", args, opts), do: screenshot(runtime, args, opts)
+
+  defp command(runtime, cmd, args, opts)
+       when cmd in ~w(click dblclick hover clear check uncheck focus scroll_to move down up),
+       do: apply(Inspector, String.to_existing_atom(cmd), [runtime, fetch!(args, "target"), opts])
+
+  defp command(runtime, "fill", args, opts),
+    do: Inspector.fill(runtime, fetch!(args, "target"), fetch!(args, "text"), opts)
+
+  defp command(runtime, "select_option", args, opts),
+    do: Inspector.select_option(runtime, fetch!(args, "target"), fetch!(args, "option"), opts)
+
+  defp command(runtime, "press", args, opts) do
+    target = if args["target"], do: [target: args["target"]], else: []
+    Inspector.press(runtime, fetch!(args, "key"), target ++ opts)
+  end
+
+  defp command(runtime, "type", args, opts) do
+    into = if args["into"], do: [into: args["into"]], else: []
     Inspector.type(runtime, fetch!(args, "text"), into ++ opts)
   end
 
-  defp wait_for(runtime, args, opts) do
-    extra =
-      [gone: args["gone"] == true, timeout: args["timeout"]]
-      |> Enum.reject(fn {_key, value} -> is_nil(value) end)
+  defp command(runtime, "blur", _args, opts), do: Inspector.blur(runtime, opts)
 
-    Inspector.wait_for(runtime, fetch!(args, "query"), extra ++ opts)
+  defp command(runtime, "drag", args, opts) do
+    steps = if args["steps"], do: [steps: args["steps"]], else: []
+    Inspector.drag(runtime, fetch!(args, "from"), fetch!(args, "to"), steps ++ opts)
   end
 
-  defp logs(args) do
+  defp command(runtime, "scroll", args, opts),
+    do:
+      Inspector.scroll(runtime, fetch!(args, "target"), {args["dx"] || 0, args["dy"] || 0}, opts)
+
+  defp command(runtime, "resize", args, opts),
+    do: Inspector.resize(runtime, {fetch!(args, "width"), fetch!(args, "height")}, opts)
+
+  defp command(runtime, "activate", _args, opts), do: Inspector.activate(runtime, opts)
+  defp command(runtime, "close", _args, opts), do: Inspector.close(runtime, opts)
+  defp command(runtime, "menus", _args, opts), do: Inspector.menus(runtime, opts)
+
+  defp command(runtime, "menu", args, opts),
+    do: Inspector.menu(runtime, fetch!(args, "path"), opts)
+
+  defp command(runtime, "file_chooser", args, opts) do
+    answer =
+      cond do
+        args["cancel"] == true -> :cancel
+        is_list(args["paths"]) -> args["paths"]
+        true -> nil
+      end
+
+    Inspector.file_chooser(runtime, answer, opts)
+  end
+
+  defp command(runtime, "expect", args, opts) do
+    assertion = Map.drop(args, ~w(target window timeout force modifiers button click_count))
+    Inspector.expect(runtime, args["target"], assertion, opts)
+  end
+
+  defp command(runtime, "settle", _args, opts), do: Inspector.settle(runtime, opts)
+
+  defp command(runtime, "wait_for", args, opts) do
+    gone = if args["gone"] == true, do: [gone: true], else: []
+    Inspector.wait_for(runtime, fetch!(args, "query"), gone ++ opts)
+  end
+
+  defp command(_runtime, "logs", args, _opts) do
     level = String.to_existing_atom(args["level"] || "debug")
     GPUI.Inspector.Log.since(args["since"] || 0, level)
   end
 
-  defp drag(runtime, args, opts) do
-    steps = if args["steps"], do: [steps: args["steps"]], else: []
+  defp command(_runtime, "mark", _args, _opts), do: %{mark: GPUI.Inspector.Log.mark()}
+  defp command(runtime, "health", _args, _opts), do: Diagnostics.health(runtime)
+  defp command(_runtime, "attest", _args, _opts), do: Diagnostics.attest()
+  defp command(runtime, "reload", _args, _opts), do: Diagnostics.reload(runtime)
+  defp command(runtime, "eval", args, _opts), do: Diagnostics.eval(runtime, fetch!(args, "code"))
+  defp command(runtime, "capabilities", _args, _opts), do: Diagnostics.capabilities(runtime)
 
-    Inspector.drag(
-      runtime,
-      target(fetch!(args, "from")),
-      target(fetch!(args, "to")),
-      steps ++ opts
-    )
+  # A screenshot's base64 PNG is the reply's payload, not a blob to elide.
+  defp reply("screenshot", %{png: png} = shot),
+    do: shot |> Map.delete(:png) |> jsonable() |> Map.put(:png, png)
+
+  # An accessibility outline is text an agent reads whole, however long.
+  defp reply("aria_snapshot", %{snapshot: snapshot}), do: %{snapshot: snapshot}
+
+  defp reply(_cmd, result), do: jsonable(result)
+
+  # Without a path the PNG travels in the reply, base64-encoded.
+  defp screenshot(runtime, args, opts) do
+    target = if args["target"], do: [target: args["target"]], else: []
+
+    case Inspector.screenshot(runtime, args["path"], target ++ opts) do
+      %{png: png} = shot -> %{shot | png: Base.encode64(png)}
+      written -> written
+    end
   end
 
-  defp scroll(runtime, args, opts) do
-    delta = {args["dx"] || 0, args["dy"] || 0}
-    Inspector.scroll(runtime, target(fetch!(args, "target")), delta, opts)
+  defp fetch!(args, key) do
+    case Map.fetch(args, key) do
+      {:ok, value} when value != nil -> value
+      _missing -> raise ArgumentError, "#{key} is required"
+    end
   end
-
-  defp press(args) do
-    [modifiers: args["modifiers"], button: args["button"]]
-    |> Enum.reject(fn {_key, value} -> value in [nil, []] end)
-  end
-
-  defp target([x, y]) when is_number(x) and is_number(y), do: {x, y}
-  defp target(id) when is_binary(id), do: id
-
-  defp target(other),
-    do: raise(ArgumentError, "a target is an id, a label or [x, y], not #{inspect(other)}")
-
-  defp fetch!(args, key),
-    do: Map.get(args, key) || raise(ArgumentError, "#{key} is required")
 
   @doc false
   def jsonable(%_{} = struct), do: struct |> Map.from_struct() |> jsonable()

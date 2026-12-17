@@ -13,19 +13,50 @@
 - `GPUI.Inspector` inspects and drives a running app: every element's, text run's,
   image's and `GPUI.UI` control's laid-out bounds, paint order and interactions
   (`layout/2`, `tree/2`, `find/3` by id, label or text), what a press, drag or drop
-  at a point reaches (`at/3`), open dialogs (`dialogs/2`), window screenshots
-  (`screenshot/3`), and real pointer, key and typing input dispatched into the window
-  regardless of focus (`click/3`, `drag/4` with a dropped-or-why-not `outcome`,
-  `move/3`, `down/3`, `up/3`, `scroll/4`, `scroll_to/3`, `key/3`, `type/3`), each
+  at a point reaches (`at/3`), open dialogs (`dialogs/2`), PNG screenshots of a window
+  or of one element (`screenshot/3` with `target:`, written to a path or returned as
+  bytes) that the app renders itself, with no external capture tool, the same on
+  macOS, Windows and Linux and whether or not the window is covered (also
+  `GPUI.Runtime.capture_window/3`), and real pointer, key and typing input
+  dispatched into the window regardless of focus (`click/3`, `drag/4` with a
+  dropped-or-why-not `outcome`, `move/3`, `down/3`, `up/3`, `scroll/4`,
+  `scroll_to/3`, `press/3`, `type/3`), each
   reporting its `effect` (events handled, assigns changed, redrawn, a verdict).
   `settle/2` and `wait_for/3` wait on the app. `GPUI.Inspector.Log` keeps recent log
   messages behind marks; `GPUI.Inspector.Diagnostics` reports health, stale modules
   (`attest/0`), recompiles into the running app (`reload/1`) and evaluates code. With
   `GPUI_INSPECT=1` each runtime opens a local endpoint for `mix gpui.inspect` and
   other tools (`GPUI.Inspector.Server`). Displays provide it through the optional
-  `GPUI.Display.inspect_layout/2`, `inject_input/3` and `inspect_window/3`
-  callbacks; the native display records layout only once something asks.
-  `GPUI_INSPECT_FILE` names the endpoint file, for harnesses that start the app.
+  `c:GPUI.Display.inspect_layout/2`, `inject_input/3`, `inspect_window/2` and
+  `capture_window/3` callbacks; the native display records layout only once
+  something asks. `GPUI_INSPECT_FILE` names the endpoint file, for harnesses that
+  start the app.
+- `GPUI.Inspector` drives an app the way Playwright drives a page, for agents:
+  - every element carries its state: `visible` (not zero-sized, outside the window
+    or clipped away by a scrolling container), `enabled`, `checked`, `selected`,
+    `value`, `focused`, `editable`, its `role` and accessible `name`;
+    `aria_snapshot/2` outlines the window as an accessibility tree;
+  - targets can be selectors (`GPUI.Inspector.Locator`): `role` with `name`, `text`
+    (substring, `exact: true`, or `/regex/`), `label`, `test_id`, `tag`,
+    `has_text`, `within`, `nth`; a target that matches nothing names the closest
+    candidates, one that matches several lists them;
+  - actions wait until their target exists, is visible (scrolling it into view),
+    stable, enabled and would receive the input, and say which check failed and
+    what covers it when it never does (`force: true` skips the checks);
+  - new actions: `dblclick/3`, `hover/3`, `fill/4` and `clear/3` (verified, so an
+    app that rewrites a controlled input is reported), `check/3` and `uncheck/3`,
+    `select_option/4`, `focus/3`, `blur/2`, `press/3` (replacing `key/3`, with a
+    `target:` and `modifiers:`), and window `resize/3`, `activate/2`, `close/2`;
+  - `expect/4` asserts text, value, visibility, enabled, checked, focus, a match
+    count or an assigns path, retrying until it holds and reporting what it last
+    saw;
+  - with `GPUI_INSPECT=1`, `file_chooser/3` queues the answer to the next file
+    dialog, which then opens no system dialog (with nothing queued the system
+    dialog opens as usual); `menus/2` lists the application menus and `menu/3`
+    chooses an item;
+  - `GPUI.Inspector.Server.specs/0` (the `specs` command) describes every endpoint
+    command with a JSON-Schema of its arguments, and `GPUI.Inspector.Client` finds
+    running apps and talks to them; `mix gpui.inspect` gains every new command.
 - `div` containers can be application drag sources (`drag_id`, `drag_label`,
   `drag_image`, `phx-item-drag-start`, `phx-item-drag-end`) and drop targets
   (`phx-item-drag-over`, `phx-item-drop`, `drop_axis`) for reordering within a

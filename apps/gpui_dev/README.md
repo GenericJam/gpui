@@ -1,0 +1,135 @@
+# GPUI Dev
+
+A development server for [GPUI](https://github.com/elixir-crab/gpui) applications.
+It lets an agent (or a person) launch your app, drive its windows with real input,
+look at them, and read what the app printed — without anyone clicking around.
+
+`mix gpui.server` serves, on `127.0.0.1` only:
+
+- **`/mcp`** — a [Model Context Protocol](https://modelcontextprotocol.io) endpoint
+  (Streamable HTTP). Agents launch, stop and restart apps, read their output, and
+  use every inspector command: `windows`, `tree`, `find`, `at`, `click`, `drag`,
+  `type`, `press`, `scroll`, `wait_for`, `screenshot` (returned as an image), `logs`,
+  `eval`, and the rest.
+- **`/`** — a dashboard: running apps, launch/stop/restart, each window's screenshot
+  or a live view, recent events, Logger messages and process output.
+- **`/stream?app=HANDLE&window=ID&fps=4`** — a window as a live
+  `multipart/x-mixed-replace` PNG stream (open it in a browser or an `<img>`).
+
+Everything goes through each app's inspector endpoint (`GPUI_INSPECT=1`), so it
+behaves the same on macOS, Windows and Linux; nothing shells out to screenshot or
+input tools.
+
+## Installation
+
+Add it as a development dependency next to your GPUI dependency:
+
+```elixir
+def deps do
+  [
+    {:gpui_native, "== 0.2.0"},
+    {:gpui_dev, "== 0.2.0", only: :dev, runtime: false}
+  ]
+end
+```
+
+## Start the server
+
+```bash
+mix gpui.server                 # http://127.0.0.1:4050
+mix gpui.server --port 0        # any free port
+mix gpui.server --token SECRET  # fixed token (or GPUI_DEV_TOKEN); random per run otherwise
+mix gpui.server --open          # also open the dashboard
+```
+
+It prints how to connect:
+
+```text
+GPUI dev server
+  Dashboard: http://127.0.0.1:4050/?token=...
+  MCP:       http://127.0.0.1:4050/mcp  (Authorization: Bearer ...)
+
+Connect Claude Code:
+  claude mcp add --transport http gpui http://127.0.0.1:4050/mcp --header "Authorization: Bearer ..."
+```
+
+and writes the same details (`url`, `mcp_url`, `dashboard_url`, `token`, `port`,
+`os_pid`) to `server.json` in the `gpui/dev` user cache directory
+(`~/Library/Caches/gpui/dev/server.json` on macOS, `~/.cache/gpui/dev/server.json`
+on Linux, `%LOCALAPPDATA%\gpui\Cache\dev\server.json` on Windows), or to
+`GPUI_DEV_SERVER_FILE` / `--file`. The file is readable only by you.
+
+The token is the password for the run. A new token invalidates earlier MCP
+configurations, so give a fixed one with `--token` or `GPUI_DEV_TOKEN` if you
+don't want to re-add the server after every restart.
+
+## Connect an agent
+
+**Claude Code**
+
+```bash
+claude mcp add --transport http gpui http://127.0.0.1:4050/mcp \
+  --header "Authorization: Bearer $GPUI_DEV_TOKEN"
+```
+
+**Any MCP client with Streamable HTTP**
+
+```json
+{
+  "mcpServers": {
+    "gpui": {
+      "type": "http",
+      "url": "http://127.0.0.1:4050/mcp",
+      "headers": { "Authorization": "Bearer YOUR_TOKEN" }
+    }
+  }
+}
+```
+
+The server speaks MCP protocol versions 2024-11-05 through 2025-11-25 and answers
+every request with a JSON body.
+
+## Tools
+
+Host tools manage app processes:
+
+| Tool | What it does |
+| --- | --- |
+| `apps` | Apps the server can drive: those it launched, and any other app running with `GPUI_INSPECT=1`. Each has a `handle`. |
+| `launch` | Starts an app (`command`, default `mix run --no-halt`; `cwd`; `env`; `name`) with inspection on, waits until it can be driven, and captures its stdout/stderr. |
+| `stop` | Asks the app to stop, then kills it after 5 s. |
+| `restart` | Stops and starts it again with the same command. |
+| `output` | Captured stdout/stderr; pass the returned `next` as `since` to read only newer lines. |
+
+Without an `app` argument, `stop`, `restart` and `output` act on the most recently
+launched app that is still running, or else the most recently launched one.
+
+Every inspector command of the running app is also a tool, described by the app
+itself, with an extra optional `app` argument (a handle, an OS pid, or part of the
+app module's name; default: the most recently started app). `screenshot` without a
+`path` returns the PNG as image content. An app's failure comes back as a tool error
+carrying its message.
+
+A typical session:
+
+```text
+launch {"command": "mix run --no-halt priv/demo.exs"}
+find {"query": "Save"}
+click {"target": "save"}
+wait_for {"query": "Saved"}
+screenshot {}
+stop {"app": "app-1"}
+```
+
+## Apps not started by the server
+
+Any GPUI app started with `GPUI_INSPECT=1` shows up in `apps` and the dashboard;
+its handle is its OS pid. `stop`, `restart` and `output` only apply to apps the
+server launched.
+
+## Notes
+
+- Apps launched by the server are stopped when the server shuts down normally. If
+  the server is killed, they keep running; stop them yourself.
+- The `launch` command line is split like a shell would split it, but it is not run
+  by a shell: no pipes, redirection or variable expansion. Use `env` for variables.

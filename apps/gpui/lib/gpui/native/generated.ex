@@ -102,7 +102,11 @@ defmodule GPUI.Native.Generated do
         :erlang.nif_error(:nif_not_loaded)
       end
 
-      def inspect_window(_runtime, _window_id, _capture) do
+      def inspect_window(_runtime, _window_id) do
+        :erlang.nif_error(:nif_not_loaded)
+      end
+
+      def capture_window(_runtime, _window_id, _rect) do
         :erlang.nif_error(:nif_not_loaded)
       end
 

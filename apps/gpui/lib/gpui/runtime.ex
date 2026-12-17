@@ -27,6 +27,9 @@ defmodule GPUI.Runtime do
   use GPUI.Display.FrameAPI
 
   @call_timeout 5_000
+  @capture_timeout 30_000
+  # Display callbacks the runtime forwards for `GPUI.Inspector`.
+  @display_calls [:inspect_layout, :inject_input, :inspect_window, :capture_window, :native_ui]
   @event_history_limit 1_000
   @sync_retry_interval 50
 
@@ -159,19 +162,36 @@ defmodule GPUI.Runtime do
   def inspect_layout(runtime, window_id),
     do: GenServer.call(runtime, {:display_call, :inspect_layout, [window_id]}, @call_timeout)
 
+  @doc "A window's place on screen from the display (see `GPUI.Inspector.windows/1`)."
+  @spec inspect_window(GenServer.server(), pos_integer()) :: {:ok, map()} | {:error, term()}
+  def inspect_window(runtime, window_id),
+    do: GenServer.call(runtime, {:display_call, :inspect_window, [window_id]}, @call_timeout)
+
   @doc """
-  A window's place on screen from the display, and with a `capture` path its pixels where
-  the display can read them (see `GPUI.Inspector.screenshot/3`).
+  A window's pixels as PNG, rendered by the display from the window's last frame (no
+  screen capture, so the window may be covered): `%{png:, width:, height:, scale:}` with
+  the size in pixels. `rect: {x, y, width, height}` (window points) crops the capture.
+  Displays without capture return `{:error, :unsupported}`.
   """
-  @spec inspect_window(GenServer.server(), pos_integer(), String.t()) ::
-          {:ok, map()} | {:error, term()}
-  def inspect_window(runtime, window_id, capture),
+  @spec capture_window(GenServer.server(), pos_integer(), keyword()) ::
+          {:ok, %{png: binary(), width: pos_integer(), height: pos_integer(), scale: float()}}
+          | {:error, term()}
+  def capture_window(runtime, window_id, opts \\ []),
     do:
       GenServer.call(
         runtime,
-        {:display_call, :inspect_window, [window_id, capture]},
-        @call_timeout
+        {:display_call, :capture_window, [window_id, opts]},
+        @capture_timeout
       )
+
+  @doc """
+  The display's native UI while inspection is on: menus and file prompts (see
+  `c:GPUI.Display.native_ui/2` and `GPUI.Inspector`).
+  """
+  @spec native_ui(GenServer.server(), :describe | {:queue_answer, [String.t()] | :cancel}) ::
+          {:ok, map()} | {:error, term()}
+  def native_ui(runtime, request),
+    do: GenServer.call(runtime, {:display_call, :native_ui, [request]}, @call_timeout)
 
   @doc "Dispatches real pointer or key input into a window (see `GPUI.Inspector`)."
   @spec inject_input(GenServer.server(), pos_integer(), map()) :: :ok | {:error, term()}
@@ -389,7 +409,7 @@ defmodule GPUI.Runtime do
   end
 
   def handle_call({:display_call, callback, args}, from, state)
-      when callback in [:inspect_layout, :inject_input, :inspect_window] do
+      when callback in @display_calls do
     :ok =
       GPUI.Display.Support.reply_from_display(
         state.display_module,

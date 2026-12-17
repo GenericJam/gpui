@@ -2446,7 +2446,6 @@ dependencies = [
 [[package]]
 name = "gpui_linux"
 version = "0.1.0"
-source = "git+https://github.com/zed-industries/zed#1662f5f3f6497c5f80830ccdca1edfd1fc0c6c6a"
 dependencies = [
  "accesskit",
  "accesskit_unix",
@@ -2464,6 +2463,7 @@ dependencies = [
  "gpui_util",
  "gpui_wgpu",
  "http_client",
+ "image",
  "libc",
  "log",
  "notify-rust",
@@ -2556,6 +2556,7 @@ dependencies = [
  "gpui-component-assets",
  "gpui_components",
  "gpui_core",
+ "gpui_linux",
  "gpui_platform",
  "image",
  "libc",
@@ -2563,7 +2564,6 @@ dependencies = [
  "rustler",
  "smallvec",
  "unicode-segmentation",
- "x11rb",
 ]
 
 [[package]]
@@ -2626,7 +2626,6 @@ dependencies = [
 [[package]]
 name = "gpui_wgpu"
 version = "0.1.0"
-source = "git+https://github.com/zed-industries/zed#1662f5f3f6497c5f80830ccdca1edfd1fc0c6c6a"
 dependencies = [
  "anyhow",
  "bytemuck",
@@ -2635,6 +2634,7 @@ dependencies = [
  "etagere",
  "gpui",
  "gpui_util",
+ "image",
  "itertools 0.14.0",
  "log",
  "parking_lot",

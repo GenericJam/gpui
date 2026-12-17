@@ -8,6 +8,73 @@ focused input, and does not depend on which window has focus, so an agent (or yo
 a terminal) can reproduce "dragging this doesn't work" exactly — and every action says
 what it changed.
 
+It is built for agents as Playwright is for web pages: every element reports its
+state, targets are selectors, actions wait until they can act, assertions retry, and
+the parts the operating system draws (file dialogs, the menu bar) are driveable in the
+library, the same on macOS, Windows and Linux.
+
+## The agent loop
+
+1. **Launch** the app with `GPUI_INSPECT=1` (`GPUI_INSPECT=1 mix run --no-halt`, or
+   through `mix gpui.server`, which starts and attaches to it for you).
+2. **Look**: `aria_snapshot` outlines the window as an accessibility tree, one line per
+   element with a role, its name and state:
+
+   ```text
+   - textbox "Title": Invoice 7
+   - checkbox "Send copy" [checked]
+   - combobox "Language": rust
+   - button "Save" [disabled]
+   ```
+
+   `find` returns the matching elements with bounds and state (`visible`, `enabled`,
+   `checked`, `selected`, `value`, `focused`, `editable`).
+3. **Act** on a target taken from what you saw, preferably a selector:
+   `fill '{"role": "textbox", "name": "Title"}' "Invoice 8"`, `check "Send copy"`,
+   `select_option language Zig`, `click '{"role": "button", "name": "Save"}'`,
+   `press enter`, `menu File Save`. Each action waits until its target is there,
+   visible (scrolled into view), stable, enabled and would itself receive the input,
+   then reports the events the app handled and an `effect`. When it can't, the error
+   says which check failed and what covers the target.
+4. **Expect** the outcome instead of sleeping: `expect status text Saved`,
+   `expect '{"role": "button", "name": "Save"}' disabled`,
+   `expect assigns document.title '"Invoice 8"'`. It retries until the condition holds
+   or the timeout passes, and fails with what it last observed.
+5. **Screenshot** when a picture says more: `screenshot /tmp/after.png --target summary`.
+
+Over the endpoint (`mix gpui.server` turns each command into an MCP tool) the same
+commands take JSON arguments; `specs` describes them all with JSON-Schema.
+
+### Targets
+
+A target is an element `id`, an accessibility label, a text run's exact text, `X,Y`
+window points, or a selector object:
+
+| key        | matches                                                            |
+|------------|--------------------------------------------------------------------|
+| `role`     | `button`, `textbox`, `checkbox`, `switch`, `combobox`, `slider`, … (a clickable element without a role is a `button`) |
+| `name`     | the accessible name: label, else the text inside                   |
+| `text`     | a text run's text, or a control's label                             |
+| `label`    | the accessibility label                                            |
+| `test_id`  | the element's `id`, exactly                                        |
+| `tag`      | `div`, `text`, `input`, `ui_button`, …                             |
+| `has_text` | text anywhere inside                                               |
+| `within`   | another target the element must be inside                          |
+| `nth`      | which match in document order (0 first, -1 last)                   |
+| `exact`    | match text whole and case-sensitively, not as a substring          |
+
+Text written `/pattern/flags` is a regular expression. A selector must match one
+element unless it sets `nth`; otherwise the error lists the matches. A target that
+matches nothing names the closest candidates.
+
+### File dialogs and menus
+
+With `GPUI_INSPECT=1`, queue the answer before the action that opens a file dialog
+(`file_chooser /tmp/report.pdf`, or `--cancel`): `prompt_path` then takes it and no
+system dialog opens. With nothing queued the system dialog opens as usual, and only a
+person can answer it. `file_chooser` alone lists the queued answers. `menus` lists the
+application menus and `menu File Save` chooses an item as the menu bar would.
+
 ## Turning it on
 
 Start the application with `GPUI_INSPECT=1` (or `config :gpui, inspect: true` in a dev
@@ -52,8 +119,8 @@ mix do deps.loadpaths --no-deps-check + gpui.inspect layout
 
 ### What an action did
 
-`click`, `drag`, `move`, `down`, `up`, `scroll`, `key` and `type` wait for the app to
-settle, then report the events it handled and an `effect`:
+Every action (`click`, `fill`, `check`, `drag`, `press`, `type`, `menu`, ...) waits for
+the app to settle, then reports the events it handled and an `effect`:
 
 ```json
 {"handled": 1, "assigns_changed": ["screen"], "redrawn": true, "verdict": "changed state"}
@@ -75,8 +142,10 @@ A drag also reports an `outcome`, which is usually the diagnosis:
 ### Typing
 
 `type TEXT` types into the focused input, one character at a time with the app handling
-each, as a person types; `--into TARGET` clicks the target first. `key` sends one
-keystroke (`enter`, `backspace`, `ctrl-a`, `cmd-s`) through the window's key bindings.
+each, as a person types; `--into TARGET` clicks the target first. `fill TARGET TEXT`
+replaces an input's text and checks it shows it afterwards. `press` sends one keystroke
+(`enter`, `backspace`, `ctrl-a`, `cmd-s`, `primary-s`) through the window's key
+bindings, to `--target` when given.
 
 ### Waiting
 
@@ -100,9 +169,16 @@ disappears), failing after `--timeout` milliseconds (default 5000).
 
 ### Screenshots
 
-`screenshot PATH` writes a PNG of the window. X11 windows are read directly; elsewhere
-the platform's own tool captures the window's screen rectangle (`screencapture` on
-macOS, PowerShell on Windows, `grim` on Wayland), so the window must be visible there.
+`screenshot PATH` writes a PNG of the window; `--target TARGET` crops it to one element.
+The app renders its last frame again offscreen for it (gpui's own renderer, no capture
+tool), so it works the same on macOS, Windows, X11 and Wayland, and whether or not the
+window is covered by other windows. Over the endpoint, a `screenshot` without `path`
+returns the PNG base64-encoded; from Elixir, `GPUI.Inspector.screenshot(runtime, nil,
+target: "save")` returns its bytes.
+
+Capture relies on gpui's test-support features, which make gpui draw eagerly, so only
+development builds of the native library include it (any `MIX_ENV` except `prod` and
+`release`). In a production build, `screenshot` reports that it was left out.
 
 ## From Elixir
 
@@ -110,7 +186,9 @@ macOS, PowerShell on Windows, `grim` on Wayland), so the window must be visible 
 runtime = hd(GPUI.Inspector.runtimes())
 GPUI.Inspector.layout(runtime)
 GPUI.Inspector.drag(runtime, "grip-3", {640, 410}, steps: 20)
-GPUI.Inspector.key(runtime, "cmd-s")
+GPUI.Inspector.fill(runtime, [role: "textbox", name: "Title"], "Invoice 8")
+GPUI.Inspector.press(runtime, "primary-s")
+GPUI.Inspector.expect(runtime, "status", text: "Saved")
 ```
 
 ## What is visible

@@ -118,7 +118,15 @@ fn inspect_layout<'a>(
 fn inspect_window<'a>(
     _runtime: ResourceArc<RuntimeResource>,
     _window_id: u64,
-    _capture: String,
+) -> NifResult<Term<'a>> {
+    real_gpui_disabled()
+}
+#[rustler::nif(schedule = "DirtyIo")]
+#[allow(unused_variables)]
+fn capture_window<'a>(
+    _runtime: ResourceArc<RuntimeResource>,
+    _window_id: u64,
+    _rect: Vec<f64>,
 ) -> NifResult<Term<'a>> {
     real_gpui_disabled()
 }

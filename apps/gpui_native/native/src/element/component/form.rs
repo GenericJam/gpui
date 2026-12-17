@@ -266,6 +266,10 @@ pub(crate) fn render_input_component(
         .as_ref()
         .map(|_value| input.state.read(context.cx).value().to_string());
     let focus_handle = input.state.focus_handle(context.cx);
+    // Registered under its id, so the inspector can focus it and report whether it is.
+    if let Ok(mut handles) = context.runtime.focus_handles.lock() {
+        handles.insert((context.window_id, node.id.clone()), focus_handle.clone());
+    }
     if request_focus && node.focus_request > 0 {
         let requested_focus = focus_handle.clone();
         context.window.defer(context.cx, move |window, cx| {

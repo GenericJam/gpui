@@ -1,40 +1,71 @@
 defmodule GPUI.Inspector do
   @moduledoc """
-  Inspects and drives a running GPUI application the way a person would: where every
-  element is on screen, what is under a point, real pointer, key and text input dispatched
-  into the window (hit testing, drag thresholds, drop targets and focused inputs included,
-  whichever window has focus), screenshots, and what each action changed.
+  Inspects and drives a running GPUI application the way a person would, with the
+  waiting a test runner does: where every element is and what state it is in, what is
+  under a point, real pointer, key and text input dispatched into the window (hit
+  testing, drag thresholds, drop targets and focused inputs included, whichever window
+  has focus), the application's menus and file dialogs, screenshots, assertions that
+  retry until they hold, and what each action changed.
 
   Every function takes a `GPUI.Runtime` (`runtimes/0` lists this node's) and options:
 
     * `:window` - a window id; the first window by default.
 
-  Positions are window points from the content's top-left. A *target* is an element `id`,
-  an accessibility label, a text run's text, or `{x, y}`.
+  Positions are window points from the content's top-left. A *target* is an element id,
+  an accessibility label, a text run's text, `{x, y}`, or a selector such as
+  `[role: "button", name: "Save"]` or `%{text: "/^Total/", within: "summary"}` (see
+  `GPUI.Inspector.Locator`).
 
-  Actions (`click/3`, `drag/4`, `type/3`, `key/3`, ...) return the events the application
-  handled and an `effect`: how many events, which root assigns changed, and whether the
-  window drew a new frame, so "did that do anything?" has an answer.
+  ## Elements and their state
 
-  Layout and input come from the display (`GPUI.Display.inspect_layout/2`,
-  `inject_input/3`, `inspect_window/3`; the native display records layout once anything
-  asks). A renderer-independent test display has a tree and assigns but no layout. With
-  `GPUI_INSPECT=1` each runtime opens a local endpoint for `mix gpui.inspect`
-  (`GPUI.Inspector.Server`) and keeps a log of recent `Logger` messages (`logs/1`).
+  `layout/2`, `find/3` and `tree/2` give each element its bounds, `features` (the
+  interactions it handles) and state: `visible` (non-zero size, inside the window and not
+  clipped away by a scrolling or clipping container), `enabled`, `checked`, `selected`,
+  `value` (inputs and selects), `focused`, `editable`, its `role` and accessible `name`.
+  `aria_snapshot/2` gives the same as a compact accessibility tree.
+
+  ## Actions wait until they can act
+
+  Before acting on an element target, an action waits (up to `:timeout` ms, 5000 by
+  default) until it can: the target exists and, depending on the action, is visible
+  (scrolled into view first when inside a scrollable area), stable (the same bounds two
+  frames running), enabled, editable, and would itself receive input at the point aimed
+  at (nothing else that handles input drawn over it, no open dialog in front of it). On
+  timeout the error names the check that failed and what covers the element. `force:
+  true` skips the checks.
+
+  Actions (`click/3`, `fill/4`, `check/3`, `drag/4`, `press/3`, `menu/3`, ...) return the
+  events the application handled and an `effect`: how many events, which root assigns
+  changed, and whether the window drew a new frame, so "did that do anything?" has an
+  answer. `expect/4` asserts a condition, retrying until it holds.
+
+  Layout, input and pixels come from the display (`c:GPUI.Display.inspect_layout/2`,
+  `inject_input/3`, `inspect_window/2`, `capture_window/3`, `native_ui/2`; the native
+  display records layout once anything asks). A renderer-independent test display has a
+  tree and assigns but no layout. With `GPUI_INSPECT=1` each runtime opens a local
+  endpoint for `mix gpui.inspect` and agents (`GPUI.Inspector.Server`), keeps a log of
+  recent `Logger` messages (`logs/1`), and holds file dialogs for `file_chooser/3`.
 
       runtime = hd(GPUI.Inspector.runtimes())
-      GPUI.Inspector.find(runtime, "Take apart")
-      GPUI.Inspector.drag(runtime, "grip-doc-1-page-a", "row-doc-1-2")
-      #=> %{outcome: "dropped on row-doc-1-2 (after)", effect: %{...}, events: [...]}
+      GPUI.Inspector.fill(runtime, [role: "textbox", name: "Title"], "Invoice")
+      GPUI.Inspector.click(runtime, [role: "button", name: "Save"])
+      GPUI.Inspector.expect(runtime, "status", text: "Saved")
   """
 
+  alias GPUI.Inspector.{Locator, Model}
   alias GPUI.Runtime
 
   @settle_ms 60
   @layout_attempts 20
+  @timeout 5_000
+  @scroll_attempts 20
 
-  @typedoc "An element id, an accessibility label, a text run's text, or a window point."
-  @type target :: String.t() | {number(), number()}
+  @pointer_checks [:visible, :stable, :enabled, :receives]
+  @hover_checks [:visible, :stable, :receives]
+  @state_keys [:role, :name, :visible, :enabled, :checked, :selected, :value, :focused, :editable]
+
+  @typedoc "An element id, label or text, a window point, or a selector (`GPUI.Inspector.Locator`)."
+  @type target :: Locator.t()
 
   @doc "The `GPUI.Runtime` processes running on this node."
   @spec runtimes() :: [pid()]
@@ -60,8 +91,8 @@ defmodule GPUI.Inspector do
     for window <- snapshot!(runtime).windows do
       base = %{id: window.id, title: window[:title], size: size(window[:size])}
 
-      case Runtime.inspect_window(runtime, window.id, "") do
-        {:ok, %{window: info}} ->
+      case Runtime.inspect_window(runtime, window.id) do
+        {:ok, info} ->
           Map.merge(base, %{
             platform: info.platform,
             screen: Map.take(info, [:x, :y, :width, :height]),
@@ -79,21 +110,36 @@ defmodule GPUI.Inspector do
   defp size(other), do: other
 
   @doc """
-  The window's elements as laid out in the last complete frame (containers, text runs and
-  images): `id` (when it has one), `index` (pre-order position in the tree), `tag`, `x`,
-  `y`, `width`, `height`, paint `order` (later is drawn over earlier), `features` (`click`,
-  `drag_source`, `drop_target`, `pointer`, `focus`, `scroll`), `role`, `label`, `text`.
+  The window's elements as laid out in the last complete frame (containers, text runs,
+  images, inputs and controls): `id` (when it has one), `index` (pre-order position in
+  the tree), `tag`, `x`, `y`, `width`, `height`, paint `order` (later is drawn over
+  earlier), `features` (`click`, `drag_source`, `drop_target`, `pointer`, `focus`,
+  `scroll`), `role`, `name`, `label`, `text`, and state: `visible`, `enabled`, `checked`,
+  `selected`, `value`, `focused`, `editable` (each when it applies).
   """
   @spec layout(GenServer.server(), keyword()) :: map()
   def layout(runtime, opts \\ []) do
     window_id = window_id(runtime, opts)
-    fresh_layout(runtime, window_id, @layout_attempts)
+    model = model(runtime, window_id)
+
+    %{
+      window_id: window_id,
+      frame: model.frame,
+      width: elem(model.viewport, 2),
+      height: elem(model.viewport, 3),
+      elements: Enum.map(model.elements, &Model.public/1)
+    }
+  end
+
+  defp model(runtime, window_id) do
+    layout = fresh_layout(runtime, window_id, @layout_attempts)
+    Model.build(layout, window(runtime, window: window_id).root.tree)
   end
 
   defp fresh_layout(runtime, window_id, attempts) do
     case Runtime.inspect_layout(runtime, window_id) do
       {:ok, %{frame: frame, newly_enabled: false} = layout} when frame > 0 ->
-        Map.drop(layout, [:newly_enabled])
+        layout
 
       {:ok, _not_yet} when attempts > 0 ->
         # Recording was just turned on, or no frame has been drawn since: draw one.
@@ -103,7 +149,7 @@ defmodule GPUI.Inspector do
         fresh_layout(runtime, window_id, attempts - 1)
 
       {:ok, layout} ->
-        Map.drop(layout, [:newly_enabled])
+        layout
 
       {:error, :unsupported} ->
         raise ArgumentError, "this display has no layout to inspect (not GPUI.Display.Native)"
@@ -115,16 +161,24 @@ defmodule GPUI.Inspector do
 
   @doc """
   The window's rendered tree, each node with its `tag`, `id`, `text`, `label`, `events`
-  (`phx-*` names and values), `drag_id` and, when laid out, `bounds` and `features`.
-  Without `all: true`, nodes carrying none of those are left out and their children take
-  their place.
+  (`phx-*` names and values), `drag_id` and, when laid out, `bounds`, `features` and its
+  state (`role`, `name`, `visible`, `enabled`, `checked`, `selected`, `value`,
+  `focused`, `editable`). Without `all: true`, nodes carrying none of those are left out
+  and their children take their place.
   """
   @spec tree(GenServer.server(), keyword()) :: map() | [map()]
   def tree(runtime, opts \\ []) do
     window = window(runtime, opts)
-    elements = layout_elements(runtime, window.id)
-    by_id = for %{id: id} = e <- elements, id != nil, into: %{}, do: {id, e}
-    by_index = Map.new(elements, &{&1.index, &1})
+
+    laid_out =
+      try do
+        model(runtime, window.id).elements
+      rescue
+        ArgumentError -> []
+      end
+
+    by_index = Map.new(laid_out, &{&1.index, &1})
+    by_id = for %{id: id} = e <- laid_out, id != nil, into: %{}, do: {id, e}
     {nodes, _next} = node(window.root.tree, 0, {by_id, by_index}, Keyword.get(opts, :all, false))
 
     case nodes do
@@ -133,19 +187,12 @@ defmodule GPUI.Inspector do
     end
   end
 
-  defp layout_elements(runtime, window_id) do
-    layout(runtime, window: window_id).elements
-  rescue
-    ArgumentError -> []
-  end
-
   # Walks the payload in the order the native renderer numbers it: every element and
   # every bare text child counts one; a <text> element's own string is part of it.
-  # Text runs and images are laid out without their id, so they match by position.
   defp node(%{type: :text, attrs: attrs, children: children}, index, laid_out, _all?) do
     text = children |> Enum.filter(&is_binary/1) |> Enum.join()
-    bounds = match(laid_out, nil, index, fn e -> e.text == text end)
-    {[compact(%{tag: :text, id: attrs[:id], text: text}, bounds)], index + 1}
+    element = match(laid_out, attrs[:id], index, fn e -> e[:text] == text end)
+    {[compact(%{tag: :text, id: attrs[:id], text: text}, element)], index + 1}
   end
 
   defp node(%{type: type, attrs: attrs, children: children}, index, laid_out, all?) do
@@ -157,7 +204,7 @@ defmodule GPUI.Inspector do
     {texts, elements} = Enum.split_with(children, &is_binary/1)
     id = attrs[:id]
     tag = Atom.to_string(type)
-    bounds = match(laid_out, if(type != :img, do: id), index, &(&1.tag == tag))
+    element = match(laid_out, id, index, &(&1.tag == tag))
 
     events =
       for {key, value} <- attrs,
@@ -178,7 +225,7 @@ defmodule GPUI.Inspector do
           class: if(all?, do: attrs[:class]),
           children: elements
         },
-        bounds
+        element
       )
 
     keep? = all? or Enum.any?([:id, :text, :label, :events, :drag_id], &Map.has_key?(node, &1))
@@ -201,33 +248,40 @@ defmodule GPUI.Inspector do
     end
   end
 
-  defp compact(node, laid_out) do
+  defp compact(node, nil), do: Map.reject(node, fn {_key, value} -> value in [nil, []] end)
+
+  defp compact(node, element) do
     node
-    |> Map.merge(%{
-      bounds: laid_out && Map.take(laid_out, [:x, :y, :width, :height]),
-      features: laid_out && laid_out.features
-    })
+    |> Map.merge(%{bounds: bounds(element), features: element.features})
+    |> Map.merge(Map.take(element, @state_keys))
     |> Map.reject(fn {_key, value} -> value in [nil, []] end)
   end
 
   @doc """
-  Laid-out elements whose id, accessibility label or text is `query` or contains it
-  (case-insensitive), in paint order.
+  Laid-out elements matching `query`, in paint order. A string matches elements whose id,
+  label, name or text contains it (case-insensitive); a selector (see
+  `GPUI.Inspector.Locator`) matches as it does for actions, every match.
   """
-  @spec find(GenServer.server(), String.t(), keyword()) :: [map()]
-  def find(runtime, query, opts \\ []) when is_binary(query) do
-    matching(layout(runtime, opts).elements, query)
+  @spec find(GenServer.server(), String.t() | target(), keyword()) :: [map()]
+  def find(runtime, query, opts \\ []) do
+    window_id = window_id(runtime, opts)
+
+    model(runtime, window_id)
+    |> matching(query)
+    |> Enum.map(&Model.public/1)
   end
 
-  defp matching(elements, query) do
+  defp matching(model, query) when is_binary(query) do
     needle = String.downcase(query)
 
-    Enum.filter(elements, fn element ->
-      [element.id, element.label, element.text]
-      |> Enum.reject(&is_nil/1)
+    Enum.filter(model.elements, fn element ->
+      [element.id, element.label, element.name, element[:text]]
+      |> Enum.filter(&is_binary/1)
       |> Enum.any?(&String.contains?(String.downcase(&1), needle))
     end)
   end
+
+  defp matching(model, selector), do: Locator.all(model, selector)
 
   @doc """
   What is under a point: `stack` (every laid-out element containing it, topmost first),
@@ -236,14 +290,11 @@ defmodule GPUI.Inspector do
   """
   @spec at(GenServer.server(), {number(), number()}, keyword()) :: map()
   def at(runtime, {x, y}, opts \\ []) do
-    hit(layout(runtime, opts).elements, {x, y})
+    hit(model(runtime, window_id(runtime, opts)), {x, y})
   end
 
-  defp hit(elements, {x, y}) do
-    stack =
-      elements
-      |> Enum.filter(&(x >= &1.x and x < &1.x + &1.width and y >= &1.y and y < &1.y + &1.height))
-      |> Enum.sort_by(& &1.order, :desc)
+  defp hit(model, point) do
+    stack = Model.stack(model, point)
 
     handlers =
       for feature <- ~w(click drag_source drop_target pointer focus scroll),
@@ -252,7 +303,7 @@ defmodule GPUI.Inspector do
           do: {feature, name(element)}
 
     %{
-      point: [x, y],
+      point: Tuple.to_list(point),
       top: (top = List.first(stack)) && name(top),
       handlers: handlers,
       stack: Enum.map(stack, &summary/1)
@@ -269,29 +320,128 @@ defmodule GPUI.Inspector do
       |> Map.take([:id, :tag, :features, :label, :text])
       |> Map.reject(&(elem(&1, 1) in [nil, []]))
 
-  ## Input
+  @doc """
+  The window as an accessibility tree, the way an agent reads a page: each visible
+  element with a role, its accessible name and state, and the text between them, nested
+  as on screen. Returns `%{snapshot: text}` in a YAML-like outline:
+
+      - button "Save" [disabled]
+      - textbox "Title": Invoice
+      - checkbox "Send copy" [checked]
+      - list:
+        - listitem "First"
+        - text: More below
+
+  `format: :tree` returns the nodes instead (`role`, `name`, state, `children`).
+  `within: target` limits it to one element.
+  """
+  @spec aria_snapshot(GenServer.server(), keyword()) :: map()
+  def aria_snapshot(runtime, opts \\ []) do
+    window_id = window_id(runtime, opts)
+    model = model(runtime, window_id)
+
+    roots =
+      case opts[:within] do
+        nil ->
+          [0]
+
+        within ->
+          case Locator.one(model, within) do
+            {:ok, element} -> [element.index]
+            {:point, _point} -> raise ArgumentError, "within: needs an element, not a point"
+            {:error, message} -> raise ArgumentError, message
+          end
+      end
+
+    nodes = Enum.flat_map(roots, &Model.aria(model, &1))
+
+    case opts[:format] do
+      format when format in [:tree, "tree"] -> %{nodes: nodes}
+      _yaml -> %{snapshot: IO.iodata_to_binary(Enum.map(nodes, &outline(&1, 0)))}
+    end
+  end
+
+  defp outline(%{role: "text", name: name}, depth),
+    do: [indent(depth), "- text: ", name, "\n"]
+
+  defp outline(node, depth) do
+    name = if node[:name], do: " #{inspect(node.name)}", else: ""
+
+    flags =
+      for {key, value} <- [
+            checked: node[:checked],
+            selected: node[:selected],
+            expanded: node[:expanded],
+            focused: node[:focused],
+            disabled: node[:enabled] == false
+          ],
+          value not in [nil, false],
+          do: if(value == true, do: "#{key}", else: "#{key}=#{value}")
+
+    flags = if flags == [], do: "", else: " [#{Enum.join(flags, ", ")}]"
+    value = if node[:value] in [nil, ""], do: "", else: ": #{node.value}"
+    children = node[:children] || []
+    head = [indent(depth), "- ", node.role, name, flags, value]
+
+    if children == [],
+      do: [head, "\n"],
+      else: [head, ":\n" | Enum.map(children, &outline(&1, depth + 1))]
+  end
+
+  defp indent(depth), do: String.duplicate("  ", depth)
+
+  ## Acting
 
   @doc """
-  Moves the pointer to `target` and clicks there (press and release). Options:
-  `:modifiers` (`"shift"`, `"alt"`, `"ctrl"`, `"cmd"`, `"primary"`), `:button`
-  (`"left"`, `"right"`, `"middle"`).
+  Clicks `target`: moves the pointer to its centre, presses and releases. Waits until it
+  is visible, stable, enabled and receives the click. Options: `:modifiers` (`"shift"`,
+  `"alt"`, `"ctrl"`, `"cmd"`, `"primary"`), `:button` (`"left"`, `"right"`, `"middle"`),
+  `:click_count`, `:timeout`, `:force`.
   """
   @spec click(GenServer.server(), target(), keyword()) :: map()
   def click(runtime, target, opts \\ []) do
     window_id = window_id(runtime, opts)
-    elements = layout(runtime, window: window_id).elements
-    point = resolve!(elements, target)
+    {element, point, model} = locate!(runtime, window_id, target, @pointer_checks, opts)
+    press = press_opts(opts)
+    clicks = max(Keyword.get(opts, :click_count, 1), 1)
 
-    press = [
-      button: Keyword.get(opts, :button, "left"),
-      modifiers: Keyword.get(opts, :modifiers, [])
-    ]
-
-    act(runtime, window_id, %{point: Tuple.to_list(point), hit: hit(elements, point)}, fn ->
+    act(runtime, window_id, aimed(element, point, model), fn ->
       input!(runtime, window_id, :move, point)
-      input!(runtime, window_id, :down, point, press)
-      input!(runtime, window_id, :up, point, press)
+
+      for count <- 1..clicks do
+        input!(runtime, window_id, :down, point, [clicks: count] ++ press)
+        input!(runtime, window_id, :up, point, [clicks: count] ++ press)
+      end
     end)
+  end
+
+  @doc "Double-clicks `target` (a second press and release with click count 2); as `click/3`."
+  @spec dblclick(GenServer.server(), target(), keyword()) :: map()
+  def dblclick(runtime, target, opts \\ []),
+    do: click(runtime, target, Keyword.put(opts, :click_count, 2))
+
+  @doc "Moves the pointer over `target`, once it is visible, stable and would receive it."
+  @spec hover(GenServer.server(), target(), keyword()) :: map()
+  def hover(runtime, target, opts \\ []) do
+    window_id = window_id(runtime, opts)
+    {element, point, model} = locate!(runtime, window_id, target, @hover_checks, opts)
+
+    act(runtime, window_id, aimed(element, point, model), fn ->
+      input!(runtime, window_id, :move, point, Keyword.take(opts, [:modifiers]))
+    end)
+  end
+
+  defp aimed(element, point, model) do
+    %{
+      target: element && Model.describe(element),
+      point: Tuple.to_list(point),
+      hit: hit(model, point)
+    }
+    |> Map.reject(fn {_key, value} -> is_nil(value) end)
+  end
+
+  defp press_opts(opts) do
+    [button: Keyword.get(opts, :button, "left"), modifiers: Keyword.get(opts, :modifiers, [])]
   end
 
   @doc """
@@ -302,11 +452,12 @@ defmodule GPUI.Inspector do
   @spec drag(GenServer.server(), target(), target(), keyword()) :: map()
   def drag(runtime, from, to, opts \\ []) do
     window_id = window_id(runtime, opts)
-    elements = layout(runtime, window: window_id).elements
-    {x0, y0} = start = resolve!(elements, from)
-    {x1, y1} = finish = resolve!(elements, to)
+    {_source, start, model} = locate!(runtime, window_id, from, @hover_checks, opts)
+    {_target, finish, _model} = locate!(runtime, window_id, to, [:visible, :stable], opts)
+    {x0, y0} = start
+    {x1, y1} = finish
     steps = max(Keyword.get(opts, :steps, 12), 1)
-    start_hit = hit(elements, start)
+    start_hit = hit(model, start)
 
     result =
       act(runtime, window_id, %{from: Tuple.to_list(start), to: Tuple.to_list(finish)}, fn ->
@@ -322,7 +473,7 @@ defmodule GPUI.Inspector do
         input!(runtime, window_id, :up, finish, button: "left")
       end)
 
-    end_hit = hit(layout(runtime, window: window_id).elements, finish)
+    end_hit = hit(model(runtime, window_id), finish)
 
     Map.merge(result, %{
       outcome: drag_outcome(result.events, start_hit, end_hit),
@@ -369,12 +520,12 @@ defmodule GPUI.Inspector do
   defp describe_release(%{top: top}), do: "#{top}, which is no drop target"
 
   @doc """
-  Moves the pointer to `target` (hover). With `button: "left"` the button counts as held,
-  continuing a press made with `down/3`.
+  Moves the pointer to `target` without the checks `hover/3` waits for. With `button:
+  "left"` the button counts as held, continuing a press made with `down/3`.
   """
   @spec move(GenServer.server(), target(), keyword()) :: map()
   def move(runtime, target, opts \\ []) do
-    pointer(runtime, :move, target, Keyword.take(opts, [:window, :button, :modifiers]))
+    pointer(runtime, :move, target, Keyword.take(opts, [:window, :button, :modifiers, :timeout]))
   end
 
   @doc "Moves to `target` and presses the button there (and holds it; see `up/3`)."
@@ -391,11 +542,10 @@ defmodule GPUI.Inspector do
 
   defp pointer(runtime, kind, target, opts) do
     window_id = window_id(runtime, opts)
-    elements = layout(runtime, window: window_id).elements
-    point = resolve!(elements, target)
+    {element, point, model} = locate!(runtime, window_id, target, [], opts)
     press = Keyword.take(opts, [:button, :modifiers])
 
-    act(runtime, window_id, %{point: Tuple.to_list(point), hit: hit(elements, point)}, fn ->
+    act(runtime, window_id, aimed(element, point, model), fn ->
       if kind != :move,
         do: input!(runtime, window_id, :move, point, Keyword.take(press, [:button]))
 
@@ -407,7 +557,7 @@ defmodule GPUI.Inspector do
   @spec scroll(GenServer.server(), target(), {number(), number()}, keyword()) :: map()
   def scroll(runtime, target, {dx, dy}, opts \\ []) do
     window_id = window_id(runtime, opts)
-    point = resolve!(layout(runtime, window: window_id).elements, target)
+    {_element, point, _model} = locate!(runtime, window_id, target, [], opts)
 
     act(runtime, window_id, %{point: Tuple.to_list(point)}, fn ->
       input!(runtime, window_id, :move, point)
@@ -416,66 +566,42 @@ defmodule GPUI.Inspector do
   end
 
   @doc """
-  Scrolls the scrollable area holding `target` until `target` is fully inside it.
-  `target` must be laid out (an id, label or text); returns its final bounds.
+  Scrolls the scrollable areas holding `target` until it is in view; returns its bounds
+  and whether it is `visible`.
   """
-  @spec scroll_to(GenServer.server(), String.t(), keyword()) :: map()
-  def scroll_to(runtime, target, opts \\ []) when is_binary(target) do
+  @spec scroll_to(GenServer.server(), target(), keyword()) :: map()
+  def scroll_to(runtime, target, opts \\ []) do
     window_id = window_id(runtime, opts)
-    scroll_into_view(runtime, window_id, target, 20)
+    {element, _point, _model} = locate!(runtime, window_id, target, [:visible], opts)
+    %{target: Model.describe(element), bounds: bounds(element), visible: element.visible}
   end
 
-  defp scroll_into_view(runtime, window_id, target, attempts) do
-    elements = layout(runtime, window: window_id).elements
-    element = element!(elements, target)
-
-    area =
-      elements
-      |> Enum.filter(&("scroll" in &1.features and contains_x?(&1, element)))
-      |> Enum.min_by(&(&1.width * &1.height), fn -> nil end)
-
-    cond do
-      area == nil ->
-        %{
-          target: name(element),
-          bounds: bounds(element),
-          scrolled: false,
-          note: "not in a scrollable area"
-        }
-
-      element.y >= area.y and element.y + element.height <= area.y + area.height ->
-        %{target: name(element), bounds: bounds(element), area: name(area), scrolled: true}
-
-      attempts == 0 ->
-        raise ArgumentError, "couldn't scroll #{name(element)} into #{name(area)}"
-
-      true ->
-        dy =
-          if element.y < area.y,
-            do: element.y - area.y - 8,
-            else: element.y + element.height - (area.y + area.height) + 8
-
-        center = {area.x + area.width / 2, area.y + area.height / 2}
-        input!(runtime, window_id, :move, center)
-        input!(runtime, window_id, :scroll, center, delta_y: -dy)
-        settle_frame(runtime, window_id, @settle_ms)
-        scroll_into_view(runtime, window_id, target, attempts - 1)
-    end
-  end
-
-  defp contains_x?(area, element),
-    do: element.x >= area.x and element.x + element.width <= area.x + area.width + 1
-
-  defp bounds(element), do: Map.take(element, [:x, :y, :width, :height])
-
-  @doc ~S|Presses a keystroke (`"enter"`, `"down"`, `"shift-tab"`, `"ctrl-s"`, `"cmd-s"`) in the window.|
-  @spec key(GenServer.server(), String.t(), keyword()) :: map()
-  def key(runtime, keystroke, opts \\ []) when is_binary(keystroke) do
+  @doc ~S"""
+  Presses a keystroke (`"enter"`, `"down"`, `"shift-tab"`, `"ctrl-s"`, `"cmd-s"`,
+  `"primary-s"`) through the window's key bindings and focused input. Options:
+  `target:` focuses that element first (as `focus/3`); `modifiers:` adds held modifiers
+  (`["shift", "primary"]`).
+  """
+  @spec press(GenServer.server(), String.t(), keyword()) :: map()
+  def press(runtime, keystroke, opts \\ []) when is_binary(keystroke) do
     window_id = window_id(runtime, opts)
+    if target = opts[:target], do: focus(runtime, target, Keyword.put(opts, :window, window_id))
+    keystroke = keystroke(Keyword.get(opts, :modifiers, []), keystroke)
 
     act(runtime, window_id, %{key: keystroke}, fn ->
       input!(runtime, window_id, :key, {0, 0}, key: keystroke)
     end)
+  end
+
+  defp keystroke(modifiers, key) do
+    names =
+      Enum.map(modifiers, fn
+        modifier when modifier in ["primary", :primary] -> "secondary"
+        modifier -> to_string(modifier)
+      end)
+
+    key = String.replace(key, ~r/(^|-)primary-/, "\\1secondary-")
+    Enum.join(names ++ [key], "-")
   end
 
   @doc """
@@ -487,17 +613,391 @@ defmodule GPUI.Inspector do
     window_id = window_id(runtime, opts)
 
     if target = opts[:into] do
-      click(runtime, target, window: window_id)
+      click(runtime, target, Keyword.put(opts, :window, window_id))
     end
 
-    # One character at a time, letting the application handle each before the next, as
-    # a person types: a controlled input re-renders its value between keystrokes.
-    act(runtime, window_id, %{typed: text}, fn ->
-      for character <- String.graphemes(text) do
-        input!(runtime, window_id, :text, {0, 0}, key: character)
+    act(runtime, window_id, %{typed: text}, fn -> type_characters(runtime, window_id, text) end)
+  end
+
+  # One character at a time, letting the application handle each before the next, as a
+  # person types: a controlled input re-renders its value between keystrokes.
+  defp type_characters(runtime, window_id, text) do
+    for character <- String.graphemes(text) do
+      input!(runtime, window_id, :text, {0, 0}, key: character)
+      settle_frame(runtime, window_id, 30)
+    end
+  end
+
+  @doc """
+  Replaces the text of the input `target` with `text`: focuses it, selects all, and
+  types `text` (a controlled input sees every keystroke, as from a keyboard). Waits until
+  it is visible, enabled and editable, and afterwards until it shows `text`; fails with
+  the value it shows instead when the application rewrote it.
+  """
+  @spec fill(GenServer.server(), target(), String.t(), keyword()) :: map()
+  def fill(runtime, target, text, opts \\ []) when is_binary(text) do
+    window_id = window_id(runtime, opts)
+    checks = [:visible, :enabled, :editable]
+    {element, point, model} = locate!(runtime, window_id, target, checks, opts)
+
+    result =
+      act(runtime, window_id, Map.put(aimed(element, point, model), :filled, text), fn ->
+        focus_for_typing(runtime, window_id, element, point)
+        input!(runtime, window_id, :key, {0, 0}, key: "secondary-a")
         settle_frame(runtime, window_id, 30)
+
+        if text == "",
+          do: input!(runtime, window_id, :key, {0, 0}, key: "backspace"),
+          else: type_characters(runtime, window_id, text)
+      end)
+
+    case element.value do
+      nil ->
+        result
+
+      _reports_its_value ->
+        value = await_value!(runtime, window_id, element, text, "fill", opts)
+        Map.put(result, :value, value)
+    end
+  end
+
+  @doc "Empties the input `target`; as `fill(runtime, target, \"\")`."
+  @spec clear(GenServer.server(), target(), keyword()) :: map()
+  def clear(runtime, target, opts \\ []), do: fill(runtime, target, "", opts)
+
+  defp focus_for_typing(_runtime, _window_id, %{focused: true}, _point), do: :ok
+
+  defp focus_for_typing(runtime, window_id, element, point) do
+    input!(runtime, window_id, :focus, {0, 0}, key: element.id || "")
+  rescue
+    # Not focusable by id: focus it as a person would, by clicking it.
+    ArgumentError ->
+      input!(runtime, window_id, :move, point)
+      input!(runtime, window_id, :down, point, button: "left")
+      input!(runtime, window_id, :up, point, button: "left")
+      settle_frame(runtime, window_id, 30)
+  end
+
+  defp await_value!(runtime, window_id, element, wanted, action, opts) do
+    case poll(
+           runtime,
+           window_id,
+           opts,
+           fn model -> observe_same(model, element, :value) end,
+           &(&1 == wanted)
+         ) do
+      {:ok, value} ->
+        value
+
+      {:timeout, observed} ->
+        raise ArgumentError,
+              "#{action} #{Model.describe(element)}: it shows #{inspect(observed)}, not " <>
+                "#{inspect(wanted)} (the application rewrote or refused the input?)"
+    end
+  end
+
+  # The same element in a later layout (by id, else tree position).
+  defp same(model, element) do
+    Enum.find(model.elements, fn e ->
+      if element.id, do: e.id == element.id, else: e.index == element.index
+    end)
+  end
+
+  defp observe_same(model, element, key) do
+    case same(model, element) do
+      nil -> {:missing, "#{Model.describe(element)} is gone"}
+      found -> {:observed, Map.get(found, key)}
+    end
+  end
+
+  @doc """
+  Checks the checkbox or switch `target`: clicks it unless it is already checked, then
+  waits until it reads checked. Fails if it has no checked state or stays unchecked.
+  """
+  @spec check(GenServer.server(), target(), keyword()) :: map()
+  def check(runtime, target, opts \\ []), do: set_checked(runtime, target, true, opts)
+
+  @doc "Unchecks `target`; as `check/3`."
+  @spec uncheck(GenServer.server(), target(), keyword()) :: map()
+  def uncheck(runtime, target, opts \\ []), do: set_checked(runtime, target, false, opts)
+
+  defp set_checked(runtime, target, wanted, opts) do
+    window_id = window_id(runtime, opts)
+    {element, point, model} = locate!(runtime, window_id, target, @pointer_checks, opts)
+    word = if wanted, do: "checked", else: "unchecked"
+
+    case element && element.checked do
+      nil ->
+        raise ArgumentError,
+              "#{describe_target(element, target)} has no checked state " <>
+                "(a checkbox, a switch, or accessibility_checked)"
+
+      ^wanted ->
+        aimed(element, point, model)
+        |> Map.merge(%{checked: wanted, events: [], effect: no_action("already #{word}")})
+
+      _other ->
+        result =
+          act(runtime, window_id, aimed(element, point, model), fn ->
+            click_at(runtime, window_id, point)
+          end)
+
+        case poll(runtime, window_id, opts, &observe_same(&1, element, :checked), &(&1 == wanted)) do
+          {:ok, _checked} ->
+            Map.put(result, :checked, wanted)
+
+          {:timeout, observed} ->
+            raise ArgumentError,
+                  "clicking #{Model.describe(element)} didn't make it #{word} " <>
+                    "(it reads #{inspect(observed)}; handled #{result.effect.handled} events)"
+        end
+    end
+  end
+
+  defp click_at(runtime, window_id, point) do
+    input!(runtime, window_id, :move, point)
+    input!(runtime, window_id, :down, point, button: "left")
+    input!(runtime, window_id, :up, point, button: "left")
+  end
+
+  defp describe_target(nil, target), do: Locator.describe(target)
+  defp describe_target(element, _target), do: Model.describe(element)
+
+  defp no_action(verdict),
+    do: %{handled: 0, assigns_changed: [], redrawn: false, verdict: "no action: #{verdict}"}
+
+  @doc """
+  Chooses `option` (its value or its label) in the select or combobox `target`, as a
+  person does with the keyboard: opens it with a click, moves to the option with the
+  arrow keys and confirms with enter. Waits until it shows the option's value after.
+  """
+  @spec select_option(GenServer.server(), target(), String.t(), keyword()) :: map()
+  def select_option(runtime, target, option, opts \\ []) when is_binary(option) do
+    window_id = window_id(runtime, opts)
+    {element, point, model} = locate!(runtime, window_id, target, @pointer_checks, opts)
+
+    unless element && element.type in [:ui_select, :ui_combobox],
+      do:
+        raise(
+          ArgumentError,
+          "#{describe_target(element, target)} is no select or combobox (ui_select, ui_combobox)"
+        )
+
+    options = Enum.map(element.attrs[:options] || [], &select_option/1)
+    chosen = chosen!(element, options, option)
+    aimed = Map.put(aimed(element, point, model), :selected, chosen)
+
+    if element.value == chosen.value do
+      Map.merge(aimed, %{events: [], effect: no_action("already selected")})
+    else
+      keys = arrow_keys(options, element.value, chosen) ++ ["enter"]
+
+      result =
+        act(runtime, window_id, aimed, fn ->
+          click_at(runtime, window_id, point)
+          settle_frame(runtime, window_id, @settle_ms)
+          Enum.each(keys, &press_key(runtime, window_id, &1))
+        end)
+
+      value = await_value!(runtime, window_id, element, chosen.value, "select_option", opts)
+      Map.put(result, :value, value)
+    end
+  end
+
+  defp chosen!(element, options, option) do
+    Enum.find(options, &(&1.value == option)) || Enum.find(options, &(&1.label == option)) ||
+      raise ArgumentError,
+            "#{Model.describe(element)} has no option #{inspect(option)}; options: " <>
+              Enum.map_join(options, ", ", &"#{inspect(&1.label)} (#{&1.value})")
+  end
+
+  # From the current option (the list opens on it; on none, down reaches the first).
+  defp arrow_keys(options, current, chosen) do
+    to = Enum.find_index(options, &(&1 == chosen))
+
+    case Enum.find_index(options, &(&1.value == current)) do
+      nil -> List.duplicate("down", to + 1)
+      from when to >= from -> List.duplicate("down", to - from)
+      from -> List.duplicate("up", from - to)
+    end
+  end
+
+  defp press_key(runtime, window_id, key) do
+    input!(runtime, window_id, :key, {0, 0}, key: key)
+    settle_frame(runtime, window_id, 30)
+  end
+
+  defp select_option(%{label: label, value: value}), do: %{label: label, value: value}
+  defp select_option(%{"label" => label, "value" => value}), do: %{label: label, value: value}
+  defp select_option({label, value}), do: %{label: label, value: value}
+  defp select_option(value) when is_binary(value), do: %{label: value, value: value}
+
+  @doc """
+  Moves keyboard focus to `target` without clicking it (its focus handle, as the window
+  system would). Fails when it can't take focus.
+  """
+  @spec focus(GenServer.server(), target(), keyword()) :: map()
+  def focus(runtime, target, opts \\ []) do
+    window_id = window_id(runtime, opts)
+    {element, point, model} = locate!(runtime, window_id, target, [], opts)
+
+    unless element && element.id,
+      do: raise(ArgumentError, "#{describe_target(element, target)} has no id to focus it by")
+
+    act(runtime, window_id, aimed(element, point, model), fn ->
+      case Runtime.inject_input(runtime, window_id, %{kind: "focus", x: 0, y: 0, key: element.id}) do
+        :ok ->
+          :ok
+
+        {:error, _not_focusable} ->
+          raise ArgumentError, "#{Model.describe(element)} can't take keyboard focus"
       end
     end)
+  end
+
+  @doc "Takes keyboard focus away from whatever has it in the window."
+  @spec blur(GenServer.server(), keyword()) :: map()
+  def blur(runtime, opts \\ []) do
+    window_id = window_id(runtime, opts)
+    act(runtime, window_id, %{blurred: true}, fn -> input!(runtime, window_id, :blur, {0, 0}) end)
+  end
+
+  ## The window
+
+  @doc "Resizes the window's content to `{width, height}` points, as dragging its edge would."
+  @spec resize(GenServer.server(), {number(), number()}, keyword()) :: map()
+  def resize(runtime, {width, height}, opts \\ []) do
+    window_id = window_id(runtime, opts)
+
+    result =
+      act(runtime, window_id, %{requested: [width, height]}, fn ->
+        input!(runtime, window_id, :resize, {width, height})
+      end)
+
+    {_x, _y, w, h} = model(runtime, window_id).viewport
+    Map.put(result, :size, [w, h])
+  end
+
+  @doc "Brings the window and the application to the front with keyboard focus."
+  @spec activate(GenServer.server(), keyword()) :: map()
+  def activate(runtime, opts \\ []) do
+    window_id = window_id(runtime, opts)
+
+    act(runtime, window_id, %{activated: true}, fn ->
+      input!(runtime, window_id, :activate, {0, 0})
+    end)
+  end
+
+  @doc """
+  Asks to close the window, as its close button does: the view's
+  `handle_window_event(:close_request, ...)` decides (closing by default). Returns
+  whether it `closed` and the events handled.
+  """
+  @spec close(GenServer.server(), keyword()) :: map()
+  def close(runtime, opts \\ []) do
+    window_id = window_id(runtime, opts)
+    :ok = Runtime.subscribe(runtime)
+    source = GenServer.whereis(runtime)
+
+    try do
+      case Runtime.inject_event(runtime, %{type: :window_close_request, window_id: window_id}) do
+        {:ok, _} -> :ok
+        {:error, reason} -> raise ArgumentError, "close failed: #{inspect(reason)}"
+      end
+
+      deadline = System.monotonic_time(:millisecond) + Keyword.get(opts, :timeout, 2_000)
+      closed = await_closed(runtime, window_id, deadline)
+      %{window: window_id, closed: closed, events: collect(source)}
+    after
+      Runtime.unsubscribe(runtime)
+      flush(source)
+    end
+  end
+
+  defp await_closed(runtime, window_id, deadline) do
+    cond do
+      not Enum.any?(snapshot!(runtime).windows, &(&1.id == window_id)) -> true
+      System.monotonic_time(:millisecond) >= deadline -> false
+      true -> Process.sleep(50) && await_closed(runtime, window_id, deadline)
+    end
+  end
+
+  ## Menus and file dialogs
+
+  @doc """
+  The application menus (`set_menus`): each `name` and its `items` (`label`, `command`,
+  `shortcut`). Needs inspection on (`GPUI_INSPECT=1`).
+  """
+  @spec menus(GenServer.server(), keyword()) :: [map()]
+  def menus(runtime, _opts \\ []), do: native_ui!(runtime, :describe).menus
+
+  @doc """
+  Chooses a menu item by its path, `["File", "Save"]` (menu name, then item label,
+  case-insensitive): its command reaches the window as choosing it from the menu bar
+  does. Needs inspection on.
+  """
+  @spec menu(GenServer.server(), [String.t()], keyword()) :: map()
+  def menu(runtime, [menu_name, label], opts \\ []) do
+    window_id = window_id(runtime, opts)
+    menus = menus(runtime)
+    same? = &(String.downcase(&1) == String.downcase(&2))
+
+    menu =
+      Enum.find(menus, &same?.(&1.name, menu_name)) ||
+        raise ArgumentError,
+              "no menu #{inspect(menu_name)}; menus: #{Enum.map_join(menus, ", ", &inspect(&1.name))}"
+
+    item =
+      Enum.find(menu.items, &same?.(&1.label, label)) ||
+        raise ArgumentError,
+              "no item #{inspect(label)} in #{menu.name}; items: " <>
+                Enum.map_join(menu.items, ", ", &inspect(&1.label))
+
+    act(runtime, window_id, %{menu: [menu.name, item.label], command: item.command}, fn ->
+      case Runtime.inject_event(runtime, %{
+             type: :command,
+             window_id: window_id,
+             event: item.command
+           }) do
+        {:ok, _} -> :ok
+        {:error, reason} -> raise ArgumentError, "menu command failed: #{inspect(reason)}"
+      end
+    end)
+  end
+
+  @doc """
+  Queues the answer to the application's next file dialog (`prompt_path`) while inspection
+  is on: `answer` is a list of paths to choose or `:cancel`. Queue it before the action
+  that opens the dialog; that dialog then doesn't open, and its view's `handle_event`
+  receives the paths (or nil when cancelled). A dialog opened with nothing queued is the
+  system's, which only a person can answer. Without an answer it reports the `queued`
+  answers. Returns `%{queued: [...]}`.
+  """
+  @spec file_chooser(GenServer.server(), [String.t()] | :cancel | nil, keyword()) :: map()
+  def file_chooser(runtime, answer \\ nil, opts \\ [])
+
+  def file_chooser(runtime, nil, _opts), do: Map.delete(native_ui!(runtime, :describe), :menus)
+
+  def file_chooser(runtime, :cancel, _opts),
+    do: Map.delete(native_ui!(runtime, {:queue_answer, :cancel}), :menus)
+
+  def file_chooser(runtime, paths, _opts) when is_list(paths),
+    do: Map.delete(native_ui!(runtime, {:queue_answer, Enum.map(paths, &Path.expand/1)}), :menus)
+
+  defp native_ui!(runtime, request) do
+    case Runtime.native_ui(runtime, request) do
+      {:ok, result} ->
+        result
+
+      {:error, :inspection_off} ->
+        raise ArgumentError, "menus and file dialogs are driveable only with GPUI_INSPECT=1"
+
+      {:error, :unsupported} ->
+        raise ArgumentError, "this display has no native menus or file dialogs"
+
+      {:error, reason} ->
+        raise ArgumentError, "native UI unavailable: #{inspect(reason)}"
+    end
   end
 
   ## Waiting and observing
@@ -525,31 +1025,204 @@ defmodule GPUI.Inspector do
   Waits until an element matching `query` (as `find/3`) is laid out, or with
   `gone: true` until none is; `:timeout` in ms (default 5000). Returns the matches.
   """
-  @spec wait_for(GenServer.server(), String.t(), keyword()) :: map()
-  def wait_for(runtime, query, opts \\ []) when is_binary(query) do
+  @spec wait_for(GenServer.server(), String.t() | target(), keyword()) :: map()
+  def wait_for(runtime, query, opts \\ []) do
     window_id = window_id(runtime, opts)
-    deadline = System.monotonic_time(:millisecond) + Keyword.get(opts, :timeout, 5_000)
-    wait_loop(runtime, window_id, query, Keyword.get(opts, :gone, false), deadline)
-  end
+    gone? = Keyword.get(opts, :gone, false)
 
-  defp wait_loop(runtime, window_id, query, gone?, deadline) do
-    found = matching(layout(runtime, window: window_id).elements, query)
+    observe = fn model -> {:observed, matching(model, query)} end
+    done? = if gone?, do: &(&1 == []), else: &(&1 != [])
 
-    cond do
-      gone? and found == [] ->
+    case poll(runtime, window_id, opts, observe, done?) do
+      {:ok, []} ->
         %{query: query, gone: true}
 
-      not gone? and found != [] ->
-        %{query: query, found: found}
+      {:ok, found} ->
+        %{query: query, found: Enum.map(found, &Model.public/1)}
+
+      {:timeout, _found} ->
+        raise ArgumentError,
+              "timed out waiting for #{Locator.describe(query)} to #{if gone?, do: "disappear", else: "appear"}"
+    end
+  end
+
+  @doc """
+  Asserts something about `target`, retrying until it holds or `:timeout` ms pass
+  (default 5000). `assertion` is one of:
+
+    * `text: pattern` - its text (a text run's, else the text inside it, else its label)
+      contains `pattern` (case-insensitive), equals it with `exact: true`, or matches a
+      `/regex/`;
+    * `value: value` - an input's or select's value;
+    * `visible: boolean`, `hidden: true` (absent counts as hidden);
+    * `enabled: boolean`, `disabled: true`;
+    * `checked: boolean`, `focused: boolean`;
+    * `count: n` - how many elements `target` matches;
+    * `assigns: path, equals: value` - the root assigns at `path` (a list of keys)
+      equal `value` (`target` is ignored; pass nil).
+
+  Returns `%{pass: true, observed: value}`; raises with the last observed value when it
+  never held.
+  """
+  @spec expect(GenServer.server(), target() | nil, keyword() | map(), keyword()) :: map()
+  def expect(runtime, target, assertion, opts \\ []) do
+    window_id = window_id(runtime, opts)
+    assertion = Map.new(assertion, fn {key, value} -> {to_atom_key(key), value} end)
+    exact = assertion[:exact] == true or opts[:exact] == true
+    {kind, expected, observe, holds?} = expectation(runtime, target, assertion, exact)
+
+    case poll(runtime, window_id, opts, observe, holds?) do
+      {:ok, observed} ->
+        %{pass: true, assertion: %{kind => expected}, observed: observed}
+
+      {:timeout, observed} ->
+        subject = if kind == :assigns, do: "assigns", else: Locator.describe(target)
+
+        raise ArgumentError,
+              "expect #{subject} #{kind} #{inspect(expected)} failed after " <>
+                "#{Keyword.get(opts, :timeout, @timeout)}ms; observed #{inspect(observed)}"
+    end
+  end
+
+  @assertions ~w(text value visible hidden enabled disabled checked focused count assigns)a
+
+  defp to_atom_key(key) when is_atom(key), do: key
+
+  defp to_atom_key(key) when is_binary(key) do
+    Enum.find(@assertions ++ [:equals, :exact], &(Atom.to_string(&1) == key)) ||
+      raise ArgumentError,
+            "unknown assertion #{inspect(key)}; use one of #{Enum.join(@assertions, ", ")}"
+  end
+
+  # `{kind, expected, observe, holds?}` for the one assertion in `assertion`.
+  defp expectation(runtime, target, assertion, exact) do
+    case Map.take(assertion, @assertions) |> Map.to_list() do
+      [{:assigns, path}] ->
+        expected = Map.fetch!(assertion, :equals)
+        observe = fn _model -> {:observed, assigns_at(runtime, List.wrap(path))} end
+        {:assigns, expected, observe, &(comparable(&1) == comparable(expected))}
+
+      [{kind, expected}] ->
+        {observe, holds?} = holds(kind, expected, target, exact)
+        {kind, expected, observe, holds?}
+
+      _none_or_several ->
+        raise ArgumentError,
+              "expect takes one assertion of #{Enum.join(@assertions, ", ")}; got #{inspect(assertion)}"
+    end
+  end
+
+  defp holds(:count, count, target, _exact),
+    do: {&{:observed, length(Locator.all(&1, target))}, &(&1 == count)}
+
+  defp holds(:hidden, true, target, _exact), do: {visibility(target), &(&1 != true)}
+
+  defp holds(:visible, visible, target, _exact),
+    do: {visibility(target), &(&1 == true == visible)}
+
+  defp holds(:disabled, true, target, _exact), do: {state(target, :enabled), &(&1 == false)}
+
+  defp holds(:text, pattern, target, exact),
+    do: {state(target, :text), &(is_binary(&1) and Locator.text?(&1, pattern, exact))}
+
+  defp holds(:value, value, target, _exact),
+    do: {state(target, :value), &(comparable(&1) == comparable(value))}
+
+  defp holds(key, value, target, _exact) when key in [:enabled, :checked, :focused],
+    do: {state(target, key), &(&1 == value)}
+
+  defp holds(kind, expected, _target, _exact),
+    do: raise(ArgumentError, "expect #{kind}: #{inspect(expected)} is no assertion")
+
+  defp visibility(target) do
+    fn model ->
+      case Locator.one(model, target) do
+        {:ok, element} -> {:observed, element.visible}
+        _absent -> {:observed, :absent}
+      end
+    end
+  end
+
+  defp state(target, key) do
+    fn model ->
+      case Locator.one(model, target) do
+        {:ok, element} -> {:observed, observed(element, key)}
+        {:point, _point} -> raise ArgumentError, "expect needs an element, not a point"
+        {:error, message} -> {:missing, message}
+      end
+    end
+  end
+
+  defp observed(element, :text), do: element[:text] || nonblank(element.content) || element.label
+  defp observed(element, key), do: Map.get(element, key)
+
+  defp nonblank(""), do: nil
+  defp nonblank(text), do: text |> String.split() |> Enum.join(" ")
+
+  defp assigns_at(runtime, path) do
+    Enum.reduce_while(path, assigns(runtime), fn key, value ->
+      case fetch_key(value, key) do
+        {:ok, next} -> {:cont, next}
+        :error -> {:halt, {:missing, key}}
+      end
+    end)
+  end
+
+  defp fetch_key(%_{} = struct, key), do: fetch_key(Map.from_struct(struct), key)
+
+  defp fetch_key(map, key) when is_map(map) do
+    candidates = [key | if(is_binary(key), do: existing_atom(key), else: [])]
+
+    Enum.find_value(candidates, :error, fn candidate ->
+      with :error <- Map.fetch(map, candidate), do: nil
+    end)
+  end
+
+  defp fetch_key(list, index) when is_list(list) and is_integer(index),
+    do: Enum.fetch(list, index)
+
+  defp fetch_key(_value, _key), do: :error
+
+  defp existing_atom(key) do
+    [String.to_existing_atom(key)]
+  rescue
+    ArgumentError -> []
+  end
+
+  # Values as JSON carries them, so a wire assertion compares with what Elixir holds.
+  defp comparable(value) when is_boolean(value) or is_nil(value), do: value
+  defp comparable(value) when is_atom(value), do: Atom.to_string(value)
+  defp comparable(value) when is_tuple(value), do: value |> Tuple.to_list() |> comparable()
+  defp comparable(value) when is_list(value), do: Enum.map(value, &comparable/1)
+  defp comparable(%_{} = value), do: value |> Map.from_struct() |> comparable()
+
+  defp comparable(value) when is_map(value),
+    do: Map.new(value, fn {key, item} -> {to_string(key), comparable(item)} end)
+
+  defp comparable(value) when is_float(value) and value == trunc(value), do: trunc(value)
+  defp comparable(value), do: value
+
+  # Observes the window each frame until `done?` holds for what `observe` reports, or the
+  # timeout passes: `{:ok, observed}` or `{:timeout, last observed}`.
+  defp poll(runtime, window_id, opts, observe, done?) do
+    deadline = System.monotonic_time(:millisecond) + Keyword.get(opts, :timeout, @timeout)
+    poll_loop(runtime, window_id, observe, done?, deadline)
+  end
+
+  defp poll_loop(runtime, window_id, observe, done?, deadline) do
+    # `{:observed, value}`, or `{:missing, why}` when there is nothing to observe yet.
+    observed = observe.(model(runtime, window_id))
+
+    cond do
+      match?({:observed, _}, observed) and done?.(elem(observed, 1)) ->
+        {:ok, elem(observed, 1)}
 
       System.monotonic_time(:millisecond) >= deadline ->
-        raise ArgumentError,
-              "timed out waiting for #{inspect(query)} to #{if gone?, do: "disappear", else: "appear"}"
+        {:timeout, elem(observed, 1)}
 
       true ->
-        Process.sleep(100)
-        _ = Runtime.await_frame(runtime, window_id)
-        wait_loop(runtime, window_id, query, gone?, deadline)
+        settle_frame(runtime, window_id, 50)
+        poll_loop(runtime, window_id, observe, done?, deadline)
     end
   end
 
@@ -563,7 +1236,7 @@ defmodule GPUI.Inspector do
 
   @doc """
   Open dialogs in the window: `id`, `title` and the `buttons` in them (id, label or text),
-  each pressable with `click/3`.
+  each pressable with `click/3`. File dialogs are `file_chooser/3`'s.
   """
   @spec dialogs(GenServer.server(), keyword()) :: [map()]
   def dialogs(runtime, opts \\ []) do
@@ -594,72 +1267,59 @@ defmodule GPUI.Inspector do
   defp text_of(_other), do: ""
 
   @doc """
-  Writes a PNG of the window to `path`. X11 windows are read directly; elsewhere the
-  platform's capture tool takes the window's screen rectangle (`screencapture` on macOS,
-  PowerShell on Windows, `grim` on Wayland), so overlapping windows show on those.
+  A PNG of the window, or with `target:` (any element target, as for `click/3`; scrolled
+  into view first) of just that element. The window renders its last frame again
+  offscreen for it, so it works
+  the same on every platform and whether or not the window is covered by others.
+
+  With a `path` the PNG is written there and `%{path:, width:, height:}` returned; with
+  `nil`, `%{png: bytes, mime: "image/png", width:, height:}`. Sizes are in pixels (points
+  times the window's scale).
   """
-  @spec screenshot(GenServer.server(), Path.t(), keyword()) :: map()
+  @spec screenshot(GenServer.server(), Path.t() | nil, keyword()) :: map()
   def screenshot(runtime, path, opts \\ []) do
     window_id = window_id(runtime, opts)
-    path = Path.expand(path)
-    File.mkdir_p!(Path.dirname(path))
 
-    case Runtime.inspect_window(runtime, window_id, path) do
-      {:ok, %{captured: captured}} when is_binary(captured) ->
-        %{path: captured, method: "x11"}
+    capture_opts =
+      case Keyword.get(opts, :target) do
+        nil ->
+          []
 
-      {:ok, %{window: window, capture_error: error}} ->
-        capture_rect(window, path, error)
+        target ->
+          case locate!(runtime, window_id, target, [:visible], opts) do
+            {nil, _point, _model} ->
+              raise ArgumentError, "a screenshot target is an element"
+
+            {element, _point, _model} ->
+              [rect: {element.x, element.y, element.width, element.height}]
+          end
+      end
+
+    case Runtime.capture_window(runtime, window_id, capture_opts) do
+      {:ok, %{png: png, width: width, height: height}} ->
+        deliver_png(png, path, width, height)
 
       {:error, :unsupported} ->
         raise ArgumentError, "this display can't take screenshots"
+
+      {:error, :capture_not_built} ->
+        raise ArgumentError,
+              "screenshots need a development build: this native library was compiled with " <>
+                "MIX_ENV=prod or release, which leaves window capture out"
 
       {:error, reason} ->
         raise ArgumentError, "screenshot failed: #{inspect(reason)}"
     end
   end
 
-  defp capture_rect(%{platform: "macos"} = w, path, _error) do
-    rect = Enum.map_join([w.x, w.y, w.width, w.height], ",", &round/1)
-    run_capture("screencapture", ["-x", "-R", rect, path], path)
-  end
+  defp deliver_png(png, nil, width, height),
+    do: %{png: png, mime: "image/png", width: width, height: height}
 
-  defp capture_rect(%{platform: "windows"} = w, path, _error) do
-    s = w.scale
-    [x, y, width, height] = Enum.map([w.x * s, w.y * s, w.width * s, w.height * s], &round/1)
-
-    script = """
-    Add-Type -AssemblyName System.Drawing
-    $b = New-Object System.Drawing.Bitmap #{width}, #{height}
-    $g = [System.Drawing.Graphics]::FromImage($b)
-    $g.CopyFromScreen(#{x}, #{y}, 0, 0, $b.Size)
-    $b.Save('#{String.replace(path, "'", "''")}', [System.Drawing.Imaging.ImageFormat]::Png)
-    """
-
-    run_capture("powershell", ["-NoProfile", "-Command", script], path)
-  end
-
-  defp capture_rect(%{platform: "wayland"} = w, path, _error) do
-    geometry = "#{round(w.x)},#{round(w.y)} #{round(w.width)}x#{round(w.height)}"
-    run_capture("grim", ["-g", geometry, path], path)
-  end
-
-  defp capture_rect(window, _path, error) do
-    raise ArgumentError,
-          "no way to capture a #{window.platform} window#{if error, do: " (#{error})"}"
-  end
-
-  defp run_capture(tool, args, path) do
-    case System.find_executable(tool) do
-      nil ->
-        raise ArgumentError, "screenshots here need `#{tool}`, which isn't installed"
-
-      exe ->
-        case System.cmd(exe, args, stderr_to_stdout: true) do
-          {_out, 0} -> %{path: path, method: tool}
-          {out, status} -> raise ArgumentError, "#{tool} failed (#{status}): #{String.trim(out)}"
-        end
-    end
+  defp deliver_png(png, path, width, height) do
+    path = Path.expand(path)
+    File.mkdir_p!(Path.dirname(path))
+    File.write!(path, png)
+    %{path: path, width: width, height: height}
   end
 
   ## Helpers
@@ -683,30 +1343,188 @@ defmodule GPUI.Inspector do
   defp window_id(runtime, opts),
     do: Keyword.get_lazy(opts, :window, fn -> window(runtime, []).id end)
 
-  defp resolve!(_elements, {x, y}) when is_number(x) and is_number(y), do: {x / 1, y / 1}
+  defp bounds(element), do: Map.take(element, [:x, :y, :width, :height])
 
-  defp resolve!(elements, target) when is_binary(target) do
-    element = element!(elements, target)
-    {element.x + element.width / 2, element.y + element.height / 2}
+  # Waits until `target` passes `checks` (with `force: true`, until it exists) and returns
+  # `{element | nil, point, model}`: the element, where to aim at it, and the window then.
+  defp locate!(runtime, window_id, target, checks, opts) do
+    checks = if opts[:force], do: [], else: checks
+    timeout = Keyword.get(opts, :timeout, @timeout)
+    deadline = System.monotonic_time(:millisecond) + timeout
+    state = %{previous: nil, scrolls: 0, target: target, timeout: timeout}
+    await_actionable(runtime, window_id, Locator.parse(target), checks, deadline, state)
   end
 
-  # By id, then label, then a text run's exact text; the topmost when several match.
-  defp element!(elements, target) do
-    topmost = fn list -> Enum.max_by(list, & &1.order, fn -> nil end) end
+  defp await_actionable(runtime, window_id, locator, checks, deadline, state) do
+    model = model(runtime, window_id)
 
-    topmost.(Enum.filter(elements, &(&1.id == target))) ||
-      topmost.(Enum.filter(elements, &(&1.label == target))) ||
-      topmost.(Enum.filter(elements, &(&1.text == target))) ||
-      raise ArgumentError,
-            "no laid-out element with id, label or text #{inspect(target)}" <>
-              suggestion(elements, target)
-  end
+    case actionable(model, locator, checks, state.previous) do
+      {:ok, element, point} ->
+        {element, point, model}
 
-  defp suggestion(elements, target) do
-    case matching(elements, target) |> Enum.take(5) |> Enum.map(&name/1) do
-      [] -> ""
-      close -> "; close: #{Enum.join(close, ", ")}"
+      {:scroll, area, element} when state.scrolls < @scroll_attempts ->
+        scroll_step(runtime, window_id, area, element)
+        state = %{state | scrolls: state.scrolls + 1, previous: nil}
+        await_actionable(runtime, window_id, locator, checks, deadline, state)
+
+      {:scroll, area, element} ->
+        retry(
+          runtime,
+          window_id,
+          locator,
+          checks,
+          deadline,
+          state,
+          :visible,
+          "#{Model.describe(element)} won't scroll into view in #{Model.describe(area)}"
+        )
+
+      {:moving, bounds} ->
+        state = %{state | previous: bounds}
+
+        retry(
+          runtime,
+          window_id,
+          locator,
+          checks,
+          deadline,
+          state,
+          :stable,
+          "#{Locator.describe(state.target)} is still moving"
+        )
+
+      {:fail, check, detail} ->
+        retry(runtime, window_id, locator, checks, deadline, state, check, detail)
     end
+  end
+
+  defp retry(runtime, window_id, locator, checks, deadline, state, check, detail) do
+    if System.monotonic_time(:millisecond) >= deadline do
+      raise ArgumentError,
+            "timed out after #{state.timeout}ms waiting for #{Locator.describe(state.target)} " <>
+              "to be #{check_word(check)}: #{detail}"
+    else
+      settle_frame(runtime, window_id, 16)
+      await_actionable(runtime, window_id, locator, checks, deadline, state)
+    end
+  end
+
+  defp check_word(:attached), do: "there"
+  defp check_word(:visible), do: "visible"
+  defp check_word(:enabled), do: "enabled"
+  defp check_word(:editable), do: "editable"
+  defp check_word(:stable), do: "stable"
+  defp check_word(:receives), do: "the one receiving input there"
+
+  defp actionable(model, locator, checks, previous) do
+    case Locator.one(model, locator) do
+      {:point, point} ->
+        {:ok, nil, point}
+
+      {:error, message} ->
+        {:fail, :attached, message}
+
+      {:ok, element} ->
+        Enum.find_value(checks, {:ok, element, Model.center(element)}, fn check ->
+          failed(check, element, model, previous)
+        end)
+    end
+  end
+
+  # Why `element` fails `check` now, or nil when it passes.
+  defp failed(:visible, element, model, _previous) do
+    cond do
+      area = needs_scroll(model, element) -> {:scroll, area, element}
+      not element.visible -> {:fail, :visible, hidden_reason(element, model)}
+      true -> nil
+    end
+  end
+
+  defp failed(:enabled, element, _model, _previous),
+    do: if(not element.enabled, do: {:fail, :enabled, "#{Model.describe(element)} is disabled"})
+
+  defp failed(:editable, element, _model, _previous) do
+    if element.editable != true,
+      do: {:fail, :editable, "#{Model.describe(element)} is no editable text input"}
+  end
+
+  defp failed(:stable, element, _model, previous) do
+    place = rect(element)
+    if previous != place, do: {:moving, place}
+  end
+
+  defp failed(:receives, element, model, _previous) do
+    point = Model.center(element)
+
+    if cover = Model.covering(model, element, point) do
+      [x, y] = Enum.map(Tuple.to_list(point), &round/1)
+
+      {:fail, :receives,
+       "#{Model.describe(cover)} would take input at [#{x}, #{y}] instead of " <>
+         Model.describe(element)}
+    end
+  end
+
+  # The scrollable area to scroll when `element` isn't wholly inside it (or, taller than
+  # it, isn't showing at all).
+  defp needs_scroll(model, element) do
+    with %{} = area <- Model.scroll_area(model, element) do
+      inside? =
+        element.y >= area.y - 0.5 and element.y + element.height <= area.y + area.height + 0.5 and
+          element.x >= area.x - 0.5 and element.x + element.width <= area.x + area.width + 0.5
+
+      showing? = Model.intersect(rect(element), rect(area)) != nil
+      too_big? = element.height > area.height or element.width > area.width
+      if not inside? and not (too_big? and showing?), do: area
+    end
+  end
+
+  defp rect(element), do: {element.x, element.y, element.width, element.height}
+
+  defp hidden_reason(element, model) do
+    {_x, _y, width, height} = model.viewport
+
+    cond do
+      element.width <= 0 or element.height <= 0 ->
+        "#{Model.describe(element)} has no size (#{element.width}×#{element.height})"
+
+      Model.intersect(rect(element), model.viewport) == nil ->
+        "#{Model.describe(element)} is outside the #{width}×#{height} window"
+
+      true ->
+        "#{Model.describe(element)} is clipped out of view by a container"
+    end
+  end
+
+  defp scroll_step(runtime, window_id, area, element) do
+    dy =
+      cond do
+        element.y < area.y ->
+          element.y - area.y - 8
+
+        element.y + element.height > area.y + area.height ->
+          element.y + element.height - (area.y + area.height) + 8
+
+        true ->
+          0
+      end
+
+    dx =
+      cond do
+        element.x < area.x ->
+          element.x - area.x - 8
+
+        element.x + element.width > area.x + area.width ->
+          element.x + element.width - (area.x + area.width) + 8
+
+        true ->
+          0
+      end
+
+    center = {area.x + area.width / 2, area.y + area.height / 2}
+    input!(runtime, window_id, :move, center)
+    input!(runtime, window_id, :scroll, center, delta_x: -dx, delta_y: -dy)
+    settle_frame(runtime, window_id, @settle_ms)
   end
 
   defp input!(runtime, window_id, kind, {x, y}, opts \\ []) do
@@ -726,16 +1544,18 @@ defmodule GPUI.Inspector do
   end
 
   # Runs the input, waits for the application to handle what it caused and the window to
-  # draw it, and returns `result` with the handled events and the effect.
+  # draw it, and returns `result` (with what the input returned, when a map) with the
+  # handled events and the effect.
   defp act(runtime, window_id, result, fun) do
     :ok = Runtime.subscribe(runtime)
     source = GenServer.whereis(runtime)
     before = effect_probe(runtime, window_id)
 
     try do
-      fun.()
+      returned = fun.()
       settle_frame(runtime, window_id, @settle_ms)
       events = collect(source)
+      result = if is_map(returned), do: Map.merge(result, returned), else: result
 
       Map.merge(result, %{
         events: events,
