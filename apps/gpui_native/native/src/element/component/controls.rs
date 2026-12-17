@@ -10,7 +10,7 @@ pub(crate) fn render_button_component(
     context: &mut ElementRenderContext<'_, '_>,
 ) -> gpui::AnyElement {
     use crate::{push_event, NativeEvent};
-    use gpui::{IntoElement, ParentElement};
+    use gpui::{InteractiveElement, IntoElement, ParentElement};
     use gpui_component::{
         button::{Button, ButtonVariants},
         Disableable, Selectable, Sizable,
@@ -28,7 +28,8 @@ pub(crate) fn render_button_component(
         .filter(|prompt| !prompt.is_empty())
         .unwrap_or_else(|| "Choose a file".to_string());
     let file_max_bytes = node.file_max_bytes.min(25 * 1_024 * 1_024) as usize;
-    let mut button = Button::new(node.id);
+    // The id names the button for the native test harness too (`GPUI.Test` targets).
+    let mut button = Button::new(node.id.clone()).debug_selector(|| node.id);
 
     button = match node.variant.as_deref() {
         Some("primary") => button.primary(),
@@ -132,12 +133,13 @@ pub(crate) fn render_checkbox_component(
     context: &mut ElementRenderContext<'_, '_>,
 ) -> gpui::AnyElement {
     use crate::{push_event, EventValue, InputKind, NativeEvent};
-    use gpui::{IntoElement, ParentElement};
+    use gpui::{InteractiveElement, IntoElement, ParentElement};
     use gpui_component::{checkbox::Checkbox, Disableable, Sizable};
 
     let runtime = context.runtime.clone();
     let window_id = context.window_id;
-    let mut checkbox = Checkbox::new(node.id)
+    let mut checkbox = Checkbox::new(node.id.clone())
+        .debug_selector(|| node.id)
         .checked(node.checked)
         .disabled(node.disabled);
 

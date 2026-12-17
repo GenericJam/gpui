@@ -44,6 +44,7 @@ pub(crate) fn render(
     let element = gpui_components::slider::render(&owner, slider, context.window, context.cx);
     gpui::div()
         .id(format!("slider-accessibility-{accessibility_id}"))
+        .debug_selector(|| accessibility_id)
         .role(gpui::Role::Group)
         .aria_label(label)
         .aria_orientation(if vertical {
