@@ -1,37 +1,34 @@
 defmodule Mix.Tasks.Gpui.Test.Native do
-  @moduledoc "Runs deterministic ExUnit tests against GPUI's native test context."
+  @moduledoc """
+  Runs the deterministic native test suite (`use GPUI.Test, native: ...`).
+
+      mix gpui.test.native
+      mix gpui.test.native apps/gpui_native/test/test/gpui/test/native/controls_test.exs
+
+  Like `mix gpui.test.e2e`, it runs from the repository root and takes paths relative to
+  it; with no arguments it runs every test under `apps/gpui_native/test/test/gpui/test/native`.
+  Arguments replace that path and go to `mix test` as given. The tests run with
+  `MIX_ENV=test` and `MIX_TARGET=native_test`, so their NIF builds apart from ordinary
+  test builds.
+  """
   use Mix.Task
 
   @shortdoc "Runs deterministic native renderer tests"
+  @suite "apps/gpui_native/test/test/gpui/test/native"
 
   @impl Mix.Task
   def run(args) do
-    if Mix.Project.config()[:app] == :gpui_native do
-      run_native_tests(args)
-    else
-      :ok
-    end
+    test_args = if args == [], do: [@suite], else: args
+    run!("mix", ["test" | test_args] ++ ["--include", "native"])
   end
 
-  defp run_native_tests(args) do
-    test_args =
-      case args do
-        [] -> ["test/test/gpui/test/native"]
-        args -> args
-      end
-
-    command = ["test" | test_args] ++ ["--include", "native"]
-
-    env = [{"MIX_ENV", "test"}, {"MIX_TARGET", "native_test"}]
-    run!("mix", command, env)
-  end
-
-  defp run!(executable, args, env) do
+  defp run!(executable, args) do
     {_output, status} =
       System.cmd(executable, args,
+        cd: GPUI.Maintainer.Paths.root(),
         into: IO.stream(),
         stderr_to_stdout: true,
-        env: env
+        env: [{"MIX_ENV", "test"}, {"MIX_TARGET", "native_test"}]
       )
 
     if status != 0,

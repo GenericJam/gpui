@@ -99,15 +99,27 @@ updates are not completion acknowledgements. Keep actions outside wait loops.
 
 ## Run native tests
 
+From the repository root:
+
 ```bash
 mix gpui.test.native
-mix gpui.test.native test/gpui/test/native/controls_test.exs
-mix gpui.test.native test/gpui/my_settings_native_test.exs
+mix gpui.test.native apps/gpui_native/test/test/gpui/test/native/controls_test.exs
 ```
 
-The task selects `MIX_TARGET=native_test`, leaving ordinary `MIX_ENV=test`
-renderer-independent. RustQ generates the NIF exports and Elixir stubs for the
-closed native-test command boundary.
+Like `mix gpui.test.e2e`, the task runs from the root and takes root-relative
+paths; with none it runs everything under
+`apps/gpui_native/test/test/gpui/test/native`. It runs `mix test --include native`
+with `MIX_ENV=test` and `MIX_TARGET=native_test`, leaving ordinary `MIX_ENV=test`
+renderer-independent; the equivalent by hand is
+`MIX_ENV=test MIX_TARGET=native_test mix test apps/gpui_native/test/test/gpui/test/native --include native`.
+Run it from the root, not from `apps/gpui_native`: inside an umbrella app Mix does
+not load the sibling packages' own dependencies (they are declared `hex:` for
+publishing), so compiling from there fails. RustQ generates the NIF exports and
+Elixir stubs for the closed native-test command boundary.
+
+The test window takes the size given to `use GPUI.Test, native: [size: ...]`, and
+`drag/3` moves in several steps, as a pointer does, so GPUI drags (splits,
+sliders) start and move.
 
 To verify ordinary, deterministic-native, and desktop artifact isolation without
 cleaning build directories or deleting NIFs, run:
