@@ -8,10 +8,11 @@ defmodule GPUI.Inspector.NativeUI do
       `GPUI.Inspector.menu/3` can choose an item.
     * File dialogs: answers an agent queued (`GPUI.Inspector.file_chooser/3`). A
       `prompt_path` takes the oldest queued answer instead of opening a system dialog;
-      with none queued, the system dialog opens as usual.
+      with none queued, the system dialog opens as usual. `clear/1` drops answers no
+      dialog used.
 
-  Displays hold this state and implement `c:GPUI.Display.native_ui/2` with `describe/1`
-  and `queue/2`; the functions here are pure.
+  Displays hold this state and implement `c:GPUI.Display.native_ui/2` with `describe/1`,
+  `queue/2` and `clear/1`; the functions here are pure.
   """
 
   defstruct menus: [], queued: []
@@ -69,6 +70,10 @@ defmodule GPUI.Inspector.NativeUI do
   @doc "Queues an agent's answer for the next file dialog."
   @spec queue(t(), answer()) :: t()
   def queue(state, answer), do: %{state | queued: state.queued ++ [answer]}
+
+  @doc "Drops every queued answer, so the next file dialog is the system's again."
+  @spec clear(t()) :: t()
+  def clear(state), do: %{state | queued: []}
 
   @doc "The event a prompt's answer becomes: what the system dialog would have sent."
   @spec event(map(), [String.t()] | nil) :: map()

@@ -61,6 +61,25 @@
   - `GPUI.Inspector.Server.specs/0` (the `specs` command) describes every endpoint
     command with a JSON-Schema of its arguments, and `GPUI.Inspector.Client` finds
     running apps and talks to them; `mix gpui.inspect` gains every new command.
+- Traces and replayable flows for the inspector, as Playwright records traces:
+  - `trace_start` / `trace_stop` (endpoint and `mix gpui.inspect`; from Elixir
+    `GPUI.Inspector.Trace`) record every command in between as a step in
+    `trace.jsonl`, written as each step finishes: arguments, result or error,
+    duration, verdict, logged warnings and errors, and for actions and assertions
+    screenshots before and after (development builds) and the accessibility
+    outline after. Stopping writes `index.html`, a self-contained viewer, and
+    `flow.json`, the steps that changed or checked the app and succeeded;
+  - flows (`GPUI.Inspector.Flow`, the `run_flow` command) replay those steps,
+    stop at the first that fails and report it, and fail when the runtime's
+    processes died or restarted or errors were logged during the flow;
+  - a request with `"trace": false` stays out of a recording trace;
+    `GPUI.Inspector.Client.request/5` takes `trace: false`.
+- `file_chooser(runtime, :clear)` (`clear: true` on the endpoint, `--clear` in
+  `mix gpui.inspect`) drops queued file-dialog answers no dialog used.
+- The inspector's `reload` also recompiles the application's path dependencies (a
+  GPUI checkout), and when a NIF's Rust sources or library changed it compiles
+  nothing and answers `restart_required: true` with the changed files instead of
+  loading a native module into the running VM.
 - `div` containers can be application drag sources (`drag_id`, `drag_label`,
   `drag_image`, `phx-item-drag-start`, `phx-item-drag-end`) and drop targets
   (`phx-item-drag-over`, `phx-item-drop`, `drop_axis`) for reordering within a

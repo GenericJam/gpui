@@ -76,8 +76,9 @@ matches nothing names the closest candidates.
 With `GPUI_INSPECT=1`, queue the answer before the action that opens a file dialog
 (`file_chooser /tmp/report.pdf`, or `--cancel`): `prompt_path` then takes it and no
 system dialog opens. With nothing queued the system dialog opens as usual, and only a
-person can answer it. `file_chooser` alone lists the queued answers. `menus` lists the
-application menus and `menu File Save` chooses an item as the menu bar would.
+person can answer it. `file_chooser` alone lists the queued answers. An answer no dialog
+used stays queued for the next dialog; `file_chooser --clear` drops them all. `menus`
+lists the application menus and `menu File Save` chooses an item as the menu bar would.
 
 ## Turning it on (development mode)
 
@@ -106,6 +107,44 @@ Each runtime then records its windows' layout every frame and opens a local endp
 the variable nothing is recorded or opened. `GPUI_INSPECT_FILE=<path>` writes the endpoint file there instead,
 for a test harness that started the app and needs to find it. Inside the app's node, `GPUI.Inspector`
 works either way: the first layout request turns recording on.
+
+## Headless
+
+To drive an app without its windows ever appearing on your screen, add `GPUI_HEADLESS=1`
+(or `config :gpui, headless: true`):
+
+```sh
+GPUI_HEADLESS=1 GPUI_INSPECT=1 mix run --no-halt   # then: mix gpui.inspect aria_snapshot
+```
+
+The windows are real platform windows, laid out and rendered by the same renderer, that
+are never shown: never ordered onscreen (macOS), mapped (X11), given a buffer (Wayland)
+or shown (Windows). The app never activates or takes focus; on macOS it has no Dock
+icon. The system's mouse and keyboard never reach it, so an agent can work in the
+background while you use the machine. Everything in this guide works as with visible
+windows: layout, `find` and `aria_snapshot`, every action (including focus and typing),
+drags, scrolls, dialogs, `menu`, `file_chooser`, `resize`, `close`, and in development
+builds `screenshot` and the dashboard's live view. `capabilities` reports
+`"headless": true`.
+
+What differs:
+
+- `activate` (and `GPUI.Display.Native.activate_window`) makes the window the app's
+  active window, so it is `focused` and its focus events fire, without bringing
+  anything forward. A newly opened window becomes active the same way, as a shown one
+  would.
+- A system file dialog is never shown: queue the answer with `file_chooser` first;
+  one that finds nothing queued reads as cancelled. Window prompts render inside the
+  window.
+- Minimize, zoom, fullscreen and attention requests do nothing; the cursor and the
+  system bell are left alone. The clipboard is the process's own, not the system's.
+- Opening a URL or a file with the system still opens it.
+
+The switch is read once, when the native application starts; every window in that OS
+process is headless. Platform status: macOS, Linux X11 and Wayland are covered by the
+headless end-to-end test; Windows is implemented the same way (hidden windows, resized
+without activation) and covered by CI's Windows job. `ZED_HEADLESS=1` is unrelated: a
+build switch for real GPUI without a desktop, with no windows at all.
 
 ## From a terminal
 
@@ -187,9 +226,11 @@ page behind it doesn't take input: an action aimed there fails, naming the dialo
   logged errors and warnings, and whether the display is in step with the runtime.
 - `attest`: whether every loaded module matches its compiled file (stale code shows up
   in `stale`).
-- `reload`: recompiles edited project code into the running app and redraws, reporting
-  compiler diagnostics. It covers the app's own project; a change to a path dependency
-  (GPUI itself, say) or to native code needs the app restarted.
+- `reload`: recompiles edited code into the running app and redraws, reporting compiler
+  diagnostics and the modules it reloaded. It covers the app's project and its path
+  dependencies (GPUI itself when the app uses a checkout). Native code can't be swapped
+  into a running app: when a NIF's Rust sources or library changed, `reload` compiles
+  nothing and answers `restart_required: true` with the changed files; restart the app.
 - `eval CODE`: evaluates Elixir in the app with `runtime` bound — also the way to put
   test data in place (call the app's own functions) before driving the UI over it.
 - `dialogs`: open dialogs with their titles and buttons.
@@ -214,6 +255,82 @@ Inputs are real: a click on Save saves, a drag moves the user's pages. Point the
 scratch data (its own environment variables or config for data and export folders)
 before letting an agent drive it, and queue `file_chooser` answers inside those folders.
 
+## Tracing
+
+A trace records what is done to the app, step by step, as Playwright's traces do. Start
+one, drive the app, stop it:
+
+```sh
+mix gpui.inspect trace_start /tmp/profile-trace   # default dir: <user cache>/gpui/traces/<time>
+mix gpui.inspect fill display-name "Grace Hopper"
+mix gpui.inspect click save
+mix gpui.inspect expect '{"text": "Saved", "exact": true}' visible
+mix gpui.inspect trace_stop
+```
+
+Every command the endpoint handles in between is a step, whoever sends it (`mix
+gpui.inspect`, an agent over `mix gpui.server`): its arguments, result or error,
+duration and the action's verdict, the `Logger` warnings and errors emitted while it ran
+and, for actions and assertions, a screenshot before and after (development builds;
+otherwise the step says capture was unavailable) and the accessibility outline after.
+`trace_start` takes `--name` and `--no-screenshots`; one trace records at a time.
+
+The directory holds:
+
+- `trace.jsonl` — a header line, then one line per step, appended as each step
+  finishes: a crash keeps every finished step;
+- `shots/` — the screenshots, `0003-before.png` and `0003-after.png` for step 3;
+- `index.html` — a viewer to open in a browser, with no server and nothing fetched from
+  the network: each step with its screenshots, arguments, result or error and logs,
+  failed steps expanded;
+- `flow.json` — the steps worth replaying (below).
+
+`index.html` and `flow.json` are written when the trace stops, and also when the app or
+the endpoint goes away mid-trace. `GPUI.Inspector.Trace.write_report/1` writes them
+again from `trace.jsonl`. `mix gpui.server`'s dashboard lists recent traces and serves
+their viewers.
+
+Record a trace while exploring or reproducing a bug: the viewer shows what each step saw
+and did, and the flow it writes turns the session into a regression test.
+
+## Flows and smoke tests
+
+A flow is JSON whose steps are the endpoint's commands with their arguments:
+
+```json
+{
+  "name": "save profile",
+  "steps": [
+    {"cmd": "fill", "args": {"target": "display-name", "text": "Grace Hopper"}},
+    {"cmd": "click", "args": {"target": "save"}},
+    {"cmd": "expect", "args": {"target": {"text": "Saved", "exact": true}, "visible": true}}
+  ]
+}
+```
+
+A trace's `flow.json` keeps the steps that changed or checked the app and succeeded:
+actions, `expect`, `settle`, `wait_for`, `menu` and `file_chooser` answers. Looking
+(`aria_snapshot`, `find`, `screenshot`, ...), failed steps, `eval` and `reload` are left
+out. Edit it freely; to put test data in place first, add an `eval` step by hand.
+
+`run_flow` replays one (`--trace DIR` records the replay, `--no-health` skips the health
+check):
+
+```sh
+mix gpui.inspect run_flow smoke/save_profile.json
+```
+
+Steps run in order and the first that fails stops the flow; the reply's `failed` names
+it (`index` from 1, `cmd`, `args`, `error`). Around the flow the app's health is
+compared (`health`): a runtime, session or display process that died or was restarted,
+or an error logged while the flow ran, fails it even when every step passed; logged
+warnings are reported. `passed` is the verdict.
+
+`mix gpui.smoke` (in `gpui_dev`) is the regression runner: it launches the app with
+inspection on, replays every flow in `smoke/` (or the files and directories given),
+stops the app and exits non-zero when a flow failed, with JUnit output, retries and a
+trace of each failing flow. See `mix help gpui.smoke`.
+
 ## From Elixir
 
 ```elixir
@@ -223,6 +340,17 @@ GPUI.Inspector.drag(runtime, "grip-3", {640, 410}, steps: 20)
 GPUI.Inspector.fill(runtime, [role: "textbox", name: "Title"], "Invoice 8")
 GPUI.Inspector.press(runtime, "primary-s")
 GPUI.Inspector.expect(runtime, "status", text: "Saved")
+```
+
+Traces and flows work without the endpoint too, with the protocol's commands:
+
+```elixir
+{:ok, trace} = GPUI.Inspector.Trace.start(runtime, path: "tmp/trace")
+GPUI.Inspector.Trace.run(trace, "fill", %{"target" => "display-name", "text" => "Ada"})
+%{flow: flow_file} = GPUI.Inspector.Trace.stop(trace)
+
+{:ok, flow} = GPUI.Inspector.Flow.load(flow_file)
+%{passed: true} = GPUI.Inspector.Flow.run(runtime, flow)
 ```
 
 ## What is visible
@@ -243,4 +371,5 @@ One JSON object per line each way, for tools that are not Mix:
 {"ok": true, "result": {"outcome": "dropped on row-5 (after)", ...}}
 ```
 
-See `GPUI.Inspector.Server` for the commands and their arguments.
+See `GPUI.Inspector.Server` for the commands and their arguments. A request with
+`"trace": false` stays out of a trace being recorded, for tools that poll the app.

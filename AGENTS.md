@@ -57,6 +57,15 @@ mix ci
 - To check a UI change in a real window, drive it with the inspector, not by asking a
   person: run `mix gpui.server` (MCP endpoint; `apps/gpui_dev/README.md`) or start the
   app with `GPUI_INSPECT=1` and use `mix gpui.inspect` (`apps/gpui/guides/testing/inspector.md`).
+- Run apps headless unless the user wants to watch: `launch` with `headless: true`,
+  `mix gpui.smoke --headless`, or `GPUI_HEADLESS=1` (or `config :gpui, headless: true`)
+  keeps the app's windows off the screen while you drive it. They are real windows that
+  are never shown or activated and never get the system's mouse or keyboard (no Dock
+  icon on macOS); every inspector command, screenshots included, works as with visible
+  ones. Opening a URL or file with the system still shows it. `activate` makes
+  a window the app's active one without bringing it forward, unanswered file dialogs
+  read as cancelled, and the clipboard is the process's own. macOS, Linux X11/Wayland
+  and Windows; `capabilities` says `headless: true`.
 - The loop: `aria_snapshot` to see the window (lines carry `#id`s usable as targets),
   act with a selector (`{"role": "button", "name": "Save"}`), `expect` the outcome,
   `screenshot` when a picture helps. Actions auto-wait for their target (present,
@@ -64,11 +73,21 @@ mix ci
 - An action's `effect.verdict` of `no effect: nothing handled` is a finding, not
   noise: wrong target, disabled control or missing handler.
 - Queue `file_chooser` answers before the action that opens a file dialog; with none
-  queued the OS dialog opens and only a person can close it. `menu` chooses menu items.
+  queued the OS dialog opens and only a person can close it. An answer no dialog used
+  stays queued for the next one: `file_chooser {"clear": true}` drops them. `menu`
+  chooses menu items.
 - Use `eval` to put test data in place through the app's own functions. Point apps at
   scratch data and export folders through `launch`'s `env`: inputs change real data.
-- `reload` reloads the app's own project code only. After changing GPUI itself (Elixir
-  in a path dependency, or anything native), `restart` the app.
+- Record a trace while exploring or reproducing a bug: `trace_start`, drive the app,
+  `trace_stop`. Its `index.html` shows every step with before/after screenshots and
+  errors; its `flow.json` replays the actions and expects that succeeded. Save a flow
+  that covers a fix or feature under the app's `smoke/` as a regression test, run it
+  with `run_flow`, and run them all with `mix gpui.smoke` (launches the app, replays
+  every flow, fails naming the failing step or a health problem; `--headless`,
+  `--junit`). Failed flows keep their trace under `_build/gpui_smoke/<flow>-<hash>/`.
+- `reload` recompiles and loads Elixir changes, the app's and its path dependencies'
+  (GPUI itself). After a native (Rust) change it compiles nothing and answers
+  `restart_required: true`: `restart` the app.
 - Window capture (`screenshot`, the dashboard's live view) exists only in development
   builds of the NIF: `GPUI.Native.NIF` adds the `inspect` cargo feature (gpui's
   test-support) for any `MIX_ENV` except `prod`/`release`, into a separate

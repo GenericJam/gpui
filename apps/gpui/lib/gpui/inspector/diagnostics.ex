@@ -89,9 +89,15 @@ defmodule GPUI.Inspector.Diagnostics do
   end
 
   @doc """
-  Recompiles the project in the running application (as `recompile` in IEx) so edited
-  modules are loaded, then renders every window again. Needs the app to run under Mix
-  (`mix run`). Returns the compile status and the modules that changed.
+  Recompiles the project and its path dependencies (GPUI itself when the app depends on
+  a checkout) in the running application, as `recompile` in IEx, so edited modules are
+  loaded, then renders every window again. Needs the app to run under Mix (`mix run`).
+  Returns the compile status and the modules that changed.
+
+  A native library can't be replaced in a running VM. When a loaded NIF module (a
+  Rustler module) was rebuilt on disk, or its sources (`@external_resource`s) are newer
+  than it, nothing is compiled and the result says `restart_required: true` with what
+  changed: restart the application instead.
   """
   @spec reload(GenServer.server()) :: map()
   def reload(runtime) do
@@ -99,10 +105,73 @@ defmodule GPUI.Inspector.Diagnostics do
       raise ArgumentError, "reload needs the application to run under Mix (mix run)"
     end
 
+    case native_changes() do
+      [] ->
+        recompile(runtime)
+
+      changed ->
+        %{
+          status: :restart_required,
+          restart_required: true,
+          native_changed: changed,
+          reloaded: [],
+          diagnostics: []
+        }
+    end
+  end
+
+  # Loaded NIF modules rebuilt on disk, and their sources changed since they were built.
+  defp native_changes do
+    nifs =
+      for {module, file} <- :code.all_loaded(),
+          is_list(file),
+          nif?(module),
+          do: {module, List.to_string(file)}
+
+    rebuilt = for {module, file} <- nifs, stale?(module, file), do: Path.relative_to_cwd(file)
+
+    edited =
+      for {module, file} <- nifs,
+          compiled = mtime(file),
+          compiled != nil,
+          root = project_root(module),
+          {:external_resource, sources} <- module.module_info(:attributes),
+          source <- sources,
+          path = Path.expand(source, root),
+          changed = mtime(path),
+          changed != nil and changed > compiled,
+          uniq: true,
+          do: Path.relative_to_cwd(path)
+
+    rebuilt ++ edited
+  end
+
+  # External resources are recorded relative to the project that compiled the module (a
+  # dependency's own directory), not the running application's.
+  defp project_root(module) do
+    source = module.module_info(:compile)[:source] |> to_string() |> Path.dirname()
+
+    source
+    |> Stream.iterate(&Path.dirname/1)
+    |> Enum.take_while(&(&1 != Path.dirname(&1)))
+    |> Enum.find(source, &File.exists?(Path.join(&1, "mix.exs")))
+  end
+
+  defp nif?(module), do: function_exported?(module, :rustler_init, 0)
+
+  defp mtime(path) do
+    case File.stat(path, time: :posix) do
+      {:ok, %{mtime: mtime}} -> mtime
+      {:error, _reason} -> nil
+    end
+  end
+
+  defp recompile(runtime) do
     before = Map.new(:code.all_loaded(), fn {m, _} -> {m, md5(m)} end)
 
-    Mix.Task.reenable("compile")
-    Mix.Task.reenable("compile.all")
+    # Path dependencies compile through the deps check (`deps.loadpaths`), which ran
+    # once when the app started.
+    Enum.each(~w(loadpaths deps.loadpaths compile compile.all), &Mix.Task.reenable/1)
 
     Enum.each(
       Mix.Task.Compiler.compilers(Mix.Project.config()),
@@ -112,7 +181,7 @@ defmodule GPUI.Inspector.Diagnostics do
     {status, diagnostics} = run_compile()
 
     # Compiled outside the app (a `mix compile` in a terminal): on disk, not loaded yet.
-    for {module, file} <- project_modules(), stale?(module, file) do
+    for {module, file} <- project_modules(), not nif?(module), stale?(module, file) do
       :code.purge(module)
       :code.load_file(module)
     end
@@ -136,17 +205,21 @@ defmodule GPUI.Inspector.Diagnostics do
   defp diagnostic(%{file: file, position: position, message: message, severity: severity}),
     do: "#{severity}: #{Path.relative_to_cwd(to_string(file))}:#{line(position)}: #{message}"
 
+  defp diagnostic(message) when is_binary(message), do: message
   defp diagnostic(other), do: inspect(other)
 
   defp line({line, _column}), do: line
   defp line(line), do: line
 
   defp run_compile do
-    case Mix.Task.run("compile", ["--no-deps-check", "--return-errors"]) do
+    case Mix.Task.run("compile", ["--return-errors"]) do
       {status, diagnostics} when is_list(diagnostics) -> {status, diagnostics}
       status when is_atom(status) -> {status, []}
       other -> {:ok, List.wrap(other)}
     end
+  rescue
+    # A path dependency that fails to compile raises instead of returning diagnostics.
+    error in [Mix.Error, CompileError] -> {:error, [Exception.message(error)]}
   end
 
   defp md5(module) do
@@ -177,6 +250,7 @@ defmodule GPUI.Inspector.Diagnostics do
       layout: function_exported?(module, :inspect_layout, 2),
       input: function_exported?(module, :inject_input, 3),
       screenshot: function_exported?(module, :capture_window, 3),
+      headless: function_exported?(module, :headless?, 0) and module.headless?(),
       reload: Code.ensure_loaded?(Mix.Project) and Mix.Project.get() != nil,
       os: :os.type() |> Tuple.to_list() |> Enum.map_join("/", &to_string/1)
     }

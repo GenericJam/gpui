@@ -22,12 +22,14 @@ defmodule Mix.Tasks.Gpui.Test.E2e do
        apps/gpui_native/test/e2e/gpui/native/multi_window_topology_test.exs
      )},
     {"remote display", ~w(apps/gpui_native/test/e2e/gpui/remote)},
+    {"agent tooling", ~w(apps/gpui_dev/test/e2e)},
     {"native controls and examples", ~w(
        apps/gpui_native/test/e2e/gpui/native/code_viewer_test.exs
        apps/gpui_native/test/e2e/gpui/native/components_test.exs
        apps/gpui_native/test/e2e/gpui/native/data_table_test.exs
        apps/gpui_native/test/e2e/gpui/native/display_controls_test.exs
        apps/gpui_native/test/e2e/gpui/native/form_controls_test.exs
+       apps/gpui_native/test/e2e/gpui/native/headless_test.exs
        apps/gpui_native/test/e2e/gpui/native/image_lab_test.exs
        apps/gpui_native/test/e2e/gpui/native/inspector_agent_test.exs
        apps/gpui_native/test/e2e/gpui/native/interactivity_test.exs
@@ -72,7 +74,9 @@ defmodule Mix.Tasks.Gpui.Test.E2e do
 
   defp run_tests!([]) do
     case :os.type() do
-      {:unix, :darwin} -> run!("mix", test_command(["apps/gpui_native/test/e2e"]), macos_env())
+      {:unix, :darwin} ->
+        paths = ["apps/gpui_native/test/e2e", "apps/gpui_dev/test/e2e"]
+        run!("mix", test_command(paths), macos_env())
       {:unix, _name} -> run_linux_groups!()
     end
   end

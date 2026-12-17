@@ -973,13 +973,18 @@ defmodule GPUI.Inspector do
   is on: `answer` is a list of paths to choose or `:cancel`. Queue it before the action
   that opens the dialog; that dialog then doesn't open, and its view's `handle_event`
   receives the paths (or nil when cancelled). A dialog opened with nothing queued is the
-  system's, which only a person can answer. Without an answer it reports the `queued`
-  answers. Returns `%{queued: [...]}`.
+  system's, which only a person can answer. An answer no dialog used stays queued for the
+  next one; `:clear` drops them all. Without an answer it reports the `queued` answers.
+  Returns `%{queued: [...]}`.
   """
-  @spec file_chooser(GenServer.server(), [String.t()] | :cancel | nil, keyword()) :: map()
+  @spec file_chooser(GenServer.server(), [String.t()] | :cancel | :clear | nil, keyword()) ::
+          map()
   def file_chooser(runtime, answer \\ nil, opts \\ [])
 
   def file_chooser(runtime, nil, _opts), do: Map.delete(native_ui!(runtime, :describe), :menus)
+
+  def file_chooser(runtime, :clear, _opts),
+    do: Map.delete(native_ui!(runtime, :clear_answers), :menus)
 
   def file_chooser(runtime, :cancel, _opts),
     do: Map.delete(native_ui!(runtime, {:queue_answer, :cancel}), :menus)

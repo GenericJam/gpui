@@ -6,7 +6,7 @@ name: Windows agent driving
 
 on:
   push:
-    branches: [carascan]
+    branches: [carascan, "carascan-*"]
     paths:
       - "apps/**"
       - "mix.exs"
@@ -66,17 +66,57 @@ jobs:
           inspect windows
           inspect capabilities
           inspect aria_snapshot
+          inspect trace_start "$PWD/artifacts/trace"
           inspect fill display-name "Grace Hopper"
           inspect expect display-name value "Grace Hopper"
           inspect check notifications
           inspect expect notifications checked
           inspect click save
           inspect expect Saved visible
+          inspect trace_stop
+          test -s artifacts/trace/flow.json
+          test -s artifacts/trace/index.html
           inspect screenshot "$PWD/artifacts/form.png"
           inspect resize 640 480
           inspect screenshot "$PWD/artifacts/form-640.png"
           inspect health
           inspect close
+      - name: Drive it headless (GPUI_HEADLESS=1)
+        run: |
+          set -euo pipefail
+          GPUI_HEADLESS=1 GPUI_INSPECT=1 mix run --no-halt \
+            apps/gpui/examples/getting_started/04_controlled_form.exs \
+            > artifacts/headless-app.log 2>&1 &
+
+          # The most recently started app is this one.
+          inspect() { echo "+ gpui.inspect $*"; mix gpui.inspect "$@"; echo; }
+
+          for _ in $(seq 1 180); do
+            if mix gpui.inspect capabilities 2> /dev/null | grep -q '"headless": true'; then break; fi
+            sleep 2
+          done
+
+          inspect capabilities | tee artifacts/headless-capabilities.json
+          grep -q '"headless": true' artifacts/headless-capabilities.json
+          inspect windows
+          inspect fill display-name "Grace Hopper"
+          inspect expect display-name value "Grace Hopper"
+          inspect check notifications
+          inspect click save
+          inspect expect Saved visible
+          inspect activate
+          inspect resize 640 480
+          inspect screenshot "$PWD/artifacts/headless-form-640.png"
+          # A process whose windows are all hidden has no main window.
+          beam=$(mix gpui.inspect eval 'System.pid()' | grep -o '[0-9][0-9]*' | head -1)
+          powershell -NoProfile -Command "\$h = (Get-Process -Id $beam).MainWindowHandle; Write-Output \"main window handle: \$h\"; if (\$h -ne 0) { exit 1 }"
+          inspect close
+      - name: Replay the recorded flow with mix gpui.smoke (headless)
+        run: |
+          set -euo pipefail
+          mix gpui.smoke artifacts/trace/flow.json --headless \
+            --command "mix run --no-halt apps/gpui/examples/getting_started/04_controlled_form.exs" \
+            --junit artifacts/smoke-junit.xml --artifacts-dir artifacts/smoke
       - if: always()
         uses: actions/upload-artifact@v4
         with:

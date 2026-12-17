@@ -300,6 +300,12 @@ defmodule GPUI.InspectorTest do
       {:ok, NativeUI.describe(state)}
     end
 
+    def native_ui(_display, :clear_answers) do
+      state = NativeUI.clear(native_state())
+      :persistent_term.put({__MODULE__, :native_ui}, state)
+      {:ok, NativeUI.describe(state)}
+    end
+
     defp native_state, do: :persistent_term.get({__MODULE__, :native_ui})
     defp owner, do: :persistent_term.get({LayoutDisplay, :owner})
 
@@ -550,6 +556,16 @@ defmodule GPUI.InspectorTest do
       state = :persistent_term.get({FormDisplay, :native_ui})
       assert {:answer, ["/tmp/a.txt"], state} = GPUI.Inspector.NativeUI.prompt(state)
       assert {:answer, nil, state} = GPUI.Inspector.NativeUI.prompt(state)
+      assert :system_dialog = GPUI.Inspector.NativeUI.prompt(state)
+    end
+
+    test "clearing drops answers no dialog used, so the next dialog is the system's",
+         %{form: form} do
+      Inspector.file_chooser(form, ["/tmp/a.txt"])
+      Inspector.file_chooser(form, :cancel)
+
+      assert %{queued: []} = Inspector.file_chooser(form, :clear)
+      state = :persistent_term.get({FormDisplay, :native_ui})
       assert :system_dialog = GPUI.Inspector.NativeUI.prompt(state)
     end
 

@@ -188,7 +188,10 @@ defmodule GPUI.Runtime do
   The display's native UI while inspection is on: menus and file prompts (see
   `c:GPUI.Display.native_ui/2` and `GPUI.Inspector`).
   """
-  @spec native_ui(GenServer.server(), :describe | {:queue_answer, [String.t()] | :cancel}) ::
+  @spec native_ui(
+          GenServer.server(),
+          :describe | :clear_answers | {:queue_answer, [String.t()] | :cancel}
+        ) ::
           {:ok, map()} | {:error, term()}
   def native_ui(runtime, request),
     do: GenServer.call(runtime, {:display_call, :native_ui, [request]}, @call_timeout)
