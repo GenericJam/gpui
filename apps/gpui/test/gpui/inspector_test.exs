@@ -36,10 +36,11 @@ defmodule GPUI.InspectorTest do
         element(nil, 8, "text", {310, 95, 70, 20}, 5, [], text: "Take apart")
       ]
 
+      # Each look is a newly drawn frame, as on a window that keeps drawing.
       {:ok,
        %{
          window_id: window_id,
-         frame: 7,
+         frame: System.unique_integer([:positive, :monotonic]),
          newly_enabled: false,
          width: 400.0,
          height: 300.0,
@@ -238,7 +239,7 @@ defmodule GPUI.InspectorTest do
       {:ok,
        %{
          window_id: window_id,
-         frame: 3,
+         frame: System.unique_integer([:positive, :monotonic]),
          newly_enabled: false,
          width: 400.0,
          height: 300.0,
@@ -480,20 +481,25 @@ defmodule GPUI.InspectorTest do
       assert_raise ArgumentError, ~r/observed "Agree"/, fn ->
         Inspector.expect(form, "agree", [text: "agree", exact: true], timeout: 50)
       end
+
+      # Two text runs match: that is no "absent", hidden or not.
+      assert_raise ArgumentError, ~r/observed .*matches 2 elements/, fn ->
+        Inspector.expect(form, [tag: "text"], [hidden: true], timeout: 50)
+      end
     end
 
     test "the aria snapshot outlines roles, names and state", %{form: form} do
       assert Inspector.aria_snapshot(form).snapshot ==
                """
-               - textbox "Name"
-               - checkbox "Agree"
-               - button "Save"
+               - textbox "Name" #name
+               - checkbox "Agree" #agree
+               - button "Save" #save
                """
 
       Inspector.check(form, "agree")
 
       assert Inspector.aria_snapshot(form, within: "agree").snapshot ==
-               "- checkbox \"Agree\" [checked]\n"
+               "- checkbox \"Agree\" #agree [checked]\n"
     end
 
     test "queued file answers go to the next prompts in order; none queued means the system dialog",

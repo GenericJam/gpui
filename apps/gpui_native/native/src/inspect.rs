@@ -40,6 +40,9 @@ pub(crate) struct InspectElement {
     /// The clip in force where the element is painted, `[x, y, width, height]`: the
     /// bounds of its clipping and scrolling ancestors intersected, else the window's.
     pub(crate) clip: Vec<f64>,
+    /// `CONTENT_LAYER`, or `DIALOG_LAYER` for an open dialog's content, whose `index`
+    /// counts from that dialog's content node rather than the window's root.
+    pub(crate) layer: u8,
 }
 
 /// What an element contributes to the layout, besides its bounds.
@@ -192,6 +195,7 @@ impl Inspector {
                 focused: observed.focused,
                 value: observed.value,
                 clip: observed.clip,
+                layer: key.1,
             });
         }
     }

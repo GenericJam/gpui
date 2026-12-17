@@ -214,6 +214,15 @@ defmodule GPUI.Inspector.Server do
       "type" => "boolean",
       "description" =>
         "Match name/text/label/has_text whole and case-sensitively (default: case-insensitive substring)."
+    },
+    "position" => %{
+      "type" => "array",
+      "items" => %{"type" => "number"},
+      "minItems" => 2,
+      "maxItems" => 2,
+      "description" =>
+        "[x, y] in points from the element's top-left where the action lands (default: its center), " <>
+          "e.g. the left edge of a drop target to drop before it."
     }
   }
   @target %{
@@ -249,10 +258,11 @@ defmodule GPUI.Inspector.Server do
       name: "aria_snapshot",
       description:
         ~s(Start here. The window as an accessibility outline, one line per visible element ) <>
-          ~s(with a role: `- button "Save" [disabled]`, `- textbox "Title": value`, ) <>
-          ~s(`- checkbox "Agree" [checked]`, `- text: ...`, nested as on screen. Use the role ) <>
-          ~s(and name in a selector target \({"role": "button", "name": "Save"}\). Returns ) <>
-          ~s({snapshot}; format "tree" returns {nodes} instead.),
+          ~s(with a role: `- button "Save" #save [disabled]`, `- textbox "Title" #title: value`, ) <>
+          ~s(`- checkbox "Agree" #agree [checked]`, `- text: ...`, nested as on screen. A `#id` ) <>
+          ~s(is a target as it is \("save"\), which tells apart elements with the same name; ) <>
+          ~s(otherwise use the role and name in a selector \({"role": "button", "name": "Save"}\). ) <>
+          ~s(Returns {snapshot}; format "tree" returns {nodes} instead.),
       args: %{
         "within" => Map.put(@target, "description", "Limit to this element's subtree."),
         "format" => %{"type" => "string", "enum" => ~w(yaml tree)},

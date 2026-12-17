@@ -57,7 +57,8 @@ defmodule Mix.Tasks.Gpui.Inspect do
 
   A TARGET is an element id, an accessibility label, a text run's text, `X,Y` in window
   points, or a selector as JSON: `'{"role": "button", "name": "Save"}'` (keys `role`,
-  `name`, `text`, `label`, `test_id`, `tag`, `has_text`, `within`, `nth`, `exact`; text
+  `name`, `text`, `label`, `test_id`, `tag`, `has_text`, `within`, `nth`, `exact`,
+  `position` (`[x, y]` from the element's top-left where the action lands); text
   written `/pattern/flags` is a regex). Options: `--window ID`, `--timeout MS` (default
   5000), `--force` (skip the actionability checks); `--app NAME`, `--pid OS_PID` or
   `--file ENDPOINT_FILE` to pick among several running apps (the most recently started

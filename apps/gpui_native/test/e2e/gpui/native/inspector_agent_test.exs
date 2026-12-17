@@ -46,6 +46,15 @@ defmodule GPUI.Native.InspectorAgentE2ETest do
         />
         <scroll id="list" class="flex flex-col h-[80px] w-[240px]">{Enum.map(1..20, &row/1)}</scroll>
         <text id="status">Picked: {assigns.picked}; File: {inspect(assigns.file)}</text>
+        <GPUI.UI.button id="ask" label="Ask" phx-click="ask" />
+        <GPUI.UI.Overlay.dialog id="ask-dialog" open={assigns.asking} title="Sure?" width={300} phx-change="ask_changed">
+          <:content>
+            <div class="flex gap-2">
+              <GPUI.UI.button id="ask-no" label="No" phx-click="answered-no" />
+              <GPUI.UI.button id="ask-yes" label="Yes" phx-click="answered-yes" />
+            </div>
+          </:content>
+        </GPUI.UI.Overlay.dialog>
       </div>
       """
     end
@@ -70,6 +79,14 @@ defmodule GPUI.Native.InspectorAgentE2ETest do
     def handle_event("picked-" <> n, _event, assigns), do: {:noreply, %{assigns | picked: n}}
 
     def handle_event("opened", %{value: paths}, assigns), do: {:noreply, %{assigns | file: paths}}
+
+    def handle_event("ask", _event, assigns), do: {:noreply, %{assigns | asking: true}}
+
+    def handle_event("ask_changed", %{value: open}, assigns),
+      do: {:noreply, %{assigns | asking: open}}
+
+    def handle_event("answered-" <> answer, _event, assigns),
+      do: {:noreply, %{assigns | asking: false, answer: answer}}
   end
 
   defmodule AgentApp do
@@ -77,12 +94,20 @@ defmodule GPUI.Native.InspectorAgentE2ETest do
 
     @impl GPUI.Application
     def mount(_args) do
-      assigns = [title: "", copy: false, language: "rust", picked: nil, file: nil]
+      assigns = [
+        title: "",
+        copy: false,
+        language: "rust",
+        picked: nil,
+        file: nil,
+        asking: false,
+        answer: nil
+      ]
 
       {:ok,
        [
          window "GPUI Inspector Agent E2E #{System.unique_integer([:positive])}" do
-           size(420, 420)
+           size(420, 520)
            root(AgentView, assigns)
          end
        ]}
@@ -114,7 +139,28 @@ defmodule GPUI.Native.InspectorAgentE2ETest do
     assert %{pass: true} = Inspector.expect(runtime, "status", text: "Picked: 15")
 
     assert Inspector.aria_snapshot(runtime, within: "copy").snapshot ==
-             "- checkbox \"Send copy\" [checked]\n"
+             "- checkbox \"Send copy\" #copy [checked]\n"
+  end
+
+  test "buttons inside an open dialog are clickable and the page behind it is not",
+       %{desktop: desktop} do
+    runtime = start_runtime!(desktop, app: AgentApp)
+    Inspector.settle(runtime)
+
+    Inspector.click(runtime, role: "button", name: "Ask")
+    assert [%{id: "ask-dialog", title: "Sure?"}] = Inspector.dialogs(runtime)
+    assert Inspector.aria_snapshot(runtime).snapshot =~ ~s(- button "Yes")
+
+    # The page behind the dialog doesn't take input while it is open.
+    assert_raise ArgumentError, ~r/dialog "Sure\?" #ask-dialog would take input/, fn ->
+      Inspector.click(runtime, "copy", timeout: 300)
+    end
+
+    assert %{effect: %{verdict: "changed state"}} =
+             Inspector.click(runtime, role: "button", name: "Yes")
+
+    assert %{pass: true} = Inspector.expect(runtime, nil, assigns: [:answer], equals: "yes")
+    assert Inspector.dialogs(runtime) == []
   end
 
   test "file dialogs and menus are answered and chosen at lib level, over the wire too",
@@ -148,7 +194,7 @@ defmodule GPUI.Native.InspectorAgentE2ETest do
     assert %{queued: []} = Inspector.file_chooser(runtime)
 
     {:ok, %{"snapshot" => snapshot}} = Client.request(wire, "aria_snapshot", %{})
-    assert snapshot =~ ~s(- textbox "Title")
-    assert snapshot =~ ~s(- combobox "Language": rust)
+    assert snapshot =~ ~s(- textbox "Title" #title)
+    assert snapshot =~ ~s(- combobox "Language" #language: rust)
   end
 end

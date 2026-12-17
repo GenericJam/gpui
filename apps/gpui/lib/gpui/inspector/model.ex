@@ -32,10 +32,12 @@ defmodule GPUI.Inspector.Model do
   def build(layout, tree) do
     nodes = index_tree(tree)
     viewport = {0.0, 0.0, layout.width / 1, layout.height / 1}
+    dialog_base = dialog_content(nodes)
+    laid_out = Enum.map(layout.elements, &in_tree(&1, dialog_base))
 
     elements =
-      layout.elements
-      |> Enum.map(&unscroll(&1, nodes, layout.elements, viewport))
+      laid_out
+      |> Enum.map(&unscroll(&1, nodes, laid_out, viewport))
       |> Enum.map(&enrich(&1, nodes, viewport))
       |> Enum.sort_by(& &1.order)
 
@@ -51,7 +53,7 @@ defmodule GPUI.Inspector.Model do
   @doc "The fields of an element an agent reads (no internals)."
   def public(element) do
     element
-    |> Map.drop([:attrs, :ancestors, :clip, :visible_rect, :type, :content])
+    |> Map.drop([:attrs, :ancestors, :clip, :visible_rect, :type, :content, :layer])
     |> Map.reject(fn {_key, value} -> value in [nil, []] end)
   end
 
@@ -112,6 +114,7 @@ defmodule GPUI.Inspector.Model do
     %{
       role: element.role,
       name: element.name,
+      id: element.id,
       checked: element.checked,
       selected: element.selected,
       expanded: element.expanded,
@@ -168,6 +171,27 @@ defmodule GPUI.Inspector.Model do
   defp open_dialogs(nodes) do
     for {index, %{type: :ui_dialog, attrs: attrs}} <- nodes, attrs[:open] != false, do: index
   end
+
+  # An open dialog's content is rendered as a root of its own (the dialog layer), numbered
+  # from its content node: the tree position of that node, for the open dialog drawn last.
+  defp dialog_content(nodes) do
+    dialogs = open_dialogs(nodes)
+
+    nodes
+    |> Enum.filter(fn {_index, node} ->
+      node.type == :ui_dialog_content and List.first(node.ancestors) in dialogs
+    end)
+    |> Enum.map(&elem(&1, 0))
+    |> Enum.max(fn -> nil end)
+  end
+
+  @dialog_layer 1
+
+  # Gives a dialog-layer element its position in the window's tree.
+  defp in_tree(%{layer: @dialog_layer} = element, base) when is_integer(base),
+    do: %{element | index: element.index + base}
+
+  defp in_tree(element, _base), do: element
 
   ## Elements
 

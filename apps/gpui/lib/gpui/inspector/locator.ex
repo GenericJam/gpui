@@ -19,7 +19,9 @@ defmodule GPUI.Inspector.Locator do
       * `within:` another target the element must be inside;
       * `nth:` which of several matches, in document order (0 first, -1 last);
       * `exact: true` to match `name`, `text`, `label` and `has_text` whole and
-        case-sensitively instead of as a case-insensitive substring.
+        case-sensitively instead of as a case-insensitive substring;
+      * `position: [x, y]` where an action lands, in points from the element's top-left
+        (its center otherwise): the left half of a drop target, a corner of a canvas.
 
   A text value written `/pattern/flags` (or a `Regex`) is a regular expression. A
   selector must match exactly one element unless it has `nth:`; otherwise the error lists
@@ -28,7 +30,7 @@ defmodule GPUI.Inspector.Locator do
 
   alias GPUI.Inspector.Model
 
-  @keys ~w(role name text label test_id tag has_text within nth exact)a
+  @keys ~w(role name text label test_id tag has_text within nth exact position)a
 
   @type t :: String.t() | {number(), number()} | map() | keyword()
 
@@ -49,8 +51,12 @@ defmodule GPUI.Inspector.Locator do
         {key, if(key == :within, do: parse(value), else: value)}
       end)
 
-    if Map.keys(selector) -- [:nth, :exact] == [],
-      do: raise(ArgumentError, "a selector needs more than nth/exact: #{inspect(selector)}")
+    if Map.keys(selector) -- [:nth, :exact, :position] == [],
+      do:
+        raise(
+          ArgumentError,
+          "a selector needs more than nth/exact/position: #{inspect(selector)}"
+        )
 
     {:selector, selector}
   end
@@ -145,6 +151,31 @@ defmodule GPUI.Inspector.Locator do
        "add nth:, within: or a more exact selector"}
   end
 
+  @doc """
+  Where an action on `element` lands: its `position:` (points from its top-left) when the
+  selector gives one, else its center.
+  """
+  def point(element, locator) do
+    case parse(locator) do
+      {:selector, %{position: position}} ->
+        {dx, dy} = offset!(position)
+        {element.x + dx, element.y + dy}
+
+      _other ->
+        Model.center(element)
+    end
+  end
+
+  defp offset!([x, y]) when is_number(x) and is_number(y), do: {x / 1, y / 1}
+  defp offset!({x, y}) when is_number(x) and is_number(y), do: {x / 1, y / 1}
+
+  defp offset!(other),
+    do:
+      raise(
+        ArgumentError,
+        "position is [x, y] from the element's top-left, not #{inspect(other)}"
+      )
+
   # By id, then label, then a text run's exact text.
   defp string_matches(elements, text) do
     Enum.find_value(
@@ -194,7 +225,7 @@ defmodule GPUI.Inspector.Locator do
         {:within, _} ->
           Enum.any?(scopes, &(&1.index != element.index and Model.inside?(element, &1)))
 
-        {:exact, _} ->
+        {key, _} when key in [:exact, :position] ->
           true
       end)
     end)

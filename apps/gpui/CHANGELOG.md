@@ -15,8 +15,8 @@
   (`layout/2`, `tree/2`, `find/3` by id, label or text), what a press, drag or drop
   at a point reaches (`at/3`), open dialogs (`dialogs/2`), PNG screenshots of a window
   or of one element (`screenshot/3` with `target:`, written to a path or returned as
-  bytes) that the app renders itself, with no external capture tool, the same on
-  macOS, Windows and Linux and whether or not the window is covered (also
+  bytes) that the app renders itself in development builds, with no external capture
+  tool, the same on macOS, Windows and Linux and whether or not the window is covered (also
   `GPUI.Runtime.capture_window/3`), and real pointer, key and typing input
   dispatched into the window regardless of focus (`click/3`, `drag/4` with a
   dropped-or-why-not `outcome`, `move/3`, `down/3`, `up/3`, `scroll/4`,
@@ -35,21 +35,25 @@
   - every element carries its state: `visible` (not zero-sized, outside the window
     or clipped away by a scrolling container), `enabled`, `checked`, `selected`,
     `value`, `focused`, `editable`, its `role` and accessible `name`;
-    `aria_snapshot/2` outlines the window as an accessibility tree;
+    `aria_snapshot/2` outlines the window as an accessibility tree, with each
+    element's `#id` (a ready target) after its name;
   - targets can be selectors (`GPUI.Inspector.Locator`): `role` with `name`, `text`
     (substring, `exact: true`, or `/regex/`), `label`, `test_id`, `tag`,
-    `has_text`, `within`, `nth`; a target that matches nothing names the closest
-    candidates, one that matches several lists them;
+    `has_text`, `within`, `nth`, and `position` (where in the element the action
+    lands); a target that matches nothing names the closest candidates, one that
+    matches several lists them;
   - actions wait until their target exists, is visible (scrolling it into view),
-    stable, enabled and would receive the input, and say which check failed and
-    what covers it when it never does (`force: true` skips the checks);
+    unmoved across two drawn frames (so a dialog still animating in is waited
+    for), enabled and would receive the input, and say which check failed and
+    what covers it when it never does (`force: true` skips the checks); an open
+    dialog's content is part of the layout, and the page behind it takes no input;
   - new actions: `dblclick/3`, `hover/3`, `fill/4` and `clear/3` (verified, so an
     app that rewrites a controlled input is reported), `check/3` and `uncheck/3`,
     `select_option/4`, `focus/3`, `blur/2`, `press/3` (replacing `key/3`, with a
     `target:` and `modifiers:`), and window `resize/3`, `activate/2`, `close/2`;
   - `expect/4` asserts text, value, visibility, enabled, checked, focus, a match
     count or an assigns path, retrying until it holds and reporting what it last
-    saw;
+    saw (a target matching several elements is reported as such, not as absent);
   - with `GPUI_INSPECT=1`, `file_chooser/3` queues the answer to the next file
     dialog, which then opens no system dialog (with nothing queued the system
     dialog opens as usual); `menus/2` lists the application menus and `menu/3`

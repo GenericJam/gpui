@@ -18,14 +18,17 @@ library, the same on macOS, Windows and Linux.
 1. **Launch** the app with `GPUI_INSPECT=1` (`GPUI_INSPECT=1 mix run --no-halt`, or
    through `mix gpui.server`, which starts and attaches to it for you).
 2. **Look**: `aria_snapshot` outlines the window as an accessibility tree, one line per
-   element with a role, its name and state:
+   element with a role, its name, its `#id` when it has one and its state:
 
    ```text
-   - textbox "Title": Invoice 7
-   - checkbox "Send copy" [checked]
-   - combobox "Language": rust
-   - button "Save" [disabled]
+   - textbox "Title" #title: Invoice 7
+   - checkbox "Send copy" #copy [checked]
+   - combobox "Language" #language: rust
+   - button "Save" #save [disabled]
    ```
+
+   An `#id` is a target as it is (`click save`), which tells apart elements that read
+   the same, such as list items with one name.
 
    `find` returns the matching elements with bounds and state (`visible`, `enabled`,
    `checked`, `selected`, `value`, `focused`, `editable`).
@@ -62,6 +65,7 @@ window points, or a selector object:
 | `within`   | another target the element must be inside                          |
 | `nth`      | which match in document order (0 first, -1 last)                   |
 | `exact`    | match text whole and case-sensitively, not as a substring          |
+| `position` | `[x, y]` from the element's top-left where the action lands (its center otherwise) |
 
 Text written `/pattern/flags` is a regular expression. A selector must match one
 element unless it sets `nth`; otherwise the error lists the matches. A target that
@@ -149,9 +153,19 @@ bindings, to `--target` when given.
 
 ### Waiting
 
+Actions wait on their own: a target has to be there, visible, unmoved across two drawn
+frames (so a dialog or panel that is still animating in is waited for), enabled and the
+element that would receive the input. Don't sleep before an action; `expect` after it.
+
 `settle` returns once the app has no queued work and has drawn its last change.
 `wait_for QUERY` polls the layout until something matching appears (`--gone`:
 disappears), failing after `--timeout` milliseconds (default 5000).
+
+### Dialogs
+
+The content of an open `GPUI.UI.Overlay.dialog` is part of the window's layout and its
+accessibility outline; its buttons are targets like any other. While it is open, the
+page behind it doesn't take input: an action aimed there fails, naming the dialog.
 
 ### The application itself
 
@@ -162,8 +176,10 @@ disappears), failing after `--timeout` milliseconds (default 5000).
 - `attest`: whether every loaded module matches its compiled file (stale code shows up
   in `stale`).
 - `reload`: recompiles edited project code into the running app and redraws, reporting
-  compiler diagnostics.
-- `eval CODE`: evaluates Elixir in the app with `runtime` bound.
+  compiler diagnostics. It covers the app's own project; a change to a path dependency
+  (GPUI itself, say) or to native code needs the app restarted.
+- `eval CODE`: evaluates Elixir in the app with `runtime` bound — also the way to put
+  test data in place (call the app's own functions) before driving the UI over it.
 - `dialogs`: open dialogs with their titles and buttons.
 - `capabilities`: the commands, the platform, and whether screenshots and input work.
 
@@ -179,6 +195,12 @@ target: "save")` returns its bytes.
 Capture relies on gpui's test-support features, which make gpui draw eagerly, so only
 development builds of the native library include it (any `MIX_ENV` except `prod` and
 `release`). In a production build, `screenshot` reports that it was left out.
+
+### Real data
+
+Inputs are real: a click on Save saves, a drag moves the user's pages. Point the app at
+scratch data (its own environment variables or config for data and export folders)
+before letting an agent drive it, and queue `file_chooser` answers inside those folders.
 
 ## From Elixir
 

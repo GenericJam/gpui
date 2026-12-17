@@ -323,16 +323,17 @@ defmodule GPUI.Inspector do
   @doc """
   The window as an accessibility tree, the way an agent reads a page: each visible
   element with a role, its accessible name and state, and the text between them, nested
-  as on screen. Returns `%{snapshot: text}` in a YAML-like outline:
+  as on screen. Returns `%{snapshot: text}` in a YAML-like outline, an element's `#id`
+  after its name when it has one (a target an action can use as it is):
 
-      - button "Save" [disabled]
-      - textbox "Title": Invoice
-      - checkbox "Send copy" [checked]
+      - button "Save" #save [disabled]
+      - textbox "Title" #title: Invoice
+      - checkbox "Send copy" #copy [checked]
       - list:
-        - listitem "First"
+        - listitem "First" #row-1
         - text: More below
 
-  `format: :tree` returns the nodes instead (`role`, `name`, state, `children`).
+  `format: :tree` returns the nodes instead (`role`, `name`, `id`, state, `children`).
   `within: target` limits it to one element.
   """
   @spec aria_snapshot(GenServer.server(), keyword()) :: map()
@@ -366,6 +367,7 @@ defmodule GPUI.Inspector do
 
   defp outline(node, depth) do
     name = if node[:name], do: " #{inspect(node.name)}", else: ""
+    id = if node[:id], do: " ##{node.id}", else: ""
 
     flags =
       for {key, value} <- [
@@ -381,7 +383,7 @@ defmodule GPUI.Inspector do
     flags = if flags == [], do: "", else: " [#{Enum.join(flags, ", ")}]"
     value = if node[:value] in [nil, ""], do: "", else: ": #{node.value}"
     children = node[:children] || []
-    head = [indent(depth), "- ", node.role, name, flags, value]
+    head = [indent(depth), "- ", node.role, name, id, flags, value]
 
     if children == [],
       do: [head, "\n"],
@@ -1134,11 +1136,18 @@ defmodule GPUI.Inspector do
   defp holds(kind, expected, _target, _exact),
     do: raise(ArgumentError, "expect #{kind}: #{inspect(expected)} is no assertion")
 
+  # Nothing matching is absent (hidden); several matching is no answer at all.
   defp visibility(target) do
     fn model ->
       case Locator.one(model, target) do
-        {:ok, element} -> {:observed, element.visible}
-        _absent -> {:observed, :absent}
+        {:ok, element} ->
+          {:observed, element.visible}
+
+        {:point, _point} ->
+          raise ArgumentError, "expect needs an element, not a point"
+
+        {:error, message} ->
+          if Locator.all(model, target) == [], do: {:observed, :absent}, else: {:missing, message}
       end
     end
   end
@@ -1379,8 +1388,10 @@ defmodule GPUI.Inspector do
           "#{Model.describe(element)} won't scroll into view in #{Model.describe(area)}"
         )
 
-      {:moving, bounds} ->
-        state = %{state | previous: bounds}
+      {:moving, previous} ->
+        # Stable means unmoved across two frames: have the window draw another.
+        _ = Runtime.request_frame(runtime)
+        state = %{state | previous: previous}
 
         retry(
           runtime,
@@ -1425,8 +1436,11 @@ defmodule GPUI.Inspector do
         {:fail, :attached, message}
 
       {:ok, element} ->
-        Enum.find_value(checks, {:ok, element, Model.center(element)}, fn check ->
-          failed(check, element, model, previous)
+        point = Locator.point(element, locator)
+
+        Enum.find_value(checks, {:ok, element, point}, fn
+          :receives -> covered(element, model, point)
+          check -> failed(check, element, model, previous)
         end)
     end
   end
@@ -1448,14 +1462,20 @@ defmodule GPUI.Inspector do
       do: {:fail, :editable, "#{Model.describe(element)} is no editable text input"}
   end
 
-  defp failed(:stable, element, _model, previous) do
+  # `previous` is the frame the element was last seen in and where: it is stable once a
+  # later frame has it in the same place (an animation moves it between frames, so two
+  # looks at one frame prove nothing).
+  defp failed(:stable, element, model, previous) do
     place = rect(element)
-    if previous != place, do: {:moving, place}
+
+    case previous do
+      {frame, ^place} when model.frame > frame -> nil
+      {frame, ^place} -> {:moving, {frame, place}}
+      _other -> {:moving, {model.frame, place}}
+    end
   end
 
-  defp failed(:receives, element, model, _previous) do
-    point = Model.center(element)
-
+  defp covered(element, model, point) do
     if cover = Model.covering(model, element, point) do
       [x, y] = Enum.map(Tuple.to_list(point), &round/1)
 

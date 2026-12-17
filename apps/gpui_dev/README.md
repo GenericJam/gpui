@@ -8,9 +8,10 @@ look at them, and read what the app printed — without anyone clicking around.
 
 - **`/mcp`** — a [Model Context Protocol](https://modelcontextprotocol.io) endpoint
   (Streamable HTTP). Agents launch, stop and restart apps, read their output, and
-  use every inspector command: `windows`, `tree`, `find`, `at`, `click`, `drag`,
-  `type`, `press`, `scroll`, `wait_for`, `screenshot` (returned as an image), `logs`,
-  `eval`, and the rest.
+  use every inspector command: `aria_snapshot`, `find`, `click`, `fill`, `check`,
+  `select_option`, `drag`, `press`, `scroll_to`, `expect`, `wait_for`, `menu`,
+  `file_chooser`, `screenshot` (returned as an image), `logs`, `eval`, and the rest
+  (see the [inspector guide](https://hexdocs.pm/gpui/inspector.html)).
 - **`/`** — a dashboard: running apps, launch/stop/restart, each window's screenshot
   or a live view, recent events, Logger messages and process output.
 - **`/stream?app=HANDLE&window=ID&fps=4`** — a window as a live
@@ -18,7 +19,9 @@ look at them, and read what the app printed — without anyone clicking around.
 
 Everything goes through each app's inspector endpoint (`GPUI_INSPECT=1`), so it
 behaves the same on macOS, Windows and Linux; nothing shells out to screenshot or
-input tools.
+input tools. Screenshots and the live view need the app's native library built for
+development (any `MIX_ENV` except `prod` and `release`), which is what `mix run`
+gives you.
 
 ## Installation
 
@@ -113,13 +116,22 @@ carrying its message.
 A typical session:
 
 ```text
-launch {"command": "mix run --no-halt priv/demo.exs"}
-find {"query": "Save"}
+launch {"cwd": "/path/to/app", "env": {"MY_APP_DATA_DIR": "/tmp/scratch"}}
+aria_snapshot {}                      # what is on screen, with #ids to target
+fill {"target": {"role": "textbox", "name": "Title"}, "text": "Invoice 8"}
+file_chooser {"paths": ["/tmp/scratch/invoice.pdf"]}   # before the click that asks
 click {"target": "save"}
-wait_for {"query": "Saved"}
+expect {"target": "status", "text": "Saved"}
 screenshot {}
-stop {"app": "app-1"}
+stop {}
 ```
+
+Actions wait until their target can take the input, then report what the app did
+with it; `expect` retries until its condition holds. Inputs change the app's real
+data, so point it at scratch folders through `env`.
+
+After editing the app's own code, `reload` loads it into the running app. Changes to a
+dependency it uses by path (GPUI itself) or to native code need `restart`.
 
 ## Apps not started by the server
 

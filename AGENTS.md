@@ -52,6 +52,38 @@ mix ci
   surfaces, distinguishable selected/disabled/focus states, and adequate spacing.
   Name intentional clipping or low-contrast regression fixtures explicitly.
 
+## Driving a running app
+
+- To check a UI change in a real window, drive it with the inspector, not by asking a
+  person: run `mix gpui.server` (MCP endpoint; `apps/gpui_dev/README.md`) or start the
+  app with `GPUI_INSPECT=1` and use `mix gpui.inspect` (`apps/gpui/guides/testing/inspector.md`).
+- The loop: `aria_snapshot` to see the window (lines carry `#id`s usable as targets),
+  act with a selector (`{"role": "button", "name": "Save"}`), `expect` the outcome,
+  `screenshot` when a picture helps. Actions auto-wait for their target (present,
+  visible, unmoved across frames, enabled, not covered); never sleep before them.
+- An action's `effect.verdict` of `no effect: nothing handled` is a finding, not
+  noise: wrong target, disabled control or missing handler.
+- Queue `file_chooser` answers before the action that opens a file dialog; with none
+  queued the OS dialog opens and only a person can close it. `menu` chooses menu items.
+- Use `eval` to put test data in place through the app's own functions. Point apps at
+  scratch data and export folders through `launch`'s `env`: inputs change real data.
+- `reload` reloads the app's own project code only. After changing GPUI itself (Elixir
+  in a path dependency, or anything native), `restart` the app.
+- Window capture (`screenshot`, the dashboard's live view) exists only in development
+  builds of the NIF: `GPUI.Native.NIF` adds the `inspect` cargo feature (gpui's
+  test-support) for any `MIX_ENV` except `prod`/`release`, into a separate
+  `priv/native/*-inspect` library.
+
+## Local environment
+
+- `rust-toolchain.toml` pins the toolchain CI uses. A `RUSTUP_TOOLCHAIN` set in the
+  shell overrides it, and a newer clippy can report lints CI won't; keep both clean.
+- The macOS desktop E2E suite (`mix gpui.test.e2e`) drives the real mouse and keyboard:
+  the app hosting the shell needs Accessibility and Screen Recording permission
+  (System Settings › Privacy & Security). The suite says which one is missing.
+- The Linux desktop suite runs under Xvfb with Lavapipe (see Test structure); a
+  container with the CI packages works on macOS hosts.
+
 ## Precompiled release invariants
 
 - A release tag is immutable. Never delete, recreate, move, or force-push a
@@ -81,3 +113,7 @@ mix ci
   `mix gpui.test.precompiled --host gpui_component`.
 - Publish coordinated Hex packages in dependency order: `gpui`, then
   `gpui_components`, then `gpui_native`, then `gpui_dev`.
+- `mix hex.build`/`mix hex.publish` in `apps/gpui_native` copy the workspace
+  `Cargo.lock` into `native/` first (it is git-ignored there). It pins Zed for source
+  builds: the manifests and gpui-component name Zed without a revision, and Cargo
+  can't patch a git source to the same repository, so the lockfile is the pin.
