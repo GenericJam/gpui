@@ -130,8 +130,8 @@ as local input.
 The first geometry contract emits revision-tagged, deduplicated viewport and
 primary-caret facts through optional `phx-viewport-change` and
 `phx-geometry-change` events. `GPUI.Text.Viewport` reports visible visual rows
-and native scroll offsets; `GPUI.Text.CaretGeometry` reports zero-based UTF-16
-logical position plus window-relative native pixel bounds. Geometry is emitted
+and scroll offsets; `GPUI.Text.CaretGeometry` reports zero-based UTF-16
+logical position plus window-relative bounds in template points. Geometry is emitted
 only after layout exists and only when its bounded value changes.
 
 The first bounded request contract accepts up to 64 declarative

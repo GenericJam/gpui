@@ -36,7 +36,7 @@ inside it when the content should scroll:
 ```
 
 `edges` is a unique subset of `:top`, `:right`, `:bottom`, and `:left`. `size`
-is bounded to `1..256` native pixels and `opacity` to `0.0..1.0`. Static
+is bounded to `1..256` template points and `opacity` to `0.0..1.0`. Static
 container presentation still belongs in Tailwind-compatible classes.
 
 When a display does not implement the optional fade enhancement, the child tree

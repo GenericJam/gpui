@@ -8,6 +8,12 @@ use std::cell::Cell;
 /// The scale a display starts with: lengths as the template wrote them.
 pub(crate) const DEFAULT: f32 = 1.0;
 
+/// The coordinate space named in what the app is told about positions and sizes (bounds
+/// and transfer events): template points, the space the app's own lengths are in. They are
+/// window points divided by the display's UI scale, so window points only at a scale of 1.
+#[cfg(feature = "real-gpui")]
+pub(crate) const APP_COORDINATE_SPACE: &str = "template_points";
+
 thread_local! {
     static DECODING: Cell<f32> = const { Cell::new(DEFAULT) };
 }

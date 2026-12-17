@@ -293,7 +293,7 @@ fn emit_transfer(
                 target_id: emission.target_id.to_string(),
                 x: f32::from(emission.position.x) as f64 / scale,
                 y: f32::from(emission.position.y) as f64 / scale,
-                coordinate_space: "window_native_pixels".to_string(),
+                coordinate_space: crate::ui_scale::APP_COORDINATE_SPACE.to_string(),
                 payload,
             },
         },

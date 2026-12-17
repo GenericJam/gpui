@@ -1080,7 +1080,7 @@ defmodule GPUI.Remote.ServerTest do
         target_id: "drop-zone",
         x: 10.0,
         y: 20.0,
-        coordinate_space: "window_native_pixels",
+        coordinate_space: "template_points",
         payload: %{text: nil, external_paths: ["/display/tmp/a"]}
       }
     }
@@ -1126,7 +1126,7 @@ defmodule GPUI.Remote.ServerTest do
                  target_id: "drop-zone",
                  x: 10.0,
                  y: 20.0,
-                 coordinate_space: "window_native_pixels",
+                 coordinate_space: "template_points",
                  payload: %{text: nil, external_paths: ["/display/tmp/a"]}
                })
              )
@@ -1134,7 +1134,7 @@ defmodule GPUI.Remote.ServerTest do
     assert %GPUI.Transfer.Event{
              target_id: "drop-zone",
              position: {10.0, 20.0},
-             coordinate_space: :window_native_pixels,
+             coordinate_space: :template_points,
              payload: %GPUI.Transfer.Payload{external_paths: ["/display/tmp/a"]}
            } = assigns.file
   end

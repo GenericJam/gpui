@@ -1033,7 +1033,7 @@ pub(crate) fn render_container_primitive(
                     y: f32::from(bounds.origin.y) as f64 / scale,
                     width: f32::from(bounds.size.width) as f64 / scale,
                     height: f32::from(bounds.size.height) as f64 / scale,
-                    coordinate_space: "window_native_pixels".to_string(),
+                    coordinate_space: crate::ui_scale::APP_COORDINATE_SPACE.to_string(),
                 };
                 let changed = runtime_for_bounds
                     .element_bounds

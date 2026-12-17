@@ -24,7 +24,7 @@ defmodule GPUI.Transfer.PayloadTest do
           target_id: "drop-zone",
           x: 10.0,
           y: 20.0,
-          coordinate_space: "window_native_pixels",
+          coordinate_space: "template_points",
           payload: %{text: nil, external_paths: ["/display/tmp/a"]}
         }
       })
@@ -33,7 +33,7 @@ defmodule GPUI.Transfer.PayloadTest do
              session_id: 17,
              target_id: "drop-zone",
              position: {10.0, 20.0},
-             coordinate_space: :window_native_pixels,
+             coordinate_space: :template_points,
              payload: %Payload{external_paths: ["/display/tmp/a"]}
            } = event.value
   end

@@ -2,24 +2,28 @@ defmodule GPUI.Transfer.Event do
   @moduledoc """
   A bounded renderer-independent drag/drop event fact.
 
-  `position` is expressed in the closed `:window_native_pixels` coordinate
-  space. External paths in `payload` always name resources on the machine
-  running the display; this value does not read or interpret them.
+  `position` is expressed in the closed `:template_points` coordinate space:
+  relative to the window's content, in the units the application's templates
+  use. A display's UI scale multiplies template lengths into window points
+  (`GPUI.Display.Native`'s `:ui_scale`), so template points equal window
+  points only at the default scale of 1. External paths in `payload` always
+  name resources on the machine running the display; this value does not read
+  or interpret them.
   """
 
   alias GPUI.Transfer.Payload
 
   @types [:drag_enter, :drag_move, :drag_leave, :drop]
   @payload_types [:drag_enter, :drop]
-  @coordinate_space :window_native_pixels
-  @wire_coordinate_space "window_native_pixels"
+  @coordinate_space :template_points
+  @wire_coordinate_space "template_points"
   @max_target_id_bytes 128
 
   @enforce_keys [:session_id, :target_id, :position, :coordinate_space, :payload]
   defstruct [:session_id, :target_id, :position, :coordinate_space, :payload]
 
   @type type :: :drag_enter | :drag_move | :drag_leave | :drop
-  @type coordinate_space :: :window_native_pixels
+  @type coordinate_space :: :template_points
   @type position :: {number(), number()}
   @type t :: %__MODULE__{
           session_id: pos_integer(),

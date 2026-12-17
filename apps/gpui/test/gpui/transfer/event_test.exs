@@ -9,7 +9,7 @@ defmodule GPUI.Transfer.EventTest do
     target_id: "drop-zone",
     x: 12.5,
     y: 24,
-    coordinate_space: "window_native_pixels"
+    coordinate_space: "template_points"
   }
 
   test "normalizes native wire maps into public values" do
@@ -23,7 +23,7 @@ defmodule GPUI.Transfer.EventTest do
              session_id: 7,
              target_id: "drop-zone",
              position: {12.5, 24},
-             coordinate_space: :window_native_pixels,
+             coordinate_space: :template_points,
              payload: %Payload{external_paths: ["/display/tmp/a"]}
            } = value
   end
@@ -33,7 +33,7 @@ defmodule GPUI.Transfer.EventTest do
       session_id: 7,
       target_id: "drop-zone",
       position: {12.5, 24},
-      coordinate_space: :window_native_pixels,
+      coordinate_space: :template_points,
       payload: nil
     }
 
@@ -45,7 +45,7 @@ defmodule GPUI.Transfer.EventTest do
       session_id: 7,
       target_id: "drop-zone",
       position: {12.5, 24},
-      coordinate_space: :window_native_pixels,
+      coordinate_space: :template_points,
       payload: %Payload{external_paths: ["/display/tmp/a"]}
     }
 
@@ -54,7 +54,7 @@ defmodule GPUI.Transfer.EventTest do
              target_id: "drop-zone",
              x: 12.5,
              y: 24,
-             coordinate_space: "window_native_pixels",
+             coordinate_space: "template_points",
              payload: %{text: nil, external_paths: ["/display/tmp/a"]}
            }
   end

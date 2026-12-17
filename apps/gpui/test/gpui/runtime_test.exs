@@ -395,7 +395,7 @@ defmodule GPUI.RuntimeTest do
           target_id: "attachments",
           x: 320.0,
           y: 180.0,
-          coordinate_space: "window_native_pixels",
+          coordinate_space: "template_points",
           payload: %{text: nil, external_paths: ["/display/tmp/document.pdf"]}
         }
       })
@@ -404,7 +404,7 @@ defmodule GPUI.RuntimeTest do
              session_id: 17,
              target_id: "attachments",
              position: {320.0, 180.0},
-             coordinate_space: :window_native_pixels,
+             coordinate_space: :template_points,
              payload: %GPUI.Transfer.Payload{
                text: nil,
                external_paths: ["/display/tmp/document.pdf"]

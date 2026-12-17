@@ -175,7 +175,7 @@ mod tests {
                 target_id: target_id.to_string(),
                 x,
                 y: 2.0,
-                coordinate_space: "window_native_pixels".to_string(),
+                coordinate_space: crate::ui_scale::APP_COORDINATE_SPACE.to_string(),
                 payload: None,
             },
         }
@@ -213,7 +213,7 @@ mod tests {
                     target_id: "target".to_string(),
                     x: 2.0,
                     y: 2.0,
-                    coordinate_space: "window_native_pixels".to_string(),
+                    coordinate_space: crate::ui_scale::APP_COORDINATE_SPACE.to_string(),
                     payload: None,
                 },
             },

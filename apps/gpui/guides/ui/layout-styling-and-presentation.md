@@ -71,7 +71,7 @@ monotonic request token:
 </div>
 ```
 
-The native display interpolates opacity and window-native-pixel x/y offsets to
+The native display interpolates opacity and x/y offsets in template points to
 the ordinary destination presentation. Reusing the token does not restart the
 animation. Motion respects GPUI's reduced-motion preference and emits no
 completion event; application behavior must not depend on presentation timing.
@@ -90,8 +90,8 @@ coordinates:
 </div>
 ```
 
-The event includes the stable element ID and window-relative native-pixel
-geometry:
+The event includes the stable element ID and window-relative geometry in
+template points:
 
 ```elixir
 %{
@@ -102,10 +102,18 @@ geometry:
     y: 118.0,
     width: 96.0,
     height: 28.0,
-    coordinate_space: "window_native_pixels"
+    coordinate_space: "template_points"
   }
 }
 ```
+
+Template points are the units the template's own lengths are in. A native
+display's `:ui_scale` multiplies every template length into window points, so
+a `w-[96px]` element is 96 template points wide at any scale and 144 window
+points wide at a scale of 1.5. Geometry the application hears (bounds, transfer
+positions, pointer positions and text geometry) is in template points, ready to
+feed back into the template; the inspector and window sizes are in window points.
+At the default scale of 1 the two are the same.
 
 Observation is opt-in and requires a non-empty `id`. Native events are emitted
 only after layout, deduplicated while geometry is unchanged, and updated after

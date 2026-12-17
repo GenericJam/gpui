@@ -1,5 +1,5 @@
 defmodule GPUI.Text.Rectangle do
-  @moduledoc "Window-relative native pixel rectangle for laid-out text."
+  @moduledoc "Window-relative rectangle for laid-out text, in template points."
 
   @enforce_keys [:x, :y, :width, :height]
   defstruct [:x, :y, :width, :height]

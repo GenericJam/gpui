@@ -12,8 +12,11 @@ defmodule GPUI.Display.Native do
     * `:font_family` - default font family for every window, e.g. a family from `:fonts`;
     * `:ui_scale` - how much bigger than written every window's template lengths are, like
       a browser's zoom (default `1.0`): sizes, font sizes, spacing, radii and borders are
-      multiplied by it, so text and its boxes grow together. Window sizes, layout bounds
-      and inspector points stay in window points. `set_ui_scale/2` changes it later.
+      multiplied by it, so text and its boxes grow together. Window sizes and the
+      inspector stay in window points. Geometry sent to the app (bounds, pointer, transfer
+      and text geometry events) is in template points, window points divided by the scale,
+      and labelled `coordinate_space: "template_points"` where it carries a label.
+      `set_ui_scale/2` changes it later.
 
   Fonts are registered when the display starts; the family applies to every native
   window (component host).

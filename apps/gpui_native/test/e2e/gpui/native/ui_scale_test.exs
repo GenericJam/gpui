@@ -45,8 +45,10 @@ defmodule GPUI.Native.UIScaleE2ETest do
     def handle_event("pressed", _event, assigns),
       do: {:noreply, %{assigns | presses: assigns.presses + 1}}
 
-    def handle_event("box-bounds", %{value: bounds}, assigns),
-      do: {:noreply, %{assigns | box: {bounds.width, bounds.height}}}
+    def handle_event("box-bounds", %{value: bounds}, assigns) do
+      box = {bounds.width, bounds.height}
+      {:noreply, %{assigns | box: box, box_space: bounds.coordinate_space}}
+    end
   end
 
   defmodule ScaledApp do
@@ -58,7 +60,7 @@ defmodule GPUI.Native.UIScaleE2ETest do
        [
          window "GPUI UI Scale E2E #{System.unique_integer([:positive])}" do
            size(480, 360)
-           root(ScaledView, presses: 0, box: nil)
+           root(ScaledView, presses: 0, box: nil, box_space: nil)
          end
        ]}
     end
@@ -81,8 +83,15 @@ defmodule GPUI.Native.UIScaleE2ETest do
     assert %{height: 45.0} = button = bounds(scaled, "press")
     assert scaled_label.y >= button.y and scaled_label.y + scaled_label.height <= button.y + 45.0
 
-    # The app hears its own lengths back: the box is 100 x 40 template points.
-    assert %{pass: true} = Inspector.expect(scaled, nil, assigns: [:box], equals: {100.0, 40.0})
+    # The app hears its own lengths back, labelled as template points: the box is 100 x 40
+    # at either scale (at a scale of 1 those are its window points too).
+    for runtime <- [plain, scaled] do
+      assert %{pass: true} =
+               Inspector.expect(runtime, nil, assigns: [:box], equals: {100.0, 40.0})
+
+      assert %{pass: true} =
+               Inspector.expect(runtime, nil, assigns: [:box_space], equals: "template_points")
+    end
 
     # The inspector works in window points: a press inside the scaled button reaches it.
     point = {button.x + button.width / 2, button.y + 40.0}

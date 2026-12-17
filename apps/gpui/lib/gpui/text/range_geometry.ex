@@ -1,6 +1,6 @@
 defmodule GPUI.Text.RangeGeometry do
   @moduledoc """
-  Window-relative native pixel bounds for one requested logical text range.
+  Window-relative bounds for one requested logical text range, in template points.
 
   Range geometry is bounded to at most 64 requests per surface and includes
   only ranges present in the current native layout. Each result contains a

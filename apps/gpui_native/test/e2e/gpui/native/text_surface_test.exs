@@ -61,7 +61,7 @@ defmodule GPUI.Native.TextSurfaceE2ETest do
     @impl GPUI.View
     def handle_event("bounds-changed", %{value: bounds}, assigns) do
       true = bounds.id == "root-bounds"
-      true = bounds.coordinate_space == "window_native_pixels"
+      true = bounds.coordinate_space == "template_points"
       true = bounds.width > 0 and bounds.height > 0
       {:noreply, %{assigns | bounds: assigns.bounds + 1}}
     end

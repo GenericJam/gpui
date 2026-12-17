@@ -133,7 +133,7 @@ defmodule GPUI.UI do
   Builds a neutral bounded edge-fade overlay around arbitrary child content.
 
   `edges` is a unique subset of `:top`, `:right`, `:bottom`, and `:left`.
-  `size` is bounded to 1–256 native pixels and `opacity` to 0–1.
+  `size` is bounded to 1–256 template points and `opacity` to 0–1.
 
   #{ComponentsSchema.component_options_doc(:ui_edge_fade)}
   """

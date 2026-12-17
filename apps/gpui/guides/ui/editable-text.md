@@ -244,9 +244,9 @@ def handle_event("ranges-changed", %{value: values}, assigns) do
 end
 ```
 
-`GPUI.Text.Viewport` reports visible visual rows, line height, and native scroll
+`GPUI.Text.Viewport` reports visible visual rows, line height, and scroll
 offsets. `GPUI.Text.CaretGeometry` reports the primary caret's logical position
-and window-relative native-pixel rectangle. Up to 64 requested
+and window-relative rectangle in template points. Up to 64 requested
 `geometry_ranges` return at most 256 visual rectangles per range. `phx-hit-test`
 reports the logical UTF-16 position selected by native pointer hit testing.
 

@@ -2,7 +2,7 @@ defmodule GPUI.Text.Viewport do
   @moduledoc """
   A revision-tagged snapshot of one text surface's visible visual rows.
 
-  Scroll coordinates are native GPUI pixels relative to the surface's laid-out
+  Scroll coordinates are template points relative to the surface's laid-out
   text viewport. Offsets are typically zero or negative as content moves above
   or to the left of the viewport.
   """

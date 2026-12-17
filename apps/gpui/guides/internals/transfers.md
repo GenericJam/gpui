@@ -33,7 +33,7 @@ The renderer assigns each native drag a monotonic session ID and retains:
 
 - the canonical bounded `GPUI.Transfer.Payload`;
 - the currently hit stable target ID;
-- the latest window-relative native-pixel position;
+- the latest window-relative position, in template points;
 - whether enter, movement, leave, or drop is pending.
 
 Enter and drop include the retained payload. Movement is high frequency and can
@@ -49,8 +49,9 @@ application object.
 
 `GPUI.Transfer.Payload` and `GPUI.Transfer.Event` are the public normalized
 values. Their wire maps use bounded UTF-8 strings, finite numeric coordinates,
-a closed `window_native_pixels` coordinate space, and explicit payload presence
-by event phase.
+a closed `template_points` coordinate space (window points divided by the
+display's UI scale, the units the application's templates use), and explicit
+payload presence by event phase.
 
 Validation occurs before session dispatch for local and remote events. Paths
 that cannot be represented as bounded UTF-8 are rejected rather than converted

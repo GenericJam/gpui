@@ -36,7 +36,7 @@ request token       non-negative integer
 duration            1–10,000 ms
 delay                0–10,000 ms
 opacity              0.0–1.0
-x/y offset           -4,096–4,096 native pixels
+x/y offset           -4,096–4,096 template points
 easing               linear | ease_in | ease_out | ease_in_out
 policy               respect_system | disabled
 ```

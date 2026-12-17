@@ -1,6 +1,6 @@
 defmodule GPUI.Text.CaretGeometry do
   @moduledoc """
-  Window-relative native pixel bounds for a text surface's primary caret.
+  Window-relative bounds for a text surface's primary caret, in template points.
 
   The logical position uses zero-based UTF-16 line coordinates. Bounds are
   reported only while the caret is part of the currently laid-out viewport.

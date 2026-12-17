@@ -242,7 +242,7 @@ defmodule GPUI.Event do
     do: require_value(event, &valid_item_drop?/1)
 
   # A press, move or release of the primary button on a `phx-pointer` container: where,
-  # relative to the container's top-left, and the container's size (logical pixels).
+  # relative to the container's top-left, and the container's size (template points).
   # Natively `[phase, x, y, width, height]` with phase 0 down, 1 move, 2 up.
   defp normalize_value(:pointer, %{value: [phase, x, y, w, h]} = event)
        when phase in [0, 1, 2, 0.0, 1.0, 2.0] do
