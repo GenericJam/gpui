@@ -23,6 +23,9 @@
 
 ### Fixed
 
+- The package ships the workspace `Cargo.lock`, so building the NIF from source
+  uses the Zed revision GPUI is tested against instead of Zed's current main
+  branch, which no longer has the crates it needs.
 - Text inputs select all, copy, cut and paste with Ctrl on Windows and Linux (Cmd
   on macOS); they answered only Cmd everywhere.
 

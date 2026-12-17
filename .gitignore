@@ -31,6 +31,8 @@ erl_crash.dump
 /support/tailwind/node_modules/
 /apps/gpui_native/test/support/desktop/drivers/macos/.build/
 /apps/gpui_native/priv/native/
+# Copied from the workspace lockfile when the gpui_native package is built.
+/apps/gpui_native/native/Cargo.lock
 
 # Local git worktrees.
 /.worktrees/

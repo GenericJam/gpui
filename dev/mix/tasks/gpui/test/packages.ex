@@ -64,7 +64,7 @@ defmodule Mix.Tasks.Gpui.Test.Packages do
     assert_file!(packages.gpui_components, "native/src/generated/schema.rs")
     assert_file!(packages.gpui_native, "lib/gpui/native/nif.ex")
     assert_file!(packages.gpui_native, "native/Cargo.toml")
-    reject_path!(packages.gpui_native, "native/Cargo.lock")
+    assert_file!(packages.gpui_native, "native/Cargo.lock")
     assert_file!(packages.gpui_dev, "lib/gpui/dev_server.ex")
     assert_file!(packages.gpui_dev, "lib/mix/tasks/gpui.server.ex")
     reject_path!(packages.gpui_dev, "test")

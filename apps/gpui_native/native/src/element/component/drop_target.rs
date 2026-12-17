@@ -474,9 +474,11 @@ mod tests {
 
     #[cfg(feature = "components")]
     fn drop_target_tree() -> crate::ElementNode {
-        let mut style = crate::StyleAttrs::default();
-        style.width = Some(gpui::px(160.0).into());
-        style.height = Some(gpui::px(80.0).into());
+        let style = crate::StyleAttrs {
+            width: Some(gpui::px(160.0).into()),
+            height: Some(gpui::px(80.0).into()),
+            ..Default::default()
+        };
         crate::ElementNode::DropTargetComponent(crate::DropTargetComponentNode {
             style,
             id: "drop-zone".to_string(),

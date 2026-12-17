@@ -25,8 +25,27 @@ defmodule GPUI.Native.MixProject do
       docs: docs(),
       elixirc_paths: elixirc_paths(Mix.env()),
       test_load_filters: [&load_test_file?/1],
-      test_ignore_filters: [&ignore_test_file?/1]
+      test_ignore_filters: [&ignore_test_file?/1],
+      aliases: aliases()
     ]
+  end
+
+  defp aliases do
+    if @in_umbrella,
+      do: [
+        "hex.build": [&write_native_lockfile/1, "hex.build"],
+        "hex.publish": [&write_native_lockfile/1, "hex.publish"]
+      ],
+      else: []
+  end
+
+  # The native crate and gpui-component name Zed by its repository alone, so a source
+  # build without a lockfile resolves Zed's current main branch, whose crates no longer
+  # match. The package carries a copy of the workspace Cargo.lock (generated, ignored by
+  # git; inside the repository Cargo reads only the workspace lockfile), which pins
+  # every Zed crate to the revision GPUI is tested against.
+  defp write_native_lockfile(_args) do
+    File.cp!(Path.join(@umbrella_root, "Cargo.lock"), Path.join(__DIR__, "native/Cargo.lock"))
   end
 
   def application, do: []

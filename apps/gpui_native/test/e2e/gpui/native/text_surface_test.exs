@@ -108,6 +108,8 @@ defmodule GPUI.Native.TextSurfaceE2ETest do
 
     def handle_window_event(:blur, _event, assigns),
       do: {:noreply, %{assigns | window_blurs: assigns.window_blurs + 1}}
+
+    def handle_window_event(_event, _payload, assigns), do: {:noreply, assigns}
   end
 
   defmodule SharedSurfaceApp do

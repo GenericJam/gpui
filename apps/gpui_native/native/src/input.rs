@@ -715,25 +715,6 @@ impl Element for NativeTextInputElement {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::NativeTextInput;
-
-    #[test]
-    fn marked_selection_clamps_malformed_utf16_ranges_to_inserted_text() {
-        let inserted = 4..9;
-
-        assert_eq!(
-            NativeTextInput::marked_selection_range("a😀", &inserted, &(1..3)),
-            5..9
-        );
-        assert_eq!(
-            NativeTextInput::marked_selection_range("a😀", &inserted, &(usize::MAX..usize::MAX),),
-            9..9
-        );
-    }
-}
-
 impl Render for NativeTextInput {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         div()
@@ -754,5 +735,24 @@ impl Render for NativeTextInput {
             .on_action(cx.listener(Self::cut))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
             .child(NativeTextInputElement { input: cx.entity() })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::NativeTextInput;
+
+    #[test]
+    fn marked_selection_clamps_malformed_utf16_ranges_to_inserted_text() {
+        let inserted = 4..9;
+
+        assert_eq!(
+            NativeTextInput::marked_selection_range("a😀", &inserted, &(1..3)),
+            5..9
+        );
+        assert_eq!(
+            NativeTextInput::marked_selection_range("a😀", &inserted, &(usize::MAX..usize::MAX),),
+            9..9
+        );
     }
 }
