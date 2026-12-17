@@ -234,7 +234,7 @@ defmodule GPUI.InspectorTest do
           element(nil, 4, "text", {15, 55, 50, 20}, 3, [], text: "Agree"),
           element("save", 5, "div", {10, 90, 80, 30}, 4, ["click"]),
           element(nil, 6, "text", {15, 95, 40, 20}, 5, [], text: "Save")
-        ] ++ :persistent_term.get({__MODULE__, :extra}, [])
+        ] ++ status_elements() ++ :persistent_term.get({__MODULE__, :extra}, [])
 
       {:ok,
        %{
@@ -245,6 +245,20 @@ defmodule GPUI.InspectorTest do
          height: 300.0,
          elements: elements
        }}
+    end
+
+    # The live status line, when the form shows one.
+    defp status_elements do
+      case Inspector.assigns(:persistent_term.get({__MODULE__, :runtime})).status do
+        nil ->
+          []
+
+        status ->
+          [
+            element("status", 7, "div", {10, 130, 200, 20}, 6, []),
+            element(nil, 8, "text", {15, 132, 150, 16}, 7, [], text: status)
+          ]
+      end
     end
 
     @impl GPUI.Display
@@ -314,11 +328,21 @@ defmodule GPUI.InspectorTest do
 
     @impl GPUI.View
     def render(assigns) do
+      status =
+        if assigns.status do
+          ~GPUI"""
+          <div id="status" accessibility_role="status" accessibility_live="polite"><text>{assigns.status}</text></div>
+          """
+        else
+          []
+        end
+
       ~GPUI"""
       <div class="flex flex-col">
         <text_input id="name" value={assigns.name} placeholder="Name" phx-change="named" />
         <div id="agree" accessibility_role="checkbox" accessibility_label="Agree" accessibility_checked={assigns.agree} phx-click="toggle"><text>Agree</text></div>
         <div id="save" accessibility_role="button" accessibility_disabled={assigns.saving} phx-click="save"><text>Save</text></div>
+        {status}
       </div>
       """
     end
@@ -333,7 +357,7 @@ defmodule GPUI.InspectorTest do
     def handle_event("toggle", _event, assigns),
       do: {:noreply, %{assigns | agree: not assigns.agree}}
 
-    def handle_event("save", _event, assigns), do: {:noreply, assigns}
+    def handle_event("save", _event, assigns), do: {:noreply, %{assigns | status: "Saved"}}
 
     def handle_event("open_file", %{value: paths}, assigns),
       do: {:noreply, %{assigns | file: paths}}
@@ -345,7 +369,10 @@ defmodule GPUI.InspectorTest do
     @impl GPUI.Application
     def mount(args) do
       assigns =
-        Keyword.merge([name: "", agree: false, saving: false, shout: false, file: nil], args)
+        Keyword.merge(
+          [name: "", agree: false, saving: false, shout: false, file: nil, status: nil],
+          args
+        )
 
       {:ok,
        [
@@ -500,6 +527,18 @@ defmodule GPUI.InspectorTest do
 
       assert Inspector.aria_snapshot(form, within: "agree").snapshot ==
                "- checkbox \"Agree\" #agree [checked]\n"
+    end
+
+    @tag form: [status: "Ready"]
+    test "a live region is named by its text, and its name follows the text", %{form: form} do
+      assert Inspector.aria_snapshot(form, within: "status").snapshot ==
+               "- status \"Ready\" #status [live=polite]\n"
+
+      # The app changes the status line's text (the fake display answers only the checkbox).
+      GPUI.Test.click(form, "save")
+
+      assert Inspector.aria_snapshot(form, within: "status").snapshot ==
+               "- status \"Saved\" #status [live=polite]\n"
     end
 
     test "queued file answers go to the next prompts in order; none queued means the system dialog",
