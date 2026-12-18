@@ -132,12 +132,20 @@ defmodule GPUI.Native.NIF do
     if force_build? do
       extension = if match?({:win32, _}, :os.type()), do: ".dll", else: ".so"
       source = Path.join(project_root, "priv/native/gpui_nif#{extension}")
-      destination = Path.join(project_root, "priv/native/#{source_artifact}#{extension}")
-      # A new file renamed into place: a running app keeps the library it mapped (copying
-      # over it in place rewrites that mapping and crashes the app).
-      partial = "#{destination}.#{System.unique_integer([:positive])}.tmp"
-      File.cp!(source, partial)
-      File.rename!(partial, destination)
+      file = "#{source_artifact}#{extension}"
+
+      # The build's priv is normally a symlink to the project's. Where Mix can't make one
+      # (Windows without Developer Mode) it is a copy, taken when Rustler finished, before
+      # this file existed, so the file goes into both.
+      for dir <- Enum.uniq([project_root, Mix.Project.app_path()]) do
+        destination = Path.join([dir, "priv/native", file])
+        File.mkdir_p!(Path.dirname(destination))
+        # A new file renamed into place: a running app keeps the library it mapped
+        # (copying over it in place rewrites that mapping and crashes the app).
+        partial = "#{destination}.#{System.unique_integer([:positive])}.tmp"
+        File.cp!(source, partial)
+        File.rename!(partial, destination)
+      end
     end
   end
 
