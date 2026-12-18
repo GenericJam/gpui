@@ -33,8 +33,15 @@ defmodule GPUI.InspectorTest do
         element("row-0", 4, "div", {0, 20, 400, 60}, 2, ["drop_target"]),
         element("grip-0", 5, "div", {10, 30, 20, 40}, 3, ["drag_source"], label: "Drag page 1"),
         element("remove-1", 7, "div", {300, 90, 90, 30}, 4, ["click"]),
-        element(nil, 8, "text", {310, 95, 70, 20}, 5, [], text: "Take apart")
+        element(nil, 8, "text", {310, 95, 70, 20}, 5, [], text: "Take apart"),
+        # A file drop target the tree doesn't have, so without a phx-drop handler.
+        element("files", 20, "ui_drop_target", {200, 200, 150, 60}, 6, ["file_drop"])
       ]
+
+      elements =
+        if :persistent_term.get({__MODULE__, :vanished}, false),
+          do: Enum.reject(elements, &(&1.id == "files")),
+          else: elements
 
       # Each look is a newly drawn frame, as on a window that keeps drawing.
       {:ok,
@@ -49,9 +56,21 @@ defmodule GPUI.InspectorTest do
     end
 
     @impl GPUI.Display
+    # A test scripts what the window does with input of a kind: `fail` (as when the window
+    # has closed) or `vanish` (the "files" drop target is gone from the next layouts).
     def inject_input(_display, _window_id, input) do
       send(:persistent_term.get({__MODULE__, :owner}), {:injected, input})
-      :ok
+
+      case :persistent_term.get({__MODULE__, :script}, %{}) do
+        %{fail: kind} when kind == input.kind ->
+          {:error, :window_not_found}
+
+        %{vanish: kind} when kind == input.kind ->
+          :persistent_term.put({__MODULE__, :vanished}, true)
+
+        _script ->
+          :ok
+      end
     end
 
     defp element(id, index, tag, {x, y, w, h}, order, features, extra \\ []),
@@ -104,6 +123,8 @@ defmodule GPUI.InspectorTest do
 
   setup do
     :persistent_term.put({LayoutDisplay, :owner}, self())
+    :persistent_term.put({LayoutDisplay, :script}, %{})
+    :persistent_term.put({LayoutDisplay, :vanished}, false)
     %{runtime: start_runtime!(ListApp, display: LayoutDisplay)}
   end
 
@@ -161,6 +182,86 @@ defmodule GPUI.InspectorTest do
 
     assert Inspector.drag(runtime, {200, 200}, {200, 40}).outcome =~
              "nothing under the press is a drag source"
+  end
+
+  test "a file drop enters at the nearest window edge with the paths, moves, then drops or leaves",
+       %{runtime: runtime} do
+    dir = Path.join(System.tmp_dir!(), "gpui-drop-files-#{System.unique_integer([:positive])}")
+    on_exit(fn -> File.rm_rf(dir) end)
+    File.mkdir_p!(dir)
+    File.write!(Path.join(dir, "a.txt"), "a")
+    File.mkdir_p!(Path.join(dir, "folder"))
+    # Relative paths are the working directory's (as the OS names it: /private/var on macOS).
+    paths =
+      File.cd!(dir, fn ->
+        Inspector.drop_files(runtime, "files", ["a.txt", "folder"], steps: 2)
+        [Path.join(File.cwd!(), "a.txt"), Path.join(File.cwd!(), "folder")]
+      end)
+
+    # Its centre (275, 230) is nearest the bottom edge of the 400×300 window.
+    assert_received {:injected, %{kind: "file_enter", x: 275.0, y: 299.0, paths: ^paths}}
+    assert_received {:injected, %{kind: "file_move", x: 275.0, y: 264.5}}
+    assert_received {:injected, %{kind: "file_move", x: 275.0, y: 230.0}}
+    assert_received {:injected, %{kind: "file_drop", x: 275.0, y: 230.0}}
+
+    # Nothing natively answered with a drop event.
+    result = Inspector.drop_files(runtime, "files", paths)
+    assert result.outcome == "no drop: drop target files has no phx-drop handler"
+    assert result.end_hit.handlers["file_drop"] == "files"
+    assert result.paths == paths
+
+    injected_kinds()
+    cancelled = Inspector.drop_files(runtime, "files", paths, cancel: true, steps: 1)
+    assert injected_kinds() == ~w(file_enter file_move file_exit)
+
+    assert cancelled.outcome ==
+             "cancelled: the files left the window without a drop (it was over drop target files)"
+
+    assert Inspector.drop_files(runtime, "remove-1", paths).outcome ==
+             ~s(no drop: released over text "Take apart", which is no drop target for files)
+  end
+
+  test "a file drop carries only files that exist", %{runtime: runtime} do
+    missing = Path.join(System.tmp_dir!(), "gpui-no-such-file-#{System.unique_integer()}")
+
+    assert_raise ArgumentError, ~r/no such file or directory: #{Regex.escape(missing)}/, fn ->
+      Inspector.drop_files(runtime, "files", [missing])
+    end
+
+    assert_raise ArgumentError, ~r/at least one path/, fn ->
+      Inspector.drop_files(runtime, "files", [])
+    end
+
+    refute_received {:injected, _input}
+  end
+
+  test "a file drag that fails on the way still leaves the window", %{runtime: runtime} do
+    # The window closes under the drag: the next move can't reach it.
+    :persistent_term.put({LayoutDisplay, :script}, %{fail: "file_move"})
+
+    assert_raise ArgumentError, ~r/input file_move failed: :window_not_found/, fn ->
+      Inspector.drop_files(runtime, "files", [System.tmp_dir!()], steps: 3)
+    end
+
+    assert injected_kinds() == ~w(file_enter file_move file_exit)
+  end
+
+  test "a file drop is diagnosed from the window as it is at the release", %{runtime: runtime} do
+    # The drag-enter handler takes the drop target away.
+    :persistent_term.put({LayoutDisplay, :script}, %{vanish: "file_enter"})
+    result = Inspector.drop_files(runtime, "files", [System.tmp_dir!()], steps: 1)
+
+    assert result.outcome == "no drop: released over div #1, which is no drop target for files"
+    assert result.end_hit.handlers["file_drop"] == nil
+  end
+
+  # The kinds of input injected since the last look, in order.
+  defp injected_kinds do
+    receive do
+      {:injected, %{kind: kind}} -> [kind | injected_kinds()]
+    after
+      0 -> []
+    end
   end
 
   test "typing sends one character at a time", %{runtime: runtime} do
@@ -404,6 +505,29 @@ defmodule GPUI.InspectorTest do
       runtime = start_runtime!(FormApp, display: FormDisplay, args: args)
       :persistent_term.put({FormDisplay, :runtime}, runtime)
       %{form: runtime}
+    end
+
+    test "an action leaves the caller's own runtime subscription and updates alone",
+         %{form: form} do
+      :ok = GPUI.Runtime.subscribe(form)
+      source = GenServer.whereis(form)
+
+      assert %{events: [_ | _]} = Inspector.check(form, role: "checkbox", name: "Agree")
+      # The update the check made reached this process too, and wasn't taken by the action.
+      assert_receive {:gpui, ^source, %GPUI.Runtime.Update{events: [_ | _]}}
+
+      # Still subscribed afterwards: what the uncheck makes arrives too.
+      drain = fn drain ->
+        receive do
+          {:gpui, ^source, _update} -> drain.(drain)
+        after
+          100 -> :ok
+        end
+      end
+
+      drain.(drain)
+      Inspector.uncheck(form, role: "checkbox", name: "Agree")
+      assert_receive {:gpui, ^source, %GPUI.Runtime.Update{events: [_ | _]}}
     end
 
     test "elements carry their state, derived from the rendered tree", %{form: form} do
@@ -685,6 +809,17 @@ defmodule GPUI.InspectorTest do
     test "commands map onto the inspector; unknown ones raise; values become JSON-safe",
          %{runtime: runtime} do
       assert GPUI.Inspector.Server.run(runtime, "find", %{"query" => "grip"}) |> length() == 1
+
+      assert %{outcome: "cancelled: " <> _} =
+               GPUI.Inspector.Server.run(runtime, "drop_files", %{
+                 "target" => "files",
+                 "paths" => [System.tmp_dir!()],
+                 "steps" => 1,
+                 "cancel" => true
+               })
+
+      assert_received {:injected, %{kind: "file_move"}}
+      assert_received {:injected, %{kind: "file_exit"}}
 
       assert_raise ArgumentError, ~r/unknown command/, fn ->
         GPUI.Inspector.Server.run(runtime, "explode", %{})

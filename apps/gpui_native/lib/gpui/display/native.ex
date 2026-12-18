@@ -460,7 +460,11 @@ defmodule GPUI.Display.Native do
   end
 
   def handle_call({:inject_input, window_id, input}, _from, state) do
-    names = [Map.fetch!(input, :kind), Map.get(input, :button) || "", Map.get(input, :key) || ""]
+    # A file drag's paths follow the kind, button and key.
+    names =
+      [Map.fetch!(input, :kind), Map.get(input, :button) || "", Map.get(input, :key) || ""] ++
+        (Map.get(input, :paths) || [])
+
     numbers = Enum.map([:x, :y, :delta_x, :delta_y, :clicks], &((Map.get(input, &1) || 0) / 1))
 
     reply =

@@ -37,7 +37,11 @@ defmodule GPUI.Display do
   `GPUI.Inspector`: `%{window_id:, frame:, width:, height:, newly_enabled:, elements: [...]}`
   with each element's `id`, `index`, `tag`, `x`, `y`, `width`, `height` (window points),
   paint `order`, `features`, `role`, `label`, `text`, `focused`, a text input's `value`,
-  and the `clip` (`[x, y, width, height]`) its clipping and scrolling ancestors impose.
+  and the `clip` (`[x, y, width, height]`) its clipping and scrolling ancestors impose;
+  optionally, for the accessibility checks, a text run's `color` (`[r, g, b, a]`, sRGB
+  0..1), `font_size` and `font_weight`, a container's own `background` (a color, or `[]`
+  when it is no single color), and the layout's `focus` (whether anything in the window
+  has keyboard focus, an element it lists or not).
   """
   @callback inspect_layout(GenServer.server(), pos_integer()) :: {:ok, map()} | {:error, term()}
 
@@ -47,6 +51,9 @@ defmodule GPUI.Display do
   `"text"`), `x`, `y`, and optionally `button`, `modifiers`, `key`, `delta_x`, `delta_y`,
   `clicks` (a press's click count). Window-system kinds: `"resize"` (`x`, `y` are the new
   content width and height), `"activate"`, `"focus"` (`key` is the element id) and `"blur"`.
+  A file drag from outside the app, as the operating system delivers one: `"file_enter"`
+  (at `x`, `y`, carrying `paths`), `"file_move"`, then `"file_drop"` (released) or
+  `"file_exit"` (left without dropping).
   """
   @callback inject_input(GenServer.server(), pos_integer(), map()) :: :ok | {:error, term()}
 

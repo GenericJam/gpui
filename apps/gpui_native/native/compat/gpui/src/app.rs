@@ -2523,6 +2523,25 @@ impl App {
         self.active_drag.as_ref().and_then(|drag| drag.cursor_style)
     }
 
+    // GPUI-ELIXIR PATCH: ends a drag of files from outside the app whose window can no longer
+    // take the platform's `FileDropEvent::Exited` (it closed mid-drag), so the next drag that
+    // enters a window carries its own paths, not this one's. A drag this app started (and
+    // handed to the platform) is left alone.
+    /// Ends the active drag of external paths, refreshing every window; false when there is
+    /// none (or the drag is one this app started).
+    pub fn end_external_paths_drag(&mut self) -> bool {
+        let external = self
+            .active_drag
+            .as_ref()
+            .is_some_and(|drag| drag.value.is::<crate::ExternalPaths>());
+        if !external || self.platform_owned_drag.is_some() {
+            return false;
+        }
+        self.active_drag = None;
+        self.refresh_windows();
+        true
+    }
+
     /// Stops active drag and clears any related effects.
     pub fn stop_active_drag(&mut self, window: &mut Window) -> bool {
         if self.active_drag.is_some() {

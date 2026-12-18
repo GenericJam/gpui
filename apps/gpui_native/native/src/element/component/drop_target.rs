@@ -56,11 +56,25 @@ impl ComponentDropTarget {
 
 #[cfg(feature = "components")]
 pub(crate) fn render(
+    element_id: usize,
     node: DropTargetComponentNode,
     context: &mut ElementRenderContext<'_, '_>,
 ) -> gpui::AnyElement {
     use crate::element::apply_generated_render_styles;
     use gpui::{InteractiveElement, IntoElement, ParentElement};
+
+    // Recorded before its children, as a container is: they are drawn over it.
+    let observer = context.runtime.inspector.enabled().then(|| {
+        crate::inspect::element_observer(
+            crate::inspect::InspectMeta {
+                id: Some(node.id.clone()),
+                features: vec!["file_drop".to_string()],
+                ..crate::inspect::InspectMeta::leaf(element_id, "ui_drop_target", None, None)
+            },
+            context.runtime.clone(),
+            context.window_id,
+        )
+    });
 
     if context.components.drop_target_mut(&node.id).is_none() {
         let component = ComponentDropTarget::new(&node, context);
@@ -95,6 +109,7 @@ pub(crate) fn render(
 
     apply_generated_render_styles(gpui::div(), node.style)
         .id(node.id)
+        .children(observer)
         .children(children)
         .child(gpui::canvas(
             |_bounds, _window, _cx| (),
@@ -302,6 +317,7 @@ fn emit_transfer(
 
 #[cfg(not(feature = "components"))]
 pub(crate) fn render(
+    _element_id: usize,
     node: DropTargetComponentNode,
     context: &mut ElementRenderContext<'_, '_>,
 ) -> gpui::AnyElement {

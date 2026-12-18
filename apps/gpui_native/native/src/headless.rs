@@ -71,6 +71,11 @@ pub(crate) fn note_input(window: WindowId, input: &PlatformInput) {
         PlatformInput::MouseMove(event) => (Some(event.position), Some(event.modifiers), None),
         PlatformInput::MouseExited(event) => (Some(event.position), Some(event.modifiers), None),
         PlatformInput::ScrollWheel(event) => (Some(event.position), Some(event.modifiers), None),
+        PlatformInput::FileDrop(
+            gpui::FileDropEvent::Entered { position, .. }
+            | gpui::FileDropEvent::Pending { position }
+            | gpui::FileDropEvent::Submit { position },
+        ) => (Some(*position), None, None),
         PlatformInput::ModifiersChanged(event) => {
             (None, Some(event.modifiers), Some(event.capslock))
         }
@@ -491,8 +496,6 @@ impl Platform for HeadlessPlatform {
 /// be brought forward by the person at the machine. GPUI makes the app a regular one as
 /// it finishes launching, just before this runs.
 #[cfg(target_os = "macos")]
-// objc's `msg_send!` checks a `cargo-clippy` feature.
-#[allow(unexpected_cfgs)]
 fn leave_the_dock() {
     use objc::{class, msg_send, runtime::Object, sel, sel_impl};
 

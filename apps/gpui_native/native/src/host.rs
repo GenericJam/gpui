@@ -130,8 +130,6 @@ mod platform {
 
     /// Stops `[NSApp run]` so GPUI's `run` returns and the main thread goes back to the
     /// runtime. GPUI's own quit (`terminate:`) would exit the process instead, with status 0.
-    // objc's `msg_send!` checks a `cargo-clippy` feature.
-    #[allow(unexpected_cfgs)]
     pub(super) fn quit(_cx: &mut crate::gpui::App) {
         use objc::{class, msg_send, runtime::Object, sel, sel_impl};
 

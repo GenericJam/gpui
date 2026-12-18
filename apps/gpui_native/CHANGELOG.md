@@ -4,6 +4,17 @@
 
 ### Added
 
+- Inspected layouts carry what the accessibility checks need (`GPUI.Inspector.a11y_audit/2`,
+  `tab_order/2`): a text run's color, font size and weight in force, a container's or
+  text run's own background (a solid color, or `[]` for a gradient or pattern), whether
+  anything in the window has keyboard focus (`focus`), and the `focus` feature on
+  clickable controls that are Tab stops (buttons, links, checkboxes and the like with a
+  role).
+- Injected input includes file drags from outside the app (`GPUI.Inspector.drop_files/4`):
+  gpui's `FileDropEvent` enter, move, drop and exit, dispatched into the window as
+  macOS, Windows and Linux X11 and Wayland deliver a file manager's drag, headless
+  windows included. `UI.drop_target` is laid out for the inspector with the
+  `file_drop` feature.
 - Native displays implement the animation clock (`GPUI.Display.Native.clock/2`,
   `GPUI.Inspector.clock/3`) in every build: gpui's animation elements and springs,
   animated images, the native spinners and `motion_*` transitions, gpui-component's
@@ -50,6 +61,11 @@
 
 ### Fixed
 
+- Tab into a `text_input` focuses the text field itself, so typing after Tab lands in
+  it; it focused a wrapper around the field that no typing reached.
+- Shift+Tab leaves a `UI.input`: it stayed on the field, since the field and the wrapper
+  giving it its role tracked the same focus handle and gpui counted it as two Tab stops
+  (patched in `native/compat/gpui`, `PATCHES.md`).
 - The native test harness lets the window draw its own root instead of drawing it a
   second time by hand. Opening a select (or any overlay drawn with `deferred`) in a
   native test no longer crashes the next frame ("ArenaRef after its Arena was cleared").

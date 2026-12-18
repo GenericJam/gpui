@@ -57,16 +57,22 @@ impl ElementNode {
         match self {
             Self::Viewport(node) => render_viewport_primitive(node.children, context),
             Self::Text(node) => {
+                let mut element = apply_generated_render_styles(gpui::div(), node.style);
                 let observer = inspecting.then(|| {
-                    let meta = crate::inspect::InspectMeta::leaf(
+                    use gpui::Styled;
+
+                    let mut meta = crate::inspect::InspectMeta::leaf(
                         element_id,
                         "text",
                         None,
                         Some(node.text.clone()),
                     );
+                    // A text run's own background is what its text is drawn on.
+                    meta.background =
+                        crate::inspect::background_of(element.style().background.as_ref());
                     observe(meta)
                 });
-                render_text_primitive(node.text, node.style, observer)
+                render_text_primitive(element, node.text, observer)
             }
             Self::Image(node) => {
                 let observer = inspecting.then(|| {
@@ -364,16 +370,13 @@ pub(crate) fn render_viewport_primitive(
 /// A text run; `observer` (layout inspection) is added inside it, so layout is unchanged.
 #[cfg(feature = "real-gpui")]
 pub(crate) fn render_text_primitive(
+    styled: gpui::Div,
     text: String,
-    style: StyleAttrs,
     observer: Option<gpui::AnyElement>,
 ) -> gpui::AnyElement {
-    use gpui::{div, IntoElement, ParentElement};
+    use gpui::{IntoElement, ParentElement};
 
-    apply_generated_render_styles(div(), style)
-        .child(text)
-        .children(observer)
-        .into_any_element()
+    styled.child(text).children(observer).into_any_element()
 }
 
 #[cfg(feature = "real-gpui")]
@@ -660,6 +663,7 @@ pub(crate) fn render_input_primitive(
                 text: None,
                 focus: Some(focus_handle.clone()),
                 value_key: Some(input_id.clone()),
+                background: None,
             },
             runtime.clone(),
             window_id,
@@ -1014,6 +1018,24 @@ pub(crate) fn render_container_primitive(
     // Children added before the real ones (observers), so component children can be found
     // by position in the bounds the container reports for them.
     let inspecting = runtime.inspector.enabled();
+    let background = if inspecting {
+        use gpui::Styled;
+        crate::inspect::background_of(element.style().background.as_ref())
+    } else {
+        None
+    };
+
+    let mut accessibility = accessibility;
+    if tag == GeneratedElementTag::Button {
+        accessibility.role = Some(AccessibilityRole::Button);
+    }
+
+    // A button, link, radio, switch… that answers clicks is a Tab stop (`apply_click_event`).
+    let keyboard_control = click.is_some()
+        && !accessibility.disabled
+        && accessibility.role.as_ref().is_some_and(|role| {
+            role.is_activatable() || matches!(role, AccessibilityRole::ListItem)
+        });
     let synthetic_children = usize::from(bounds_change.is_some()) + usize::from(inspecting);
 
     if let Some(event) = bounds_change {
@@ -1080,7 +1102,7 @@ pub(crate) fn render_container_primitive(
             ),
             (pointer.is_some(), "pointer"),
             (
-                focus_request > 0 || focus.is_some() || blur.is_some(),
+                focus_request > 0 || focus.is_some() || blur.is_some() || keyboard_control,
                 "focus",
             ),
             (tag == GeneratedElementTag::Scroll, "scroll"),
@@ -1102,6 +1124,7 @@ pub(crate) fn render_container_primitive(
                 text: None,
                 focus: None,
                 value_key: None,
+                background,
             },
             runtime.clone(),
             window_id,
@@ -1175,19 +1198,9 @@ pub(crate) fn render_container_primitive(
         from_y: motion_from_y * ui_scale,
     };
 
-    let mut accessibility = accessibility;
-    if tag == GeneratedElementTag::Button {
-        accessibility.role = Some(AccessibilityRole::Button);
-    }
-
-    // A button, link, radio, switch… that answers clicks is a Tab stop (`apply_click_event`).
-    // With a stable id its focus handle is registered under that id, as a focus contract's
-    // is: the inspector reports and moves its focus, and focus events reach it if asked for.
-    let keyboard_control = click.is_some()
-        && !accessibility.disabled
-        && accessibility.role.as_ref().is_some_and(|role| {
-            role.is_activatable() || matches!(role, AccessibilityRole::ListItem)
-        });
+    // A keyboard control with a stable id has its focus handle registered under that id,
+    // as a focus contract's is: the inspector reports and moves its focus, and focus
+    // events reach it if asked for.
     if focus_request > 0
         || focus.is_some()
         || blur.is_some()

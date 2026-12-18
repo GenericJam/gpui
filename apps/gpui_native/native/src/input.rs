@@ -85,7 +85,8 @@ impl NativeTextInput {
             window_id,
             change,
             placeholder: placeholder.unwrap_or_default(),
-            focus_handle: cx.focus_handle(),
+            // The field itself is the Tab stop, so typing after Tab lands in it.
+            focus_handle: cx.focus_handle().tab_stop(true),
             selected_range: value.len()..value.len(),
             selection_reversed: false,
             marked_range: None,

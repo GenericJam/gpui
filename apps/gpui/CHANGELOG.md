@@ -4,6 +4,32 @@
 
 ### Added
 
+- Accessibility checks an agent can assert on (guide: "Accessibility checks"):
+  `GPUI.Inspector.a11y_audit/2` (endpoint `a11y_audit`, `mix gpui.inspect a11y_audit`)
+  returns findings with their rule, severity, element, message and fix: controls
+  without an accessible name, inputs without a label, images without a text
+  alternative, click handlers without a role, roles without their state, duplicate ids,
+  controls Tab doesn't reach, focus traps, hidden Tab stops, and text below WCAG AA
+  contrast, measured from the resolved styles (or, where they can't tell, a capture);
+  `GPUI.Inspector.tab_order/2` (`tab_order`) walks Tab and Shift+Tab through the window's
+  own key bindings and reports the order, traps, hidden and unidentified stops, then
+  puts the focus back; `GPUI.Inspector.announcements/2` (`announcements`) lists what
+  live regions (`accessibility_live`, the `status` role) announced, recorded
+  continuously while inspection is on (`GPUI.Inspector.Announcements`). `expect` takes
+  `tab_order: [...]`, `a11y: %{max: 0, ...}` and `announced: text`; flows replay
+  `announcements` with `clear`. `GPUI.Inspector.A11y` holds the rules and the contrast
+  math.
+- `GPUI.Inspector.drop_files/4` (the endpoint's `drop_files`, `mix gpui.inspect
+  drop_files TARGET PATH...`) drops files onto a target as dragging them in from
+  Finder, Explorer or a file manager does: the window gets the operating system's
+  file-drag sequence (enter with the paths at the nearest window edge, moves to the
+  target, drop; `cancel: true` leaves without dropping), so `UI.drop_target` sends
+  `phx-drag-enter`, `phx-drag-move` and `phx-drop` (or `phx-drag-leave`) and draws its
+  drag-over state. Paths must exist. The result's `outcome` names the drop target that
+  took the files, or why none did; flows replay it. Displays receive it as the
+  `"file_enter"`, `"file_move"`, `"file_drop"` and `"file_exit"` kinds of
+  `c:GPUI.Display.inject_input/3`, and layouts mark drop targets for files with the
+  `file_drop` feature.
 - Animation clock control, like Playwright's clock: `GPUI.Inspector.clock/3` (the
   endpoint's `clock`, `mix gpui.inspect clock [pause|resume|finish|advance MS]`)
   pauses animation time, advances it by exact milliseconds, finishes animations

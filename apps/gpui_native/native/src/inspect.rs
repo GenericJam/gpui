@@ -27,7 +27,8 @@ pub(crate) struct InspectElement {
     /// Prepaint order in the frame: a later element is drawn over an earlier one.
     pub(crate) order: u32,
     /// Interactions the element handles: `click`, `drag_source`, `drop_target`,
-    /// `pointer`, `focus`, `scroll`.
+    /// `file_drop` (takes files dragged in from outside the app), `pointer`, `focus`,
+    /// `scroll`.
     pub(crate) features: Vec<String>,
     pub(crate) role: Option<String>,
     pub(crate) label: Option<String>,
@@ -43,9 +44,18 @@ pub(crate) struct InspectElement {
     /// `CONTENT_LAYER`, or `DIALOG_LAYER` for an open dialog's content, whose `index`
     /// counts from that dialog's content node rather than the window's root.
     pub(crate) layer: u8,
+    /// A text run's color in force, sRGB `[r, g, b, a]` from 0 to 1.
+    pub(crate) color: Option<Vec<f64>>,
+    /// A text run's font size in points and weight (100 to 900).
+    pub(crate) font_size: Option<f64>,
+    pub(crate) font_weight: Option<f64>,
+    /// A container's own background: a solid color as `[r, g, b, a]`, or `[]` when it is
+    /// painted with something that is no single color (a gradient, a pattern).
+    pub(crate) background: Option<Vec<f64>>,
 }
 
 /// What an element contributes to the layout, besides its bounds.
+#[derive(Default)]
 pub(crate) struct InspectMeta {
     pub(crate) id: Option<String>,
     pub(crate) index: u32,
@@ -58,6 +68,8 @@ pub(crate) struct InspectMeta {
     pub(crate) focus: Option<gpui::FocusHandle>,
     /// The `input_values` key of a text input's current text.
     pub(crate) value_key: Option<String>,
+    /// A container's background (`InspectElement::background`).
+    pub(crate) background: Option<Vec<f64>>,
 }
 
 /// What a record observed while the element was prepainted.
@@ -65,6 +77,26 @@ struct Observed {
     focused: bool,
     value: Option<String>,
     clip: Vec<f64>,
+    text: Option<TextLook>,
+}
+
+/// The text style in force where a text run is prepainted.
+struct TextLook {
+    color: Vec<f64>,
+    font_size: f64,
+    font_weight: f64,
+}
+
+/// sRGB `[r, g, b, a]` from 0 to 1.
+fn rgba(color: gpui::Hsla) -> Vec<f64> {
+    let rgba = gpui::Rgba::from(color);
+    vec![rgba.r as f64, rgba.g as f64, rgba.b as f64, rgba.a as f64]
+}
+
+/// A style's background as `InspectElement::background` records it.
+pub(crate) fn background_of(fill: Option<&gpui::Fill>) -> Option<Vec<f64>> {
+    let background = fill?.color()?;
+    Some(background.as_solid().map(rgba).unwrap_or_default())
 }
 
 impl InspectMeta {
@@ -85,12 +117,15 @@ impl InspectMeta {
             text,
             focus: None,
             value_key: None,
+            background: None,
         }
     }
 }
 
 #[derive(Default)]
 struct WindowLayout {
+    /// Whether anything in the window had keyboard focus when the frame ended.
+    focus: bool,
     building: Vec<InspectElement>,
     published: Vec<InspectElement>,
     frame: u64,
@@ -128,12 +163,14 @@ pub(crate) struct Inspector {
     layers: Mutex<HashMap<LayerKey, WindowLayout>>,
 }
 
-/// A published layout: the frame number, the window's content size in points, and its
-/// elements in paint order (an open dialog's after the window's own).
+/// A published layout: the frame number, the window's content size in points, its
+/// elements in paint order (an open dialog's after the window's own) and whether anything
+/// had keyboard focus (an element the layout records or not).
 pub(crate) struct WindowSnapshot {
     pub(crate) frame: u64,
     pub(crate) viewport: (f64, f64),
     pub(crate) elements: Vec<InspectElement>,
+    pub(crate) focus: bool,
 }
 
 impl Inspector {
@@ -179,6 +216,14 @@ impl Inspector {
                 &mut layout.building
             };
             let order = target.len() as u32;
+            let (color, font_size, font_weight) = match observed.text {
+                Some(look) => (
+                    Some(look.color),
+                    Some(look.font_size),
+                    Some(look.font_weight),
+                ),
+                None => (None, None, None),
+            };
             target.push(InspectElement {
                 id: meta.id.clone(),
                 index: meta.index,
@@ -196,12 +241,23 @@ impl Inspector {
                 value: observed.value,
                 clip: observed.clip,
                 layer: key.1,
+                color,
+                font_size,
+                font_weight,
+                background: meta.background.clone(),
             });
         }
     }
 
-    fn end_frame(&self, key: LayerKey) {
+    /// Ends `key`'s frame; `focus` is whether anything in the window has keyboard focus,
+    /// a fact of the window rather than of the layer that drew last.
+    fn end_frame(&self, key: LayerKey, focus: bool) {
         if let Ok(mut layers) = self.layers.lock() {
+            for ((window_id, _layer), layout) in layers.iter_mut() {
+                if *window_id == key.0 {
+                    layout.focus = focus;
+                }
+            }
             let layout = layers.entry(key).or_default();
             // A frame that reused this root's last paint prepaints none of its elements:
             // what was published still stands.
@@ -231,6 +287,7 @@ impl Inspector {
             frame,
             viewport: content.viewport,
             elements,
+            focus: content.focus,
         })
     }
 
@@ -272,6 +329,7 @@ pub(crate) fn component_meta(node: &ElementNode, index: usize) -> Option<Inspect
         text: None,
         focus: None,
         value_key: None,
+        background: None,
     })
 }
 
@@ -329,6 +387,15 @@ fn observe(
         f32::from(mask.size.width) as f64,
         f32::from(mask.size.height) as f64,
     ];
+    // A text run is prepainted inside its own and its ancestors' text styles.
+    let text = meta.text.as_ref().map(|_text| {
+        let style = window.text_style();
+        TextLook {
+            color: rgba(style.color),
+            font_size: f32::from(style.font_size.to_pixels(window.rem_size())) as f64,
+            font_weight: style.font_weight.0 as f64,
+        }
+    });
     runtime.inspector.record(
         key,
         meta,
@@ -340,6 +407,7 @@ fn observe(
             focused,
             value,
             clip,
+            text,
         },
     );
 }
@@ -390,7 +458,10 @@ pub(crate) fn frame_bracket(
     .absolute()
     .size_full();
     let end = gpui::canvas(
-        move |_bounds, _window, _cx| runtime.inspector.end_frame(key),
+        move |_bounds, window, cx| {
+            let focus = window.focused(cx).is_some();
+            runtime.inspector.end_frame(key, focus)
+        },
         |_bounds, _prepaint, _window, _cx| {},
     )
     .absolute()
@@ -418,6 +489,8 @@ pub(crate) struct InjectedInput {
     pub(crate) delta_y: f64,
     /// A press or release's click count: 2 is the second click of a double click.
     pub(crate) clicks: usize,
+    /// The files a file drag from outside the app carries (`file_enter`).
+    pub(crate) paths: Vec<String>,
 }
 
 /// One step of injected input: a platform event, a keystroke delivered as the platform
@@ -458,8 +531,10 @@ fn modifiers(names: &[String]) -> gpui::Modifiers {
     modifiers
 }
 
-/// The actions `input` stands for: one pointer event, one keystroke, or a keystroke per
-/// character of typed text.
+/// The actions `input` stands for: one pointer event, one keystroke, a keystroke per
+/// character of typed text, or a step of a file drag from outside the app, which the
+/// platform delivers as `FileDropEvent`s: `file_enter` (with the paths), `file_move`,
+/// `file_drop` (released) and `file_exit` (left without dropping).
 pub(crate) fn platform_inputs(input: &InjectedInput) -> Result<Vec<InjectedAction>, String> {
     use InjectedAction::Platform;
 
@@ -520,6 +595,24 @@ pub(crate) fn platform_inputs(input: &InjectedInput) -> Result<Vec<InjectedActio
         "focus" if input.key.is_empty() => Err("focus needs an element id".to_string()),
         "focus" => Ok(vec![InjectedAction::Focus(input.key.clone())]),
         "blur" => Ok(vec![InjectedAction::Blur]),
+        "file_enter" if input.paths.is_empty() => Err("a file drag needs paths".to_string()),
+        "file_enter" => Ok(vec![Platform(gpui::PlatformInput::FileDrop(
+            gpui::FileDropEvent::Entered {
+                position,
+                paths: gpui::ExternalPaths(
+                    input.paths.iter().map(std::path::PathBuf::from).collect(),
+                ),
+            },
+        ))]),
+        "file_move" => Ok(vec![Platform(gpui::PlatformInput::FileDrop(
+            gpui::FileDropEvent::Pending { position },
+        ))]),
+        "file_drop" => Ok(vec![Platform(gpui::PlatformInput::FileDrop(
+            gpui::FileDropEvent::Submit { position },
+        ))]),
+        "file_exit" => Ok(vec![Platform(gpui::PlatformInput::FileDrop(
+            gpui::FileDropEvent::Exited,
+        ))]),
         other => Err(format!("unknown_input_kind: {other}")),
     }
 }
@@ -535,6 +628,11 @@ pub(crate) fn to_window_position(
         gpui::PlatformInput::MouseUp(event) => event.position += content,
         gpui::PlatformInput::MouseMove(event) => event.position += content,
         gpui::PlatformInput::ScrollWheel(event) => event.position += content,
+        gpui::PlatformInput::FileDrop(
+            gpui::FileDropEvent::Entered { position, .. }
+            | gpui::FileDropEvent::Pending { position }
+            | gpui::FileDropEvent::Submit { position },
+        ) => *position += content,
         _ => {}
     }
     input
@@ -569,9 +667,14 @@ pub(crate) fn inspect_layout_impl<'a>(
 ) -> NifResult<Term<'a>> {
     let newly_enabled = runtime.state.inspector.enable();
     let snapshot = runtime.state.inspector.snapshot(window_id);
-    let (frame, (width, height), elements) = match snapshot {
-        Some(snapshot) => (snapshot.frame, snapshot.viewport, snapshot.elements),
-        None => (0, (0.0, 0.0), Vec::new()),
+    let (frame, (width, height), elements, focus) = match snapshot {
+        Some(snapshot) => (
+            snapshot.frame,
+            snapshot.viewport,
+            snapshot.elements,
+            snapshot.focus,
+        ),
+        None => (0, (0.0, 0.0), Vec::new(), false),
     };
     let layout = InspectLayout {
         window_id,
@@ -580,6 +683,7 @@ pub(crate) fn inspect_layout_impl<'a>(
         width,
         height,
         elements,
+        focus,
     };
     Ok((atoms::ok(), layout).encode(env))
 }
@@ -592,10 +696,13 @@ struct InspectLayout {
     width: f64,
     height: f64,
     elements: Vec<InspectElement>,
+    /// Whether anything in the window has keyboard focus, recorded element or not.
+    focus: bool,
 }
 
-/// `names` is `[kind, button, key]` and `numbers` is `[x, y, delta_x, delta_y, clicks]`
-/// (the NIF boundary takes them packed to keep its arity small).
+/// `names` is `[kind, button, key, paths...]` (a file drag's paths follow the key) and
+/// `numbers` is `[x, y, delta_x, delta_y, clicks]` (the NIF boundary takes them packed to
+/// keep its arity small).
 pub(crate) fn inject_input_impl<'a>(
     env: Env<'a>,
     runtime: ResourceArc<RuntimeResource>,
@@ -604,12 +711,14 @@ pub(crate) fn inject_input_impl<'a>(
     numbers: Vec<f64>,
     modifiers: Vec<String>,
 ) -> NifResult<Term<'a>> {
-    let ([kind, button, key], [x, y, delta_x, delta_y, clicks]) = match (
-        <[String; 3]>::try_from(names),
+    let mut names = names.into_iter();
+    let (Some(kind), Some(button), Some(key), Ok([x, y, delta_x, delta_y, clicks])) = (
+        names.next(),
+        names.next(),
+        names.next(),
         <[f64; 5]>::try_from(numbers),
-    ) {
-        (Ok(names), Ok(numbers)) => (names, numbers),
-        _ => return Err(rustler::Error::BadArg),
+    ) else {
+        return Err(rustler::Error::BadArg);
     };
     let input = InjectedInput {
         kind,
@@ -621,6 +730,7 @@ pub(crate) fn inject_input_impl<'a>(
         delta_x,
         delta_y,
         clicks: clicks as usize,
+        paths: names.collect(),
     };
     let inputs = match platform_inputs(&input) {
         Ok(inputs) => inputs,
@@ -829,7 +939,52 @@ mod tests {
             delta_x: 0.0,
             delta_y: -40.0,
             clicks: 1,
+            paths: Vec::new(),
         }
+    }
+
+    #[test]
+    fn a_file_drag_enters_with_its_paths_moves_and_drops_at_window_positions() {
+        assert!(platform_inputs(&input("file_enter", "", "", &[])).is_err());
+
+        let mut enter = input("file_enter", "", "", &[]);
+        enter.paths = vec!["/tmp/a.txt".into(), "/tmp/b c.png".into()];
+        let content = gpui::point(gpui::px(0.), gpui::px(28.));
+        let [InjectedAction::Platform(entered)] = &platform_inputs(&enter).unwrap()[..] else {
+            panic!("entering is one file drop event");
+        };
+        let gpui::PlatformInput::FileDrop(gpui::FileDropEvent::Entered { position, paths }) =
+            to_window_position(entered.clone(), content)
+        else {
+            panic!("entering is FileDropEvent::Entered");
+        };
+        assert_eq!(position, gpui::point(gpui::px(10.), gpui::px(48.)));
+        assert_eq!(
+            paths.paths(),
+            &[
+                std::path::PathBuf::from("/tmp/a.txt"),
+                std::path::PathBuf::from("/tmp/b c.png")
+            ]
+        );
+
+        let at = gpui::point(gpui::px(10.), gpui::px(48.));
+        let in_window = |kind: &str| match &platform_inputs(&input(kind, "", "", &[])).unwrap()[..]
+        {
+            [InjectedAction::Platform(event)] => to_window_position(event.clone(), content),
+            _ => panic!("{kind} is one file drop event"),
+        };
+        assert!(matches!(
+            in_window("file_move"),
+            gpui::PlatformInput::FileDrop(gpui::FileDropEvent::Pending { position }) if position == at
+        ));
+        assert!(matches!(
+            in_window("file_drop"),
+            gpui::PlatformInput::FileDrop(gpui::FileDropEvent::Submit { position }) if position == at
+        ));
+        assert!(matches!(
+            in_window("file_exit"),
+            gpui::PlatformInput::FileDrop(gpui::FileDropEvent::Exited)
+        ));
     }
 
     #[test]

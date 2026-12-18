@@ -4410,7 +4410,7 @@ pub(crate) fn render_generated_component_node(
             element::component::paint::render_paint(node, context)
         }
         ElementNode::DropTargetComponent(node) => {
-            element::component::drop_target::render(node, context)
+            element::component::drop_target::render(element_id, node, context)
         }
         ElementNode::SplitComponent(node) => {
             element::component::split::render(node, context)

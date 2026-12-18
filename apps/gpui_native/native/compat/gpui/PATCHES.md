@@ -8,7 +8,9 @@ upstream's (the crate's docs include it); these are the patch notes. Re-syncing:
 `../README.md`.
 
 It exists for `GPUI.Inspector.clock`: animation time that a test or an agent can pause,
-step and finish, so screenshots are stable and animations can be checked frame by frame.
+step and finish, so screenshots are stable and animations can be checked frame by frame,
+and for keyboard focus fixes `GPUI.Inspector.tab_order` found, and so a file drag
+`GPUI.Inspector.drop_files` injects always ends.
 
 Changes from upstream (each marked `// GPUI-ELIXIR PATCH:`):
 
@@ -33,6 +35,20 @@ Changes from upstream (each marked `// GPUI-ELIXIR PATCH:`):
   whose delay passed (`step_frames`: an advance of 350 ms over 100 ms frames moves three
   frames; a redraw without time moving moves none), show their first frame while
   finished, and request no frames while time stands still.
+- `src/tab_stop.rs`: a focus handle tracked by two elements in a frame (a wrapper giving
+  a control its role and Tab stop, and the control inside tracking the same handle, as
+  `UI.input` does) is one tab stop, at the first (outer) element's place and with its
+  `tab_stop` flag; later insertions of the handle are ignored. Upstream kept a node for
+  each, so `focus_prev` from the inner one moved to the outer one, the same handle:
+  Shift+Tab never left the control. Covered by `gpui_native`'s `a11y_test.exs` E2E
+  (gpui's own unit tests don't build here: they read fonts the copy leaves out).
+- `src/app.rs`: `App::end_external_paths_drag` ends the active drag of external paths
+  (files dragged in from outside the app) when no platform-owned drag is in progress,
+  and refreshes the windows. A window that closes while files are dragged over it (its
+  drag-enter handler may close it) never receives `FileDropEvent::Exited`, and window
+  teardown only ends drags the app started, so the drag outlived it and the next
+  `Entered` kept its paths. `gpui_nif` calls it when an injected drag leaves a window
+  that is gone (unit-tested there, `src/window.rs`).
 - `src/app/entity_map.rs`: the leak detector reports leaked entity handles (by panicking
   as the App drops) only with `GPUI_LEAK_DETECTION=1`. Development builds turn on
   test-support, and with it leak detection, for window capture; since the VM-halt hook

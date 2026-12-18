@@ -91,6 +91,33 @@ what came after. A
 headless app opens none of them on the screen (see below), so this is how to check
 that a link or an "Open in…" button would have worked.
 
+### File drops
+
+`drop_files TARGET PATH...` drags files into the window from outside the app, as
+dragging them from Finder, Explorer or a file manager does, without any of those:
+
+```sh
+mix gpui.inspect drop_files attachments ~/Documents/report.pdf ./photo.png
+mix gpui.inspect drop_files attachments notes.txt --cancel   # enters, leaves, no drop
+```
+
+The window gets the sequence the operating system delivers (gpui's `FileDropEvent`s):
+the files enter at the window's edge nearest the target, move to it (`--steps`, 12 by
+default, a frame apart) and are dropped there. `UI.drop_target` and any gpui handler
+for external paths see a real drag: `phx-drag-enter` with the paths, `phx-drag-move`,
+the drag-over state drawn while the files are over the target, then `phx-drop` with the
+paths, or with `--cancel` `phx-drag-leave` and no drop. Aim at a part of the target
+with a selector's `position`. The paths must exist (a drag from the system only carries
+existing files); `mix gpui.inspect` expands relative ones against your directory, the
+endpoint against the app's.
+
+The result's `outcome` says what happened: `dropped on attachments`; `no drop: released
+over sidebar, which is no drop target for files`; `no drop: drop target attachments has
+no phx-drop handler`; `rejected: drop target attachments took no drop` (over 64 paths,
+or paths too long); or `cancelled: ...`. In layouts and `at`, a drop target for files
+has the feature `file_drop`. The same on macOS, Linux X11 and Wayland and Windows,
+headless too.
+
 ## Turning it on (development mode)
 
 Two switches, both meant for development only:
@@ -205,8 +232,8 @@ A drag also reports an `outcome`, which is usually the diagnosis:
   (the release landed in a gap between targets);
 - `no drag started: nothing under the press is a drag source (top: row-3)`.
 
-`at` answers per interaction (`click`, `drag_source`, `drop_target`, `pointer`, `focus`,
-`scroll`) which element a press, drag or drop at that point reaches.
+`at` answers per interaction (`click`, `drag_source`, `drop_target`, `file_drop`,
+`pointer`, `focus`, `scroll`) which element a press, drag or drop at that point reaches.
 
 ### Typing
 
@@ -359,6 +386,95 @@ PNGs are read, written and compared in plain Elixir, so comparison needs nothing
 than capture does (a development build of the native library). A 1100×800 capture
 decodes in roughly 10 to 100 ms depending on the encoder's row filters.
 
+## Accessibility checks
+
+Three checks turn what a person would try with a keyboard and a screen reader into
+results an agent can assert on. Run `a11y_audit` after a UI change; use `tab_order` and
+`announcements` when the change is about keyboard or screen reader behaviour.
+
+```sh
+mix gpui.inspect a11y_audit                      # findings, errors first
+mix gpui.inspect a11y_audit --rules contrast,name --within form
+mix gpui.inspect tab_order                       # Tab and Shift+Tab order, and what's wrong
+mix gpui.inspect announcements [--since MARK] [--clear]
+mix gpui.inspect expect tab_order email,password,sign-in
+mix gpui.inspect expect a11y 0                   # no findings (a11y '{"max": 0, ...}')
+mix gpui.inspect expect announced "Saved"
+```
+
+**Tab order.** `tab_order` presses Tab from nothing focused, through the window's own
+key bindings as a person's keyboard would, until focus comes back to the first stop,
+then does the same with Shift+Tab, and puts the focus back where it was (`restored`).
+Each stop has its `id`, `role`, `name`, `rect` and whether it is `visible`. `problems`
+says what a keyboard user would run into: a `trap` (Tab doesn't move focus off an
+element, or cycles in a region without coming back), `incomplete` (no way back to the
+first stop), a `hidden` stop (no size, outside the window or clipped away), focus `lost`
+to nothing, an `unidentified` stop (a control without an id, or a part of one the layout
+doesn't record), a `double` stop (Tab stays on one control for two presses) and a
+`reverse` order that isn't Tab's reversed. The app sees the key presses, as it would a
+person's: its focus and key handlers run. With a modal dialog open, the walk starts inside
+it (on its first control with an id, else where focus is) rather than from nothing
+focused, since taking focus away would release the dialog's focus trap; the report names
+the `modal`, its order begins at that control, and the keyboard rules leave the inert page
+behind the dialog out. `expect {"tab_order": ["email", "Password",
+"/^Sign/"]}` asserts the order by ids or accessible names.
+
+**Audit.** `a11y_audit` returns findings, each with its `rule`, `severity`, the
+`element` (`id`, `role`, `name`, `tag`, `rect`), a `message` and a `fix`:
+
+| Rule | Severity | Finds |
+| --- | --- | --- |
+| `name` | error | a control (clicks, focus, or an interactive role) without an accessible name |
+| `label` | error / warning | an input, select or slider without a label; one named only by its placeholder is a warning |
+| `alt` | error | an image without a text alternative |
+| `role` | error | a click handler without a role: screen readers see a plain group and Tab skips it |
+| `state` | error | a checkbox, switch or radio without its checked state, a slider or progress bar without its value, a tab without its selected state |
+| `duplicate_id` | error | an id used by more than one element |
+| `keyboard` | error | an enabled control that takes focus but Tab never reaches |
+| `focus_trap` | error | Tab stuck on an element or in a region |
+| `focus_hidden` | error | a Tab stop that isn't visible |
+| `focus_order` | warning | focus lost, an unidentified or double stop, Shift+Tab disagreeing |
+| `contrast` | error | text below WCAG AA: 4.5:1, or 3:1 for large text (24 points, or 18.66 bold) |
+
+`rules` / `exclude` choose rules, `within` limits the findings to one element. The
+keyboard rules walk the Tab order. Contrast takes the text's color, size and weight and
+the background colors under it from the styles the native layout records, in any build
+(`source: "style"`). Where styles can't tell (text over an image or a gradient, a
+component that paints its own background and label, or no background at all), it is
+measured in a capture of the window (`source: "pixels"`, development builds): the
+commonest color in the text's box is its background, the color contrasting most with it
+the text's. What neither can measure is listed under `contrast.unchecked`. A text run's
+own background (`<text class="bg-black text-white">`) counts as what it is drawn on.
+Disabled controls and the text inside them are exempt, as WCAG exempts inactive
+components. Opacity applied to a whole element is not taken into account.
+
+To make a flow fail on new findings, add an `expect` to it:
+`{"cmd": "expect", "args": {"a11y": {"max": 0}}}` (or `"severity": "error"` to count only
+errors, `"rules"`, `"exclude"`, `"within"`). The failure lists the findings, one a line.
+
+**Announcements.** A live region is an element with `accessibility_live` (`polite` or
+`assertive`) or the `status` role. Screen readers announce it when its accessible name
+changes (its text, unless it has an `accessibility_label`). While inspection is on, every
+change is recorded as it happens, between inspector calls too: `announcements` returns
+them with `seq`, `time`, `politeness`, `text`, the `previous` text, `window`, `id` and
+`role`, and a `mark` to pass as `since` for only newer ones; `clear` forgets them.
+Without `GPUI_INSPECT=1` (from Elixir), recording starts with the first
+`GPUI.Inspector.announcements/2` call. As with screen readers, a region that appears with
+its text already in it, or changes to empty text, announces nothing: render the region
+from the start and change its text. To check that an action is announced:
+
+```sh
+mix gpui.inspect announcements --clear
+mix gpui.inspect click save
+mix gpui.inspect expect announced "Saved"
+```
+
+These checks read the same accessibility model screen readers are given (roles, names,
+states, live regions), not the screen reader itself. Still check with a real screen
+reader (VoiceOver, NVDA, Orca) what they can't: how a screen reader phrases and orders
+what it reads, its own navigation (rotor, browse mode), announcements it drops or merges,
+and platform differences in the native accessibility tree.
+
 ## Tracing
 
 A trace records what is done to the app, step by step, as Playwright's traces do. Start
@@ -442,6 +558,7 @@ trace of each failing flow. See `mix help gpui.smoke`.
 runtime = hd(GPUI.Inspector.runtimes())
 GPUI.Inspector.layout(runtime)
 GPUI.Inspector.drag(runtime, "grip-3", {640, 410}, steps: 20)
+GPUI.Inspector.drop_files(runtime, "attachments", ["/tmp/report.pdf"])
 GPUI.Inspector.fill(runtime, [role: "textbox", name: "Title"], "Invoice 8")
 GPUI.Inspector.press(runtime, "primary-s")
 GPUI.Inspector.expect(runtime, "status", text: "Saved")
@@ -461,7 +578,8 @@ GPUI.Inspector.Trace.run(trace, "fill", %{"target" => "display-name", "text" => 
 ## What is visible
 
 Layout covers every element, text run and image, and the controls of `GPUI.UI`
-(buttons, inputs, checkboxes, selects, comboboxes, switches) by their `id`. Elements
+(buttons, inputs, checkboxes, selects, comboboxes, switches, drop targets) by their
+`id`. Elements
 without an `id` carry `index`, their position in the rendered tree, and text runs carry
 their `text`, so `find` and targets work by what is written on screen. Coordinates are
 window points from the content's top-left; `order` is the paint order, later drawn over

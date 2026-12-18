@@ -4,6 +4,12 @@
 
 ### Added
 
+- The inspector's accessibility commands are tools: `a11y_audit` (findings with their
+  rule, element and fix), `tab_order` (keyboard focus order, traps, hidden stops) and
+  `announcements` (what live regions announced); `expect` takes `tab_order`, `a11y`
+  and `announced`.
+- The inspector's `drop_files` command is a tool: agents drop files onto an app as if
+  dragged in from the file manager, and see which drop target took them.
 - The inspector's `clock` command is a tool: agents pause, advance, finish or resume
   a running app's animations for stable screenshots.
 - Added `mix gpui.server`, a local development server that agents connect to over

@@ -30,6 +30,8 @@ defmodule Mix.Tasks.Gpui.Inspect do
       mix gpui.inspect press KEY [--target TARGET] [--modifiers shift]  # enter, ctrl-s, primary-s
       mix gpui.inspect type TEXT [--into TARGET] # typed into the focused (or clicked) input
       mix gpui.inspect drag FROM TO [--steps 12] # reports where it dropped, or why not
+      mix gpui.inspect drop_files TARGET PATH... [--steps 12] [--cancel]
+                                                 # files dragged in from outside the app
       mix gpui.inspect scroll TARGET DY [DX]     # positive DY scrolls down
       mix gpui.inspect scroll_to TARGET
       mix gpui.inspect move|down|up TARGET [--button left]  # low level, no waiting
@@ -55,6 +57,10 @@ defmodule Mix.Tasks.Gpui.Inspect do
                                                  # test/screenshots/NAME-<platform>.png
          [--max-diff-pixels N] [--max-diff-pixel-ratio R] [--threshold 0.2]
          [--animations allow] [--caret initial] [--update] [--dir DIR]
+      mix gpui.inspect expect tab_order ID_OR_NAME,...  # Tab visits exactly these, in order
+      mix gpui.inspect expect a11y MAX           # at most MAX audit findings, or a JSON
+                                                 # object {"max", "rules", "exclude", ...}
+      mix gpui.inspect expect announced TEXT [--since MARK] [--exact]
       mix gpui.inspect clock [pause | resume | finish | advance MS] [--caret initial]
                                                  # animation time; none: its state
       mix gpui.inspect settle                    # until quiet and drawn
@@ -64,6 +70,13 @@ defmodule Mix.Tasks.Gpui.Inspect do
       mix gpui.inspect health | attest | capabilities | specs
       mix gpui.inspect reload                    # recompile edited code into the running app
       mix gpui.inspect eval 'CODE'               # Elixir in the app; `runtime` is bound
+
+  Accessibility (`GPUI.Inspector.A11y`, `GPUI.Inspector.Announcements`):
+
+      mix gpui.inspect a11y_audit [--rules R,...] [--exclude R,...] [--within TARGET]
+                                                 # [--no-pixels]: findings with their fix
+      mix gpui.inspect tab_order [--max N] [--no-reverse]  # Tab/Shift+Tab order, traps
+      mix gpui.inspect announcements [--since MARK] [--clear]  # what live regions said
 
   Recording and replaying (`GPUI.Inspector.Trace`, `GPUI.Inspector.Flow`):
 
@@ -130,7 +143,12 @@ defmodule Mix.Tasks.Gpui.Inspect do
     caret: :string,
     update: :boolean,
     dir: :string,
-    update_screenshots: :boolean
+    update_screenshots: :boolean,
+    rules: :string,
+    exclude: :string,
+    pixels: :boolean,
+    reverse: :boolean,
+    max: :integer
   ]
 
   @impl Mix.Task
@@ -180,6 +198,15 @@ defmodule Mix.Tasks.Gpui.Inspect do
   defp command_args("drag", [from, to], opts),
     do: %{from: target(from), to: target(to), steps: opts[:steps]}
 
+  # Paths relative to this shell's directory, not the app's.
+  defp command_args("drop_files", [target | [_ | _] = paths], opts),
+    do: %{
+      target: target(target),
+      paths: Enum.map(paths, &Path.expand/1),
+      steps: opts[:steps],
+      cancel: opts[:cancel]
+    }
+
   defp command_args(pointer, [target], opts) when pointer in ~w(move down up),
     do: Map.put(press(opts), :target, target(target))
 
@@ -220,6 +247,20 @@ defmodule Mix.Tasks.Gpui.Inspect do
   defp command_args("expect", ["assigns", path, value], _opts),
     do: %{assigns: String.split(path, "."), equals: json_value(value)}
 
+  defp command_args("expect", ["tab_order", stops], _opts),
+    do: %{tab_order: String.split(stops, ",", trim: true)}
+
+  defp command_args("expect", ["a11y", limit], _opts) do
+    case json_value(limit) do
+      max when is_integer(max) -> %{a11y: %{max: max}}
+      %{} = options -> %{a11y: options}
+      _other -> Mix.raise("expect a11y takes a number or a JSON object, got: #{limit}")
+    end
+  end
+
+  defp command_args("expect", ["announced", text], opts),
+    do: %{announced: text, since: opts[:since]}
+
   defp command_args("expect", [target, kind], _opts)
        when kind in ~w(visible hidden enabled disabled checked focused),
        do: %{:target => target(target), kind => true}
@@ -243,6 +284,19 @@ defmodule Mix.Tasks.Gpui.Inspect do
 
   defp command_args("wait_for", [query], opts),
     do: %{query: target(query), gone: opts[:gone] == true}
+
+  defp command_args("a11y_audit", [], opts),
+    do: %{
+      rules: opts[:rules] && String.split(opts[:rules], ",", trim: true),
+      exclude: opts[:exclude] && String.split(opts[:exclude], ",", trim: true),
+      within: opts[:within] && target(opts[:within]),
+      pixels: opts[:pixels]
+    }
+
+  defp command_args("tab_order", [], opts), do: %{max: opts[:max], reverse: opts[:reverse]}
+
+  defp command_args("announcements", [], opts),
+    do: %{since: opts[:since], clear: opts[:clear]}
 
   defp command_args("events", [], _opts), do: %{}
   defp command_args("events", [n], _opts), do: %{limit: String.to_integer(n)}

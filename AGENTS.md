@@ -82,6 +82,11 @@ mix ci
   queued the OS dialog opens and only a person can close it. An answer no dialog used
   stays queued for the next one: `file_chooser {"clear": true}` drops them. `menu`
   chooses menu items.
+- Test dropping files onto the app with `drop_files {"target": ..., "paths": [...]}`,
+  not by asking a person to drag them from the file manager: the window gets the drag
+  the OS would deliver (enter with the paths, moves, drop; `cancel: true` leaves
+  instead). The paths must exist. Its `outcome` names the drop target that took them,
+  or why none did.
 - Use `eval` to put test data in place through the app's own functions. Point apps at
   scratch data and export folders through `launch`'s `env`: inputs change real data.
 - Record a trace while exploring or reproducing a bug: `trace_start`, drive the app,
@@ -105,6 +110,13 @@ mix ci
 - `reload` recompiles and loads Elixir changes, the app's and its path dependencies'
   (GPUI itself). After a native (Rust) change it compiles nothing and answers
   `restart_required: true`: `restart` the app.
+- Run `a11y_audit` after a UI change and fix what it finds (each finding names its rule,
+  the element and the fix); add `expect {"a11y": {"max": 0}}` to the app's smoke flow so
+  new findings fail it. For keyboard behaviour check `tab_order` (or `expect tab_order`);
+  for what a screen reader announces, `announcements --clear`, act, then `expect
+  announced`. These read the accessibility model screen readers get, not a screen reader:
+  phrasing, reading order and screen reader navigation still need a person with
+  VoiceOver, NVDA or Orca.
 - Window capture (`screenshot`, the dashboard's live view) exists only in development
   builds of the NIF: `GPUI.Native.NIF` adds the `inspect` cargo feature (gpui's
   test-support) for any `MIX_ENV` except `prod`/`release`, into a separate

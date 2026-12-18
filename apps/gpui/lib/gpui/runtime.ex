@@ -160,6 +160,15 @@ defmodule GPUI.Runtime do
   @spec subscribe(GenServer.server()) :: :ok
   def subscribe(runtime), do: GenServer.call(runtime, :subscribe, @call_timeout)
 
+  @doc """
+  Subscribes the calling process to synchronized runtime updates and returns, in the same
+  step, the current snapshot and revision: every update received after it is newer.
+  """
+  @spec subscribe_snapshot(GenServer.server()) ::
+          {:ok, GPUI.Snapshot.t(), non_neg_integer()} | {:error, error()}
+  def subscribe_snapshot(runtime),
+    do: GenServer.call(runtime, :subscribe_snapshot, @call_timeout)
+
   @doc "Unsubscribes the calling process from runtime updates."
   @spec unsubscribe(GenServer.server()) :: :ok
   def unsubscribe(runtime), do: GenServer.call(runtime, :unsubscribe, @call_timeout)
@@ -291,6 +300,18 @@ defmodule GPUI.Runtime do
   def handle_call(:subscribe, {pid, _tag}, state) do
     subscribers = GPUI.Runtime.Subscriptions.subscribe(state.subscribers, pid)
     {:reply, :ok, %{state | subscribers: subscribers}}
+  end
+
+  def handle_call(:subscribe_snapshot, {pid, _tag}, state) do
+    subscribers = GPUI.Runtime.Subscriptions.subscribe(state.subscribers, pid)
+
+    reply =
+      case GPUI.Session.snapshot(state.session) do
+        {:ok, snapshot} -> {:ok, snapshot, state.revision}
+        {:error, _reason} = error -> error
+      end
+
+    {:reply, reply, %{state | subscribers: subscribers}}
   end
 
   def handle_call(:unsubscribe, {pid, _tag}, state) do

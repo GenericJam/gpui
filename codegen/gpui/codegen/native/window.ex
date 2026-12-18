@@ -219,7 +219,7 @@ defmodule GPUI.Codegen.Native.Window do
     capture_window_impl(nif_env(), runtime, window_id, rect)
   end
 
-  # `names` is [kind, button, key] and `numbers` is [x, y, delta_x, delta_y].
+  # `names` is [kind, button, key, paths...] and `numbers` is [x, y, delta_x, delta_y, clicks].
   @nif schedule: :dirty_io
   @spec inject_input(
           R.resource(RuntimeResource.t()),

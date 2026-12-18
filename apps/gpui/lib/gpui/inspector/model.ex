@@ -46,14 +46,28 @@ defmodule GPUI.Inspector.Model do
       viewport: viewport,
       elements: elements,
       nodes: nodes,
-      dialogs: open_dialogs(nodes)
+      dialogs: open_dialogs(nodes),
+      # Whether anything in the window has keyboard focus, a recorded element or not.
+      focus: Map.get(layout, :focus, Enum.any?(elements, & &1.focused))
     }
   end
 
   @doc "The fields of an element an agent reads (no internals)."
   def public(element) do
     element
-    |> Map.drop([:attrs, :ancestors, :clip, :visible_rect, :type, :content, :layer])
+    |> Map.drop([
+      :attrs,
+      :ancestors,
+      :clip,
+      :visible_rect,
+      :type,
+      :content,
+      :layer,
+      :color,
+      :font_size,
+      :font_weight,
+      :background
+    ])
     |> Map.reject(fn {_key, value} -> value in [nil, []] end)
   end
 
@@ -400,8 +414,7 @@ defmodule GPUI.Inspector.Model do
       above ->
         above
 
-      model.dialogs != [] and
-          not Enum.any?(model.dialogs, &(&1 in [element.index | element.ancestors])) ->
+      model.dialogs != [] and not in_dialog?(model, element) ->
         dialog = hd(model.dialogs)
 
         %{
@@ -416,6 +429,10 @@ defmodule GPUI.Inspector.Model do
         nil
     end
   end
+
+  @doc "Whether `element` is in an open dialog."
+  def in_dialog?(model, element),
+    do: Enum.any?(model.dialogs, &(&1 in [element.index | element.ancestors]))
 
   @doc """
   The nearest scrollable area holding `element`: among its ancestors, or by geometry for

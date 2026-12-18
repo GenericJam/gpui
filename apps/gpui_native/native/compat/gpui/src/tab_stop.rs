@@ -78,6 +78,13 @@ impl TabStopMap {
     pub fn insert(&mut self, focus_handle: &FocusHandle) {
         self.insertion_history
             .push(TabStopOperation::Insert(focus_handle.clone()));
+        // GPUI-ELIXIR PATCH: a handle tracked by two elements (a wrapper and the control
+        // inside it) is one tab stop, where the outer element put it. Upstream kept a node
+        // for each, so focus_prev from the inner one landed on the outer one, the same
+        // handle, and Shift+Tab never left the control.
+        if self.by_id.contains_key(&focus_handle.id) {
+            return;
+        }
         let mut path = self.current_path.clone();
         path.0.push(focus_handle.tab_index);
         let order = TabStopNode {

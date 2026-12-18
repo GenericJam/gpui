@@ -1832,6 +1832,8 @@ fn activate_gpui_window(
 /// Dispatches `inputs` into a window in order, as its platform window would deliver them:
 /// through the window, not the root view (listeners update the root view themselves).
 /// A keystroke goes to key bindings first and then, as typing does, the focused input.
+/// A file drag leaving a window that has closed meanwhile (an app's drag-enter handler
+/// may close it) ends the app's drag of those files, which nothing else would end.
 #[cfg(feature = "real-gpui")]
 fn inject_gpui_input(
     windows: &HashMap<WindowKey, ManagedWindow>,
@@ -1841,13 +1843,23 @@ fn inject_gpui_input(
 ) -> Result<(), String> {
     use crate::inspect::InjectedAction;
 
-    let window = windows
-        .get(&key)
-        .ok_or_else(|| "unknown_window".to_string())?;
+    let leaving = matches!(
+        inputs[..],
+        [InjectedAction::Platform(gpui::PlatformInput::FileDrop(
+            gpui::FileDropEvent::Exited
+        ))]
+    );
+    let Some(window) = windows.get(&key) else {
+        if leaving {
+            cx.end_external_paths_drag();
+            return Ok(());
+        }
+        return Err("unknown_window".to_string());
+    };
     let runtime = window.runtime.clone();
     let handle: gpui::AnyWindowHandle = window.handle.into();
     let window_id = handle.window_id();
-    handle
+    let result = handle
         .update(cx, |_root, native_window, cx| {
             for input in inputs {
                 match input {
@@ -1884,7 +1896,12 @@ fn inject_gpui_input(
             }
             Ok(())
         })
-        .map_err(|error| error.to_string())?
+        .map_err(|error| error.to_string());
+    if result.is_err() && leaving {
+        cx.end_external_paths_drag();
+        return Ok(());
+    }
+    result?
 }
 
 /// What `prompt_path` asks for: `mode` is `open` (one file), `open_many`, `folder` or `save`
@@ -2258,5 +2275,68 @@ mod fit_tests {
             fit_to_work_area(1440.0, 900.0, None, None),
             (1440.0, 900.0, None)
         );
+    }
+}
+
+#[cfg(all(test, feature = "real-gpui"))]
+mod file_drag_tests {
+    use super::inject_gpui_input;
+    use crate::gpui;
+    use crate::inspect::InjectedAction;
+    use std::collections::HashMap;
+
+    struct Blank;
+
+    impl gpui::Render for Blank {
+        fn render(
+            &mut self,
+            _window: &mut gpui::Window,
+            _cx: &mut gpui::Context<Self>,
+        ) -> impl gpui::IntoElement {
+            use gpui::Styled;
+            gpui::div().size_full()
+        }
+    }
+
+    fn exit() -> Vec<InjectedAction> {
+        vec![InjectedAction::Platform(gpui::PlatformInput::FileDrop(
+            gpui::FileDropEvent::Exited,
+        ))]
+    }
+
+    #[gpui::test]
+    fn a_drag_whose_window_closed_ends_when_it_leaves(cx: &mut gpui::TestAppContext) {
+        use gpui::{point, px, size, IntoElement};
+
+        let (view, cx) = cx.add_window_view(|_window, _cx| Blank);
+        cx.draw(
+            point(px(0.0), px(0.0)),
+            size(px(200.0), px(120.0)),
+            |_window, _cx| view.clone().into_any_element(),
+        );
+        cx.simulate_event(gpui::FileDropEvent::Entered {
+            position: point(px(20.0), px(20.0)),
+            paths: gpui::ExternalPaths(smallvec::smallvec![std::path::PathBuf::from("/a")]),
+        });
+        cx.update(|window, _cx| window.remove_window());
+        cx.run_until_parked();
+        // The window is gone, the drag of its files is not.
+        assert!(cx.cx.update(|cx| cx.has_active_drag()));
+
+        // Other input for a window that is gone is refused; leaving ends the drag.
+        let no_windows = HashMap::new();
+        let blur = vec![InjectedAction::Blur];
+        assert_eq!(
+            cx.cx
+                .update(|cx| inject_gpui_input(&no_windows, (1, 7), blur, cx)),
+            Err("unknown_window".to_string())
+        );
+        assert!(cx.cx.update(|cx| cx.has_active_drag()));
+        assert_eq!(
+            cx.cx
+                .update(|cx| inject_gpui_input(&no_windows, (1, 7), exit(), cx)),
+            Ok(())
+        );
+        assert!(!cx.cx.update(|cx| cx.has_active_drag()));
     }
 }

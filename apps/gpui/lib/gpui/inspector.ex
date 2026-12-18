@@ -4,8 +4,9 @@ defmodule GPUI.Inspector do
   waiting a test runner does: where every element is and what state it is in, what is
   under a point, real pointer, key and text input dispatched into the window (hit
   testing, drag thresholds, drop targets and focused inputs included, whichever window
-  has focus), the application's menus and file dialogs, screenshots, assertions that
-  retry until they hold, and what each action changed.
+  has focus), files dropped from outside the application, the application's menus and
+  file dialogs, screenshots, assertions that retry until they hold, and what each action
+  changed.
 
   Every function takes a `GPUI.Runtime` (`runtimes/0` lists this node's) and options:
 
@@ -34,10 +35,10 @@ defmodule GPUI.Inspector do
   timeout the error names the check that failed and what covers the element. `force:
   true` skips the checks.
 
-  Actions (`click/3`, `fill/4`, `check/3`, `drag/4`, `press/3`, `menu/3`, ...) return the
-  events the application handled and an `effect`: how many events, which root assigns
-  changed, and whether the window drew a new frame, so "did that do anything?" has an
-  answer. `expect/4` asserts a condition, retrying until it holds.
+  Actions (`click/3`, `fill/4`, `check/3`, `drag/4`, `drop_files/4`, `press/3`, `menu/3`,
+  ...) return the events the application handled and an `effect`: how many events, which
+  root assigns changed, and whether the window drew a new frame, so "did that do
+  anything?" has an answer. `expect/4` asserts a condition, retrying until it holds.
 
   Layout, input and pixels come from the display (`c:GPUI.Display.inspect_layout/2`,
   `inject_input/3`, `inspect_window/2`, `capture_window/3`, `native_ui/2`; the native
@@ -53,7 +54,7 @@ defmodule GPUI.Inspector do
       GPUI.Inspector.expect(runtime, "status", text: "Saved")
   """
 
-  alias GPUI.Inspector.{Locator, Model, Screenshot}
+  alias GPUI.Inspector.{A11y, Announcements, Locator, Model, PNG, Screenshot}
   alias GPUI.Runtime
 
   @settle_ms 60
@@ -298,7 +299,7 @@ defmodule GPUI.Inspector do
     stack = Model.stack(model, point)
 
     handlers =
-      for feature <- ~w(click drag_source drop_target pointer focus scroll),
+      for feature <- ~w(click drag_source drop_target file_drop pointer focus scroll),
           element = Enum.find(stack, &(feature in &1.features)),
           into: %{},
           do: {feature, name(element)}
@@ -393,6 +394,188 @@ defmodule GPUI.Inspector do
   end
 
   defp indent(depth), do: String.duplicate("  ", depth)
+
+  ## Accessibility checks
+
+  @doc """
+  The window's keyboard focus order, as a person pressing Tab gets it: from nothing
+  focused, presses Tab (through the window's key bindings, as `press/3` does) until focus
+  comes back to the first stop, then the same with Shift+Tab, and puts the focus back
+  where it was (`restored`; an element without an id can't be refocused).
+
+  Returns `%{stops: [...], reverse: [...], complete:, problems: [...], restored:}`: each
+  stop's `id`, `role`, `name`, `tag`, `rect` (`[x, y, width, height]`) and `visible`, and
+  what is wrong (`GPUI.Inspector.A11y.tab_report/3`): a `trap` (Tab doesn't move focus
+  off an element, or cycles in a region without coming back), `incomplete` (no way back
+  in `:max` presses), a `hidden` stop (no size, outside the window or clipped), focus
+  `lost` to nothing, an `unidentified` stop (a control without an id, or a part of one
+  the layout doesn't record), a `double` stop (Tab stays on a control for more than one
+  press: it holds inner stops) and a `reverse` order that isn't Tab's reversed.
+
+  With a modal dialog open the walk starts inside it, on its first control with an id
+  (else where focus is), instead of from nothing focused, which would release the
+  dialog's focus trap; the report then names the `modal` and its order begins at that
+  control.
+
+  Options: `:max` presses each way (default 50), `reverse: false` to skip Shift+Tab.
+  The presses reach the application as a person's would (its focus and key handlers
+  run).
+  """
+  @spec tab_order(GenServer.server(), keyword()) :: map()
+  def tab_order(runtime, opts \\ []) do
+    window_id = window_id(runtime, opts)
+    before = model(runtime, window_id)
+    previous = A11y.focused(before)
+    modal = A11y.modal(before)
+    start = walk_start(modal)
+    max = max(Keyword.get(opts, :max, 50), 1)
+    reverse? = Keyword.get(opts, :reverse, true)
+
+    {forward, reverse} =
+      try do
+        forward = tab_walk(runtime, window_id, "tab", max, start)
+        {forward, if(reverse?, do: tab_walk(runtime, window_id, "shift-tab", max, start))}
+      rescue
+        error in ArgumentError ->
+          _ = restore_focus(runtime, window_id, previous)
+          reraise error, __STACKTRACE__
+      end
+
+    restored = restore_focus(runtime, window_id, previous)
+    report = A11y.tab_report(forward, reverse, model(runtime, window_id), modal)
+    report = if reverse?, do: report, else: Map.delete(report, :reverse)
+    Map.put(report, :restored, restored)
+  end
+
+  # Where a walk starts: from nothing focused; with a modal dialog open, from inside it
+  # (its first control with an id, else wherever focus is), since taking focus away would
+  # let go of the focus trap that keeps Tab inside the dialog.
+  defp walk_start(nil), do: :blur
+  defp walk_start(%{start: %{id: id}}), do: {:focus, id}
+  defp walk_start(_modal), do: :keep
+
+  # Presses `key` from `start` until the walk comes back to a stop it saw, or `max`
+  # times: the focus after each press (`A11y.focused/1`), in order.
+  defp tab_walk(runtime, window_id, key, max, start) do
+    case start do
+      :blur ->
+        input!(runtime, window_id, :blur, {0, 0})
+
+      # A control that can't be focused by its id: from wherever focus is in the dialog.
+      {:focus, id} ->
+        focus_by_id(runtime, window_id, id)
+
+      :keep ->
+        :ok
+    end
+
+    settle_frame(runtime, window_id, @settle_ms)
+
+    1..max
+    |> Enum.reduce_while([], fn _press, steps ->
+      input!(runtime, window_id, :key, {0, 0}, key: key)
+      settle_frame(runtime, window_id, @settle_ms)
+      steps = [A11y.focused(model(runtime, window_id)) | steps]
+      if A11y.walk_over?(steps), do: {:halt, steps}, else: {:cont, steps}
+    end)
+    |> Enum.reverse()
+  end
+
+  defp restore_focus(runtime, window_id, {:element, %{id: id}}) when is_binary(id) do
+    restored = focus_by_id(runtime, window_id, id) == :ok
+    settle_frame(runtime, window_id, @settle_ms)
+    restored
+  end
+
+  defp restore_focus(runtime, window_id, :none) do
+    input!(runtime, window_id, :blur, {0, 0})
+    settle_frame(runtime, window_id, @settle_ms)
+    true
+  end
+
+  defp restore_focus(_runtime, _window_id, _unidentified), do: false
+
+  # Moves keyboard focus to the element registered under `id`, as the window system would.
+  defp focus_by_id(runtime, window_id, id),
+    do: Runtime.inject_input(runtime, window_id, %{kind: "focus", x: 0, y: 0, key: id})
+
+  @doc """
+  Checks the window for accessibility problems and returns the findings, each with its
+  `rule`, `severity`, `element` (`id`, `role`, `name`, `tag`, `rect`), `message` and
+  `fix` (`GPUI.Inspector.A11y` lists the rules): controls without an accessible name,
+  inputs without a label, images without a text alternative, click handlers without a
+  role, roles without their state, duplicate ids, controls Tab doesn't reach, focus
+  traps, hidden Tab stops, and text below WCAG AA contrast (4.5:1, 3:1 for large text).
+
+  Contrast comes from the text color, size and weight and the background colors the
+  native layout records (`source: "style"`); where those can't tell (an image, a
+  gradient or a component's own painting under the text, or no background at all) it is
+  measured in a capture of the window (`source: "pixels"`, development builds), else
+  listed under `contrast.unchecked`. The keyboard rules walk the Tab order
+  (`tab_order/2`), pressing Tab as a person would.
+
+  Options: `rules:` only these rule ids, `exclude:` all but these, `within:` a target to
+  limit the findings to, `pixels: false` never to capture. Returns `%{findings: [...],
+  counts: %{"error" => n, "warning" => n}, rules:, contrast: %{style:, pixels:,
+  unchecked:}}` (and `tab_order` when walked).
+  """
+  @spec a11y_audit(GenServer.server(), keyword()) :: map()
+  def a11y_audit(runtime, opts \\ []) do
+    window_id = window_id(runtime, opts)
+    rules = A11y.select_rules(opts[:rules], opts[:exclude])
+
+    tab_order =
+      if A11y.keyboard?(rules),
+        do: tab_order(runtime, window: window_id, reverse: "focus_order" in rules)
+
+    model = model(runtime, window_id)
+
+    within =
+      case opts[:within] do
+        nil -> nil
+        target -> within!(model, target)
+      end
+
+    image = if Keyword.get(opts, :pixels, true), do: fn -> capture_image(runtime, window_id) end
+
+    model
+    |> A11y.audit(rules, within: within, tab_order: tab_order, image: image)
+    |> then(&if(tab_order, do: Map.put(&1, :tab_order, tab_order), else: &1))
+  end
+
+  defp within!(model, target) do
+    case Locator.one(model, target) do
+      {:ok, element} -> element
+      {:point, _point} -> raise ArgumentError, "within: needs an element, not a point"
+      {:error, message} -> raise ArgumentError, message
+    end
+  end
+
+  defp capture_image(runtime, window_id) do
+    case Runtime.capture_window(runtime, window_id) do
+      {:ok, %{png: png} = shot} ->
+        {:ok, %{image: PNG.decode!(png), scale: Map.get(shot, :scale, 1.0)}}
+
+      {:error, :capture_not_built} ->
+        {:error, "a release build has no window capture"}
+
+      {:error, reason} ->
+        {:error, inspect(reason)}
+    end
+  end
+
+  @doc """
+  What a screen reader would have announced from the application's live regions
+  (`accessibility_live`, the `status` role) since recording started: each with `seq`,
+  `time`, `politeness`, `text`, `previous`, `window`, `id` and `role`, oldest first
+  (`GPUI.Inspector.Announcements`). Recording runs continuously from the inspector
+  endpoint's start (`GPUI_INSPECT=1`), else from the first call. Options: `since:` a
+  `mark` from an earlier call (only newer ones), `clear: true` forgets them once returned,
+  `:window`. Returns `%{announcements: [...], mark: seq}`.
+  """
+  @spec announcements(GenServer.server(), keyword()) :: map()
+  def announcements(runtime, opts \\ []),
+    do: Announcements.list(runtime, Keyword.take(opts, [:since, :clear, :window]))
 
   ## Acting
 
@@ -522,6 +705,123 @@ defmodule GPUI.Inspector do
   defp describe_release(%{handlers: %{"drop_target" => target}}), do: "drop target #{target}"
   defp describe_release(%{top: nil}), do: "no laid-out element"
   defp describe_release(%{top: top}), do: "#{top}, which is no drop target"
+
+  @doc """
+  Drops files from outside the application onto `target`, as dragging them from Finder,
+  Explorer or a file manager does: the drag enters the window at the edge nearest the
+  target carrying `paths`, moves to it in `:steps` moves (default 12, a frame apart, so
+  drop targets show their drag-over state) and is released there, or with `cancel: true`
+  leaves the window without dropping. Waits for the target as `hover/3` does.
+
+  `paths` are expanded against the application's working directory and must exist: a
+  drag from the system carries only existing files and folders. Returns an `outcome`:
+  the drop target that took the files, or why none did (released over something that is
+  no drop target, a drop target without a `phx-drop` handler, or one that refused them),
+  and `end_hit`, what was under the release point when it was released. If anything
+  fails on the way (a handler closing the window, say), the files leave the window before
+  the error is raised, so no drag is left behind.
+  """
+  @spec drop_files(GenServer.server(), target(), [Path.t()] | Path.t(), keyword()) :: map()
+  def drop_files(runtime, target, paths, opts \\ []) do
+    paths = dragged_paths!(paths)
+    window_id = window_id(runtime, opts)
+    {_element, point, model} = locate!(runtime, window_id, target, @hover_checks, opts)
+    entry = window_edge(model.viewport, point)
+    steps = max(Keyword.get(opts, :steps, 12), 1)
+    cancel? = Keyword.get(opts, :cancel, false) == true
+    aimed = %{paths: paths, from: Tuple.to_list(entry), to: Tuple.to_list(point)}
+
+    result =
+      act(runtime, window_id, aimed, fn ->
+        input!(runtime, window_id, :file_enter, entry, paths: paths)
+        drag_files(runtime, window_id, {entry, point}, steps, cancel?)
+      end)
+
+    {zone, result} = Map.pop(result, :zone)
+    Map.put(result, :outcome, file_drop_outcome(result.events, zone, result.end_hit, cancel?))
+  end
+
+  # Moves the entered drag to `point` and drops it there (or leaves), returning what was
+  # under `point` just before the release: the app's drag handlers may have moved or
+  # replaced the target meanwhile. Whatever fails on the way, the drag leaves the window
+  # before the error goes on (for a window that has gone, the display ends the drag).
+  defp drag_files(runtime, window_id, {{x0, y0}, {x1, y1} = point}, steps, cancel?) do
+    for step <- 1..steps do
+      at = {x0 + (x1 - x0) * step / steps, y0 + (y1 - y0) * step / steps}
+      input!(runtime, window_id, :file_move, at)
+      settle_frame(runtime, window_id, 16)
+    end
+
+    settle_frame(runtime, window_id, @settle_ms)
+    model = model(runtime, window_id)
+    input!(runtime, window_id, if(cancel?, do: :file_exit, else: :file_drop), point)
+
+    %{
+      end_hit: hit(model, point),
+      zone: model |> Model.stack(point) |> Enum.find(&("file_drop" in &1.features))
+    }
+  catch
+    kind, reason ->
+      leave_window(runtime, window_id)
+      :erlang.raise(kind, reason, __STACKTRACE__)
+  end
+
+  defp leave_window(runtime, window_id) do
+    Runtime.inject_input(runtime, window_id, %{kind: "file_exit", x: 0, y: 0})
+  catch
+    # The runtime is gone with its display.
+    :exit, _reason -> :ok
+  end
+
+  defp dragged_paths!(paths) do
+    paths = paths |> List.wrap() |> Enum.map(&Path.expand(to_string(&1)))
+
+    case {paths, Enum.reject(paths, &File.exists?/1)} do
+      {[], _missing} ->
+        raise ArgumentError, "drop_files needs at least one path"
+
+      {paths, []} ->
+        paths
+
+      {_paths, missing} ->
+        listed = Enum.join(missing, ", ")
+
+        raise ArgumentError,
+              "no such file or directory: #{listed} (a drag from the system carries only " <>
+                "existing files)"
+    end
+  end
+
+  # Where a drag from outside the window enters it: the point of its edge nearest `point`.
+  defp window_edge({_x, _y, width, height}, {x, y}) do
+    [{x, {0.0, y}}, {width - x, {width - 1.0, y}}, {y, {x, 0.0}}, {height - y, {x, height - 1.0}}]
+    |> Enum.min_by(&elem(&1, 0))
+    |> elem(1)
+  end
+
+  defp file_drop_outcome(events, zone, end_hit, cancel?) do
+    dropped = Enum.find(events, &(&1[:type] == :drop))
+    over = if zone, do: " (it was over drop target #{name(zone)})", else: ""
+
+    cond do
+      dropped ->
+        "dropped on #{dropped.value.target_id}"
+
+      cancel? ->
+        "cancelled: the files left the window without a drop#{over}"
+
+      zone == nil ->
+        "no drop: released over #{end_hit.top || "no laid-out element"}, " <>
+          "which is no drop target for files"
+
+      zone.attrs[:"phx-drop"] in [nil, ""] ->
+        "no drop: drop target #{name(zone)} has no phx-drop handler"
+
+      true ->
+        "rejected: drop target #{name(zone)} took no drop (it refuses more than 64 paths, " <>
+          "a path over 4 KiB, over 256 KiB of paths in all, or one that isn't valid UTF-8)"
+    end
+  end
 
   @doc """
   Moves the pointer to `target` without the checks `hover/3` waits for. With `button:
@@ -849,7 +1149,7 @@ defmodule GPUI.Inspector do
       do: raise(ArgumentError, "#{describe_target(element, target)} has no id to focus it by")
 
     act(runtime, window_id, aimed(element, point, model), fn ->
-      case Runtime.inject_input(runtime, window_id, %{kind: "focus", x: 0, y: 0, key: element.id}) do
+      case focus_by_id(runtime, window_id, element.id) do
         :ok ->
           :ok
 
@@ -900,8 +1200,7 @@ defmodule GPUI.Inspector do
   @spec close(GenServer.server(), keyword()) :: map()
   def close(runtime, opts \\ []) do
     window_id = window_id(runtime, opts)
-    :ok = Runtime.subscribe(runtime)
-    source = GenServer.whereis(runtime)
+    collector = start_collector(runtime)
 
     try do
       case Runtime.inject_event(runtime, %{type: :window_close_request, window_id: window_id}) do
@@ -911,10 +1210,9 @@ defmodule GPUI.Inspector do
 
       deadline = System.monotonic_time(:millisecond) + Keyword.get(opts, :timeout, 2_000)
       closed = await_closed(runtime, window_id, deadline)
-      %{window: window_id, closed: closed, events: collect(source)}
+      %{window: window_id, closed: closed, events: stop_collector(collector)}
     after
-      Runtime.unsubscribe(runtime)
-      flush(source)
+      stop_collector(collector)
     end
   end
 
@@ -1138,6 +1436,8 @@ defmodule GPUI.Inspector do
     end
   end
 
+  @a11y_assertions ~w(tab_order a11y announced)a
+
   @doc """
   Asserts something about `target`, retrying until it holds or `:timeout` ms pass
   (default 5000). `assertion` is one of:
@@ -1154,7 +1454,14 @@ defmodule GPUI.Inspector do
       equal `value` (`target` is ignored; pass nil);
     * `screenshot: name` - the window, or `target` when given, looks like the baseline
       image `name`, with `max_diff_pixels`, `max_diff_pixel_ratio`, `threshold`, `mask`,
-      `animations`, `caret`, `update` and `dir` (see `GPUI.Inspector.Screenshot`).
+      `animations`, `caret`, `update` and `dir` (see `GPUI.Inspector.Screenshot`);
+    * `tab_order: [stop, ...]` - Tab visits exactly these stops in this order (each an
+      element id or accessible name, case-insensitive, or a `/regex/`; see
+      `tab_order/2`; `target` is ignored);
+    * `a11y: %{max: n, rules:, exclude:, severity:, within:}` - `a11y_audit/2` finds at
+      most `max` (default 0) problems, of `severity` `"error"` only when given;
+    * `announced: pattern` - a live region announced text matching `pattern` (as
+      `text:`), since the `since:` mark when given (see `announcements/2`).
 
   Returns `%{pass: true, observed: value}`; raises with the last observed value when it
   never held.
@@ -1163,9 +1470,102 @@ defmodule GPUI.Inspector do
   def expect(runtime, target, assertion, opts \\ []) do
     assertion = Map.new(assertion, fn {key, value} -> {to_atom_key(key), value} end)
 
-    if Map.has_key?(assertion, :screenshot),
-      do: Screenshot.expect(runtime, target, assertion, opts),
-      else: expect_state(runtime, target, assertion, opts)
+    cond do
+      Map.has_key?(assertion, :screenshot) ->
+        Screenshot.expect(runtime, target, assertion, opts)
+
+      Enum.any?(@a11y_assertions, &Map.has_key?(assertion, &1)) ->
+        expect_a11y(runtime, assertion, opts)
+
+      true ->
+        expect_state(runtime, target, assertion, opts)
+    end
+  end
+
+  defp expect_a11y(runtime, assertion, opts) do
+    window_id = window_id(runtime, opts)
+    exact = assertion[:exact] == true or opts[:exact] == true
+    {kind, expected} = assertion |> Map.take(@a11y_assertions) |> Enum.at(0)
+    {observe, holds?} = a11y_expectation(runtime, window_id, kind, expected, assertion, exact)
+
+    case poll(runtime, window_id, opts, fn _model -> {:observed, observe.()} end, holds?) do
+      {:ok, observed} ->
+        %{pass: true, assertion: %{kind => expected}, observed: observed}
+
+      {:timeout, observed} ->
+        raise ArgumentError,
+              "expect #{kind} #{inspect(expected)} failed after " <>
+                "#{Keyword.get(opts, :timeout, @timeout)}ms; observed #{observed_list(observed)}"
+    end
+  end
+
+  # Findings and announced texts one to a line; Tab stops as they are.
+  defp observed_list([text | _] = texts) when is_binary(text),
+    do: Enum.map_join(texts, &"\n  - #{&1}")
+
+  defp observed_list(observed), do: inspect(observed)
+
+  defp a11y_expectation(runtime, window_id, :tab_order, expected, _assertion, _exact)
+       when is_list(expected) do
+    observe = fn ->
+      runtime
+      |> tab_order(window: window_id, reverse: false)
+      |> Map.fetch!(:stops)
+      |> Enum.map(&Map.take(&1, [:id, :name]))
+    end
+
+    holds? = fn stops ->
+      length(stops) == length(expected) and
+        Enum.all?(Enum.zip(stops, expected), fn {stop, wanted} ->
+          stop?(stop, to_string(wanted))
+        end)
+    end
+
+    {observe, holds?}
+  end
+
+  defp a11y_expectation(runtime, window_id, :a11y, expected, _assertion, _exact)
+       when is_map(expected) or is_list(expected) do
+    options = Map.new(expected, fn {key, value} -> {to_string(key), value} end)
+    max = options["max"] || 0
+    severity = options["severity"] && to_string(options["severity"])
+
+    audit_opts =
+      [window: window_id, rules: options["rules"], exclude: options["exclude"]] ++
+        if(options["within"], do: [within: options["within"]], else: []) ++
+        if(options["pixels"] == false, do: [pixels: false], else: [])
+
+    observe = fn ->
+      for finding <- a11y_audit(runtime, audit_opts).findings,
+          is_nil(severity) or finding.severity == severity,
+          do: "#{finding.rule}: #{finding.message}"
+    end
+
+    {observe, &(length(&1) <= max)}
+  end
+
+  defp a11y_expectation(runtime, window_id, :announced, pattern, assertion, exact) do
+    since = assertion[:since] || 0
+
+    observe = fn ->
+      runtime
+      |> announcements(since: since, window: window_id)
+      |> Map.fetch!(:announcements)
+      |> Enum.map(& &1.text)
+    end
+
+    {observe, fn texts -> Enum.any?(texts, &Locator.text?(&1, pattern, exact)) end}
+  end
+
+  defp a11y_expectation(_runtime, _window_id, kind, expected, _assertion, _exact),
+    do: raise(ArgumentError, "expect #{kind}: #{inspect(expected)} is no assertion")
+
+  # A Tab stop is `wanted` by its id, or by its whole accessible name (or a /regex/).
+  defp stop?(stop, wanted) do
+    stop[:id] == wanted or
+      (is_binary(stop[:name]) and
+         (Locator.text?(stop.name, wanted, true) or
+            String.downcase(stop.name) == String.downcase(wanted)))
   end
 
   defp expect_state(runtime, target, assertion, opts) do
@@ -1186,7 +1586,8 @@ defmodule GPUI.Inspector do
     end
   end
 
-  @assertions ~w(text value visible hidden enabled disabled checked focused count assigns)a
+  @assertions ~w(text value visible hidden enabled disabled checked focused count assigns
+                 tab_order a11y announced)a
   @screenshot_options ~w(screenshot max_diff_pixels max_diff_pixel_ratio threshold mask
                          animations caret update dir)a
 
@@ -1194,7 +1595,7 @@ defmodule GPUI.Inspector do
 
   defp to_atom_key(key) when is_binary(key) do
     Enum.find(
-      @assertions ++ @screenshot_options ++ [:equals, :exact],
+      @assertions ++ @screenshot_options ++ [:equals, :exact, :since],
       &(Atom.to_string(&1) == key)
     ) ||
       raise ArgumentError,
@@ -1710,14 +2111,13 @@ defmodule GPUI.Inspector do
   # draw it, and returns `result` (with what the input returned, when a map) with the
   # handled events and the effect.
   defp act(runtime, window_id, result, fun) do
-    :ok = Runtime.subscribe(runtime)
-    source = GenServer.whereis(runtime)
-    before = effect_probe(runtime, window_id)
+    collector = start_collector(runtime)
 
     try do
+      before = effect_probe(runtime, window_id)
       returned = fun.()
       settle_frame(runtime, window_id, @settle_ms)
-      events = collect(source)
+      events = stop_collector(collector)
       result = if is_map(returned), do: Map.merge(result, returned), else: result
 
       Map.merge(result, %{
@@ -1725,8 +2125,66 @@ defmodule GPUI.Inspector do
         effect: effect(before, effect_probe(runtime, window_id), events)
       })
     after
-      Runtime.unsubscribe(runtime)
-      flush(source)
+      stop_collector(collector)
+    end
+  end
+
+  # The events an action made the application handle, gathered by a process of their own:
+  # subscribing the caller would take runtime updates out of its mailbox (a test or view
+  # that subscribed itself) and end its own subscription afterwards.
+  defp start_collector(runtime) do
+    caller = self()
+    ref = make_ref()
+
+    {pid, monitor} =
+      spawn_monitor(fn ->
+        Process.monitor(caller)
+        :ok = Runtime.subscribe(runtime)
+        send(caller, {ref, :subscribed})
+        gather(GenServer.whereis(runtime), ref, [])
+      end)
+
+    receive do
+      {^ref, :subscribed} ->
+        Process.demonitor(monitor, [:flush])
+        {pid, ref}
+
+      {:DOWN, ^monitor, :process, ^pid, reason} ->
+        exit({:inspector_collector, reason})
+    end
+  end
+
+  defp gather(source, ref, batches) do
+    receive do
+      {:gpui, ^source, %GPUI.Runtime.Update{events: events}} ->
+        gather(source, ref, [events | batches])
+
+      {^ref, :stop, caller} ->
+        # Updates already sent before the stop request are in the mailbox ahead of it.
+        send(caller, {ref, :events, batches |> Enum.reverse() |> Enum.concat()})
+
+      # The caller is gone without stopping it.
+      {:DOWN, _monitor, :process, _caller, _reason} ->
+        :ok
+    end
+  end
+
+  # The collected events; later calls (the `after` clean-up) return [] once it stopped.
+  defp stop_collector({pid, ref}) do
+    if Process.alive?(pid) do
+      monitor = Process.monitor(pid)
+      send(pid, {ref, :stop, self()})
+
+      receive do
+        {^ref, :events, events} ->
+          Process.demonitor(monitor, [:flush])
+          events
+
+        {:DOWN, ^monitor, :process, ^pid, _reason} ->
+          []
+      end
+    else
+      []
     end
   end
 
@@ -1769,22 +2227,5 @@ defmodule GPUI.Inspector do
     Process.sleep(ms)
     _ = Runtime.await_frame(runtime, window_id)
     :ok
-  end
-
-  defp collect(runtime, batches \\ []) do
-    receive do
-      {:gpui, ^runtime, %GPUI.Runtime.Update{events: events}} ->
-        collect(runtime, [events | batches])
-    after
-      0 -> batches |> Enum.reverse() |> Enum.concat()
-    end
-  end
-
-  defp flush(runtime) do
-    receive do
-      {:gpui, ^runtime, %GPUI.Runtime.Update{}} -> flush(runtime)
-    after
-      0 -> :ok
-    end
   end
 end

@@ -9,10 +9,14 @@ look at them, and read what the app printed — without anyone clicking around.
 - **`/mcp`** — a [Model Context Protocol](https://modelcontextprotocol.io) endpoint
   (Streamable HTTP). Agents launch, stop and restart apps, read their output, and
   use every inspector command: `aria_snapshot`, `find`, `click`, `fill`, `check`,
-  `select_option`, `drag`, `press`, `scroll_to`, `expect`, `wait_for`, `menu`,
+  `select_option`, `drag`, `drop_files` (files dragged in from outside the app, as from
+  the file manager), `press`, `scroll_to`, `expect`, `wait_for`, `menu`,
   `file_chooser`, `opened` (what the app opened with the system; a headless app opens
   nothing on the screen), `screenshot` (returned as an image), `clock` (pause, advance or
-  finish animations), `logs`, `eval`, and the rest
+  finish animations), `a11y_audit` (accessibility findings with their fix: names,
+  labels, roles, states, keyboard reach, contrast), `tab_order` (the Tab and Shift+Tab
+  focus order and its traps), `announcements` (what live regions told a screen reader),
+  `logs`, `eval`, and the rest
   (see the [inspector guide](https://hexdocs.pm/gpui/inspector.html)).
 - **`/`** — a dashboard: running apps, launch/stop/restart, each window's screenshot
   or a live view, recent events, Logger messages and process output, and recent

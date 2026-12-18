@@ -24,10 +24,13 @@ defmodule GPUI.Inspector.Server do
       base64-encoded);
     * acting (waiting until the target is actionable): `click`, `dblclick`, `hover`,
       `fill`, `clear`, `check`, `uncheck`, `select_option`, `press`, `type`, `focus`,
-      `blur`, `drag`, `scroll`, `scroll_to`, and low-level `move` / `down` / `up`;
+      `blur`, `drag`, `drop_files`, `scroll`, `scroll_to`, and low-level `move` / `down` /
+      `up`;
     * the window and the OS-drawn UI: `resize`, `activate`, `close`, `menus`, `menu`,
       `file_chooser`, `opened`;
     * asserting and waiting: `expect`, `settle`, `wait_for`;
+    * accessibility: `tab_order`, `a11y_audit`, `announcements` (live regions are
+      recorded from the endpoint's start, `GPUI.Inspector.Announcements`);
     * animation time: `clock` (pause, advance, finish or resume animations);
     * the application: `logs`, `mark`, `health`, `attest`, `reload`, `eval`,
       `capabilities`, `specs`;
@@ -91,6 +94,7 @@ defmodule GPUI.Inspector.Server do
     server = self()
     acceptor = spawn_link(fn -> accept(socket, runtime, token, server) end)
     GPUI.Inspector.Log.install()
+    _recorder = GPUI.Inspector.Announcements.ensure_started(runtime)
     Logger.info("GPUI inspector listening on 127.0.0.1:#{port} (#{file})")
 
     {:ok,
@@ -366,13 +370,78 @@ defmodule GPUI.Inspector.Server do
       }
     },
     %{
+      name: "tab_order",
+      description:
+        "The keyboard focus order as a person pressing Tab gets it: from nothing focused, " <>
+          "presses Tab until focus comes back to the first stop, then Shift+Tab, and puts " <>
+          "the focus back (restored). Returns {stops: [{id, role, name, tag, rect, " <>
+          "visible}], reverse, complete, problems: [{kind, message, element}], restored}; " <>
+          "problem kinds: trap (Tab doesn't move on, or cycles in a region), incomplete, " <>
+          "hidden (a stop with no size, outside the window or clipped), lost (focus went to " <>
+          "nothing), unidentified (a control without an id, or a part of one), double (Tab " <>
+          "stays on a control for more than one press), reverse (Shift+Tab isn't Tab " <>
+          "reversed). The app sees the key presses.",
+      args: %{
+        "max" => %{"type" => "integer", "description" => "Presses each way (default 50)."},
+        "reverse" => %{"type" => "boolean", "description" => "Walk Shift+Tab too (default true)."},
+        "window" => @window
+      }
+    },
+    %{
+      name: "a11y_audit",
+      description:
+        "Accessibility problems in the window, each {rule, severity, element {id, role, " <>
+          "name, tag, rect}, message, fix}: name (control without an accessible name), " <>
+          "label (input without a label; a placeholder alone is a warning), alt (image " <>
+          "without a text alternative), role (click handler without a role), state " <>
+          "(checkbox without checked state, slider without value, tab without selected), " <>
+          "duplicate_id, keyboard (focusable but Tab never reaches it), focus_trap, " <>
+          "focus_hidden, focus_order (warnings), contrast (below WCAG AA 4.5:1, 3:1 for " <>
+          "large text; source style = resolved colors, pixels = measured in a capture " <>
+          "where styles can't tell). Walks the Tab order for the keyboard rules. Run it " <>
+          "after a UI change; expect {\"a11y\": {\"max\": 0}} fails a flow on findings.",
+      args: %{
+        "rules" => %{
+          "type" => "array",
+          "items" => %{"type" => "string"},
+          "description" => "Only these rule ids."
+        },
+        "exclude" => %{
+          "type" => "array",
+          "items" => %{"type" => "string"},
+          "description" => "Every rule but these."
+        },
+        "within" => Map.put(@target, "description", "Limit the findings to this element."),
+        "pixels" => %{
+          "type" => "boolean",
+          "description" => "Measure contrast in a capture where styles can't tell (default true)."
+        },
+        "window" => @window
+      }
+    },
+    %{
+      name: "announcements",
+      description:
+        "What a screen reader would have announced from live regions (accessibility_live " <>
+          "polite/assertive, role status) when their text changed, recorded continuously " <>
+          "while inspection is on: {announcements: [{seq, time, politeness, text, previous, " <>
+          "window, id, role}], mark}. since: a mark for only newer ones; clear: true forgets " <>
+          "them once returned (do it before an action, then expect {\"announced\": TEXT}).",
+      args: %{
+        "since" => %{"type" => "integer", "description" => "A mark from an earlier call."},
+        "clear" => %{"type" => "boolean"},
+        "window" => @window
+      }
+    },
+    %{
       name: "find",
       description:
         "Elements matching query, in paint order, each with id, index, tag, x, y, width, height " <>
-          "(window points), features (click, drag_source, drop_target, pointer, focus, scroll), " <>
-          "role, name, label, text and state: visible, enabled, checked, selected, value, " <>
-          "focused, editable. A string query matches id, label, name or text by case-insensitive " <>
-          "substring; a selector object matches as targets do (all matches).",
+          "(window points), features (click, drag_source, drop_target, file_drop, pointer, " <>
+          "focus, scroll), role, name, label, text and state: visible, enabled, checked, " <>
+          "selected, value, focused, editable. A string query matches id, label, name or " <>
+          "text by case-insensitive substring; a selector object matches as targets do (all " <>
+          "matches).",
       args: %{
         "query" => Map.put(@target, "description", "String or selector object."),
         "window" => @window
@@ -396,7 +465,8 @@ defmodule GPUI.Inspector.Server do
       name: "at",
       description:
         "What is under a window point: the stack of elements topmost first, and per interaction " <>
-          "(click, drag_source, drop_target, pointer, focus, scroll) the element that would take it.",
+          "(click, drag_source, drop_target, file_drop, pointer, focus, scroll) the element " <>
+          "that would take it.",
       args: %{"x" => %{"type" => "number"}, "y" => %{"type" => "number"}, "window" => @window},
       required: ["x", "y"]
     },
@@ -575,6 +645,35 @@ defmodule GPUI.Inspector.Server do
         "window" => @window
       },
       required: ["from", "to"]
+    },
+    %{
+      name: "drop_files",
+      description:
+        "Drop files from outside the app onto the target, as dragging them from Finder, " <>
+          "Explorer or a file manager does: the drag enters the window at the edge nearest " <>
+          "the target carrying paths, moves to it in steps (default 12, a frame apart; drop " <>
+          "targets get drag-enter/drag-move and show their drag-over state) and is released " <>
+          "there; cancel: true leaves the window without dropping instead (drag-leave, no " <>
+          "drop). paths must exist (absolute, or relative to the app's working directory). " <>
+          "#{@waits} is visible, stable and would receive it. Returns an outcome: \"dropped " <>
+          "on <id>\", or why not (released over something that is no drop target for files " <>
+          "(feature file_drop), a drop target without phx-drop, or one that rejected the " <>
+          "files). #{@action_result}",
+      args: %{
+        "target" => @target,
+        "paths" => %{
+          "type" => "array",
+          "items" => %{"type" => "string"},
+          "minItems" => 1,
+          "description" => "The files and folders dragged; each must exist."
+        },
+        "steps" => %{"type" => "integer"},
+        "cancel" => %{"type" => "boolean"},
+        "timeout" => @timeout,
+        "force" => @force,
+        "window" => @window
+      },
+      required: ["target", "paths"]
     },
     %{
       name: "move",
@@ -800,6 +899,27 @@ defmodule GPUI.Inspector.Server do
         "count" => %{"type" => "integer"},
         "assigns" => %{"type" => "array", "items" => %{"type" => ["string", "integer"]}},
         "equals" => %{"description" => "The value assigns at the path must equal."},
+        "tab_order" => %{
+          "type" => "array",
+          "items" => %{"type" => "string"},
+          "description" =>
+            "Tab visits exactly these stops in order: ids or accessible names (case-insensitive) or /regex/."
+        },
+        "a11y" => %{
+          "type" => "object",
+          "description" =>
+            "a11y_audit finds at most max (default 0) problems: {max, rules, exclude, " <>
+              "severity (\"error\" counts errors only), within, pixels}."
+        },
+        "announced" => %{
+          "type" => "string",
+          "description" =>
+            "A live region announced this text (contains, case-insensitive; exact; /regex/)."
+        },
+        "since" => %{
+          "type" => "integer",
+          "description" => "announced: only announcements after this mark (from announcements)."
+        },
         "exact" => %{"type" => "boolean"},
         "timeout" => @timeout,
         "window" => @window
@@ -1023,6 +1143,15 @@ defmodule GPUI.Inspector.Server do
     Inspector.aria_snapshot(runtime, extra ++ opts)
   end
 
+  defp command(runtime, "tab_order", args, opts),
+    do: Inspector.tab_order(runtime, given(args, ~w(max reverse)a) ++ opts)
+
+  defp command(runtime, "a11y_audit", args, opts),
+    do: Inspector.a11y_audit(runtime, given(args, ~w(rules exclude within pixels)a) ++ opts)
+
+  defp command(runtime, "announcements", args, opts),
+    do: Inspector.announcements(runtime, given(args, ~w(since clear)a) ++ opts)
+
   defp command(runtime, "tree", args, opts),
     do: Inspector.tree(runtime, [all: args["all"] == true] ++ opts)
 
@@ -1062,6 +1191,11 @@ defmodule GPUI.Inspector.Server do
   defp command(runtime, "drag", args, opts) do
     steps = if args["steps"], do: [steps: args["steps"]], else: []
     Inspector.drag(runtime, fetch!(args, "from"), fetch!(args, "to"), steps ++ opts)
+  end
+
+  defp command(runtime, "drop_files", args, opts) do
+    extra = for key <- ~w(steps cancel)a, value = args[Atom.to_string(key)], do: {key, value}
+    Inspector.drop_files(runtime, fetch!(args, "target"), fetch!(args, "paths"), extra ++ opts)
   end
 
   defp command(runtime, "scroll", args, opts),
@@ -1172,6 +1306,11 @@ defmodule GPUI.Inspector.Server do
       %{png: png} = shot -> %{shot | png: Base.encode64(png)}
       written -> written
     end
+  end
+
+  # The options among `keys` the request gives (non-null).
+  defp given(args, keys) do
+    for key <- keys, value = args[Atom.to_string(key)], value != nil, do: {key, value}
   end
 
   defp fetch!(args, key) do

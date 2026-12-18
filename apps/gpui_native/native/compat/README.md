@@ -10,7 +10,7 @@ crates) builds against these copies. `cargo tree -i gpui` shows `gpui` coming fr
 
 | Directory | Upstream | Why |
 | --- | --- | --- |
-| `gpui` | Zed `crates/gpui` at `1662f5f3f6497c5f80830ccdca1edfd1fc0c6c6a` | animation clock (`PATCHES.md`) |
+| `gpui` | Zed `crates/gpui` at `1662f5f3f6497c5f80830ccdca1edfd1fc0c6c6a` | animation clock, a focus handle tracked twice is one Tab stop (`PATCHES.md`) |
 | `gpui-component` | gpui-component `crates/ui` at `5c5eb1db04dc1146bdec903a8ac74407bd6c2098` | caret and transitions follow the clock (`README.md`) |
 | `gpui_linux` | Zed `crates/gpui_linux` | window capture, headless mode (`README.md`) |
 | `gpui_wgpu` | Zed `crates/gpui_wgpu` | window capture on Linux (`README.md`) |

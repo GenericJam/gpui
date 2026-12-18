@@ -52,7 +52,7 @@ defmodule GPUI.Inspector.Flow do
         }
 
   @acting ~w(click dblclick hover fill clear check uncheck select_option press type focus
-             blur drag move down up scroll scroll_to resize activate close menu)
+             blur drag drop_files move down up scroll scroll_to resize activate close menu)
   @asserting ~w(expect wait_for)
   @endpoint_only ~w(trace_start trace_stop run_flow)
 
@@ -65,11 +65,15 @@ defmodule GPUI.Inspector.Flow do
 
   @doc """
   Whether a recorded step belongs in a flow: actions, assertions, waits and file dialog
-  answers (queued, cancelled or cleared), clock changes; not looking, `eval` or `reload`.
+  answers (queued, cancelled or cleared), clock changes, clearing announcements; not
+  looking, `eval` or `reload`.
   """
   @spec replayable?(String.t(), map()) :: boolean()
   def replayable?("file_chooser", args),
     do: args["cancel"] == true or args["clear"] == true or is_list(args["paths"])
+
+  # Forgetting announcements, so a later `expect announced` sees only newer ones.
+  def replayable?("announcements", args), do: args["clear"] == true
 
   # Pausing, advancing, finishing or resuming animation time; reading it is looking.
   def replayable?("clock", args),

@@ -174,7 +174,9 @@ pub(crate) fn apply_input_events(
 ) -> gpui::AnyElement {
     use gpui::{InteractiveElement, IntoElement};
 
-    let mut element = element.key_context("GPUIInput").tab_index(0).id(input_id);
+    // The text field inside takes focus (and is the Tab stop); its key events pass through
+    // here on their way up.
+    let mut element = element.key_context("GPUIInput").id(input_id);
 
     if let Some(event) = keydown {
         let runtime = runtime.clone();
