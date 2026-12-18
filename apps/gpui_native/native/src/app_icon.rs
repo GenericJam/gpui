@@ -7,7 +7,10 @@
 //! - Windows: every window gets a big (`SM_CXICON`) and a small (`SM_CXSMICON`) icon made
 //!   at its DPI (`WM_SETICON`), in place of the executable's icon (`erl.exe` in
 //!   development) that GPUI's window class carries. Taskbar, Alt+Tab and title bar show it.
-//! - Linux: X11 windows get it as `_NET_WM_ICON` (`WindowOptions::icon`); Wayland has no
+//!   A window that changes DPI (another monitor's scale, or the scale changed) gets the
+//!   sizes for its new DPI.
+//! - Linux: X11 windows get it as `_NET_WM_ICON`, windows opening through
+//!   `WindowOptions::icon` and open ones when the icon is replaced. Wayland has no
 //!   per-window icon and takes it from the desktop entry matching the identity's id.
 //! - macOS: it becomes the Dock icon (`NSApplication.applicationIconImage`).
 //!
@@ -17,7 +20,7 @@ use image::{imageops, RgbaImage};
 use std::sync::Arc;
 
 /// The X11 `_NET_WM_ICON` size: what docks, task lists and window switchers draw.
-#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+#[cfg(target_os = "linux")]
 const X11_ICON_SIZE: u32 = 128;
 
 /// Decoded icon artwork, one image per size the asset set provides, smallest first.
@@ -70,72 +73,252 @@ impl AppIcon {
     }
 }
 
+/// An open window as the platform knows it, for the icon: its `HWND` on Windows, its X11
+/// window on Linux (none under Wayland).
+#[derive(Clone, Copy)]
+pub(crate) enum NativeWindow {
+    #[cfg(target_os = "windows")]
+    Win32(windows::Win32::Foundation::HWND),
+    #[cfg(target_os = "linux")]
+    X11(u32),
+}
+
+impl NativeWindow {
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
+    pub(crate) fn of(window: &crate::gpui::Window) -> Option<Self> {
+        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+        match HasWindowHandle::window_handle(window).map(|handle| handle.as_raw()) {
+            #[cfg(target_os = "windows")]
+            Ok(RawWindowHandle::Win32(handle)) => Some(Self::Win32(
+                windows::Win32::Foundation::HWND(handle.hwnd.get() as *mut std::ffi::c_void),
+            )),
+            #[cfg(target_os = "linux")]
+            Ok(RawWindowHandle::Xcb(handle)) => Some(Self::X11(handle.window.get())),
+            #[cfg(target_os = "linux")]
+            Ok(RawWindowHandle::Xlib(handle)) => Some(Self::X11(handle.window as u32)),
+            _ => None,
+        }
+    }
+
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+    pub(crate) fn of(_window: &crate::gpui::Window) -> Option<Self> {
+        None
+    }
+}
+
 /// The installed application icon on the GPUI thread, with the native icons made from it.
 pub(crate) struct InstalledIcon {
     #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
     icon: AppIcon,
-    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    #[cfg(target_os = "linux")]
     x11: Arc<RgbaImage>,
+    /// The big and small icon for each DPI a window has had. They live as long as this
+    /// value, so a window never shows an icon that was destroyed.
     #[cfg(target_os = "windows")]
-    per_dpi: std::collections::HashMap<u32, windows_icon::IconPair>,
+    per_dpi: PerDpi<windows_icon::IconPair>,
 }
 
 impl InstalledIcon {
-    /// Makes `icon` the application's icon: the Dock's on macOS, the windows' (see
-    /// [`InstalledIcon::apply`] and [`InstalledIcon::window_options_icon`]) elsewhere.
-    pub(crate) fn install(icon: AppIcon) -> Self {
-        #[cfg(target_os = "macos")]
-        set_dock_icon(&icon.largest_png);
-
+    pub(crate) fn new(icon: AppIcon) -> Self {
         Self {
-            #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+            #[cfg(target_os = "linux")]
             x11: Arc::new(icon.rendered(X11_ICON_SIZE)),
             icon,
             #[cfg(target_os = "windows")]
-            per_dpi: std::collections::HashMap::new(),
+            per_dpi: PerDpi::default(),
         }
+    }
+
+    /// Makes this the application's icon (the Dock's on macOS) and every open window's.
+    /// On Windows every native icon those windows need is made first: when one can't be,
+    /// nothing has changed and the caller keeps the icon it had.
+    pub(crate) fn replace_on(&mut self, open: &[NativeWindow]) -> Result<(), String> {
+        #[cfg(target_os = "windows")]
+        {
+            let hwnds = open
+                .iter()
+                .map(|NativeWindow::Win32(hwnd)| *hwnd)
+                .collect::<Vec<_>>();
+            let icon = &self.icon;
+            self.per_dpi
+                .prepare(hwnds.iter().map(|&hwnd| windows_icon::dpi(hwnd)), |dpi| {
+                    windows_icon::IconPair::new(icon, dpi)
+                })?;
+            for hwnd in hwnds {
+                self.show_on(NativeWindow::Win32(hwnd));
+            }
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let windows = open
+                .iter()
+                .map(|NativeWindow::X11(window)| *window)
+                .collect::<Vec<_>>();
+            x11_icon::set(&windows, &net_wm_icon(&self.x11))?;
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let _ = open;
+            set_dock_icon(&self.icon.largest_png)?;
+        }
+        #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
+        let _ = open;
+        Ok(())
     }
 
     /// The image for `WindowOptions::icon`, which only X11 reads.
     pub(crate) fn window_options_icon(&self) -> Option<Arc<RgbaImage>> {
-        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+        #[cfg(target_os = "linux")]
         return Some(self.x11.clone());
 
-        #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+        #[cfg(not(target_os = "linux"))]
         None
     }
 
-    /// Puts the icon on an open window (Windows; elsewhere the window has it from its
-    /// options or the app). The native icons are made once per DPI and live as long as
-    /// this value, so a window never shows an icon that was destroyed.
-    #[cfg(target_os = "windows")]
-    pub(crate) fn apply(&mut self, window: &crate::gpui::Window) {
-        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-
-        let Ok(RawWindowHandle::Win32(handle)) =
-            HasWindowHandle::window_handle(window).map(|handle| handle.as_raw())
-        else {
-            return;
-        };
-        let hwnd = windows::Win32::Foundation::HWND(handle.hwnd.get() as *mut std::ffi::c_void);
-        let dpi = windows_icon::dpi(hwnd);
-        let pair = match self.per_dpi.entry(dpi) {
-            std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
-            std::collections::hash_map::Entry::Vacant(entry) => {
-                match windows_icon::IconPair::new(&self.icon, dpi) {
-                    Ok(pair) => entry.insert(pair),
-                    Err(error) => {
-                        eprintln!("gpui: the application icon was not applied: {error}");
-                        return;
-                    }
+    /// Puts the icon on a window that opened or changed DPI (Windows; elsewhere the
+    /// window has it from its options or the app), in the sizes for its current DPI.
+    /// Does nothing when the window already shows them.
+    pub(crate) fn show_on(&mut self, window: NativeWindow) {
+        #[cfg(target_os = "windows")]
+        {
+            let NativeWindow::Win32(hwnd) = window;
+            let dpi = windows_icon::dpi(hwnd);
+            let icon = &self.icon;
+            if let Err(error) = self
+                .per_dpi
+                .prepare([dpi], |dpi| windows_icon::IconPair::new(icon, dpi))
+            {
+                eprintln!("gpui: the application icon was not applied: {error}");
+                return;
+            }
+            if let Some(pair) = self.per_dpi.get(dpi) {
+                if !pair.is_on(hwnd) {
+                    pair.set_on(hwnd);
                 }
             }
-        };
-        pair.set_on(hwnd);
+        }
+        #[cfg(not(target_os = "windows"))]
+        let _ = window;
+    }
+}
+
+/// The installed icon, shared by the GPUI thread's command loop and the windows'
+/// observers.
+pub(crate) type SharedIcon = std::rc::Rc<std::cell::RefCell<Option<InstalledIcon>>>;
+
+/// Puts the installed icon on a window that just opened and, on Windows, again whenever
+/// its bounds change to another DPI (a monitor with another scale, or the scale changed):
+/// GPUI reports a DPI change as a resize.
+pub(crate) fn attach<V: 'static + crate::gpui::Render>(
+    handle: &crate::gpui::WindowHandle<V>,
+    shared: &SharedIcon,
+    cx: &mut crate::gpui::App,
+) {
+    let shared = shared.clone();
+    let _ = handle.update(cx, |_root, window, cx| {
+        show(&shared, window);
+        #[cfg(target_os = "windows")]
+        cx.observe_window_bounds(window, move |_root, window, _cx| show(&shared, window))
+            .detach();
+        #[cfg(not(target_os = "windows"))]
+        let _ = cx;
+    });
+}
+
+fn show(shared: &SharedIcon, window: &crate::gpui::Window) {
+    // Borrowed only while the icon is being replaced, which puts it on every window.
+    let Ok(mut installed) = shared.try_borrow_mut() else {
+        return;
+    };
+    if let (Some(installed), Some(native)) = (installed.as_mut(), NativeWindow::of(window)) {
+        installed.show_on(native);
+    }
+}
+
+/// Values made once per DPI, all or nothing for a set of DPIs.
+#[cfg(any(target_os = "windows", test))]
+struct PerDpi<T> {
+    entries: std::collections::HashMap<u32, T>,
+}
+
+#[cfg(any(target_os = "windows", test))]
+impl<T> Default for PerDpi<T> {
+    fn default() -> Self {
+        Self {
+            entries: std::collections::HashMap::new(),
+        }
+    }
+}
+
+#[cfg(any(target_os = "windows", test))]
+impl<T> PerDpi<T> {
+    /// Makes the value for every DPI in `dpis` that has none. When one fails nothing is
+    /// added and the error is returned.
+    fn prepare(
+        &mut self,
+        dpis: impl IntoIterator<Item = u32>,
+        mut make: impl FnMut(u32) -> Result<T, String>,
+    ) -> Result<(), String> {
+        let mut made = std::collections::HashMap::new();
+        for dpi in dpis {
+            if !self.entries.contains_key(&dpi) && !made.contains_key(&dpi) {
+                made.insert(dpi, make(dpi)?);
+            }
+        }
+        self.entries.extend(made);
+        Ok(())
     }
 
-    #[cfg(not(target_os = "windows"))]
-    pub(crate) fn apply(&mut self, _window: &crate::gpui::Window) {}
+    fn get(&self, dpi: u32) -> Option<&T> {
+        self.entries.get(&dpi)
+    }
+}
+
+/// `image` as an X11 `_NET_WM_ICON` value: width, height, then each pixel as ARGB.
+#[cfg(any(target_os = "linux", test))]
+fn net_wm_icon(image: &RgbaImage) -> Vec<u32> {
+    let mut data = Vec::with_capacity(2 + image.pixels().len());
+    data.push(image.width());
+    data.push(image.height());
+    data.extend(image.pixels().map(|pixel| {
+        let [red, green, blue, alpha] = pixel.0;
+        u32::from_le_bytes([blue, green, red, alpha])
+    }));
+    data
+}
+
+/// Sets `_NET_WM_ICON` on open X11 windows (GPUI only sets it when a window opens),
+/// through a connection of its own: a property belongs to the window, not the client.
+#[cfg(target_os = "linux")]
+mod x11_icon {
+    use x11rb::{
+        connection::Connection,
+        protocol::xproto::{AtomEnum, ConnectionExt, PropMode},
+        wrapper::ConnectionExt as _,
+    };
+
+    pub(super) fn set(windows: &[u32], icon: &[u32]) -> Result<(), String> {
+        if windows.is_empty() {
+            return Ok(());
+        }
+        let error = |error: &dyn std::fmt::Display| format!("X11 window icon: {error}");
+        let (connection, _screen) = x11rb::connect(None).map_err(|e| error(&e))?;
+        let atom = connection
+            .intern_atom(false, b"_NET_WM_ICON")
+            .map_err(|e| error(&e))?
+            .reply()
+            .map_err(|e| error(&e))?
+            .atom;
+        for &window in windows {
+            connection
+                .change_property32(PropMode::REPLACE, window, atom, AtomEnum::CARDINAL, icon)
+                .map_err(|e| error(&e))?
+                .check()
+                .map_err(|e| error(&e))?;
+        }
+        connection.flush().map_err(|e| error(&e))
+    }
 }
 
 fn edge(image: &RgbaImage) -> u32 {
@@ -207,25 +390,22 @@ fn unpremultiply(image: &mut RgbaImage) {
 }
 
 #[cfg(target_os = "macos")]
-fn set_dock_icon(png: &[u8]) {
+fn set_dock_icon(png: &[u8]) -> Result<(), String> {
     use objc::{class, msg_send, runtime::Object, sel, sel_impl};
 
-    if png.is_empty() {
-        return;
-    }
     unsafe {
         let data: *mut Object =
             msg_send![class!(NSData), dataWithBytes: png.as_ptr() length: png.len()];
         let image: *mut Object = msg_send![class!(NSImage), alloc];
         let image: *mut Object = msg_send![image, initWithData: data];
         if image.is_null() {
-            eprintln!("gpui: the application icon was not applied: AppKit can't read it");
-            return;
+            return Err("AppKit can't read the icon".to_string());
         }
         let app: *mut Object = msg_send![class!(NSApplication), sharedApplication];
         let _: () = msg_send![app, setApplicationIconImage: image];
         let _: () = msg_send![image, release];
     }
+    Ok(())
 }
 
 #[cfg(target_os = "windows")]
@@ -242,7 +422,7 @@ mod windows_icon {
             HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi},
             WindowsAndMessaging::{
                 CreateIconIndirect, DestroyIcon, SendMessageW, HICON, ICONINFO, ICON_BIG,
-                ICON_SMALL, SM_CXICON, SM_CXSMICON, WM_SETICON,
+                ICON_SMALL, SM_CXICON, SM_CXSMICON, WM_GETICON, WM_SETICON,
             },
         },
     };
@@ -281,6 +461,13 @@ mod windows_icon {
                     );
                 }
             }
+        }
+
+        /// Whether the window shows this pair's big icon already.
+        pub(super) fn is_on(&self, hwnd: HWND) -> bool {
+            let current =
+                unsafe { SendMessageW(hwnd, WM_GETICON, Some(WPARAM(ICON_BIG as usize)), None) };
+            current.0 == self.big.0 .0 as isize
         }
     }
 
@@ -370,10 +557,8 @@ mod windows_icon {
             assert_eq!(bgra(&image), vec![30, 20, 10, 40, 50, 100, 200, 255]);
         }
 
-        #[test]
-        fn an_icon_has_the_image_size() {
-            let image = RgbaImage::from_pixel(48, 48, Rgba([0, 128, 255, 255]));
-            let icon = Icon::new(&image).expect("icon");
+        /// The icon's width, height and bits per pixel.
+        fn bitmap_of(icon: &Icon) -> (i32, i32, u16) {
             let mut info = ICONINFO::default();
             unsafe { GetIconInfo(icon.0, &mut info) }.expect("icon info");
             let mut bitmap: BITMAP = unsafe { std::mem::zeroed() };
@@ -389,10 +574,30 @@ mod windows_icon {
                 let _ = DeleteObject(info.hbmMask.into());
             }
             assert!(read > 0);
-            assert_eq!(
-                (bitmap.bmWidth, bitmap.bmHeight, bitmap.bmBitsPixel),
-                (48, 48, 32)
-            );
+            (bitmap.bmWidth, bitmap.bmHeight, bitmap.bmBitsPixel)
+        }
+
+        #[test]
+        fn an_icon_has_the_image_size() {
+            let image = RgbaImage::from_pixel(48, 48, Rgba([0, 128, 255, 255]));
+            let icon = Icon::new(&image).expect("icon");
+            assert_eq!(bitmap_of(&icon), (48, 48, 32));
+        }
+
+        #[test]
+        fn a_pair_has_the_icon_sizes_of_its_dpi() {
+            let icon = AppIcon {
+                images: vec![RgbaImage::from_pixel(1024, 1024, Rgba([0, 128, 255, 255]))],
+            };
+            for dpi in [96, 144, 192] {
+                let pair = IconPair::new(&icon, dpi).expect("pair");
+                let big = unsafe { GetSystemMetricsForDpi(SM_CXICON, dpi) };
+                let small = unsafe { GetSystemMetricsForDpi(SM_CXSMICON, dpi) };
+                assert_eq!(bitmap_of(&pair.big), (big, big, 32), "big at {dpi}");
+                assert_eq!(bitmap_of(&pair.small), (small, small, 32), "small at {dpi}");
+            }
+            let at = |dpi| unsafe { GetSystemMetricsForDpi(SM_CXICON, dpi) };
+            assert!(at(192) > at(96));
         }
     }
 }
@@ -417,6 +622,50 @@ mod tests {
         assert_eq!(best_fit(&images, 20).width(), 32);
         assert_eq!(best_fit(&images, 48).width(), 64);
         assert_eq!(best_fit(&images, 128).width(), 128);
+    }
+
+    #[test]
+    fn per_dpi_values_are_made_once_per_dpi() {
+        let mut cache = PerDpi::default();
+        let mut made = Vec::new();
+        let mut make = |dpi| {
+            made.push(dpi);
+            Ok(dpi * 10)
+        };
+        cache.prepare([96, 144, 96], &mut make).unwrap();
+        cache.prepare([144, 192], &mut make).unwrap();
+        assert_eq!(made, vec![96, 144, 192]);
+        assert_eq!(cache.get(144), Some(&1440));
+        assert_eq!(cache.get(120), None);
+    }
+
+    #[test]
+    fn per_dpi_values_are_all_made_or_none() {
+        let mut cache = PerDpi::default();
+        cache.prepare([96], Ok).unwrap();
+        let error = cache
+            .prepare([144, 192], |dpi| {
+                if dpi == 192 {
+                    Err("no icon at 192".to_string())
+                } else {
+                    Ok(dpi)
+                }
+            })
+            .unwrap_err();
+        assert_eq!(error, "no icon at 192");
+        assert_eq!((cache.get(96), cache.get(144)), (Some(&96), None));
+    }
+
+    #[test]
+    fn the_x11_icon_is_size_then_argb_pixels() {
+        let image = RgbaImage::from_fn(2, 1, |x, _y| {
+            if x == 0 {
+                Rgba([0x11, 0x22, 0x33, 0x44])
+            } else {
+                Rgba([0xff, 0x00, 0x80, 0xff])
+            }
+        });
+        assert_eq!(net_wm_icon(&image), vec![2, 1, 0x4411_2233, 0xffff_0080]);
     }
 
     #[test]

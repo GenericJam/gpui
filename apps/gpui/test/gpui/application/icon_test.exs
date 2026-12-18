@@ -87,6 +87,36 @@ defmodule GPUI.Application.IconTest do
              Icon.files(Icon.new!(source: "priv/branding/empty"), module)
   end
 
+  # Takes away the right to list `dir` (Windows: a deny entry for Everyone; elsewhere its
+  # mode) until the test ends.
+  defp deny_listing!(dir) do
+    case :os.type() do
+      {:win32, _} ->
+        native = Path.expand(dir) |> String.replace("/", "\\")
+        {_, 0} = System.cmd("icacls", [native, "/deny", "*S-1-1-0:(RD)"])
+        on_exit(fn -> System.cmd("icacls", [native, "/remove:d", "*S-1-1-0"]) end)
+
+      _unix ->
+        File.chmod!(dir, 0o000)
+        on_exit(fn -> File.chmod!(dir, 0o755) end)
+    end
+  end
+
+  test "an icon directory that can't be read is an error, not a crash", context do
+    {module, dir} = application(context)
+    set = Path.join(dir, "priv/branding/set")
+    write!(dir, "priv/branding/set/icon-256.png")
+    deny_listing!(set)
+
+    # A superuser lists any directory; there is nothing to refuse then.
+    if match?({:error, _reason}, File.ls(set)) do
+      assert {:error, {:icon_unreadable, unreadable, _reason}} =
+               Icon.files(Icon.new!(source: "priv/branding/set"), module)
+
+      assert String.ends_with?(unreadable, "priv/branding/set")
+    end
+  end
+
   test "a module outside any OTP application has only an explicit icon to miss" do
     assert Icon.files(nil, GPUI.IconFixture.Unowned) == :none
 

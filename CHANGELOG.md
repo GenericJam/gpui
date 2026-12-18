@@ -10,17 +10,19 @@
   a dashboard with live window views. See `apps/gpui_dev/README.md`.
 - The application icon is applied to the native windows while the app runs, so an app
   started with `mix run` shows its own icon instead of `erl.exe`'s: on Windows each
-  window's big and small icon at its DPI (title bar, taskbar, Alt+Tab), on X11 the
-  window icon, on macOS the Dock icon (not yet verified on a Mac). Headless windows keep
-  the default.
+  window's big and small icon at its DPI (title bar, taskbar, Alt+Tab), made again for
+  a window that moves to a monitor with another scale; on X11 the window icon, open
+  windows included when the icon changes; on macOS the Dock icon (not yet verified on a
+  Mac). Headless windows keep the default.
 - `priv/branding/` is the home of an application's branding assets. An identity
   without `icon` uses `priv/branding/icon.png` when the app has one: one square master
   PNG, 1024×1024 recommended, scaled at runtime (modelled on mob's `icon_source.png`).
   `GPUI.Application.Icon` `source` still names another PNG, or a directory of sizes.
-  An icon that is missing or can't be decoded is a logged warning.
+  An icon that is missing, unreadable or can't be decoded is a logged warning, and the
+  windows keep the icon they had.
 - Add `mix gpui.icon [--source PATH]` (as `mix mob.icon --source`): checks that an
-  image is a square PNG of at least 256×256 (warning below 1024×1024) and installs it
-  as `priv/branding/icon.png`.
+  image is a whole, undamaged square PNG of at least 256×256 (warning below 1024×1024)
+  and installs it as `priv/branding/icon.png`.
 
 ### Fixed
 

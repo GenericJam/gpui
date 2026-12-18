@@ -1352,12 +1352,12 @@ pub(crate) fn run_gpui(
             let _window_closed_subscription = window_closed_subscription;
             let mut windows = HashMap::<WindowKey, ManagedWindow>::new();
             let mut identity: Option<(String, String)> = None;
-            let mut app_icon: Option<crate::app_icon::InstalledIcon> = None;
+            let app_icon = crate::app_icon::SharedIcon::default();
 
             while let Some(command) = commands.next().await {
                 let quit = matches!(command, WindowCommand::Quit);
                 cx.update(|cx| {
-                    handle_window_command(command, &mut windows, &mut identity, &mut app_icon, cx)
+                    handle_window_command(command, &mut windows, &mut identity, &app_icon, cx)
                 });
                 if quit {
                     // Dropping the receiver closes the channel: later commands are refused.
@@ -1377,7 +1377,7 @@ fn handle_window_command(
     command: WindowCommand,
     windows: &mut HashMap<WindowKey, ManagedWindow>,
     identity: &mut Option<(String, String)>,
-    app_icon: &mut Option<crate::app_icon::InstalledIcon>,
+    app_icon: &crate::app_icon::SharedIcon,
     cx: &mut gpui::App,
 ) {
     match command {
@@ -1405,6 +1405,11 @@ fn handle_window_command(
 
             // The template's sizes are template points, as its lengths are.
             let scale = runtime.ui_scale();
+            // Read before the window opens: `attach` below borrows the icon again.
+            let icon = app_icon
+                .borrow()
+                .as_ref()
+                .and_then(|icon| icon.window_options_icon());
             let result = open_gpui_window(
                 WindowOpenConfig {
                     title,
@@ -1419,19 +1424,14 @@ fn handle_window_command(
                     blur,
                     appearance,
                     app_id: identity.as_ref().map(|(id, _name)| id.clone()),
-                    icon: app_icon
-                        .as_ref()
-                        .and_then(|icon| icon.window_options_icon()),
+                    icon,
                 },
                 window_state.clone(),
                 runtime.clone(),
                 cx,
             )
             .map(|(handle, view)| {
-                if let Some(icon) = app_icon.as_mut() {
-                    let _ =
-                        handle.update(cx, |_root, native_window, _cx| icon.apply(native_window));
-                }
+                crate::app_icon::attach(&handle, app_icon, cx);
                 windows.insert(
                     key,
                     ManagedWindow {
@@ -1529,17 +1529,12 @@ fn handle_window_command(
         WindowCommand::SetAppIcon { icon, reply } => {
             // Headless windows are never seen: they keep the platform's icon, and a
             // headless app stays out of the Dock.
-            if !crate::headless::enabled() {
-                let mut installed = crate::app_icon::InstalledIcon::install(*icon);
-                for window in windows.values() {
-                    let _ = window.handle.update(cx, |_root, native_window, _cx| {
-                        installed.apply(native_window)
-                    });
-                }
-                // The previous icon's native icons go only after every window has the new.
-                *app_icon = Some(installed);
-            }
-            send_reply(reply, Ok(()));
+            let result = if crate::headless::enabled() {
+                Ok(())
+            } else {
+                replace_app_icon(*icon, windows, app_icon, cx)
+            };
+            send_reply(reply, result);
         }
         WindowCommand::SetTheme { mode, reply } => {
             let result = set_component_theme(mode, windows, cx);
@@ -1983,6 +1978,34 @@ fn set_component_theme(
     _cx: &mut gpui::App,
 ) -> Result<(), String> {
     Err("components_disabled".to_string())
+}
+
+/// Makes `icon` the application's and every open window's. When that fails nothing has
+/// changed: the windows keep the icon they had, and so do windows opened later.
+#[cfg(feature = "real-gpui")]
+fn replace_app_icon(
+    icon: crate::app_icon::AppIcon,
+    windows: &HashMap<WindowKey, ManagedWindow>,
+    app_icon: &crate::app_icon::SharedIcon,
+    cx: &mut gpui::App,
+) -> Result<(), String> {
+    let open = windows
+        .values()
+        .filter_map(|window| {
+            window
+                .handle
+                .update(cx, |_root, native_window, _cx| {
+                    crate::app_icon::NativeWindow::of(native_window)
+                })
+                .ok()
+                .flatten()
+        })
+        .collect::<Vec<_>>();
+    let mut installed = crate::app_icon::InstalledIcon::new(icon);
+    installed.replace_on(&open)?;
+    // The previous icon's native icons go only now, when no window shows them.
+    *app_icon.borrow_mut() = Some(installed);
+    Ok(())
 }
 
 #[cfg(feature = "real-gpui")]

@@ -16,9 +16,10 @@ defmodule GPUI.Application.Icon do
 
   At runtime GPUI scales the artwork with a high-quality filter to what each platform
   asks for: on Windows every window's big and small icon at its DPI (taskbar, Alt+Tab,
-  title bar), on Linux the X11 window icon (Wayland reads the icon from the desktop
-  entry matching the identity's id), on macOS the Dock icon. An icon that is missing or
-  can't be decoded is logged as a warning and the platform's default icon stays.
+  title bar), made again when the window moves to a monitor with another scale; on
+  Linux the X11 window icon (Wayland reads the icon from the desktop entry matching the
+  identity's id); on macOS the Dock icon. An icon that is missing, can't be read or
+  can't be decoded is logged as a warning and the windows keep the icon they had.
   Headless windows keep the default.
 
   Packaged builds still need the icon in their platform's own form (an executable
@@ -63,8 +64,8 @@ defmodule GPUI.Application.Icon do
 
   Paths are resolved against the application directory of the OTP application that
   owns the `application` module. Returns `:none` when `icon` is `nil` and there is no
-  conventional icon, and an error when an explicit source isn't there or a directory
-  holds no PNG.
+  conventional icon, and an error when an explicit source isn't there, can't be read, or
+  is a directory holding no PNG.
   """
   @spec files(t() | nil, module()) :: {:ok, [Path.t(), ...]} | :none | {:error, term()}
   def files(nil, application) when is_atom(application) do
@@ -81,10 +82,12 @@ defmodule GPUI.Application.Icon do
     with {:ok, dir} <- app_dir(application) do
       path = Path.join(dir, source)
 
-      cond do
-        File.dir?(path) -> pngs_in(path)
-        File.regular?(path) -> {:ok, [path]}
-        true -> {:error, {:icon_not_found, path}}
+      case File.stat(path) do
+        {:ok, %File.Stat{type: :directory}} -> pngs_in(path)
+        {:ok, %File.Stat{type: :regular}} -> {:ok, [path]}
+        {:ok, %File.Stat{}} -> {:error, {:icon_not_found, path}}
+        {:error, reason} when reason in [:enoent, :enotdir] -> {:error, {:icon_not_found, path}}
+        {:error, reason} -> {:error, {:icon_unreadable, path, reason}}
       end
     end
   end
@@ -104,15 +107,23 @@ defmodule GPUI.Application.Icon do
   end
 
   defp pngs_in(dir) do
-    dir
-    |> File.ls!()
-    |> Enum.filter(&(String.downcase(Path.extname(&1)) == ".png"))
-    |> Enum.sort()
-    |> Enum.map(&Path.join(dir, &1))
-    |> Enum.filter(&File.regular?/1)
-    |> case do
-      [] -> {:error, {:no_png_in_icon_directory, dir}}
-      paths -> {:ok, paths}
+    with {:ok, names} <- list(dir) do
+      names
+      |> Enum.filter(&(String.downcase(Path.extname(&1)) == ".png"))
+      |> Enum.sort()
+      |> Enum.map(&Path.join(dir, &1))
+      |> Enum.filter(&File.regular?/1)
+      |> case do
+        [] -> {:error, {:no_png_in_icon_directory, dir}}
+        paths -> {:ok, paths}
+      end
+    end
+  end
+
+  defp list(dir) do
+    case File.ls(dir) do
+      {:ok, names} -> {:ok, names}
+      {:error, reason} -> {:error, {:icon_unreadable, dir, reason}}
     end
   end
 

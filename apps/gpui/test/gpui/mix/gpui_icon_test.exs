@@ -53,6 +53,65 @@ defmodule Mix.Tasks.Gpui.IconTest do
     refute File.exists?(Path.join(project, "priv/branding/icon.png"))
   end
 
+  defp chunk(type, data),
+    do: <<byte_size(data)::32, type::binary, data::binary, :erlang.crc32(type <> data)::32>>
+
+  # A 256×256 RGBA PNG whose IDAT chunk holds `image_data` (CRCs correct).
+  defp png_with_image_data(image_data) do
+    <<137, 80, 78, 71, 13, 10, 26, 10>> <>
+      chunk("IHDR", <<256::32, 256::32, 8, 6, 0, 0, 0>>) <>
+      chunk("IDAT", image_data) <> chunk("IEND", "")
+  end
+
+  defp refused!(project, tmp, bytes, message) do
+    installed = Path.join(project, "priv/branding/icon.png")
+    icon(project, ["--source", png!(tmp, "good.png", 1024, 1024)])
+    good = File.read!(installed)
+    source = Path.join(tmp, "bad.png")
+    File.write!(source, bytes)
+
+    assert_raise Mix.Error, message, fn -> icon(project, ["--source", source]) end
+    assert File.read!(installed) == good
+  end
+
+  test "refuses a file that is only a PNG header, keeping the installed icon",
+       %{tmp_dir: tmp, project: project} do
+    header = <<137, 80, 78, 71, 13, 10, 26, 10, 13::32, "IHDR", 1024::32, 1024::32>>
+
+    refused!(project, tmp, header, ~r/bad.png is truncated/)
+  end
+
+  test "refuses a PNG cut off before its end", %{tmp_dir: tmp, project: project} do
+    whole = File.read!(png!(tmp, "whole.png", 512, 512))
+    cut = binary_part(whole, 0, byte_size(whole) - 12)
+
+    refused!(project, tmp, cut, ~r/bad.png is truncated/)
+  end
+
+  test "refuses a PNG whose image data is corrupt", %{tmp_dir: tmp, project: project} do
+    whole = File.read!(png!(tmp, "whole.png", 512, 512))
+    {at, 4} = :binary.match(whole, "IDAT")
+    offset = at + 10
+    <<before::binary-size(^offset), byte, rest::binary>> = whole
+    flipped = <<before::binary, Bitwise.bxor(byte, 0xFF), rest::binary>>
+
+    refused!(project, tmp, flipped, ~r/its IDAT chunk fails its checksum/)
+  end
+
+  test "refuses image data that doesn't decompress, or doesn't fill the image",
+       %{tmp_dir: tmp, project: project} do
+    refused!(
+      project,
+      tmp,
+      png_with_image_data("not deflate data"),
+      ~r/its image data doesn't decompress/
+    )
+
+    half = :zlib.compress(:binary.copy(<<0>> <> :binary.copy(<<1, 2, 3, 255>>, 256), 128))
+
+    refused!(project, tmp, png_with_image_data(half), ~r/doesn't match its size/)
+  end
+
   test "refuses a source that isn't square", %{tmp_dir: tmp, project: project} do
     source = png!(tmp, "wide.png", 512, 256)
 
