@@ -32,8 +32,10 @@ pub(crate) struct InspectElement {
     pub(crate) features: Vec<String>,
     pub(crate) role: Option<String>,
     pub(crate) label: Option<String>,
-    /// A text run's text.
+    /// A text run's text, in full even when it is drawn truncated.
     pub(crate) text: Option<String>,
+    /// A text run drawn shortened with an ellipsis (`truncate`): `text` is more than shows.
+    pub(crate) truncated: bool,
     /// Whether the element (a text input: its field) has keyboard focus.
     pub(crate) focused: bool,
     /// A text input's current text.
@@ -70,6 +72,8 @@ pub(crate) struct InspectMeta {
     pub(crate) value_key: Option<String>,
     /// A container's background (`InspectElement::background`).
     pub(crate) background: Option<Vec<f64>>,
+    /// A text run's layout, prepainted before its record: what it draws of `text`.
+    pub(crate) drawn: Option<gpui::TextLayout>,
 }
 
 /// What a record observed while the element was prepainted.
@@ -78,6 +82,7 @@ struct Observed {
     value: Option<String>,
     clip: Vec<f64>,
     text: Option<TextLook>,
+    truncated: bool,
 }
 
 /// The text style in force where a text run is prepainted.
@@ -118,6 +123,7 @@ impl InspectMeta {
             focus: None,
             value_key: None,
             background: None,
+            drawn: None,
         }
     }
 }
@@ -237,6 +243,7 @@ impl Inspector {
                 role: meta.role.clone(),
                 label: meta.label.clone(),
                 text: meta.text.clone(),
+                truncated: observed.truncated,
                 focused: observed.focused,
                 value: observed.value,
                 clip: observed.clip,
@@ -291,6 +298,18 @@ impl Inspector {
         })
     }
 
+    /// The frame number `snapshot` would report for `window_id` (0 before any).
+    pub(crate) fn frame(&self, window_id: u64) -> u64 {
+        let Ok(layers) = self.layers.lock() else {
+            return 0;
+        };
+        [CONTENT_LAYER, DIALOG_LAYER]
+            .iter()
+            .filter_map(|layer| layers.get(&(window_id, *layer)))
+            .map(|layout| layout.frame)
+            .sum()
+    }
+
     pub(crate) fn forget(&self, window_id: u64) {
         if let Ok(mut layers) = self.layers.lock() {
             layers.retain(|(id, _layer), _layout| *id != window_id);
@@ -330,6 +349,7 @@ pub(crate) fn component_meta(node: &ElementNode, index: usize) -> Option<Inspect
         focus: None,
         value_key: None,
         background: None,
+        drawn: None,
     })
 }
 
@@ -396,6 +416,12 @@ fn observe(
             font_weight: style.font_weight.0 as f64,
         }
     });
+    // The layout joins its lines with newlines as the text has them, so it differs from
+    // the text only where truncation cut it short.
+    let truncated = match (&meta.drawn, &meta.text) {
+        (Some(drawn), Some(text)) => drawn.text() != *text,
+        _ => false,
+    };
     runtime.inspector.record(
         key,
         meta,
@@ -408,6 +434,7 @@ fn observe(
             value,
             clip,
             text,
+            truncated,
         },
     );
 }

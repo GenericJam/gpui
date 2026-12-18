@@ -8,6 +8,10 @@ defmodule GPUI.Inspector.PNG do
   included, into RGBA pixels; `encode/3` writes RGBA pixels. Palette, 16-bit and
   interlaced images, and damaged ones (a chunk whose CRC doesn't match, image data of
   the wrong size, an unknown row filter), are refused with a reason.
+
+  Animated PNGs (APNG, which browsers play in an `<img>`): `write_animation/2` writes
+  one from PNG frames, taking their compressed image data as it is (no decoding), so a
+  long recording is written a frame at a time; `decode_animation/1` reads one back.
   """
 
   import Bitwise
@@ -62,6 +66,276 @@ defmodule GPUI.Inspector.PNG do
 
   defp chunk(type, data),
     do: [<<byte_size(data)::32>>, type, data, <<:erlang.crc32([type, data])::32>>]
+
+  ## Animation
+
+  @typedoc "A frame: a PNG (binary, or `{:file, path}` read when written) and how long it shows."
+  @type frame :: {binary() | {:file, Path.t()}, non_neg_integer()}
+
+  @doc """
+  Writes an animated PNG to `path` that shows `frames` in order, each `{png, delay_ms}`,
+  looping forever. Each frame is drawn at the top-left of a canvas as large as the
+  largest one (a smaller frame leaves the rest transparent). 8-bit RGBA frames, as
+  `encode/3` and window captures write them, are copied without decoding; others are
+  decoded and encoded again. Frames given as files are read one at a time. Delays are
+  whole milliseconds, kept to the millisecond up to 65535 ms and coarser beyond.
+  """
+  @spec write_animation(Path.t(), [frame(), ...]) :: :ok | {:error, String.t()}
+  def write_animation(path, [_ | _] = frames) do
+    with {:ok, sizes} <- frame_sizes(frames) do
+      width = sizes |> Enum.map(&elem(&1, 0)) |> Enum.max()
+      height = sizes |> Enum.map(&elem(&1, 1)) |> Enum.max()
+      # The first frame is also the image viewers without APNG show, when it fills the
+      # canvas; otherwise that image is an empty canvas outside the animation.
+      animation = %{
+        width: width,
+        height: height,
+        first_is_default?: hd(sizes) == {width, height},
+        dispose: if(Enum.all?(sizes, &(&1 == {width, height})), do: 0, else: 1)
+      }
+
+      path
+      |> File.open([:write, :binary, :raw], &write_frames(&1, frames, animation))
+      |> case do
+        {:ok, :ok} ->
+          :ok
+
+        {:ok, {:error, reason}} ->
+          _ = File.rm(path)
+          {:error, reason}
+
+        {:error, reason} ->
+          {:error, "can't write #{path}: #{:file.format_error(reason)}"}
+      end
+    end
+  end
+
+  defp write_frames(file, frames, %{width: width, height: height} = animation) do
+    IO.binwrite(file, [
+      @signature,
+      chunk("IHDR", <<width::32, height::32, 8, 6, 0, 0, 0>>),
+      chunk("acTL", <<length(frames)::32, 0::32>>)
+    ])
+
+    unless animation.first_is_default? do
+      IO.binwrite(file, chunk("IDAT", blank_idat(width, height)))
+    end
+
+    frames
+    |> Enum.with_index()
+    |> Enum.reduce_while(0, &write_frame(file, &1, &2, animation))
+    |> case do
+      {:error, reason} ->
+        {:error, reason}
+
+      _sequence ->
+        IO.binwrite(file, chunk("IEND", ""))
+        :ok
+    end
+  end
+
+  # A frame's fcTL and its image data: the IDAT when the first frame is the default image,
+  # else fdAT. Returns the next sequence number.
+  defp write_frame(file, {{png, delay_ms}, index}, sequence, animation) do
+    case frame_data(png) do
+      {:ok, w, h, data} ->
+        {num, den} = delay_fraction(max(delay_ms, 0))
+
+        control =
+          <<sequence::32, w::32, h::32, 0::32, 0::32, num::16, den::16, animation.dispose, 0>>
+
+        if index == 0 and animation.first_is_default? do
+          IO.binwrite(file, [chunk("fcTL", control), chunk("IDAT", data)])
+          {:cont, sequence + 1}
+        else
+          IO.binwrite(file, [
+            chunk("fcTL", control),
+            chunk("fdAT", <<sequence + 1::32, data::binary>>)
+          ])
+
+          {:cont, sequence + 2}
+        end
+
+      {:error, reason} ->
+        {:halt, {:error, "frame #{index + 1}: #{reason}"}}
+    end
+  end
+
+  # A delay as fcTL's 16-bit numerator and denominator (seconds): milliseconds while they
+  # fit, then coarser units, so a frame held for minutes stays that long.
+  defp delay_fraction(ms) when ms <= 65_535, do: {ms, 1000}
+  defp delay_fraction(ms) when ms <= 655_350, do: {round(ms / 10), 100}
+  defp delay_fraction(ms) when ms <= 6_553_500, do: {round(ms / 100), 10}
+  defp delay_fraction(ms), do: {min(round(ms / 1000), 65_535), 1}
+
+  # Each frame's {width, height}, from its header alone.
+  defp frame_sizes(frames) do
+    Enum.reduce_while(Enum.with_index(frames, 1), {:ok, []}, fn {{png, _delay}, index},
+                                                                {:ok, sizes} ->
+      case png |> png_head() |> head_size() do
+        {:ok, size} -> {:cont, {:ok, [size | sizes]}}
+        {:error, reason} -> {:halt, {:error, "frame #{index}: #{reason}"}}
+      end
+    end)
+    |> case do
+      {:ok, sizes} -> {:ok, Enum.reverse(sizes)}
+      error -> error
+    end
+  end
+
+  # The signature and IHDR chunk: a PNG's first 33 bytes.
+  defp png_head({:file, path}) do
+    case File.open(path, [:read, :binary, :raw], &IO.binread(&1, 33)) do
+      {:ok, head} when is_binary(head) -> head
+      _unreadable -> {:error, "can't read #{path}"}
+    end
+  end
+
+  defp png_head(png) when is_binary(png), do: binary_part(png, 0, min(33, byte_size(png)))
+
+  defp head_size(<<@signature, 13::32, "IHDR", width::32, height::32, _rest::binary>>)
+       when width > 0 and height > 0,
+       do: {:ok, {width, height}}
+
+  defp head_size({:error, reason}), do: {:error, reason}
+  defp head_size(_other), do: {:error, "not a PNG"}
+
+  # A frame's width, height and compressed RGBA image data.
+  defp frame_data({:file, path}) do
+    case File.read(path) do
+      {:ok, png} -> frame_data(png)
+      {:error, reason} -> {:error, "can't read #{path}: #{:file.format_error(reason)}"}
+    end
+  end
+
+  defp frame_data(<<@signature, rest::binary>> = png) do
+    with {:ok, found} <- chunks(rest, %{ihdr: nil, idat: [], trns: nil}),
+         do: rgba_data(found.ihdr, found.idat, png)
+  end
+
+  defp frame_data(_other), do: {:error, "not a PNG"}
+
+  defp rgba_data(<<width::32, height::32, 8, 6, 0, 0, 0>>, idat, _png),
+    do: {:ok, width, height, IO.iodata_to_binary(idat)}
+
+  defp rgba_data(_other_format, _idat, png) do
+    with {:ok, image} <- decode(png),
+         do: frame_data(encode(image.pixels, image.width, image.height))
+  end
+
+  defp blank_idat(width, height) do
+    row = [0, :binary.copy(<<0, 0, 0, 0>>, width)]
+    :zlib.compress(List.duplicate(row, height))
+  end
+
+  @typedoc "An animation's frame: where it is drawn, for how long, and its pixels."
+  @type animation_frame :: %{
+          x: non_neg_integer(),
+          y: non_neg_integer(),
+          width: pos_integer(),
+          height: pos_integer(),
+          delay_ms: non_neg_integer(),
+          image: image()
+        }
+
+  @doc """
+  The frames of an animated PNG: its canvas `width` and `height`, how many times it
+  `plays` (0: forever) and each frame's offset, size, delay and RGBA pixels (as drawn by
+  itself, not composed over the frames before it).
+  """
+  @spec decode_animation(binary()) ::
+          {:ok,
+           %{
+             width: pos_integer(),
+             height: pos_integer(),
+             plays: non_neg_integer(),
+             frames: [animation_frame()]
+           }}
+          | {:error, String.t()}
+  def decode_animation(<<@signature, rest::binary>>) do
+    with {:ok, chunks} <- all_chunks(rest, []),
+         {:ok, ihdr} <- fetch_chunk(chunks, "IHDR"),
+         {:ok, <<_count::32, plays::32>>} <- fetch_chunk(chunks, "acTL", "not an animated PNG"),
+         <<width::32, height::32, header_tail::binary-5>> <- ihdr,
+         {:ok, frames} <- animation_frames(chunks, header_tail) do
+      {:ok, %{width: width, height: height, plays: plays, frames: frames}}
+    else
+      {:error, reason} -> {:error, reason}
+      _malformed -> {:error, "the PNG's animation chunks are malformed"}
+    end
+  end
+
+  def decode_animation(_other), do: {:error, "not a PNG"}
+
+  defp all_chunks(
+         <<length::32, type::binary-size(4), data::binary-size(length), crc::32, rest::binary>>,
+         acc
+       ) do
+    cond do
+      :erlang.crc32([type, data]) != crc -> {:error, "the PNG's #{type} chunk is corrupt"}
+      type == "IEND" -> {:ok, Enum.reverse(acc)}
+      true -> all_chunks(rest, [{type, data} | acc])
+    end
+  end
+
+  defp all_chunks(_rest, _acc), do: {:error, "the PNG is cut short"}
+
+  defp fetch_chunk(chunks, type, missing \\ nil) do
+    case List.keyfind(chunks, type, 0) do
+      {^type, data} -> {:ok, data}
+      nil -> {:error, missing || "the PNG has no #{type} chunk"}
+    end
+  end
+
+  # Each fcTL starts a frame; the IDAT or fdAT chunks after it are its image data.
+  defp animation_frames(chunks, header_tail) do
+    chunks
+    |> Enum.reduce([], fn
+      {"fcTL", control}, frames ->
+        [{control, []} | frames]
+
+      {"IDAT", data}, [{control, parts} | frames] ->
+        [{control, [parts | data]} | frames]
+
+      {"fdAT", <<_seq::32, data::binary>>}, [{control, parts} | frames] ->
+        [{control, [parts | data]} | frames]
+
+      _other, frames ->
+        frames
+    end)
+    |> Enum.reverse()
+    |> Enum.reduce_while({:ok, []}, fn {control, parts}, {:ok, frames} ->
+      case animation_frame(control, parts, header_tail) do
+        {:ok, frame} -> {:cont, {:ok, [frame | frames]}}
+        {:error, reason} -> {:halt, {:error, "frame #{length(frames) + 1}: #{reason}"}}
+      end
+    end)
+    |> case do
+      {:ok, frames} -> {:ok, Enum.reverse(frames)}
+      error -> error
+    end
+  end
+
+  defp animation_frame(
+         <<_seq::32, width::32, height::32, x::32, y::32, num::16, den::16, _dispose, _blend>>,
+         parts,
+         header_tail
+       ) do
+    png =
+      IO.iodata_to_binary([
+        @signature,
+        chunk("IHDR", <<width::32, height::32, header_tail::binary>>),
+        chunk("IDAT", IO.iodata_to_binary(parts)),
+        chunk("IEND", "")
+      ])
+
+    with {:ok, image} <- decode(png) do
+      delay_ms = if den == 0, do: num * 10, else: div(num * 1000, den)
+      {:ok, %{x: x, y: y, width: width, height: height, delay_ms: delay_ms, image: image}}
+    end
+  end
+
+  defp animation_frame(_control, _parts, _header_tail), do: {:error, "malformed fcTL chunk"}
 
   ## Reading
 

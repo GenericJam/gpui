@@ -87,7 +87,7 @@ defmodule GPUI.DevServer.Tools do
     %{
       "name" => "output",
       "description" =>
-        "Read a launched app's captured stdout/stderr (compile errors, crashes, IO.puts). Without `since`: the last `limit` lines. With `since` (a `next` mark from an earlier call): the lines after it. Returns {lines, next, status}.",
+        "Read a launched app's captured stdout/stderr (compile errors, crashes, IO.puts). Without `since`: the last `limit` lines. With `since` (a `next` mark from an earlier call): the lines after it. Returns {lines, next, status, exit_status, crash}. When the app died (a non-zero exit it wasn't asked for), crash says how: exit (status or signal), summary (e.g. the native panic's message and where), reports (each panic or fatal signal with its thread and backtrace), files (GPUI's crash reports), system_report (macOS) or hint (Linux coredumpctl), and trace: the last step of a trace it was recording, with the trace's index.html.",
       "inputSchema" => %{
         "type" => "object",
         "properties" => %{

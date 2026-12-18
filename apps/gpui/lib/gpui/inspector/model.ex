@@ -115,9 +115,10 @@ defmodule GPUI.Inspector.Model do
   end
 
   defp text_node(element) do
-    case squish(element[:text] || "") do
-      "" -> []
-      text -> [%{role: "text", name: text}]
+    case {squish(element[:text] || ""), element[:truncated]} do
+      {"", _truncated} -> []
+      {text, true} -> [%{role: "text", name: text, truncated: true}]
+      {text, _truncated} -> [%{role: "text", name: text}]
     end
   end
 
@@ -157,7 +158,8 @@ defmodule GPUI.Inspector.Model do
 
   defp walk(%{type: :text, attrs: attrs, children: children}, index, ancestors, nodes) do
     text = children |> Enum.filter(&is_binary/1) |> Enum.join()
-    {index + 1, Map.put(nodes, index, tree_node(:text, attrs, ancestors, text)), text}
+    node = tree_node(:text, attrs, ancestors, text)
+    {index + 1, Map.put(nodes, index, node), if(displayed?(attrs), do: text, else: "")}
   end
 
   defp walk(%{type: type, attrs: attrs, children: children}, index, ancestors, nodes) do
@@ -168,7 +170,9 @@ defmodule GPUI.Inspector.Model do
       end)
 
     content = texts |> Enum.reverse() |> Enum.reject(&(&1 == "")) |> Enum.join(" ")
-    {next, Map.put(nodes, index, tree_node(type, attrs, ancestors, content)), content}
+    node = tree_node(type, attrs, ancestors, content)
+    # Text that isn't displayed is no part of its container's name (as natively).
+    {next, Map.put(nodes, index, node), if(displayed?(attrs), do: content, else: "")}
   end
 
   defp walk(text, index, ancestors, nodes) when is_binary(text),
@@ -178,6 +182,9 @@ defmodule GPUI.Inspector.Model do
     do: walk(to_string(value), index, ancestors, nodes)
 
   defp walk(_other, index, _ancestors, nodes), do: {index, nodes, ""}
+
+  defp displayed?(%{style: style}) when is_list(style), do: style[:display] != :none
+  defp displayed?(_attrs), do: true
 
   # A rendered node: its type, attributes, ancestors (nearest first) and text content.
   defp tree_node(type, attrs, ancestors, content),
@@ -269,6 +276,8 @@ defmodule GPUI.Inspector.Model do
       attrs: attrs,
       ancestors: node.ancestors,
       content: if(element[:text], do: element.text, else: node.content),
+      # A text run drawn cut short: `text` and the name are still its whole string.
+      truncated: if(element[:truncated] == true, do: true),
       clip: clip,
       visible_rect: visible_rect,
       role: role,

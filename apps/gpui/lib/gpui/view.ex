@@ -4,7 +4,9 @@ defmodule GPUI.View do
 
   Views render from assigns, handle native input through `handle_event/3`, and
   receive supervised application updates through `handle_info/2` when a caller
-  uses `GPUI.Runtime.send_view/3`.
+  uses `GPUI.Runtime.send_view/3`. A window's root view also gets
+  `handle_info({:ui_scale, scale}, assigns)` when its display's UI scale changes
+  (`GPUI.Display.Native`'s `:ui_scale`).
   """
 
   alias GPUI.Element

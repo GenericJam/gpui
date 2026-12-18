@@ -55,6 +55,7 @@ pub(crate) fn encode_click_event<'a>(
     encode_value_event(env, atoms::click(), window_id, event, value)
 }
 
+#[cfg(feature = "real-gpui")]
 pub(crate) fn encode_window_appearance_event<'a>(
     env: Env<'a>,
     window_id: u64,

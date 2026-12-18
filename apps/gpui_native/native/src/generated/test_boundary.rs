@@ -86,8 +86,14 @@ fn target_request(target: String) -> TargetRequest {
 }
 #[rustler::nif(schedule = "DirtyIo")]
 #[allow(unused_variables)]
-fn native_test_start<'a>(env: Env<'a>, width: f64, height: f64) -> NifResult<Term<'a>> {
-    native_test_start_impl(env, width, height)
+fn native_test_start<'a>(
+    env: Env<'a>,
+    width: f64,
+    height: f64,
+    commands: Vec<(String, String, bool)>,
+    release_focus: bool,
+) -> NifResult<Term<'a>> {
+    native_test_start_impl(env, width, height, commands, release_focus)
 }
 #[rustler::nif(schedule = "DirtyIo")]
 #[allow(unused_variables)]
@@ -134,6 +140,15 @@ fn native_test_click<'a>(
     target: String,
 ) -> NifResult<Term<'a>> {
     native_test_click_impl(env, session, target_request(target))
+}
+#[rustler::nif(schedule = "DirtyIo")]
+#[allow(unused_variables)]
+fn native_test_hover<'a>(
+    env: Env<'a>,
+    session: ResourceArc<native_test::NativeTestSessionResource>,
+    target: String,
+) -> NifResult<Term<'a>> {
+    native_test_hover_impl(env, session, target_request(target))
 }
 #[rustler::nif(schedule = "DirtyIo")]
 #[allow(unused_variables)]
@@ -198,6 +213,14 @@ fn native_test_events<'a>(
     session: ResourceArc<native_test::NativeTestSessionResource>,
 ) -> NifResult<Term<'a>> {
     native_test_events_impl(env, session)
+}
+#[rustler::nif(schedule = "DirtyIo")]
+#[allow(unused_variables)]
+fn native_test_accessibility<'a>(
+    env: Env<'a>,
+    session: ResourceArc<native_test::NativeTestSessionResource>,
+) -> NifResult<Term<'a>> {
+    native_test_accessibility_impl(env, session)
 }
 #[rustler::nif(schedule = "DirtyIo")]
 #[allow(unused_variables)]

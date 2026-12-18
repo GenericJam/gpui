@@ -23,7 +23,8 @@ pub struct Config<'a> {
     pub focus: bool,
     pub blur: bool,
     pub appearance: bool,
-    pub commands: Vec<(String, String)>,
+    pub commands: Vec<(String, String, bool)>,
+    pub release_focus: bool,
     pub tree: Term<'a>,
 }
 #[derive(Clone, Debug, rustler::NifMap)]
@@ -35,7 +36,8 @@ pub struct Decoded<'a> {
     pub resizable: bool,
     pub chrome: Chrome,
     pub lifecycle: Vec<Lifecycle>,
-    pub commands: Vec<(String, String)>,
+    pub commands: Vec<(String, String, bool)>,
+    pub release_focus: bool,
     pub root: Root<'a>,
 }
 #[derive(Clone, Debug, rustler::NifMap)]
@@ -292,6 +294,54 @@ fn clock<'a>(
 ) -> NifResult<Term<'a>> {
     clock_impl(env, runtime, action, milliseconds, caret)
 }
+#[rustler::nif(schedule = "DirtyIo")]
+#[allow(unused_variables)]
+fn text_scale<'a>(env: Env<'a>, action: String, scale: f64) -> NifResult<Term<'a>> {
+    text_scale_impl(env, action, scale)
+}
+#[rustler::nif(schedule = "DirtyIo")]
+#[allow(unused_variables)]
+fn appearance<'a>(
+    env: Env<'a>,
+    runtime: ResourceArc<RuntimeResource>,
+    mode: String,
+) -> NifResult<Term<'a>> {
+    appearance_impl(env, runtime, mode)
+}
+#[rustler::nif(schedule = "DirtyIo")]
+#[allow(unused_variables)]
+fn clipboard<'a>(
+    env: Env<'a>,
+    runtime: ResourceArc<RuntimeResource>,
+    action: String,
+    text: String,
+) -> NifResult<Term<'a>> {
+    clipboard_impl(env, runtime, action, text)
+}
+#[rustler::nif]
+#[allow(unused_variables)]
+fn frame_times<'a>(
+    env: Env<'a>,
+    runtime: ResourceArc<RuntimeResource>,
+    window_id: u64,
+    since: u64,
+) -> NifResult<Term<'a>> {
+    frame_times_impl(env, runtime, window_id, since)
+}
+#[rustler::nif]
+#[allow(unused_variables)]
+fn test_crash<'a>(env: Env<'a>, kind: String) -> NifResult<Term<'a>> {
+    test_crash_impl(env, kind)
+}
+#[rustler::nif(schedule = "DirtyIo")]
+#[allow(unused_variables)]
+fn observe_input<'a>(
+    env: Env<'a>,
+    runtime: ResourceArc<RuntimeResource>,
+    action: String,
+) -> NifResult<Term<'a>> {
+    observe_input_impl(env, runtime, action)
+}
 fn decode_update<'a>(request: UpdateRequest<'a>) -> NifResult<(u64, ElementNode)> {
     match decode_element_node(request.tree) {
         Ok(tree) => Ok((request.window_id, tree)),
@@ -337,6 +387,7 @@ fn normalize<'a>(decoded: Decoded<'a>) -> NifResult<Config<'a>> {
                 blur,
                 appearance,
                 commands: decoded.commands,
+                release_focus: decoded.release_focus,
                 tree: decoded.root.tree,
             })
         }

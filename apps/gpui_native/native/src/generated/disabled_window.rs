@@ -168,3 +168,47 @@ fn clock<'a>(
 ) -> NifResult<Term<'a>> {
     real_gpui_disabled()
 }
+#[rustler::nif(schedule = "DirtyIo")]
+#[allow(unused_variables)]
+fn text_scale<'a>(_action: String, _scale: f64) -> NifResult<Term<'a>> {
+    real_gpui_disabled()
+}
+#[rustler::nif(schedule = "DirtyIo")]
+#[allow(unused_variables)]
+fn appearance<'a>(
+    _runtime: ResourceArc<RuntimeResource>,
+    _mode: String,
+) -> NifResult<Term<'a>> {
+    real_gpui_disabled()
+}
+#[rustler::nif(schedule = "DirtyIo")]
+#[allow(unused_variables)]
+fn clipboard<'a>(
+    _runtime: ResourceArc<RuntimeResource>,
+    _action: String,
+    _text: String,
+) -> NifResult<Term<'a>> {
+    real_gpui_disabled()
+}
+#[rustler::nif]
+#[allow(unused_variables)]
+fn frame_times<'a>(
+    _runtime: ResourceArc<RuntimeResource>,
+    _window_id: u64,
+    _since: u64,
+) -> NifResult<Term<'a>> {
+    real_gpui_disabled()
+}
+#[rustler::nif]
+#[allow(unused_variables)]
+fn test_crash<'a>(_kind: String) -> NifResult<Term<'a>> {
+    real_gpui_disabled()
+}
+#[rustler::nif(schedule = "DirtyIo")]
+#[allow(unused_variables)]
+fn observe_input<'a>(
+    _runtime: ResourceArc<RuntimeResource>,
+    _action: String,
+) -> NifResult<Term<'a>> {
+    real_gpui_disabled()
+}

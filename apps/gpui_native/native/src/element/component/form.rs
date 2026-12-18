@@ -4,8 +4,8 @@ use super::render_component_fallback;
 use super::{apply_component_styles, component_input_height, constrain_full_size_component};
 #[cfg(feature = "components")]
 use crate::element::component_registry::{
-    filter_options, ComponentCombobox, ComponentInput, ComponentSelect, NativeComboboxDelegate,
-    NativeSelectOption, SharedEvent, SharedQuery,
+    filter_options, ComponentCombobox, ComponentInput, ComponentSelect, InputLines,
+    NativeComboboxDelegate, NativeSelectOption, SharedEvent, SharedQuery,
 };
 #[cfg(feature = "components")]
 use crate::element::controlled::{ControlledBinding, SharedBinding};
@@ -34,11 +34,14 @@ fn input_accessibility(
     value: String,
     placeholder: Option<String>,
     masked: bool,
+    multiline: bool,
 ) -> InputAccessibility {
     InputAccessibility {
         label,
         role: if masked {
             gpui::Role::PasswordInput
+        } else if multiline {
+            gpui::Role::MultilineTextInput
         } else {
             gpui::Role::TextInput
         },
@@ -96,16 +99,39 @@ pub(crate) fn render_input_component(
     };
 
     let component_height = component_input_height(node.size.as_deref(), node.style.height);
+    let lines = node.multiline.then(|| InputLines {
+        min: node.min_lines as usize,
+        max: node.max_lines.max(node.min_lines) as usize,
+        submit_on_enter: node.submit_policy.as_deref() != Some("newline"),
+    });
     let accessibility = input_accessibility(
         node.label.clone(),
         node.value.clone(),
         node.placeholder.clone(),
         node.masked,
+        lines.is_some(),
     );
 
-    if context.components.input_mut(&node.id).is_none() {
+    // An input's line mode is fixed when its state is made: a change makes it anew (and
+    // its focus observers with it).
+    let remade = context
+        .components
+        .input_mut(&node.id)
+        .is_some_and(|input| input.lines != lines);
+    if remade {
+        if let Ok(mut observers) = context.runtime.focus_observers.lock() {
+            observers.remove(&(context.window_id, node.id.clone()));
+        }
+    }
+    if remade || context.components.input_mut(&node.id).is_none() {
         let state = context.cx.new(|cx| {
-            let mut state = InputState::new(context.window, cx)
+            let mut state = InputState::new(context.window, cx);
+            if let Some(lines) = lines {
+                state = state
+                    .auto_grow(lines.min, lines.max)
+                    .submit_on_enter(lines.submit_on_enter);
+            }
+            state = state
                 .default_value(node.value.clone())
                 .placeholder(node.placeholder.clone().unwrap_or_default());
             if node.masked {
@@ -154,7 +180,8 @@ pub(crate) fn render_input_component(
                             }
                         }
                     }
-                    InputEvent::PressEnter { .. } => {
+                    // A multi-line input's Enter that inserted a newline submits nothing.
+                    InputEvent::PressEnter { shift, .. } if InputLines::submits(lines, *shift) => {
                         let event = event_submit.lock().ok().and_then(|event| event.clone());
                         if let Some(event) = event {
                             let _ = push_event(
@@ -168,7 +195,7 @@ pub(crate) fn render_input_component(
                             );
                         }
                     }
-                    InputEvent::Focus | InputEvent::Blur => {}
+                    InputEvent::PressEnter { .. } | InputEvent::Focus | InputEvent::Blur => {}
                 }
             },
         );
@@ -199,6 +226,7 @@ pub(crate) fn render_input_component(
         context.components.insert_input(
             &node.id,
             ComponentInput {
+                lines,
                 state,
                 binding,
                 submit_event,
@@ -292,6 +320,7 @@ pub(crate) fn render_input_component(
 
     let mut accessible_element = gpui::div()
         .id(format!("input-accessibility-{}", node.id))
+        .accessibility_id(node.id.clone())
         .role(accessibility.role)
         .aria_label(accessibility.label)
         .track_focus(&focus_handle.tab_stop(!node.disabled))
@@ -301,8 +330,11 @@ pub(crate) fn render_input_component(
             }
         })
         .flex()
-        .w_full()
-        .h(gpui::px(component_height));
+        .w_full();
+    // A multi-line input is as tall as its lines; a single-line one as its size.
+    if lines.is_none() {
+        accessible_element = accessible_element.h(gpui::px(component_height));
+    }
     if let Some(value) = accessibility_value {
         accessible_element = accessible_element.aria_value(value);
     }
@@ -466,6 +498,7 @@ pub(crate) fn render_select_component(
     let selector = node.id.clone();
     let mut accessible_element = gpui::div()
         .id(format!("select-accessibility-{}", node.id))
+        .accessibility_id(node.id.clone())
         .debug_selector(move || selector)
         .role(gpui::Role::ComboBox)
         .aria_label(accessibility.label)
@@ -765,6 +798,7 @@ mod tests {
                 "Ada".to_string(),
                 Some("Name".to_string()),
                 false,
+                false,
             ),
             InputAccessibility {
                 label: "Display name".to_string(),
@@ -775,7 +809,23 @@ mod tests {
         );
 
         assert_eq!(
-            input_accessibility("Password".to_string(), "secret".to_string(), None, true),
+            input_accessibility("Notes".to_string(), "a\nb".to_string(), None, false, true),
+            InputAccessibility {
+                label: "Notes".to_string(),
+                role: crate::gpui::Role::MultilineTextInput,
+                value: Some("a\nb".to_string()),
+                placeholder: None,
+            }
+        );
+
+        assert_eq!(
+            input_accessibility(
+                "Password".to_string(),
+                "secret".to_string(),
+                None,
+                true,
+                false
+            ),
             InputAccessibility {
                 label: "Password".to_string(),
                 role: crate::gpui::Role::PasswordInput,

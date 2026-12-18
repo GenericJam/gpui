@@ -14,15 +14,24 @@ defmodule GPUI.Command do
   stay with a focused button or other activatable control. `escape` still fires
   from a focused text input (it leaves the field's task, not its text).
 
+  `priority: :window` makes the command win over a focused control: with a
+  button, link or radio focused, `space` or `enter` runs the command and the
+  control doesn't activate. A focused text input still types the key, and an
+  open dialog keeps its keys. The default, `priority: :control`, leaves the key
+  to the focused control.
+
+      GPUI.Command.new("scan", "space", priority: :window)
+
   The key is one lowercase letter or digit, or one of `up`, `down`, `left`,
   `right`, `home`, `end`, `pageup`, `pagedown`, `delete`, `backspace`, `space`,
   `enter`, and `escape`.
   """
 
   @enforce_keys [:id, :shortcut]
-  defstruct [:id, :shortcut]
+  defstruct [:id, :shortcut, priority: :control]
 
-  @type t :: %__MODULE__{id: String.t(), shortcut: String.t()}
+  @type priority :: :control | :window
+  @type t :: %__MODULE__{id: String.t(), shortcut: String.t(), priority: priority()}
 
   @max_commands 64
   @max_id_bytes 128
@@ -30,9 +39,17 @@ defmodule GPUI.Command do
   @modifiers ~w(primary ctrl alt shift)
   @named_keys ~w(up down left right home end pageup pagedown delete backspace space enter escape)
 
-  @doc "Builds and validates one application command."
-  @spec new(String.t(), String.t()) :: t()
-  def new(id, shortcut), do: validate!(%__MODULE__{id: id, shortcut: shortcut})
+  @doc "Builds and validates one application command. Options: `priority:` (`:control` or `:window`)."
+  @spec new(String.t(), String.t(), keyword()) :: t()
+  def new(id, shortcut, opts \\ []) when is_list(opts) do
+    {priority, rest} = Keyword.pop(opts, :priority, :control)
+
+    if rest != [] do
+      raise ArgumentError, "unknown command options: #{inspect(Keyword.keys(rest))}"
+    end
+
+    validate!(%__MODULE__{id: id, shortcut: shortcut, priority: priority})
+  end
 
   @doc "Validates command count, IDs, shortcuts, and uniqueness."
   @spec validate_all!([t()]) :: [t()]
@@ -51,13 +68,23 @@ defmodule GPUI.Command do
     raise ArgumentError, "window commands must be a list; got: #{inspect(commands)}"
   end
 
-  @doc "Converts a command into its renderer-independent protocol tuple."
-  @spec to_payload(t()) :: {String.t(), String.t()}
-  def to_payload(%__MODULE__{} = command), do: {command.id, command.shortcut}
+  @doc """
+  Converts a command into its renderer-independent protocol tuple:
+  `{id, shortcut, window_priority?}`.
+  """
+  @spec to_payload(t()) :: {String.t(), String.t(), boolean()}
+  def to_payload(%__MODULE__{} = command),
+    do: {command.id, command.shortcut, command.priority == :window}
 
-  defp validate!(%__MODULE__{id: id, shortcut: shortcut} = command) do
+  defp validate!(%__MODULE__{id: id, shortcut: shortcut, priority: priority} = command) do
     validate_id!(id)
     validate_shortcut!(shortcut)
+
+    unless priority in [:control, :window] do
+      raise ArgumentError,
+            "command priority must be :control or :window; got: #{inspect(priority)}"
+    end
+
     command
   end
 

@@ -42,6 +42,53 @@ pub(crate) fn points(value: f32) -> f32 {
     value * DECODING.get()
 }
 
+/// After the display's scale changed: grows `window` to its minimum size at the new scale
+/// (`width` × `height` window points) if it is smaller. On macOS the minimum the system
+/// enforces while the window is resized becomes it too; elsewhere that stays the one the
+/// window opened with until it opens again.
+pub(crate) fn fit_minimum_size(window: &mut crate::gpui::Window, width: f32, height: f32) {
+    use crate::gpui::{px, size};
+
+    let minimum = size(px(width), px(height));
+    set_system_minimum_size(window, width, height);
+    let current = window.viewport_size();
+    if current.width < minimum.width || current.height < minimum.height {
+        window.resize(current.max(&minimum));
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn set_system_minimum_size(window: &crate::gpui::Window, width: f32, height: f32) {
+    use objc::{msg_send, runtime::Object, sel, sel_impl};
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+    #[repr(C)]
+    struct NSSize {
+        width: f64,
+        height: f64,
+    }
+
+    let Ok(RawWindowHandle::AppKit(handle)) =
+        HasWindowHandle::window_handle(window).map(|handle| handle.as_raw())
+    else {
+        return;
+    };
+    let view = handle.ns_view.as_ptr() as *mut Object;
+    unsafe {
+        let ns_window: *mut Object = msg_send![view, window];
+        if !ns_window.is_null() {
+            let minimum = NSSize {
+                width: f64::from(width),
+                height: f64::from(height),
+            };
+            let _: () = msg_send![ns_window, setContentMinSize: minimum];
+        }
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn set_system_minimum_size(_window: &crate::gpui::Window, _width: f32, _height: f32) {}
+
 #[cfg(test)]
 mod tests {
     use super::*;

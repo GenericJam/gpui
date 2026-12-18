@@ -114,8 +114,9 @@ renderer-independent; the equivalent by hand is
 `MIX_ENV=test MIX_TARGET=native_test mix test apps/gpui_native/test/test/gpui/test/native --include native`.
 Run it from the root, not from `apps/gpui_native`: inside an umbrella app Mix does
 not load the sibling packages' own dependencies (they are declared `hex:` for
-publishing), so compiling from there fails. RustQ generates the NIF exports and
-Elixir stubs for the closed native-test command boundary.
+publishing), so compiling from there fails. Started there, the task stops before
+compiling and prints the command to run from the root. RustQ generates the NIF exports
+and Elixir stubs for the closed native-test command boundary.
 
 The test window takes the size given to `use GPUI.Test, native: [size: ...]`, and
 `drag/3` moves in several steps, as a pointer does, so GPUI drags (splits,

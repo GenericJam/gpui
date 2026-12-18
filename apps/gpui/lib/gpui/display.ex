@@ -36,7 +36,8 @@ defmodule GPUI.Display do
   The last complete frame's layout of a window's identified elements, for
   `GPUI.Inspector`: `%{window_id:, frame:, width:, height:, newly_enabled:, elements: [...]}`
   with each element's `id`, `index`, `tag`, `x`, `y`, `width`, `height` (window points),
-  paint `order`, `features`, `role`, `label`, `text`, `focused`, a text input's `value`,
+  paint `order`, `features`, `role`, `label`, `text` (a text run's whole string, with
+  `truncated: true` when it is drawn cut short), `focused`, a text input's `value`,
   and the `clip` (`[x, y, width, height]`) its clipping and scrolling ancestors impose;
   optionally, for the accessibility checks, a text run's `color` (`[r, g, b, a]`, sRGB
   0..1), `font_size` and `font_weight`, a container's own `background` (a color, or `[]`
@@ -79,13 +80,15 @@ defmodule GPUI.Display do
   `{:queue_answer, paths | :cancel}` queues the answer to the next file prompt and
   `:clear_answers` drops the queued ones; both return the same description.
   `:take_opened` returns the URLs and paths the app opened (`opened` entries) and forgets
-  them.
+  them; `:take_answered` likewise returns how a person answered system file dialogs
+  (`%{window_id:, event:, value: paths | nil}`).
   """
   @callback native_ui(
               GenServer.server(),
               :describe
               | :clear_answers
               | :take_opened
+              | :take_answered
               | {:queue_answer, [String.t()] | :cancel}
             ) ::
               {:ok, map()} | {:error, term()}
@@ -108,6 +111,61 @@ defmodule GPUI.Display do
   """
   @callback clock(GenServer.server(), clock_request()) :: {:ok, map()} | {:error, term()}
 
+  @typedoc "A request about the app's environment (see `c:environment/2`)."
+  @type environment_request ::
+          :ui_scale
+          | {:ui_scale, number() | :system}
+          | :text_scale
+          | {:text_scale, number() | :system}
+          | :appearance
+          | {:appearance, :light | :dark | :system}
+          | {:clipboard, :get | :clear | {:set, String.t()}}
+
+  @doc """
+  The app's environment, for `GPUI.Inspector`: its UI scale (`%{ui_scale:, system:}`,
+  `system: true` while it follows the system's text size), the system's text size
+  (`%{text_scale:, simulated:}`; a number simulates a change of the setting, `:system`
+  ends the simulation), the light or dark appearance its windows report
+  (`%{appearance:, simulated:}`; `:light` or `:dark` simulates it, `:system` follows the
+  system's again) and its clipboard (`%{text: text | nil}`). Simulations reach the app as
+  the real changes do; they never change the operating system's settings.
+  """
+  @callback environment(GenServer.server(), environment_request()) ::
+              {:ok, map()} | {:error, term()}
+
+  @doc """
+  A window's recent frames, for `GPUI.Inspector.perf/2`: those drawn after the first
+  `since` it drew, as `%{frames:, durations_ms:, dropped:, resident_bytes:}`: how many
+  frames it has drawn in all, each later frame's build-and-paint time in milliseconds
+  (oldest first; `dropped` counts later frames no longer kept), and the process's resident
+  memory in bytes (`nil` where unknown).
+  """
+  @callback frame_times(GenServer.server(), pos_integer(), non_neg_integer()) ::
+              {:ok, map()} | {:error, term()}
+
+  @doc """
+  Real platform input the display's windows received, for `GPUI.Inspector.record_start/2`:
+  `:start` forgets what was observed and starts observing, `:drain` returns what was
+  observed since the last call, `:stop` returns it and stops. Each input is a map with
+  `window_id`, `kind` (`"down"`, `"up"`, `"scroll"`, `"key"`, `"file_enter"`,
+  `"file_drop"`, `"file_exit"`), window point `x`/`y`, `button`, `clicks`, `modifiers`
+  (`"ctrl"`, `"alt"`, `"shift"`, `"cmd"`, `"fn"`), `key` and the `text` it types, scroll
+  distance `dx`/`dy` (positive moves the content down), `paths` and the layout `frame`
+  the window showed. Simulated input (`inject_input/3`) is not observed.
+  """
+  @callback observe_input(GenServer.server(), :start | :drain | :stop) ::
+              {:ok, [map()]} | {:error, term()}
+
+  @doc """
+  Opens streamed image resource `id` (`GPUI.Runtime.stream_resource/3`): a `GPUI.Stream`
+  whose frames the display shows in every `img` referencing the id, pushed through the
+  stream's `module` (a `GPUI.Stream` implementation) rather than through the display
+  process. `opts` are the frames' default layout (`GPUI.Stream.push/3`) and `:owner`, the
+  pid whose exit closes the stream.
+  """
+  @callback open_stream(GenServer.server(), String.t(), keyword()) ::
+              {:ok, GPUI.Stream.t()} | {:error, term()}
+
   @optional_callbacks await_frame: 3,
                       frame_token: 2,
                       await_frame_after: 4,
@@ -117,5 +175,9 @@ defmodule GPUI.Display do
                       inspect_window: 2,
                       capture_window: 3,
                       native_ui: 2,
-                      clock: 2
+                      clock: 2,
+                      environment: 2,
+                      frame_times: 3,
+                      observe_input: 2,
+                      open_stream: 3
 end

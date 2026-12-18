@@ -152,7 +152,25 @@ pub(crate) fn filter_options(
         .collect()
 }
 
+/// A multi-line input's shape: it grows from `min` to `max` lines, then scrolls. Enter
+/// submits when `submit_on_enter` (Shift+Enter inserts a newline), else inserts one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct InputLines {
+    pub(crate) min: usize,
+    pub(crate) max: usize,
+    pub(crate) submit_on_enter: bool,
+}
+
+impl InputLines {
+    /// Whether an Enter (with Shift or not) submits rather than inserting a newline.
+    pub(crate) fn submits(lines: Option<Self>, shift: bool) -> bool {
+        lines.is_none_or(|lines| lines.submit_on_enter && !shift)
+    }
+}
+
 pub(crate) struct ComponentInput {
+    /// `None` for a single-line input. Its state is made anew when this changes.
+    pub(crate) lines: Option<InputLines>,
     pub(crate) state: gpui::Entity<InputState>,
     pub(crate) binding: SharedBinding<String>,
     pub(crate) submit_event: SharedEvent,

@@ -39,3 +39,51 @@ fn drop_resource<'a>(
 ) -> NifResult<Term<'a>> {
     drop_resource_impl(env, runtime, drop_request(resource_id))
 }
+#[rustler::nif]
+#[allow(unused_variables)]
+fn stream_open<'a>(
+    env: Env<'a>,
+    runtime: ResourceArc<RuntimeResource>,
+    stream_id: String,
+) -> NifResult<Term<'a>> {
+    stream_open_impl(env, runtime, stream_id)
+}
+#[rustler::nif]
+#[allow(unused_variables)]
+fn stream_push<'a>(
+    env: Env<'a>,
+    stream: ResourceArc<StreamResource>,
+    data: Term<'a>,
+    format: String,
+    width: u32,
+    height: u32,
+    stride: u32,
+) -> NifResult<Term<'a>> {
+    stream_push_impl(env, stream, data, format, width, height, stride)
+}
+#[rustler::nif]
+#[allow(unused_variables)]
+fn stream_close<'a>(
+    env: Env<'a>,
+    stream: ResourceArc<StreamResource>,
+) -> NifResult<Term<'a>> {
+    stream_close_impl(env, stream)
+}
+#[rustler::nif]
+#[allow(unused_variables)]
+fn stream_stats<'a>(
+    env: Env<'a>,
+    stream: ResourceArc<StreamResource>,
+) -> NifResult<Term<'a>> {
+    stream_stats_impl(env, stream)
+}
+#[rustler::nif(schedule = "DirtyIo")]
+#[allow(unused_variables)]
+fn stream_await<'a>(
+    env: Env<'a>,
+    stream: ResourceArc<StreamResource>,
+    seq: u64,
+    timeout_ms: u64,
+) -> NifResult<Term<'a>> {
+    stream_await_impl(env, stream, seq, timeout_ms)
+}

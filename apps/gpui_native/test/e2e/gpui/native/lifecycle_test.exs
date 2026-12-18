@@ -365,6 +365,7 @@ defmodule GPUI.Native.LifecycleE2ETest do
       chrome: :system,
       lifecycle: [],
       commands: [],
+      release_focus: true,
       root: %{tree: tree}
     }
   end

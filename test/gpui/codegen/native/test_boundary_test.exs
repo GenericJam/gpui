@@ -6,12 +6,13 @@ defmodule GPUI.Codegen.Native.TestBoundaryTest do
   alias RustQ.Rust.AST
 
   for {name, arity} <- [
-        native_test_start: 2,
+        native_test_start: 4,
         native_test_render: 2,
         native_test_resize: 3,
         native_test_bounds: 2,
         native_test_focus: 2,
         native_test_click: 2,
+        native_test_hover: 2,
         native_test_click_at: 3,
         native_test_scroll: 4,
         native_test_input: 2,
@@ -62,12 +63,13 @@ defmodule GPUI.Codegen.Native.TestBoundaryTest do
     assert %AST.Struct{name: :ScrollRequest} =
              MetaAST.type_item!(TestBoundary, :ScrollRequest)
 
-    assert source =~ "native_test_start_impl(env, width, height)"
+    assert source =~ "native_test_start_impl(env, width, height, commands, release_focus)"
     assert source =~ "native_test_render_impl(env, session, render_request(tree))"
     assert source =~ "native_test_resize_impl(env, session, resize_request(width, height))"
     assert source =~ "native_test_bounds_impl(env, session, target_request(target))"
     assert source =~ "native_test_focus_impl(env, session, target_request(target))"
     assert source =~ "native_test_click_impl(env, session, target_request(target))"
+    assert source =~ "native_test_hover_impl(env, session, target_request(target))"
     assert source =~ "native_test_click_at_impl(env, session, point_request(x, y))"
 
     assert source =~

@@ -115,6 +115,87 @@ defmodule GPUI.Inspector.PNGTest do
     end
   end
 
+  describe "animations" do
+    @describetag :tmp_dir
+
+    test "frames written as an animation decode back with their delays and pixels",
+         %{tmp_dir: dir} do
+      path = Path.join(dir, "video.png")
+      pixels = for seed <- 1..3, do: noise(5 * 4 * 4, seed)
+
+      frames =
+        for {px, delay} <- Enum.zip(pixels, [100, 250, 40]), do: {PNG.encode(px, 5, 4), delay}
+
+      assert :ok = PNG.write_animation(path, frames)
+      apng = File.read!(path)
+
+      assert {:ok, %{width: 5, height: 4, plays: 0, frames: decoded}} = PNG.decode_animation(apng)
+      assert Enum.map(decoded, & &1.delay_ms) == [100, 250, 40]
+      assert Enum.map(decoded, & &1.image.pixels) == pixels
+      assert Enum.all?(decoded, &(&1.x == 0 and &1.y == 0 and &1.width == 5 and &1.height == 4))
+
+      # A viewer without APNG support shows the first frame.
+      assert PNG.decode!(apng).pixels == hd(pixels)
+    end
+
+    test "frames of different sizes and formats, read from files, share the largest canvas",
+         %{tmp_dir: dir} do
+      capture = File.read!(@capture)
+      %{width: cw, height: ch, pixels: capture_pixels} = PNG.decode!(capture)
+      gray = noise(3 * 2, 9)
+      small = Path.join(dir, "small.png")
+      File.write!(small, filtered_png(gray, 3, 2, 0, [1, 4]))
+      large = Path.join(dir, "capture.png")
+      File.write!(large, capture)
+
+      path = Path.join(dir, "video.png")
+      assert :ok = PNG.write_animation(path, [{{:file, small}, 70}, {{:file, large}, 30}])
+
+      assert {:ok, %{width: ^cw, height: ^ch, frames: [first, second]}} =
+               PNG.decode_animation(File.read!(path))
+
+      assert {first.width, first.height, first.delay_ms} == {3, 2, 70}
+      assert first.image.pixels == rgba(gray, 0)
+      assert {second.width, second.height, second.image.pixels} == {cw, ch, capture_pixels}
+
+      # The first frame doesn't fill the canvas: the still image is an empty canvas.
+      assert %{width: ^cw, height: ^ch, pixels: still} = PNG.decode!(File.read!(path))
+      assert still == :binary.copy(<<0, 0, 0, 0>>, cw * ch)
+    end
+
+    test "a frame held for minutes keeps its length", %{tmp_dir: dir} do
+      path = Path.join(dir, "video.png")
+      png = PNG.encode(noise(16, 1), 2, 2)
+      delays = [70, 100_000, 700_000]
+
+      assert :ok = PNG.write_animation(path, Enum.map(delays, &{png, &1}))
+      assert {:ok, %{frames: frames}} = PNG.decode_animation(File.read!(path))
+      assert Enum.map(frames, & &1.delay_ms) == delays
+    end
+
+    test "a frame that isn't a PNG is refused and nothing is left behind", %{tmp_dir: dir} do
+      path = Path.join(dir, "video.png")
+      good = PNG.encode(noise(16, 1), 2, 2)
+      cut = binary_part(good, 0, byte_size(good) - 20)
+
+      assert {:error, "frame 2: not a PNG"} =
+               PNG.write_animation(path, [{good, 10}, {"GIF89a", 10}])
+
+      assert {:error, "frame 2: the PNG is cut short"} =
+               PNG.write_animation(path, [{good, 10}, {cut, 10}])
+
+      refute File.exists?(path)
+
+      missing = Path.join(dir, "missing.png")
+
+      assert {:error, "frame 1: can't read " <> _} =
+               PNG.write_animation(path, [{{:file, missing}, 10}])
+
+      assert {:error, "not an animated PNG"} =
+               PNG.decode_animation(PNG.encode(noise(16, 1), 2, 2))
+    end
+  end
+
   defp truncated_data,
     do:
       png_of([

@@ -42,7 +42,10 @@ defmodule GPUI.Inspector do
 
   Layout, input and pixels come from the display (`c:GPUI.Display.inspect_layout/2`,
   `inject_input/3`, `inspect_window/2`, `capture_window/3`, `native_ui/2`; the native
-  display records layout once anything asks). A renderer-independent test display has a
+  display records layout once anything asks). The app's UI scale, a simulated system
+  text size and light or dark appearance, and its clipboard come from
+  `c:GPUI.Display.environment/2` (`ui_scale/2`, `text_scale/2`, `appearance/2`,
+  `clipboard/2`). A renderer-independent test display has a
   tree and assigns but no layout. With `GPUI_INSPECT=1` each runtime opens a local
   endpoint for `mix gpui.inspect` and agents (`GPUI.Inspector.Server`), keeps a log of
   recent `Logger` messages (`logs/1`), holds file dialogs for `file_chooser/3` and
@@ -54,7 +57,7 @@ defmodule GPUI.Inspector do
       GPUI.Inspector.expect(runtime, "status", text: "Saved")
   """
 
-  alias GPUI.Inspector.{A11y, Announcements, Locator, Model, PNG, Screenshot}
+  alias GPUI.Inspector.{A11y, Announcements, Locator, Model, Perf, PNG, Screenshot}
   alias GPUI.Runtime
 
   @settle_ms 60
@@ -360,40 +363,9 @@ defmodule GPUI.Inspector do
 
     case opts[:format] do
       format when format in [:tree, "tree"] -> %{nodes: nodes}
-      _yaml -> %{snapshot: IO.iodata_to_binary(Enum.map(nodes, &outline(&1, 0)))}
+      _yaml -> %{snapshot: A11y.outline(nodes)}
     end
   end
-
-  defp outline(%{role: "text", name: name}, depth),
-    do: [indent(depth), "- text: ", name, "\n"]
-
-  defp outline(node, depth) do
-    name = if node[:name], do: " #{inspect(node.name)}", else: ""
-    id = if node[:id], do: " ##{node.id}", else: ""
-
-    flags =
-      for {key, value} <- [
-            checked: node[:checked],
-            selected: node[:selected],
-            expanded: node[:expanded],
-            focused: node[:focused],
-            live: node[:live],
-            disabled: node[:enabled] == false
-          ],
-          value not in [nil, false],
-          do: if(value == true, do: "#{key}", else: "#{key}=#{value}")
-
-    flags = if flags == [], do: "", else: " [#{Enum.join(flags, ", ")}]"
-    value = if node[:value] in [nil, ""], do: "", else: ": #{node.value}"
-    children = node[:children] || []
-    head = [indent(depth), "- ", node.role, name, id, flags, value]
-
-    if children == [],
-      do: [head, "\n"],
-      else: [head, ":\n" | Enum.map(children, &outline(&1, depth + 1))]
-  end
-
-  defp indent(depth), do: String.duplicate("  ", depth)
 
   ## Accessibility checks
 
@@ -584,15 +556,27 @@ defmodule GPUI.Inspector do
   is visible, stable, enabled and receives the click. Options: `:modifiers` (`"shift"`,
   `"alt"`, `"ctrl"`, `"cmd"`, `"primary"`), `:button` (`"left"`, `"right"`, `"middle"`),
   `:click_count`, `:timeout`, `:force`.
+
+  On a select or combobox, `option:` (its label or value) opens it and chooses that
+  option in one step, as `select_option/4` does. A click without it only opens the list:
+  the effect's verdict then says to pass `option:`.
   """
   @spec click(GenServer.server(), target(), keyword()) :: map()
   def click(runtime, target, opts \\ []) do
+    case Keyword.pop(opts, :option) do
+      {nil, opts} -> press_click(runtime, target, opts)
+      {option, opts} -> select_option(runtime, target, option, opts)
+    end
+  end
+
+  defp press_click(runtime, target, opts) do
     window_id = window_id(runtime, opts)
     {element, point, model} = locate!(runtime, window_id, target, @pointer_checks, opts)
     press = press_opts(opts)
     clicks = max(Keyword.get(opts, :click_count, 1), 1)
 
-    act(runtime, window_id, aimed(element, point, model), fn ->
+    runtime
+    |> act(window_id, aimed(element, point, model), fn ->
       input!(runtime, window_id, :move, point)
 
       for count <- 1..clicks do
@@ -600,7 +584,20 @@ defmodule GPUI.Inspector do
         input!(runtime, window_id, :up, point, [clicks: count] ++ press)
       end
     end)
+    |> opened_select(element)
   end
+
+  # Opening a select changes nothing in the app: say how to choose in it.
+  defp opened_select(%{events: [], effect: effect} = result, %{type: type} = element)
+       when type in [:ui_select, :ui_combobox] do
+    hint =
+      "; a click only opens #{Model.describe(element)}: click it with option: LABEL " <>
+        "(--option) or use select_option to choose one"
+
+    %{result | effect: %{effect | verdict: effect.verdict <> hint}}
+  end
+
+  defp opened_select(result, _element), do: result
 
   @doc "Double-clicks `target` (a second press and release with click count 2); as `click/3`."
   @spec dblclick(GenServer.server(), target(), keyword()) :: map()
@@ -1390,6 +1387,208 @@ defmodule GPUI.Inspector do
   defp clock_caret(caret, _action),
     do: raise(ArgumentError, "clock caret must be :hide or :initial, got: #{inspect(caret)}")
 
+  ## Environment
+
+  @doc """
+  The app's UI scale (`GPUI.Display.Native`'s `:ui_scale`, how much bigger than written
+  its templates' lengths are). Without `scale`, reads it. A positive number sets it and
+  `:system` makes it follow the system's text size from then on (a number stops
+  following). Every window lays out again at the new scale and its root view hears
+  `handle_info({:ui_scale, scale}, assigns)`. Returns `%{ui_scale:, system:}` (`system:
+  true` while it follows the system's text size), after a change once the app is quiet
+  and drawn.
+  """
+  @spec ui_scale(GenServer.server(), number() | :system | nil) :: %{
+          ui_scale: float(),
+          system: boolean()
+        }
+  def ui_scale(runtime, scale \\ nil)
+  def ui_scale(runtime, nil), do: environment!(runtime, :ui_scale)
+
+  def ui_scale(runtime, :system), do: change_environment!(runtime, {:ui_scale, :system})
+
+  def ui_scale(runtime, scale) when is_number(scale) and scale > 0,
+    do: change_environment!(runtime, {:ui_scale, scale})
+
+  def ui_scale(_runtime, scale),
+    do:
+      raise(
+        ArgumentError,
+        "ui_scale must be a positive number or :system, got: #{inspect(scale)}"
+      )
+
+  @doc """
+  The system's text size setting as the app reads it (`GPUI.Display.Native.system_text_scale/0`,
+  `1.0` at the default size). Without `scale`, reads it. A positive number simulates the
+  user changing the setting to it: an app following the setting (`ui_scale: :system`)
+  reacts exactly as to the real change, laying out again at the new scale with its root
+  views hearing `{:ui_scale, scale}`. `:system` ends the simulation, which reads as a
+  change back to the real setting. The operating system's setting is never touched. The
+  simulation is the native application's, so every display in it that follows the system
+  sees it. Returns `%{text_scale:, simulated:, ui_scale:, system:}` (the last two are
+  this app's UI scale, as `ui_scale/2`), after a change once the app is quiet and drawn.
+  """
+  @spec text_scale(GenServer.server(), number() | :system | nil) :: %{
+          text_scale: float(),
+          simulated: boolean(),
+          ui_scale: float(),
+          system: boolean()
+        }
+  def text_scale(runtime, scale \\ nil)
+
+  def text_scale(runtime, nil),
+    do: Map.merge(environment!(runtime, :text_scale), environment!(runtime, :ui_scale))
+
+  def text_scale(runtime, :system) do
+    change_environment!(runtime, {:text_scale, :system})
+    text_scale(runtime)
+  end
+
+  def text_scale(runtime, scale) when is_number(scale) and scale > 0 do
+    change_environment!(runtime, {:text_scale, scale})
+    text_scale(runtime)
+  end
+
+  def text_scale(_runtime, scale),
+    do:
+      raise(
+        ArgumentError,
+        "text_scale must be a positive number or :system, got: #{inspect(scale)}"
+      )
+
+  @doc """
+  The light or dark appearance the app's windows report. Without `mode`, reads it.
+  `:light` or `:dark` makes every window report it as if the user had switched the
+  system's appearance: views exporting `handle_window_event/3` hear `:appearance` with the
+  new value, and what follows it (a theme the view picks, say) follows. `:system` reports
+  the system's again. The operating system's setting is never touched, and the window
+  frame the system draws keeps the system's look. Returns `%{appearance: :light | :dark,
+  simulated:}`, after a change once the app is quiet and drawn.
+  """
+  @spec appearance(GenServer.server(), :light | :dark | :system | nil) :: %{
+          appearance: :light | :dark,
+          simulated: boolean()
+        }
+  def appearance(runtime, mode \\ nil)
+  def appearance(runtime, nil), do: environment!(runtime, :appearance)
+
+  def appearance(runtime, mode) when mode in [:light, :dark, :system],
+    do: change_environment!(runtime, {:appearance, mode})
+
+  def appearance(_runtime, mode),
+    do:
+      raise(
+        ArgumentError,
+        "appearance must be :light, :dark or :system, got: #{inspect(mode)}"
+      )
+
+  @doc """
+  The app's clipboard: `:get` reads its text, `{:set, text}` puts `text` on it (as
+  copying does: the app's paste, Cmd/Ctrl+V, takes it), `:clear` empties it. Returns
+  `%{text: text}`, the text it holds after, `nil` when it holds none. Headless, the
+  clipboard is the process's own; otherwise it is the system's, shared with other apps.
+  """
+  @spec clipboard(GenServer.server(), :get | :clear | {:set, String.t()}) :: %{
+          text: String.t() | nil
+        }
+  def clipboard(runtime, request \\ :get)
+
+  def clipboard(runtime, request) when request in [:get, :clear],
+    do: environment!(runtime, {:clipboard, request})
+
+  def clipboard(runtime, {:set, text} = request) when is_binary(text),
+    do: environment!(runtime, {:clipboard, request})
+
+  def clipboard(_runtime, request),
+    do:
+      raise(
+        ArgumentError,
+        "clipboard takes :get, :clear or {:set, text}, got: #{inspect(request)}"
+      )
+
+  # What the change sends the app (UI scale and appearance events) is handled, and every
+  # window is quiet and drawn, before the result is returned.
+  defp change_environment!(runtime, request) do
+    result = environment!(runtime, request)
+    _ = Runtime.drain_events(runtime)
+    for %{id: id} <- Runtime.windows(runtime), do: settle(runtime, window: id)
+    result
+  end
+
+  defp environment!(runtime, request) do
+    case Runtime.environment(runtime, request) do
+      {:ok, result} ->
+        result
+
+      {:error, :unsupported} ->
+        raise ArgumentError, "this display has no UI scale, appearance or clipboard control"
+
+      {:error, reason} ->
+        raise ArgumentError, "#{inspect(request)} failed: #{inspect(reason)}"
+    end
+  end
+
+  ## Recording a person's session
+
+  @doc """
+  Starts recording what a person does in the app's windows with the real mouse and
+  keyboard into a flow (`GPUI.Inspector.Recorder`): clicks, double and right clicks,
+  drags, wheel turns, typing (one `fill` per input with the text it ended up showing,
+  `type` elsewhere), other keys (`press`), choices in selects (`select_option`), files
+  dragged in (`drop_files`) and answers to system file dialogs (`file_chooser`, queued
+  before the action that opened the dialog). Targets are the element's `#id`, else its
+  role and name, else its text. Input the inspector itself sends is not recorded.
+
+  Options: `:path` (the flow is written there as it grows, and on `record_stop/1`),
+  `:name` (the flow's), `:window` (only this window). Returns the recorder; fails when
+  the app runs headless (its windows get no real input).
+  """
+  @spec record_start(GenServer.server(), keyword()) :: {:ok, pid()} | {:error, String.t()}
+  def record_start(runtime, opts \\ []), do: GPUI.Inspector.Recorder.start(runtime, opts)
+
+  @doc """
+  Stops a recording `record_start/2` started; returns `%{name:, steps:, path:}`, the
+  flow's steps ready for `GPUI.Inspector.Flow.write!/2` and where it was written.
+  """
+  @spec record_stop(pid()) :: %{name: String.t(), steps: [map()], path: Path.t() | nil}
+  def record_stop(recorder), do: GPUI.Inspector.Recorder.stop(recorder)
+
+  ## Performance
+
+  @doc """
+  How fast the windows drew and how much memory the app holds, since mark `:since`
+  (default `"default"`; without that mark, since each window opened): for each window
+  (`:window` for one) the `frames` drawn, their average, 95th percentile and slowest
+  build-and-paint time (`avg_ms`, `p95_ms`, `max_ms`) and how many took over `:slow_ms`
+  (default 16.7 ms: a 60 Hz frame); `memory` with the BEAM's (`beam_mb`) and
+  the process's resident memory (`rss_mb`) and, from a mark, their growth
+  (`beam_growth_mb`, `rss_growth_mb`). `gc: true` collects garbage before reading memory.
+
+  `mark: name` (or `true` for `"default"`) then takes that mark, after collecting
+  garbage, so the next call measures from here. Mark after warming the app up, act, and
+  measure (or `expect perf:`). See `GPUI.Inspector.Perf`.
+  """
+  @spec perf(GenServer.server(), keyword()) :: map()
+  def perf(runtime, opts \\ []) do
+    name = to_string(opts[:since] || "default")
+    since = Perf.get_mark(runtime, name)
+
+    report =
+      runtime
+      |> Perf.measure(since, Keyword.take(opts, [:window, :slow_ms, :gc]))
+      |> Map.put(:since, since && name)
+
+    case opts[:mark] do
+      mark when mark in [nil, false] ->
+        report
+
+      mark ->
+        mark = if mark == true, do: "default", else: to_string(mark)
+        Perf.mark(runtime, mark)
+        Map.put(report, :mark, mark)
+    end
+  end
+
   ## Waiting and observing
 
   @doc """
@@ -1462,6 +1661,11 @@ defmodule GPUI.Inspector do
       most `max` (default 0) problems, of `severity` `"error"` only when given;
     * `announced: pattern` - a live region announced text matching `pattern` (as
       `text:`), since the `since:` mark when given (see `announcements/2`).
+    * `perf: %{max_frame_ms:, p95_frame_ms:, avg_frame_ms:, slow_frames:, min_frames:,
+      memory_growth_mb:, beam_growth_mb:, since:, slow_ms:}` - what was drawn and how
+      memory grew since mark `since` (see `perf/2`) stays within these limits, checked
+      once (`GPUI.Inspector.Perf.expect/3`; `target` is ignored, `:window` checks one
+      window).
 
   Returns `%{pass: true, observed: value}`; raises with the last observed value when it
   never held.
@@ -1471,6 +1675,9 @@ defmodule GPUI.Inspector do
     assertion = Map.new(assertion, fn {key, value} -> {to_atom_key(key), value} end)
 
     cond do
+      Map.has_key?(assertion, :perf) ->
+        Perf.expect(runtime, assertion.perf, opts)
+
       Map.has_key?(assertion, :screenshot) ->
         Screenshot.expect(runtime, target, assertion, opts)
 
@@ -1482,6 +1689,15 @@ defmodule GPUI.Inspector do
     end
   end
 
+  @typedoc "What a passing `expect/4` returns: the assertion that held and what was observed."
+  @type passed :: %{pass: true, assertion: %{atom() => term()}, observed: term()}
+
+  @doc false
+  # The one shape of a passing expectation, whichever kind it is.
+  @spec passed(atom(), term(), term()) :: passed()
+  def passed(kind, expected, observed),
+    do: %{pass: true, assertion: %{kind => expected}, observed: observed}
+
   defp expect_a11y(runtime, assertion, opts) do
     window_id = window_id(runtime, opts)
     exact = assertion[:exact] == true or opts[:exact] == true
@@ -1490,7 +1706,7 @@ defmodule GPUI.Inspector do
 
     case poll(runtime, window_id, opts, fn _model -> {:observed, observe.()} end, holds?) do
       {:ok, observed} ->
-        %{pass: true, assertion: %{kind => expected}, observed: observed}
+        passed(kind, expected, observed)
 
       {:timeout, observed} ->
         raise ArgumentError,
@@ -1575,7 +1791,7 @@ defmodule GPUI.Inspector do
 
     case poll(runtime, window_id, opts, observe, holds?) do
       {:ok, observed} ->
-        %{pass: true, assertion: %{kind => expected}, observed: observed}
+        passed(kind, expected, observed)
 
       {:timeout, observed} ->
         subject = if kind == :assigns, do: "assigns", else: Locator.describe(target)
@@ -1587,7 +1803,7 @@ defmodule GPUI.Inspector do
   end
 
   @assertions ~w(text value visible hidden enabled disabled checked focused count assigns
-                 tab_order a11y announced)a
+                 tab_order a11y announced perf)a
   @screenshot_options ~w(screenshot max_diff_pixels max_diff_pixel_ratio threshold mask
                          animations caret update dir)a
 

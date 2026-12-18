@@ -23,6 +23,7 @@ defmodule Mix.Tasks.Gpui.Inspect do
   `effect` verdict):
 
       mix gpui.inspect click TARGET [--modifiers shift,primary] [--button right]
+      mix gpui.inspect click SELECT --option OPTION  # open a select and choose (label or value)
       mix gpui.inspect dblclick | hover | focus TARGET
       mix gpui.inspect fill TARGET TEXT          # replace an input's text
       mix gpui.inspect clear | check | uncheck TARGET
@@ -61,8 +62,14 @@ defmodule Mix.Tasks.Gpui.Inspect do
       mix gpui.inspect expect a11y MAX           # at most MAX audit findings, or a JSON
                                                  # object {"max", "rules", "exclude", ...}
       mix gpui.inspect expect announced TEXT [--since MARK] [--exact]
+      mix gpui.inspect expect perf '{"max_frame_ms": 50, "memory_growth_mb": 20}'
+                                                 # frame times and memory growth since a
+                                                 # perf mark ("since": NAME) within limits
       mix gpui.inspect clock [pause | resume | finish | advance MS] [--caret initial]
                                                  # animation time; none: its state
+      mix gpui.inspect perf [SINCE] [--mark NAME] [--slow-ms MS] [--gc]
+                                                 # frames per window (avg/p95/max ms, slow)
+                                                 # and memory since a mark; --mark takes one
       mix gpui.inspect settle                    # until quiet and drawn
       mix gpui.inspect wait_for QUERY [--gone]
       mix gpui.inspect mark                      # then: logs --since MARK [--level warning]
@@ -70,6 +77,15 @@ defmodule Mix.Tasks.Gpui.Inspect do
       mix gpui.inspect health | attest | capabilities | specs
       mix gpui.inspect reload                    # recompile edited code into the running app
       mix gpui.inspect eval 'CODE'               # Elixir in the app; `runtime` is bound
+
+  The app's environment (each without an argument reads it):
+
+      mix gpui.inspect ui_scale [SCALE | system] # the app's UI scale, or follow the system's
+      mix gpui.inspect text_scale [SCALE | system]  # simulate the system's text size
+                                                 # setting (system: the real one again)
+      mix gpui.inspect appearance [light | dark | system]  # the windows' appearance,
+                                                 # without the OS setting
+      mix gpui.inspect clipboard [get | set TEXT | clear]
 
   Accessibility (`GPUI.Inspector.A11y`, `GPUI.Inspector.Announcements`):
 
@@ -80,8 +96,13 @@ defmodule Mix.Tasks.Gpui.Inspect do
 
   Recording and replaying (`GPUI.Inspector.Trace`, `GPUI.Inspector.Flow`):
 
-      mix gpui.inspect trace_start [DIR] [--name NAME] [--no-screenshots]
+      mix gpui.inspect trace_start [DIR] [--name NAME] [--no-screenshots] [--video [--fps 10]]
+                                                 # --video: DIR/video.png, an animated PNG
       mix gpui.inspect trace_stop                # writes DIR/index.html and DIR/flow.json
+      mix gpui.inspect record_start [FLOW.json] [--name NAME] [--window ID]
+                                                 # a person's clicks and typing become a
+      mix gpui.inspect record_stop               # flow, written as it grows (needs a
+                                                 # visible window; or `mix gpui.record`)
       mix gpui.inspect run_flow FLOW.json [--trace DIR] [--no-health] [--update-screenshots]
 
   Every command between `trace_start` and `trace_stop` is a step of the trace; open its
@@ -119,6 +140,7 @@ defmodule Mix.Tasks.Gpui.Inspect do
     steps: :integer,
     modifiers: :string,
     button: :string,
+    option: :string,
     into: :string,
     target: :string,
     within: :string,
@@ -148,7 +170,12 @@ defmodule Mix.Tasks.Gpui.Inspect do
     exclude: :string,
     pixels: :boolean,
     reverse: :boolean,
-    max: :integer
+    max: :integer,
+    mark: :string,
+    slow_ms: :float,
+    gc: :boolean,
+    video: :boolean,
+    fps: :integer
   ]
 
   @impl Mix.Task
@@ -179,6 +206,9 @@ defmodule Mix.Tasks.Gpui.Inspect do
 
   defp command_args("screenshot", [path], opts),
     do: %{path: Path.expand(path), target: opts[:target] && target(opts[:target])}
+
+  defp command_args("click", [target], opts),
+    do: Map.merge(press(opts), %{target: target(target), option: opts[:option]})
 
   defp command_args(action, [target], opts) when action in @actions,
     do: Map.put(press(opts), :target, target(target))
@@ -232,6 +262,23 @@ defmodule Mix.Tasks.Gpui.Inspect do
 
   defp command_args("opened", [], opts), do: %{clear: opts[:clear] == true}
 
+  defp command_args(cmd, [], _opts) when cmd in ~w(ui_scale text_scale), do: %{}
+
+  defp command_args(cmd, ["system"], _opts) when cmd in ~w(ui_scale text_scale),
+    do: %{scale: "system"}
+
+  defp command_args(cmd, [scale], _opts) when cmd in ~w(ui_scale text_scale),
+    do: %{scale: number(scale)}
+
+  defp command_args("appearance", [], _opts), do: %{}
+
+  defp command_args("appearance", [mode], _opts) when mode in ~w(light dark system),
+    do: %{mode: mode}
+
+  defp command_args("clipboard", args, _opts) when args in [[], ["get"]], do: %{}
+  defp command_args("clipboard", ["set", text], _opts), do: %{set: text}
+  defp command_args("clipboard", ["clear"], _opts), do: %{clear: true}
+
   defp command_args("clock", [], opts), do: %{caret: opts[:caret]}
 
   defp command_args("clock", [action], opts) when action in ~w(pause resume finish),
@@ -255,6 +302,13 @@ defmodule Mix.Tasks.Gpui.Inspect do
       max when is_integer(max) -> %{a11y: %{max: max}}
       %{} = options -> %{a11y: options}
       _other -> Mix.raise("expect a11y takes a number or a JSON object, got: #{limit}")
+    end
+  end
+
+  defp command_args("expect", ["perf", limits], _opts) do
+    case json_value(limits) do
+      %{} = limits -> %{perf: limits}
+      _other -> Mix.raise("expect perf takes a JSON object of limits, got: #{limits}")
     end
   end
 
@@ -303,13 +357,28 @@ defmodule Mix.Tasks.Gpui.Inspect do
   defp command_args("logs", [], opts), do: %{since: opts[:since], level: opts[:level]}
   defp command_args("eval", [code], _opts), do: %{code: code}
 
+  defp command_args("perf", since, opts) when length(since) <= 1,
+    do: %{since: List.first(since), mark: opts[:mark], slow_ms: opts[:slow_ms], gc: opts[:gc]}
+
   defp command_args("trace_start", [], opts),
-    do: %{name: opts[:name], screenshots: opts[:screenshots]}
+    do: %{
+      name: opts[:name],
+      screenshots: opts[:screenshots],
+      video: opts[:video],
+      fps: opts[:fps]
+    }
 
   defp command_args("trace_start", [dir], opts),
     do: Map.put(command_args("trace_start", [], opts), :path, Path.expand(dir))
 
   defp command_args("trace_stop", [], _opts), do: %{}
+
+  defp command_args("record_start", [], opts), do: %{name: opts[:name]}
+
+  defp command_args("record_start", [path], opts),
+    do: Map.put(command_args("record_start", [], opts), :path, Path.expand(path))
+
+  defp command_args("record_stop", [], _opts), do: %{}
 
   defp command_args("run_flow", [path], opts),
     do: %{

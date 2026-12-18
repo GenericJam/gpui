@@ -28,14 +28,18 @@ defmodule GPUI.Runtime do
 
   @call_timeout 5_000
   @capture_timeout 30_000
-  # Display callbacks the runtime forwards for `GPUI.Inspector`.
+  # Display callbacks the runtime forwards (for `GPUI.Inspector`, and streams).
   @display_calls [
+    :open_stream,
     :inspect_layout,
     :inject_input,
     :inspect_window,
     :capture_window,
     :native_ui,
-    :clock
+    :clock,
+    :environment,
+    :observe_input,
+    :frame_times
   ]
   @event_history_limit 1_000
   @sync_retry_interval 50
@@ -131,6 +135,29 @@ defmodule GPUI.Runtime do
   def drop_resource(runtime, id),
     do: GenServer.call(runtime, {:drop_resource, id}, @call_timeout)
 
+  @doc """
+  Opens a streamed image resource: live video or camera frames that every
+  `<img raster={GPUI.ResourceRef.new(id, :raster)}>` shows in place, pushed with
+  `GPUI.Stream.push/3` from any process without replacing a resource or rendering a view
+  per frame (see `GPUI.Stream`).
+
+  `opts` are the frames' default layout: `:format` (`:jpeg`, the default, `:rgba`,
+  `:bgra`, `:nv12` or `:yuy2`), `:width` and `:height` (pixels, for raw formats) and
+  `:stride` (bytes from one row to the next, for padded rows). The stream lives until
+  `GPUI.Stream.close/1`, until its owner exits (the calling process, or the `:owner`
+  pid) or until the runtime stops; opening an id that is streaming closes the old
+  stream. Displays without streams return `{:error, :unsupported}`.
+  """
+  @spec stream_resource(GenServer.server(), String.Chars.t(), keyword()) ::
+          {:ok, GPUI.Stream.t()} | {:error, term()}
+  def stream_resource(runtime, id, opts \\ []),
+    do:
+      GenServer.call(
+        runtime,
+        {:display_call, :open_stream, [to_string(id), Keyword.put_new(opts, :owner, self())]},
+        @call_timeout
+      )
+
   @doc "Validates and dispatches one explicit typed event and synchronizes the resulting snapshot."
   @spec dispatch_event(GenServer.server(), map()) ::
           {:ok, map(), GPUI.Snapshot.t()} | {:error, error()}
@@ -206,7 +233,11 @@ defmodule GPUI.Runtime do
   """
   @spec native_ui(
           GenServer.server(),
-          :describe | :clear_answers | :take_opened | {:queue_answer, [String.t()] | :cancel}
+          :describe
+          | :clear_answers
+          | :take_opened
+          | :take_answered
+          | {:queue_answer, [String.t()] | :cancel}
         ) ::
           {:ok, map()} | {:error, term()}
   def native_ui(runtime, request),
@@ -221,10 +252,56 @@ defmodule GPUI.Runtime do
   def clock(runtime, request),
     do: GenServer.call(runtime, {:display_call, :clock, [request]}, @capture_timeout)
 
+  @doc """
+  The app's environment: UI scale, system text size, appearance and clipboard (see
+  `c:GPUI.Display.environment/2` and `GPUI.Inspector`). Displays without it return
+  `{:error, :unsupported}`.
+  """
+  @spec environment(GenServer.server(), GPUI.Display.environment_request()) ::
+          {:ok, map()} | {:error, term()}
+  def environment(runtime, request),
+    do: GenServer.call(runtime, {:display_call, :environment, [request]}, @capture_timeout)
+
+  @doc """
+  A window's frame times since its `since`th frame and the process's resident memory (see
+  `c:GPUI.Display.frame_times/3` and `GPUI.Inspector.perf/2`). Displays that don't time
+  frames return `{:error, :unsupported}`.
+  """
+  @spec frame_times(GenServer.server(), pos_integer(), non_neg_integer()) ::
+          {:ok, map()} | {:error, term()}
+  def frame_times(runtime, window_id, since \\ 0),
+    do:
+      GenServer.call(
+        runtime,
+        {:display_call, :frame_times, [window_id, since]},
+        @call_timeout
+      )
+
+  @doc """
+  Real platform input (what a person does in the windows) the display observed (see
+  `c:GPUI.Display.observe_input/2` and `GPUI.Inspector.record_start/2`). Displays without
+  it return `{:error, :unsupported}`.
+  """
+  @spec observe_input(GenServer.server(), :start | :drain | :stop) ::
+          {:ok, [map()]} | {:error, term()}
+  def observe_input(runtime, action) when action in [:start, :drain, :stop],
+    do: GenServer.call(runtime, {:display_call, :observe_input, [action]}, @call_timeout)
+
   @doc "Dispatches real pointer or key input into a window (see `GPUI.Inspector`)."
   @spec inject_input(GenServer.server(), pos_integer(), map()) :: :ok | {:error, term()}
   def inject_input(runtime, window_id, input),
     do: GenServer.call(runtime, {:display_call, :inject_input, [window_id, input]}, @call_timeout)
+
+  @doc """
+  Takes keyboard focus away from whatever has it in `window` (its key or id), as Esc
+  does: the window's plain-key shortcuts (Space, Enter) reach the window again instead of
+  a focused button. Asynchronous, so a view's callbacks can call it too; it takes effect
+  after the event being handled. Does nothing for an unknown window or on a display that
+  takes no input.
+  """
+  @spec blur(GenServer.server(), GPUI.WindowSpec.key() | pos_integer()) :: :ok
+  def blur(runtime, window) when is_binary(window) or (is_integer(window) and window > 0),
+    do: GenServer.cast(runtime, {:blur, window})
 
   @impl GenServer
   def init(opts) do
@@ -471,6 +548,21 @@ defmodule GPUI.Runtime do
         [window_id, generation, timeout],
         from
       )
+
+    {:noreply, state}
+  end
+
+  @impl GenServer
+  def handle_cast({:blur, window}, state) do
+    with %{id: window_id} <-
+           state.session
+           |> GPUI.Session.windows()
+           |> Enum.find(&(&1.id == window or &1.key == window)),
+         true <- function_exported?(state.display_module, :inject_input, 3) do
+      {display_module, display} = {state.display_module, state.display}
+      input = %{kind: "blur", x: 0, y: 0}
+      {:ok, _pid} = Task.start(fn -> display_module.inject_input(display, window_id, input) end)
+    end
 
     {:noreply, state}
   end

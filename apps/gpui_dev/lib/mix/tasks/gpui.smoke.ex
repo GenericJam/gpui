@@ -9,6 +9,7 @@ defmodule Mix.Tasks.Gpui.Smoke do
       mix gpui.smoke smoke/save_profile.json --headless
       mix gpui.smoke --command "mix run --no-halt priv/app.exs" --junit _build/smoke.xml
       mix gpui.smoke flows/ --endpoint /tmp/app.json  # an app that is already running
+      mix gpui.smoke --jobs 4                         # four headless instances at once
 
   Flows are JSON files of inspector commands; a trace's `flow.json` is one
   (`mix gpui.inspect trace_start`, drive the app, `trace_stop`; or the dev server's
@@ -32,6 +33,11 @@ defmodule Mix.Tasks.Gpui.Smoke do
     * `--timeout MS` — how long to wait for the app to be drivable (default 120000)
     * `--endpoint FILE` / `--app NAME` — drive an app that is already running (started
       with `GPUI_INSPECT=1`) instead of launching one; it is left running
+    * `--jobs N` — run the flows on N headless instances of the app at once, each with
+      its own data: `GPUI_SMOKE_DATA_DIR`, XDG data/config/cache/state directories and
+      `TMPDIR` under `ARTIFACTS/jobs/<n>/`, and `GPUI_SMOKE_JOB` (point the app's files
+      there through these). Each line names the job that ran the flow; the summary covers
+      them all and the run fails when any flow failed
     * `--retries N` — run a failed flow up to N more times (default 0)
     * `--artifacts-dir DIR` — where each flow is traced (default `_build/gpui_smoke`):
       `DIR/<flow>-<hash of its file>/index.html` with screenshots of every step. Traces
@@ -53,7 +59,7 @@ defmodule Mix.Tasks.Gpui.Smoke do
 
   use Mix.Task
 
-  alias GPUI.DevServer.{Launcher, Smoke}
+  alias GPUI.DevServer.{Smoke, Targets}
   alias GPUI.Inspector.{Client, Flow}
 
   @switches [
@@ -64,6 +70,7 @@ defmodule Mix.Tasks.Gpui.Smoke do
     timeout: :integer,
     endpoint: :string,
     app: :string,
+    jobs: :integer,
     retries: :integer,
     artifacts_dir: :string,
     junit: :string,
@@ -86,17 +93,19 @@ defmodule Mix.Tasks.Gpui.Smoke do
         {:error, message} -> Mix.raise(message)
       end
 
-    {:ok, _} = Application.ensure_all_started(:phoenix_pubsub)
-
-    {:ok, sup} =
-      Supervisor.start_link([{Phoenix.PubSub, name: GPUI.DevServer.PubSub}, Launcher],
-        strategy: :one_for_one
-      )
+    sup = Targets.start_launcher()
+    artifacts = Path.expand(opts[:artifacts_dir] || @default_artifacts)
 
     try do
-      target = target!(opts)
-      results = run_flows(flows, target, opts)
-      if target.launched, do: Launcher.stop(@handle)
+      targets = targets!(opts, artifacts)
+
+      results =
+        try do
+          run_flows(flows, targets, opts, artifacts)
+        after
+          Enum.each(targets, &Targets.stop/1)
+        end
+
       report(results, opts)
     after
       Supervisor.stop(sup)
@@ -110,6 +119,11 @@ defmodule Mix.Tasks.Gpui.Smoke do
       do: Mix.raise("unknown option(s): #{Enum.map_join(invalid, ", ", &elem(&1, 0))}")
 
     if Keyword.get(opts, :retries, 0) < 0, do: Mix.raise("--retries must be 0 or more")
+    if Keyword.get(opts, :jobs, 1) < 1, do: Mix.raise("--jobs must be 1 or more")
+
+    if Keyword.get(opts, :jobs, 1) > 1 and (opts[:endpoint] || opts[:app]),
+      do: Mix.raise("--jobs launches its own instances; it can't drive --endpoint or --app")
+
     {opts, paths}
   end
 
@@ -120,86 +134,90 @@ defmodule Mix.Tasks.Gpui.Smoke do
     end
   end
 
-  ## The app
+  ## The apps
 
-  defp target!(opts) do
+  defp targets!(opts, artifacts) do
     cond do
-      opts[:endpoint] -> attach!(file: Path.expand(opts[:endpoint]))
-      opts[:app] -> attach!(app: opts[:app])
-      true -> launch!(opts)
+      opts[:endpoint] -> [attach!(file: Path.expand(opts[:endpoint]))]
+      opts[:app] -> [attach!(app: opts[:app])]
+      Keyword.get(opts, :jobs, 1) == 1 -> [launch!(@handle, opts, %{})]
+      true -> launch_jobs!(opts, artifacts)
     end
   end
 
   defp attach!(how) do
-    case Client.endpoint(how) do
-      {:ok, endpoint} ->
-        info("Driving #{endpoint["app"]} (os pid #{endpoint["os_pid"]})")
-        %{endpoint: endpoint, launched: false}
+    case Targets.attach(how) do
+      {:ok, target} ->
+        info("Driving #{target.endpoint["app"]} (os pid #{target.endpoint["os_pid"]})")
+        target
 
       {:error, message} ->
         Mix.raise(message)
     end
   end
 
-  defp launch!(opts) do
-    spec = %{
-      "command" => opts[:command] || Launcher.default_command(),
-      "cwd" => opts[:cwd],
-      "env" => Map.new(Keyword.get_values(opts, :env), &env_pair!/1),
-      "headless" => opts[:headless] == true,
-      "name" => @handle,
-      "timeout" => opts[:timeout] || 120_000
-    }
+  defp launch_opts(opts, env) do
+    [
+      command: opts[:command],
+      cwd: opts[:cwd],
+      env: Map.merge(Map.new(Keyword.get_values(opts, :env), &Targets.env_pair!/1), env),
+      headless: opts[:headless] == true or map_size(env) > 0,
+      timeout: opts[:timeout]
+    ]
+  end
 
-    info("Launching #{spec["command"]}#{if opts[:headless], do: " (headless)", else: ""}")
+  defp launch!(handle, opts, env) do
+    launch = launch_opts(opts, env)
+    command = opts[:command] || GPUI.DevServer.Launcher.default_command()
+    info("Launching #{command}#{if launch[:headless], do: " (headless)", else: ""}")
 
-    case Launcher.launch(spec) do
-      {:ok, %{status: :running}} ->
-        %{endpoint: endpoint!(), launched: true, timeout: spec["timeout"]}
-
-      {:ok, %{status: status}} ->
-        Launcher.stop(@handle)
-        Mix.raise("the app is still #{status} after #{spec["timeout"]} ms:\n" <> output_tail())
-
-      {:error, message} ->
-        Mix.raise("the app didn't start: " <> message)
+    case Targets.launch(handle, launch) do
+      {:ok, target} -> target
+      {:error, message} -> Mix.raise(message)
     end
   end
 
-  defp env_pair!(pair) do
-    case String.split(pair, "=", parts: 2) do
-      [key, value] when key != "" -> {key, value}
-      _ -> Mix.raise("--env takes KEY=VALUE, not #{inspect(pair)}")
+  # The first instance alone (it compiles what the others then load), the rest at once.
+  defp launch_jobs!(opts, artifacts) do
+    jobs = Keyword.fetch!(opts, :jobs)
+    info("Launching #{jobs} headless instances")
+    first = launch_job(opts, artifacts, 1)
+
+    rest =
+      2..jobs//1
+      |> Task.async_stream(&launch_job(opts, artifacts, &1), timeout: :infinity, ordered: true)
+      |> Enum.map(fn {:ok, launched} -> launched end)
+
+    case Enum.split_with([first | rest], &match?({:ok, _}, &1)) do
+      {launched, []} ->
+        Enum.map(launched, fn {:ok, target} -> target end)
+
+      {launched, [{:error, message} | _]} ->
+        Enum.each(launched, fn {:ok, target} -> Targets.stop(target) end)
+        Mix.raise(message)
     end
   end
 
-  defp endpoint! do
-    {:ok, %{endpoint_file: file}} = Launcher.info(@handle)
-    {:ok, endpoint} = Client.endpoint(file: file)
-    endpoint
-  end
-
-  defp output_tail do
-    case Launcher.output(@handle, nil, 40) do
-      {:ok, %{lines: lines}} -> Enum.join(lines, "\n")
-      {:error, _} -> ""
+  defp launch_job(opts, artifacts, job) do
+    case Targets.launch("#{@handle}-#{job}", launch_opts(opts, Smoke.job_env(artifacts, job))) do
+      {:ok, target} -> {:ok, Map.put(target, :job, job)}
+      {:error, message} -> {:error, "job #{job}: #{message}"}
     end
   end
 
   # A launched app that died during a flow is started again for the next one.
   defp revive(%{launched: true} = target) do
-    case Launcher.info(@handle) do
-      {:ok, %{status: :running}} ->
-        target
+    if Targets.running?(target) do
+      target
+    else
+      tag = job_tag(target)
+      lines = ["#{tag}the app stopped:" | Targets.exit_report(target.handle)]
+      emit(Enum.join(lines ++ ["#{tag}restarting it"], "\n  "))
 
-      {:ok, %{status: status}} ->
-        info("  the app #{status}; its last output:\n" <> indent(output_tail(), "    "))
-        info("  restarting it")
-
-        case Launcher.restart(@handle, target.timeout) do
-          {:ok, %{status: :running}} -> %{target | endpoint: endpoint!()}
-          _failed -> target
-        end
+      case Targets.restart(target) do
+        {:ok, target} -> target
+        {:error, _failed} -> target
+      end
     end
   end
 
@@ -207,15 +225,14 @@ defmodule Mix.Tasks.Gpui.Smoke do
 
   ## Flows
 
-  defp run_flows(flows, target, opts) do
-    artifacts = Path.expand(opts[:artifacts_dir] || @default_artifacts)
-    ctx = %{opts: opts, artifacts: artifacts, retries: Keyword.get(opts, :retries, 0)}
+  defp run_flows(flows, [target], opts, artifacts) do
+    ctx = context(opts, artifacts)
     info("#{length(flows)} flow(s); traces under #{artifacts}")
 
     {results, _target} =
       Enum.reduce(flows, {[], target}, fn flow, {results, target} ->
         if opts[:fail_fast] && Enum.any?(results, &(&1.status != :passed)) do
-          {[%{name: flow.name, file: flow.file, status: :not_run} | results], target}
+          {[not_run(flow) | results], target}
         else
           {result, target} = run_flow(flow, target, ctx, 1)
           {[result | results], target}
@@ -224,6 +241,26 @@ defmodule Mix.Tasks.Gpui.Smoke do
 
     Enum.reverse(results)
   end
+
+  defp run_flows(flows, targets, opts, artifacts) do
+    ctx = context(opts, artifacts)
+    info("#{length(flows)} flow(s) on #{length(targets)} jobs; traces under #{artifacts}")
+
+    Smoke.parallel(flows, targets, &run_flow(&1, &2, ctx, 1),
+      fail_fast: opts[:fail_fast] == true,
+      failed?: &(&1.status != :passed),
+      not_run: &not_run/1,
+      on_message: &info/1,
+      crashed: fn flow, message ->
+        %{name: flow.name, file: flow.file, status: :failed, attempts: 1, error: message}
+      end
+    )
+  end
+
+  defp context(opts, artifacts),
+    do: %{opts: opts, artifacts: artifacts, retries: Keyword.get(opts, :retries, 0)}
+
+  defp not_run(flow), do: %{name: flow.name, file: flow.file, status: :not_run}
 
   defp run_flow(flow, target, ctx, attempt) do
     trace = Smoke.trace_dir(ctx.artifacts, flow.file, flow.name, attempt)
@@ -241,6 +278,7 @@ defmodule Mix.Tasks.Gpui.Smoke do
       target.endpoint
       |> Client.request("run_flow", args, @flow_timeout, trace: false)
       |> flow_result(flow, attempt, trace)
+      |> Map.put(:job, target[:job])
 
     print(result, attempt, ctx.retries)
 
@@ -277,17 +315,29 @@ defmodule Mix.Tasks.Gpui.Smoke do
     }
   end
 
+  # One message per flow, so parallel jobs' lines never interleave within one.
   defp print(%{status: :passed, report: report} = result, _attempt, _retries) do
-    info("  ✓ #{result.name}  #{report["executed"]} steps, #{report["duration_ms"]} ms")
-    Enum.each(Smoke.notes(result), &info("    " <> &1))
+    lines = [
+      "  ✓ #{job_tag(result)}#{result.name}  #{report["executed"]} steps, #{report["duration_ms"]} ms"
+    ]
+
+    emit(Enum.join(lines ++ Enum.map(Smoke.notes(result), &("    " <> &1)), "\n"))
   end
 
   defp print(result, attempt, retries) do
     tries = if retries > 0, do: " (attempt #{attempt}/#{retries + 1})", else: ""
-    info("  ✗ #{result.name}#{tries}")
-    Enum.each(Smoke.failure_lines(result) ++ Smoke.notes(result), &info("    " <> &1))
-    if result.trace, do: info("    trace: #{Path.join(result.trace, "index.html")}")
+    details = Smoke.failure_lines(result) ++ Smoke.notes(result)
+    trace = if result.trace, do: ["trace: #{Path.join(result.trace, "index.html")}"], else: []
+
+    lines = [
+      "  ✗ #{job_tag(result)}#{result.name}#{tries}" | Enum.map(details ++ trace, &("    " <> &1))
+    ]
+
+    emit(Enum.join(lines, "\n"))
   end
+
+  defp job_tag(%{job: job}) when is_integer(job), do: "[#{job}] "
+  defp job_tag(_single), do: ""
 
   ## Report
 
@@ -326,8 +376,10 @@ defmodule Mix.Tasks.Gpui.Smoke do
     end
   end
 
-  defp indent(text, prefix),
-    do: text |> String.split("\n") |> Enum.map_join("\n", &(prefix <> &1))
-
   defp info(message), do: Mix.shell().info(message)
+
+  # From a parallel job, through the run's own process, so lines reach its shell whole.
+  defp emit(message) do
+    if Process.get(:smoke_coordinator), do: Smoke.say(message), else: info(message)
+  end
 end

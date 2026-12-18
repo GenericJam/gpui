@@ -2,57 +2,30 @@ defmodule GPUI.Native.HeadlessE2ETest do
   use ExUnit.Case, async: false
 
   alias GPUI.Inspector
-  alias GPUI.Inspector.Client
   alias GPUI.TestSupport.Desktop
+  alias GPUI.TestSupport.Desktop.HeadlessProcess
 
   import GPUI.TestSupport.Desktop, only: [start_runtime!: 2]
+  import HeadlessProcess, only: [request!: 2, request!: 3]
 
   @moduletag :e2e
   @moduletag timeout: 240_000
-
-  @project_root Mix.Project.project_file() |> Path.dirname()
-  @app Path.join(@project_root, "test/support/desktop/headless_app.exs")
-  @umbrella_root Path.expand("../..", @project_root)
-  @startup_timeout 120_000
 
   # Headless mode is per OS process, so the app runs in its own (`mix run`, this MIX_ENV,
   # already compiled) and is driven over its inspector endpoint.
   setup context do
     id = System.unique_integer([:positive])
     title = "GPUI Headless E2E #{id}"
-    endpoint = Path.join(System.tmp_dir!(), "gpui-headless-#{id}.json")
     opener = opener!(id)
+    # Registered first, so it runs after the app is gone.
+    on_exit(fn -> File.rm_rf(opener.dir) end)
 
-    port =
-      Port.open({:spawn_executable, System.find_executable("mix")}, [
-        :binary,
-        :exit_status,
-        :stderr_to_stdout,
-        cd: @umbrella_root,
-        args: ["run", "--no-compile", "--no-halt", @app],
-        env: [
-          {~c"MIX_ENV", to_charlist(Mix.env())},
-          {~c"GPUI_HEADLESS", ~c"1"},
-          {~c"GPUI_INSPECT", ~c"1"},
-          {~c"GPUI_INSPECT_FILE", to_charlist(endpoint)},
-          {~c"GPUI_HEADLESS_E2E_TITLE", to_charlist(title)},
-          {~c"GPUI_HEADLESS_E2E_OPEN", to_charlist(opener.target)},
-          {~c"PATH", to_charlist(opener.bin <> ":" <> System.get_env("PATH"))}
-        ]
-      ])
+    wire =
+      HeadlessProcess.start!(title, Path.join(opener.dir, "app"),
+        open: opener.target,
+        env: [{"PATH", opener.bin <> ":" <> System.get_env("PATH")}]
+      )
 
-    {:os_pid, os_pid} = Port.info(port, :os_pid)
-
-    # Gone before the next test starts: its windows closing mid-way through another test's
-    # window lookup make that lookup fail (X11 BadWindow).
-    on_exit(fn ->
-      System.cmd("kill", [to_string(os_pid)], stderr_to_stdout: true)
-      await_exit(os_pid, System.monotonic_time(:millisecond) + 10_000)
-      File.rm(endpoint)
-      File.rm_rf(opener.dir)
-    end)
-
-    wire = connect!(port, endpoint, System.monotonic_time(:millisecond) + @startup_timeout, "")
     {:ok, desktop: desktop} = Desktop.setup(context, [])
     %{wire: wire, title: title, desktop: desktop, opener: opener}
   end
@@ -268,46 +241,6 @@ defmodule GPUI.Native.HeadlessE2ETest do
 
   defp inside?({x, y}, %{"x" => left, "y" => top, "width" => width, "height" => height}),
     do: x > left and x < left + width and y > top and y < top + height
-
-  defp request!(wire, command, args \\ %{}) do
-    case Client.request(wire, command, args) do
-      {:ok, result} -> result
-      {:error, reason} -> flunk("#{command} failed: #{reason}")
-    end
-  end
-
-  # Startup of the app's own VM and native application is OS discovery, bounded by
-  # `deadline`; its output is kept for the failure message.
-  defp connect!(port, endpoint, deadline, output) do
-    receive do
-      {^port, {:data, data}} ->
-        connect!(port, endpoint, deadline, output <> data)
-
-      {^port, {:exit_status, status}} ->
-        flunk("the headless app exited (#{status}):\n#{output}")
-    after
-      100 ->
-        case File.exists?(endpoint) && Client.endpoint(file: endpoint) do
-          {:ok, wire} ->
-            wire
-
-          _not_yet ->
-            if System.monotonic_time(:millisecond) > deadline,
-              do: flunk("the headless app didn't start:\n#{output}"),
-              else: connect!(port, endpoint, deadline, output)
-        end
-    end
-  end
-
-  defp await_exit(os_pid, deadline) do
-    alive? = match?({_, 0}, System.cmd("kill", ["-0", to_string(os_pid)], stderr_to_stdout: true))
-
-    cond do
-      not alive? -> :ok
-      System.monotonic_time(:millisecond) > deadline -> flunk("the headless app didn't exit")
-      true -> Process.sleep(50) && await_exit(os_pid, deadline)
-    end
-  end
 
   defp assert_color(pixels, width, {x, y}, {r, g, b}) do
     offset = (trunc(y) * width + trunc(x)) * 4

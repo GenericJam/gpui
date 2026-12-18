@@ -160,4 +160,27 @@ defmodule GPUI.Codegen.Native.DisabledWindow do
           String.t()
         ) :: R.nif_result(term())
   defnif(clock(_runtime, _action, _milliseconds, _caret), do: real_gpui_disabled())
+
+  @nif schedule: :dirty_io
+  @spec text_scale(String.t(), R.f64()) :: R.nif_result(term())
+  defnif(text_scale(_action, _scale), do: real_gpui_disabled())
+
+  @nif schedule: :dirty_io
+  @spec appearance(R.resource(RuntimeResource.t()), String.t()) :: R.nif_result(term())
+  defnif(appearance(_runtime, _mode), do: real_gpui_disabled())
+
+  @nif schedule: :dirty_io
+  @spec clipboard(R.resource(RuntimeResource.t()), String.t(), String.t()) ::
+          R.nif_result(term())
+  defnif(clipboard(_runtime, _action, _text), do: real_gpui_disabled())
+
+  @spec frame_times(R.resource(RuntimeResource.t()), R.u64(), R.u64()) :: R.nif_result(term())
+  defnif(frame_times(_runtime, _window_id, _since), do: real_gpui_disabled())
+
+  @spec test_crash(String.t()) :: R.nif_result(term())
+  defnif(test_crash(_kind), do: real_gpui_disabled())
+
+  @nif schedule: :dirty_io
+  @spec observe_input(R.resource(RuntimeResource.t()), String.t()) :: R.nif_result(term())
+  defnif(observe_input(_runtime, _action), do: real_gpui_disabled())
 end

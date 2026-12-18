@@ -259,6 +259,48 @@ multiple view updates, install the raster once and render a reference:
 Resource references avoid copying the complete pixel payload through each later
 snapshot and work across local and remote displays.
 
+## Live video and camera frames
+
+Frames that change many times a second (a webcam, a video, a live preview) go
+through a streamed resource instead of `put_resource/3`: no resource is replaced,
+no view renders and no snapshot changes per frame, and the display decodes the
+frame off the BEAM schedulers.
+
+```elixir
+{:ok, camera} =
+  GPUI.Runtime.stream_resource(runtime, "camera", format: :nv12, width: 1280, height: 720)
+
+# For every frame the camera delivers, from any process:
+{:ok, _seq} = GPUI.Stream.push(camera, nv12_bytes)
+{:ok, _seq} = GPUI.Stream.push(camera, jpeg_bytes, format: :jpeg)
+```
+
+```elixir
+<img raster={GPUI.ResourceRef.new("camera", :raster)} label="Camera" class="w-[640px] h-[360px]" />
+```
+
+Formats are `:jpeg` (the default; the size comes from the file), `:rgba` and
+`:bgra` (4 bytes a pixel), `:nv12` and `:yuy2` (BT.601 limited range, even sizes).
+Raw formats need `:width` and `:height`, and take `:stride` for padded rows. Options
+given when opening are each push's defaults.
+
+Nothing queues. When frames come faster than the windows draw, the windows skip
+to the latest frame and the others are dropped; frames show in the order they were
+pushed. `GPUI.Stream.stats/1` counts frames pushed, presented, dropped and failed
+(a JPEG that doesn't decode), and `GPUI.Stream.await_presented/3` waits until a
+window drew a frame, for tests and for pacing a producer to the display.
+
+Until its first frame, an `img` shows the installed resource of the same id, if
+any (a still or a "connecting" picture), else nothing. Sized images scale the
+frame to fit and the UI scale applies, as for other images; inspector screenshots
+show the latest frame drawn.
+
+The stream lives until `GPUI.Stream.close/1`, until its owner exits (the process
+that opened it, or `owner: pid`) or until the runtime stops; the windows then draw
+without it. Opening an id that is streaming replaces the old stream. Displays
+without streams, such as `GPUI.Test.Display` and remote displays, return
+`{:error, :unsupported}`.
+
 ## Deterministic testing
 
 Renderer-independent helpers exercise application policy without opening native

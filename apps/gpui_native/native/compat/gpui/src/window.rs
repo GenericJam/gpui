@@ -1130,6 +1130,19 @@ enum InputModality {
     Touch,
 }
 
+// GPUI-ELIXIR PATCH: an observer of real platform input (see `observe_platform_input`).
+static PLATFORM_INPUT_OBSERVER: std::sync::OnceLock<fn(&PlatformInput, &Window)> =
+    std::sync::OnceLock::new();
+
+// GPUI-ELIXIR PATCH
+/// Shows `observer` every input event a platform window delivers (pointer, keyboard,
+/// scroll, file drops), before the window dispatches it. Input dispatched with
+/// `Window::dispatch_event` or `Window::dispatch_keystroke` (simulated input) doesn't
+/// reach it. Only the first observer set is kept.
+pub fn observe_platform_input(observer: fn(&PlatformInput, &Window)) {
+    let _ = PLATFORM_INPUT_OBSERVER.set(observer);
+}
+
 /// Holds the state for a specific window.
 pub struct Window {
     pub(crate) handle: AnyWindowHandle,
@@ -1423,7 +1436,11 @@ impl Window {
         let capslock = platform_window.capslock();
         let content_size = platform_window.content_size();
         let scale_factor = platform_window.scale_factor();
-        let appearance = platform_window.appearance();
+        // GPUI-ELIXIR PATCH: a simulated appearance (`App::simulate_window_appearance`)
+        // replaces the system's.
+        let appearance = cx
+            .simulated_window_appearance
+            .unwrap_or_else(|| platform_window.appearance());
         let text_system = Arc::new(WindowTextSystem::new(cx.text_system().clone()));
         let invalidator = WindowInvalidator::new(handle.window_id());
         let active = Rc::new(Cell::new(platform_window.is_active()));
@@ -1753,7 +1770,14 @@ impl Window {
             let mut cx = cx.to_async();
             Box::new(move |event| {
                 handle
-                    .update(&mut cx, |_, window, cx| window.dispatch_event(event, cx))
+                    .update(&mut cx, |_, window, cx| {
+                        // GPUI-ELIXIR PATCH: the input observer sees real platform input
+                        // before the window dispatches it.
+                        if let Some(observe) = PLATFORM_INPUT_OBSERVER.get() {
+                            observe(&event, window);
+                        }
+                        window.dispatch_event(event, cx)
+                    })
                     .log_err()
                     .unwrap_or(DispatchEventResult::default())
             })
@@ -2491,7 +2515,11 @@ impl Window {
     }
 
     pub(crate) fn appearance_changed(&mut self, cx: &mut App) {
-        self.appearance = self.platform_window.appearance();
+        // GPUI-ELIXIR PATCH: a simulated appearance (`App::simulate_window_appearance`)
+        // replaces the system's.
+        self.appearance = cx
+            .simulated_window_appearance
+            .unwrap_or_else(|| self.platform_window.appearance());
 
         self.appearance_observers
             .clone()

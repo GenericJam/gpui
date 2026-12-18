@@ -112,8 +112,19 @@ display's `:ui_scale` multiplies every template length into window points, so
 a `w-[96px]` element is 96 template points wide at any scale and 144 window
 points wide at a scale of 1.5. Geometry the application hears (bounds, transfer
 positions, pointer positions and text geometry) is in template points, ready to
-feed back into the template; the inspector and window sizes are in window points.
-At the default scale of 1 the two are the same.
+feed back into the template; the inspector works in window points. A window's
+`size` and `min_size` are template points too: it opens at its size times the
+scale, and a window smaller than its minimum size at a new scale grows to it. At
+the default scale of 1 the two are the same.
+
+`ui_scale: :system` follows the operating system's text size setting
+(`GPUI.Display.Native.system_text_scale/0`: Windows' Text size, macOS's
+Accessibility text size, GNOME's text scaling factor or KDE's font size): the
+display starts at it and lays every window out again when the user changes it.
+Each window's root view hears `handle_info({:ui_scale, scale}, assigns)` when the
+scale changes, whatever changed it. Under GNOME's X11 session the window scale
+already holds the text scaling factor the session started with (through
+`Xft.dpi`), so the UI scale is only the rest: 1.0 at start.
 
 Observation is opt-in and requires a non-empty `id`. Native events are emitted
 only after layout, deduplicated while geometry is unchanged, and updated after

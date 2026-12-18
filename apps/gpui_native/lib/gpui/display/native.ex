@@ -16,7 +16,13 @@ defmodule GPUI.Display.Native do
       inspector stay in window points. Geometry sent to the app (bounds, pointer, transfer
       and text geometry events) is in template points, window points divided by the scale,
       and labelled `coordinate_space: "template_points"` where it carries a label.
-      `set_ui_scale/2` changes it later.
+      A window's `size` and `min_size` are template points too: it opens at its size
+      times the scale, and when the scale changes a window smaller than its minimum size
+      at the new scale grows to it. `:system` follows the operating system's text size
+      setting (`system_text_scale/0`): the display starts at it and, whenever the setting
+      changes, lays every window out again at the new value. Each window's root view
+      hears `handle_info({:ui_scale, scale}, assigns)` whenever the scale changes after
+      start. `set_ui_scale/2` changes it later.
 
   Fonts are registered when the display starts; the family applies to every native
   window (component host).
@@ -164,6 +170,37 @@ defmodule GPUI.Display.Native do
   def clock(display, request),
     do: GenServer.call(display, {:clock, clock_args(request)}, 20_000)
 
+  @doc """
+  Real platform input the windows received (`c:GPUI.Display.observe_input/2`,
+  `GPUI.Inspector.record_start/2`). Windows of a headless display get none.
+  """
+  @impl GPUI.Display
+  def observe_input(display, action) when action in [:start, :drain, :stop],
+    do: GenServer.call(display, {:observe_input, Atom.to_string(action)})
+
+  @doc """
+  A window's frame times and the process's resident memory (`c:GPUI.Display.frame_times/3`,
+  `GPUI.Inspector.perf/2`): each frame is timed from its root view's render to the end of
+  its paint.
+  """
+  @impl GPUI.Display
+  def frame_times(display, window_id, since)
+      when is_integer(window_id) and window_id > 0 and is_integer(since) and since >= 0,
+      do: GenServer.call(display, {:frame_times, window_id, since})
+
+  @doc """
+  Opens a streamed image resource (`c:GPUI.Display.open_stream/3`,
+  `GPUI.Runtime.stream_resource/3`). Its frames go from `GPUI.Stream.push/3` to the native
+  runtime directly; a thread of the stream's own decodes them.
+  """
+  @impl GPUI.Display
+  def open_stream(display, id, opts) when is_binary(id) and is_list(opts),
+    do: GenServer.call(display, {:open_stream, id, opts})
+
+  @doc false
+  # Closes a stream it opened and lets go of it (`GPUI.Stream.close/1`).
+  def close_stream(display, stream), do: GenServer.call(display, {:close_stream, stream})
+
   defp clock_args(:status), do: {"status", 0, ""}
 
   defp clock_args({action, caret}) when action in [:pause, :resume, :finish],
@@ -181,11 +218,58 @@ defmodule GPUI.Display.Native do
 
   @doc """
   Changes the display's UI scale (see the `:ui_scale` option) and lays every window out
-  again at it.
+  again at it. `:system` follows the system's text size from now on; a number stops
+  following it.
   """
-  @spec set_ui_scale(GenServer.server(), number()) :: :ok | {:error, term()}
+  @spec set_ui_scale(GenServer.server(), number() | :system) :: :ok | {:error, term()}
+  def set_ui_scale(display, :system),
+    do: GenServer.call(display, {:set_ui_scale, :system}, @sync_timeout)
+
   def set_ui_scale(display, scale) when is_number(scale) and scale > 0,
     do: GenServer.call(display, {:set_ui_scale, scale}, @sync_timeout)
+
+  @doc """
+  The operating system's text size setting as a scale, `1.0` at the default size; what
+  `ui_scale: :system` follows.
+
+    * Windows: Settings › Accessibility › Text size (100–225 %).
+    * macOS 14 and later: System Settings › Accessibility › Display › Text size, as its
+      point size over the 13 pt default. Earlier macOS has no such setting: `1.0`.
+    * Linux: GNOME's text scaling factor (Settings › Accessibility › Large Text, or
+      `org.gnome.desktop.interface text-scaling-factor`), else KDE Plasma's general font
+      size over its 10 pt default, read through the XDG desktop portal. Without a portal,
+      `gsettings` (or `~/.config/kdeglobals` under KDE) is read instead, and changes are
+      not seen until the display starts again. Other desktops: `1.0`.
+
+  This is the setting itself. `ui_scale: :system` applies what GPUI's window scale doesn't
+  already: under GNOME's X11 session the window scale follows `Xft.dpi`, which the session
+  sets to 96 × the text scaling factor × its own scale, so the factor it had when GPUI
+  started is already in every window. There the display's UI scale is the setting divided
+  by that factor (1.0 at start; 1.2 after the user goes from 1.25 to 1.5), and that is the
+  scale views hear (`{:ui_scale, scale}`) and `GPUI.Inspector.ui_scale/2` reports. Elsewhere
+  the two are equal. While `GPUI.Inspector.text_scale/2` simulates a setting, this returns
+  the simulated one.
+  """
+  @spec system_text_scale() :: float()
+  def system_text_scale do
+    case GPUI.Native.Backend.text_scale("read", 0.0) do
+      {:ok, {scale, _simulated}} -> scale
+      {:error, _reason} -> 1.0
+    end
+  end
+
+  @doc """
+  The app's UI scale, the system text size, the windows' light or dark appearance and the
+  clipboard (`c:GPUI.Display.environment/2`, `GPUI.Inspector`). A simulated text size
+  reaches every display following the system's (`ui_scale: :system`) as a change of the
+  setting does, and a simulated appearance reaches every window as a change of the
+  system's does; neither changes the operating system's settings. The text size, the
+  appearance and the clipboard are the native application's, shared by its displays.
+  Headless (`headless?/0`) the clipboard is the process's own; otherwise the system's.
+  """
+  @impl GPUI.Display
+  def environment(display, request),
+    do: GenServer.call(display, {:environment, request}, @sync_timeout)
 
   @typedoc "A menu item: `{label, command, shortcut | nil}` or `:separator`."
   @type menu_item :: {String.t(), String.t(), String.t() | nil} | :separator
@@ -314,11 +398,21 @@ defmodule GPUI.Display.Native do
              Keyword.get(opts, :font_family)
            ),
          :ok <- initialize_theme(runtime, Keyword.get(opts, :theme)),
-         :ok <- initialize_ui_scale(runtime, Keyword.get(opts, :ui_scale)) do
+         {:ok, ui_scale} <- initialize_ui_scale(runtime, Keyword.get(opts, :ui_scale)) do
       native_ui = if GPUI.Inspector.Server.enabled?(), do: NativeUI.new()
 
       {:ok,
-       %{runtime: runtime, windows: %{}, resources: %{}, snapshot: nil, native_ui: native_ui}}
+       Map.merge(
+         %{
+           runtime: runtime,
+           windows: %{},
+           resources: %{},
+           streams: %{},
+           snapshot: nil,
+           native_ui: native_ui
+         },
+         ui_scale
+       )}
     else
       {:error, reason} -> {:stop, reason}
     end
@@ -353,20 +447,31 @@ defmodule GPUI.Display.Native do
     end
   end
 
-  # The windows' trees were read at the old scale: they are sent again to take the new one.
   def handle_call({:set_ui_scale, scale}, _from, state) do
-    with :ok <- apply_ui_scale(state.runtime, scale),
-         {:ok, state} <- resync(state) do
-      {:reply, :ok, state}
-    else
+    case set_ui_scale_state(state, scale) do
+      {:ok, state} -> {:reply, :ok, state}
+      {:error, reason} -> {:reply, {:error, reason}, state}
+    end
+  end
+
+  def handle_call({:environment, request}, _from, state) do
+    case environment_request(state, request) do
+      {:ok, reply, state} -> {:reply, {:ok, reply}, state}
       {:error, reason} -> {:reply, {:error, reason}, state}
     end
   end
 
   def handle_call(:drain_events, _from, state) do
     case GPUI.Native.Backend.drain_events(state.runtime) do
-      {:ok, events} -> {:reply, {:ok, events}, forget_closed_windows(state, events)}
-      {:error, _reason} = error -> {:reply, error, state}
+      {:ok, events} ->
+        state = forget_closed_windows(state, events)
+        native_ui = state.native_ui && NativeUI.note_events(state.native_ui, events)
+        # Changes of the UI scale since the last drain, for the windows' root views.
+        events = events ++ state.ui_scale_events
+        {:reply, {:ok, events}, %{state | native_ui: native_ui, ui_scale_events: []}}
+
+      {:error, _reason} = error ->
+        {:reply, error, state}
     end
   end
 
@@ -427,7 +532,14 @@ defmodule GPUI.Display.Native do
             else: "GPUI inspector: no file_chooser answer queued; the system dialog opens"
         )
 
-        {:reply, system_prompt(state, window_id, [event, mode, directory, name]), state}
+        reply = system_prompt(state, window_id, [event, mode, directory, name])
+
+        native_ui =
+          if reply == :ok,
+            do: NativeUI.system_prompt(state.native_ui, %{window_id: window_id, event: event}),
+            else: state.native_ui
+
+        {:reply, reply, %{state | native_ui: native_ui}}
 
       nil ->
         {:reply, system_prompt(state, window_id, [event, mode, directory, name]), state}
@@ -534,6 +646,63 @@ defmodule GPUI.Display.Native do
     {:reply, {:ok, NativeUI.describe(native_ui)}, %{state | native_ui: native_ui}}
   end
 
+  def handle_call({:native_ui, :take_answered}, _from, state) do
+    {answered, native_ui} = NativeUI.take_answered(state.native_ui)
+    {:reply, {:ok, answered}, %{state | native_ui: native_ui}}
+  end
+
+  def handle_call({:frame_times, window_id, since}, _from, state),
+    do: {:reply, GPUI.Native.Backend.frame_times(state.runtime, window_id, since), state}
+
+  # The display keeps each stream's handle, so that it lives (rather than closing when the
+  # app drops its handle) until it is closed, its owner exits or the display stops; a
+  # stream opened with the id of another replaces it.
+  def handle_call({:open_stream, id, opts}, {caller, _tag}, state) do
+    {owner, opts} = Keyword.pop(opts, :owner, caller)
+
+    with true <- is_pid(owner) || {:error, {:invalid_owner, owner}},
+         {:ok, frame} <- GPUI.Stream.frame(opts),
+         {:ok, handle} <- GPUI.Native.Backend.stream_open(state.runtime, id) do
+      {replaced, streams} = Map.pop(state.streams, id)
+      if replaced, do: Process.demonitor(elem(replaced, 0), [:flush])
+      streams = Map.put(streams, id, {Process.monitor(owner), handle})
+
+      stream = %GPUI.Stream{
+        id: id,
+        module: GPUI.Display.Native.Stream,
+        handle: {self(), handle},
+        frame: frame
+      }
+
+      {:reply, {:ok, stream}, %{state | streams: streams}}
+    else
+      {:error, reason} -> {:reply, {:error, GPUI.Display.Native.Stream.reason(reason)}, state}
+    end
+  end
+
+  def handle_call({:close_stream, handle}, _from, state) do
+    {:ok, :ok} = GPUI.Native.Backend.stream_close(handle)
+
+    case Enum.find(state.streams, fn {_id, {_monitor, kept}} -> kept == handle end) do
+      {id, {monitor, _handle}} ->
+        Process.demonitor(monitor, [:flush])
+        {:reply, :ok, %{state | streams: Map.delete(state.streams, id)}}
+
+      nil ->
+        {:reply, :ok, state}
+    end
+  end
+
+  def handle_call({:observe_input, action}, _from, state) do
+    reply =
+      case GPUI.Native.Backend.observe_input(state.runtime, action) do
+        {:ok, inputs} -> {:ok, inputs}
+        {:error, reason} -> {:error, reason}
+      end
+
+    {:reply, reply, state}
+  end
+
   def handle_call({:native_ui, :take_opened}, _from, state) do
     {opened, native_ui} = NativeUI.take_opened(state.native_ui)
     {:reply, {:ok, opened}, %{state | native_ui: native_ui}}
@@ -569,6 +738,34 @@ defmodule GPUI.Display.Native do
 
     {:reply, reply, state}
   end
+
+  # The system's text size changed (or a simulation of it started or ended).
+  @impl GenServer
+  def handle_info({:gpui_system_text_scale, scale}, %{follows_system: true} = state) do
+    case change_ui_scale(state, scale) do
+      {:ok, state} ->
+        {:noreply, state}
+
+      {:error, reason} ->
+        Logger.warning("GPUI: the system text size #{scale} not applied: #{inspect(reason)}")
+        {:noreply, state}
+    end
+  end
+
+  # A stream's owner exited: the stream closes.
+  def handle_info({:DOWN, monitor, :process, _owner, _reason}, state) do
+    case Enum.find(state.streams, fn {_id, {ref, _handle}} -> ref == monitor end) do
+      {id, {_ref, handle}} ->
+        GPUI.Native.Backend.stream_close(handle)
+        {:noreply, %{state | streams: Map.delete(state.streams, id)}}
+
+      nil ->
+        {:noreply, state}
+    end
+  end
+
+  # Also a change that arrived after the display stopped following the system's.
+  def handle_info(_message, state), do: {:noreply, state}
 
   defp system_prompt(state, window_id, [event, mode, directory, name]) do
     case GPUI.Native.Backend.prompt_path(state.runtime, window_id, event, mode, directory, name) do
@@ -631,12 +828,122 @@ defmodule GPUI.Display.Native do
 
   defp initialize_theme(_runtime, mode), do: {:error, {:invalid_theme, mode}}
 
-  defp initialize_ui_scale(_runtime, nil), do: :ok
+  defp initialize_ui_scale(runtime, scale) do
+    state = %{ui_scale: 1.0, follows_system: false, ui_scale_events: []}
 
-  defp initialize_ui_scale(runtime, scale) when is_number(scale) and scale > 0,
-    do: apply_ui_scale(runtime, scale)
+    case scale do
+      nil ->
+        {:ok, state}
 
-  defp initialize_ui_scale(_runtime, scale), do: {:error, {:invalid_ui_scale, scale}}
+      :system ->
+        with {:ok, scale} <- follow_system_text_scale(),
+             :ok <- apply_ui_scale(runtime, scale),
+             do: {:ok, %{state | ui_scale: scale, follows_system: true}}
+
+      scale when is_number(scale) and scale > 0 ->
+        with :ok <- apply_ui_scale(runtime, scale), do: {:ok, %{state | ui_scale: scale / 1}}
+
+      scale ->
+        {:error, {:invalid_ui_scale, scale}}
+    end
+  end
+
+  # The system's text size from now on: this process is sent `{:gpui_system_text_scale,
+  # scale}` whenever it changes (`handle_info/2`).
+  defp follow_system_text_scale do
+    case GPUI.Native.Backend.text_scale("follow", 0.0) do
+      {:ok, {scale, _simulated}} -> {:ok, scale}
+      {:error, reason} -> {:error, {:invalid_ui_scale, reason}}
+    end
+  end
+
+  defp set_ui_scale_state(state, :system) do
+    with {:ok, scale} <- follow_system_text_scale(),
+         do: change_ui_scale(%{state | follows_system: true}, scale)
+  end
+
+  defp set_ui_scale_state(state, scale) do
+    if state.follows_system, do: GPUI.Native.Backend.text_scale("unfollow", 0.0)
+    change_ui_scale(%{state | follows_system: false}, scale)
+  end
+
+  # The windows' trees were read at the old scale: they are sent again to take the new one,
+  # and each window's root view hears of it at the next drain.
+  defp change_ui_scale(%{ui_scale: current} = state, scale) when current == scale,
+    do: {:ok, state}
+
+  defp change_ui_scale(state, scale) do
+    with :ok <- apply_ui_scale(state.runtime, scale),
+         {:ok, state} <- resync(%{state | ui_scale: scale / 1}) do
+      events =
+        for window_id <- Map.keys(state.windows),
+            do: %{type: :ui_scale, window_id: window_id, value: scale / 1}
+
+      {:ok, %{state | ui_scale_events: state.ui_scale_events ++ events}}
+    end
+  end
+
+  defp environment_request(state, :ui_scale), do: {:ok, ui_scale_status(state), state}
+
+  defp environment_request(state, {:ui_scale, :system}),
+    do: set_environment_ui_scale(state, :system)
+
+  defp environment_request(state, {:ui_scale, scale}) when is_number(scale) and scale > 0,
+    do: set_environment_ui_scale(state, scale)
+
+  defp environment_request(state, :text_scale), do: text_scale(state, "read", 0.0)
+
+  defp environment_request(state, {:text_scale, :system}),
+    do: text_scale(state, "simulate", 0.0)
+
+  defp environment_request(state, {:text_scale, scale}) when is_number(scale) and scale > 0,
+    do: text_scale(state, "simulate", scale / 1)
+
+  defp environment_request(state, :appearance), do: appearance(state, "")
+
+  defp environment_request(state, {:appearance, mode}) when mode in [:light, :dark, :system],
+    do: appearance(state, Atom.to_string(mode))
+
+  defp environment_request(state, {:clipboard, :get}), do: clipboard(state, "read", "")
+  defp environment_request(state, {:clipboard, :clear}), do: clipboard(state, "clear", "")
+
+  defp environment_request(state, {:clipboard, {:set, text}}) when is_binary(text),
+    do: clipboard(state, "write", text)
+
+  defp environment_request(_state, request), do: {:error, {:invalid_request, request}}
+
+  defp set_environment_ui_scale(state, scale) do
+    with {:ok, state} <- set_ui_scale_state(state, scale),
+         do: {:ok, ui_scale_status(state), state}
+  end
+
+  defp ui_scale_status(state), do: %{ui_scale: state.ui_scale, system: state.follows_system}
+
+  # A simulated change reaches the followers, this display among them, as a message
+  # (`handle_info/2`) handled after this reply.
+  defp text_scale(state, action, scale) do
+    case GPUI.Native.Backend.text_scale(action, scale) do
+      {:ok, {scale, simulated}} -> {:ok, %{text_scale: scale, simulated: simulated}, state}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp appearance(state, mode) do
+    case GPUI.Native.Backend.appearance(state.runtime, mode) do
+      {:ok, {name, simulated}} ->
+        {:ok, %{appearance: String.to_existing_atom(name), simulated: simulated}, state}
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  defp clipboard(state, action, text) do
+    case GPUI.Native.Backend.clipboard(state.runtime, action, text) do
+      {:ok, text} -> {:ok, %{text: text}, state}
+      {:error, reason} -> {:error, reason}
+    end
+  end
 
   defp apply_ui_scale(runtime, scale) do
     case GPUI.Native.Backend.set_ui_scale(runtime, scale / 1) do
@@ -738,7 +1045,16 @@ defmodule GPUI.Display.Native do
   end
 
   defp window_open_config(window) do
-    Map.take(window, [:title, :size, :min_size, :resizable, :chrome, :lifecycle, :commands])
+    Map.take(window, [
+      :title,
+      :size,
+      :min_size,
+      :resizable,
+      :chrome,
+      :lifecycle,
+      :commands,
+      :release_focus
+    ])
   end
 
   defp update_or_reopen_window(runtime, %{id: id} = window) do

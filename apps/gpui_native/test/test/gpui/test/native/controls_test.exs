@@ -172,6 +172,7 @@ defmodule GPUI.Test.Native.ControlsTest do
           orientation="horizontal"
           phx-change="plan_changed"
         />
+        <button id="done" phx-click="done" accessibility_label="Done">Done</button>
       </div>
       """
     end
@@ -248,6 +249,50 @@ defmodule GPUI.Test.Native.ControlsTest do
     press(ui, :arrow_left)
 
     assert_receive {:gpui, ^ui, {:event, %{type: :change, event: "plan_changed", value: "team"}}}
+  end
+
+  test "radio arrow keys move the focus with the check, skipping disabled options",
+       %{ui: ui} do
+    render_form(ui)
+    focus(ui, "plan")
+    assert %{role: "radio", name: "Free", selected: true} = accessible(ui, :focused)
+
+    press(ui, :arrow_right)
+    assert_receive {:gpui, ^ui, {:event, %{type: :change, event: "plan_changed", value: "team"}}}
+    render_form(ui, plan: "team")
+    assert %{name: "Team", selected: true} = accessible(ui, :focused)
+
+    press(ui, :arrow_down)
+    assert_receive {:gpui, ^ui, {:event, %{type: :change, event: "plan_changed", value: "free"}}}
+    render_form(ui, plan: "free")
+    assert %{name: "Free", selected: true} = accessible(ui, :focused)
+
+    # The app turns the change down: the check and the focus stay where they were.
+    press(ui, :arrow_left)
+    assert_receive {:gpui, ^ui, {:event, %{type: :change, event: "plan_changed", value: "team"}}}
+    render_form(ui, plan: "free")
+    assert %{name: "Free", selected: true} = accessible(ui, :focused)
+  end
+
+  test "Tab enters a radio group at its checked option and leaves it in one press",
+       %{ui: ui} do
+    render_form(ui, plan: "team")
+    focus(ui, "notifications")
+
+    press(ui, :tab)
+    assert %{role: "radio", name: "Team"} = accessible(ui, :focused)
+    press(ui, :tab)
+    assert %{role: "button", name: "Done"} = accessible(ui, :focused)
+    press(ui, "shift-tab")
+    assert %{role: "radio", name: "Team"} = accessible(ui, :focused)
+    press(ui, "shift-tab")
+    assert %{role: "switch"} = accessible(ui, :focused)
+
+    # The checked option is disabled: the first enabled one is the group's stop.
+    render_form(ui, plan: "pro")
+    focus(ui, "notifications")
+    press(ui, :tab)
+    assert %{role: "radio", name: "Free"} = accessible(ui, :focused)
   end
 
   test "radio navigation follows controlled option order after rerender", %{ui: ui} do

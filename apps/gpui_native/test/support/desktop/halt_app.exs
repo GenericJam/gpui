@@ -18,6 +18,7 @@ window = fn frame ->
     chrome: :system,
     lifecycle: [],
     commands: [],
+    release_focus: true,
     root: %{
       tree: %{
         type: :div,

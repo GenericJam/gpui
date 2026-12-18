@@ -1,0 +1,142 @@
+defmodule GPUI.Inspector.EnvironmentTest do
+  # The fake display reports environment requests to the test through one shared owner.
+  use GPUI.Test, async: false
+
+  alias GPUI.Inspector
+  alias GPUI.Inspector.{Flow, Server}
+
+  # The in-memory test display with environment control that reports each request.
+  defmodule EnvironmentDisplay do
+    @behaviour GPUI.Display
+
+    @impl GPUI.Display
+    defdelegate start_link(opts), to: GPUI.Test.Display
+    @impl GPUI.Display
+    defdelegate sync(display, snapshot), to: GPUI.Test.Display
+    @impl GPUI.Display
+    defdelegate drain_events(display), to: GPUI.Test.Display
+    @impl GPUI.Display
+    defdelegate inject_event(display, event), to: GPUI.Test.Display
+
+    @impl GPUI.Display
+    def environment(_display, request) do
+      send(:persistent_term.get({__MODULE__, :owner}), {:environment, request})
+      {:ok, reply(request)}
+    end
+
+    defp reply(:ui_scale), do: %{ui_scale: 1.5, system: false}
+    defp reply({:ui_scale, _scale}), do: %{ui_scale: 1.5, system: false}
+    defp reply(:text_scale), do: %{text_scale: 1.25, simulated: true}
+    defp reply({:text_scale, _scale}), do: %{text_scale: 1.25, simulated: true}
+    defp reply(:appearance), do: %{appearance: :dark, simulated: true}
+    defp reply({:appearance, _mode}), do: %{appearance: :dark, simulated: true}
+    defp reply({:clipboard, _request}), do: %{text: "copied"}
+  end
+
+  defmodule ScaleView do
+    use GPUI.View
+
+    @impl GPUI.View
+    def render(assigns), do: ~GPUI"<text>{inspect(assigns.scales)}</text>"
+
+    @impl GPUI.View
+    def handle_info({:ui_scale, scale}, assigns),
+      do: {:noreply, %{assigns | scales: assigns.scales ++ [scale]}}
+  end
+
+  defmodule ScaleApp do
+    use GPUI.Application
+
+    @impl GPUI.Application
+    def mount(_args), do: {:ok, [window("Environment", do: root(ScaleView, scales: []))]}
+  end
+
+  setup do
+    :persistent_term.put({EnvironmentDisplay, :owner}, self())
+    :ok
+  end
+
+  test "the endpoint's arguments become the display's requests" do
+    runtime = start_runtime!(ScaleApp, display: EnvironmentDisplay)
+
+    assert %{ui_scale: 1.5, system: false} = Server.run(runtime, "ui_scale", %{})
+    assert_received {:environment, :ui_scale}
+    Server.run(runtime, "ui_scale", %{"scale" => 2})
+    assert_received {:environment, {:ui_scale, 2}}
+    Server.run(runtime, "ui_scale", %{"scale" => "system"})
+    assert_received {:environment, {:ui_scale, :system}}
+
+    # A text size change reports the app's UI scale after it too.
+    assert %{text_scale: 1.25, simulated: true, ui_scale: 1.5, system: false} =
+             Server.run(runtime, "text_scale", %{"scale" => 1.25})
+
+    assert_received {:environment, {:text_scale, 1.25}}
+    Server.run(runtime, "text_scale", %{"scale" => "system"})
+    assert_received {:environment, {:text_scale, :system}}
+
+    assert %{appearance: :dark} = Server.run(runtime, "appearance", %{"mode" => "dark"})
+    assert_received {:environment, {:appearance, :dark}}
+    Server.run(runtime, "appearance", %{"mode" => "system"})
+    assert_received {:environment, {:appearance, :system}}
+    Server.run(runtime, "appearance", %{})
+    assert_received {:environment, :appearance}
+
+    assert %{text: "copied"} = Server.run(runtime, "clipboard", %{})
+    assert_received {:environment, {:clipboard, :get}}
+    Server.run(runtime, "clipboard", %{"set" => "Grace"})
+    assert_received {:environment, {:clipboard, {:set, "Grace"}}}
+    Server.run(runtime, "clipboard", %{"clear" => true})
+    assert_received {:environment, {:clipboard, :clear}}
+
+    assert_raise ArgumentError, ~r/positive number or "system"/, fn ->
+      Server.run(runtime, "text_scale", %{"scale" => 0})
+    end
+
+    assert_raise ArgumentError, ~r/light, dark or system/, fn ->
+      Server.run(runtime, "appearance", %{"mode" => "sepia"})
+    end
+  end
+
+  test "a window's root view hears a change of its display's UI scale" do
+    runtime = start_runtime!(ScaleApp, display: EnvironmentDisplay)
+    [%{id: window_id}] = GPUI.Runtime.windows(runtime)
+
+    assert {:ok, _handled, _snapshot} =
+             GPUI.Runtime.dispatch_event(runtime, %{
+               type: :ui_scale,
+               window_id: window_id,
+               value: 1.5
+             })
+
+    assert [%{root: {ScaleView, %{scales: [1.5]}}}] = GPUI.Runtime.windows(runtime)
+
+    # A scale that isn't one doesn't reach the view.
+    assert {:ok, %{error: {:invalid_event, :value}}, _snapshot} =
+             GPUI.Runtime.dispatch_event(runtime, %{
+               type: :ui_scale,
+               window_id: window_id,
+               value: 0
+             })
+
+    assert [%{root: {ScaleView, %{scales: [1.5]}}}] = GPUI.Runtime.windows(runtime)
+  end
+
+  test "a trace's flow replays environment changes, not reads" do
+    assert Flow.replayable?("ui_scale", %{"scale" => 1.5})
+    assert Flow.replayable?("text_scale", %{"scale" => "system"})
+    assert Flow.replayable?("appearance", %{"mode" => "dark"})
+    assert Flow.replayable?("clipboard", %{"set" => "Grace"})
+    assert Flow.replayable?("clipboard", %{"clear" => true})
+
+    for cmd <- ~w(ui_scale text_scale appearance clipboard),
+        do: refute(Flow.replayable?(cmd, %{}))
+  end
+
+  test "a display without environment control says so" do
+    runtime = start_runtime!(ScaleApp)
+
+    assert_raise ArgumentError, ~r/no UI scale, appearance or clipboard/, fn ->
+      Inspector.appearance(runtime, :dark)
+    end
+  end
+end

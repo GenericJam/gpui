@@ -37,7 +37,9 @@ mix ci
   desktop drivers belong under `GPUI.TestSupport`. Do not add `GPUITest` modules.
 
 - Use the existing `GPUI.Test, native: ...` harness for control events, layout,
-  reconciliation, focus, keyboard behavior, and deterministic animation timing.
+  reconciliation, focus, keyboard behavior, and deterministic animation timing. Assert
+  roles, names, states and focus with `accessible/2` / `aria_snapshot/2` (the real
+  AccessKit tree).
   Extend its generic commands rather than introducing a parallel test framework.
 - Reserve desktop E2E for OS input delivery, native window lifecycle/chrome,
   platform integration, and representative visual captures.
@@ -78,6 +80,13 @@ mix ci
   you compare, `clock pause` / `clock advance MS` to look at an animation frame by frame
   (one that starts while paused starts at the paused time), `clock resume` when done.
   The clock is the app's, for every window.
+- Check bigger text, dark mode and copy/paste with the inspector, not the computer's
+  settings: `text_scale 1.5` acts as the user raising the system text size (an app with
+  `ui_scale: :system` lays out again and hears `{:ui_scale, 1.5}`; `text_scale system`
+  ends it), `ui_scale N` sets the app's own scale, `appearance dark|light` makes the
+  windows report that appearance as a system switch would (`appearance system` ends
+  it), `clipboard set TEXT` before the app pastes and `clipboard` after it copies.
+  Text size and appearance are the app's, for every window.
 - Queue `file_chooser` answers before the action that opens a file dialog; with none
   queued the OS dialog opens and only a person can close it. An answer no dialog used
   stays queued for the next one: `file_chooser {"clear": true}` drops them. `menu`
@@ -89,13 +98,32 @@ mix ci
   or why none did.
 - Use `eval` to put test data in place through the app's own functions. Point apps at
   scratch data and export folders through `launch`'s `env`: inputs change real data.
+- For "is it slow / does it leak": `perf {"mark": "warm"}` after warming the app up,
+  act, then `perf {"since": "warm"}` (each window's frames with avg/p95/max build-and-paint
+  ms and slow frames; BEAM and resident memory growth). Pin it in a smoke flow with
+  `expect {"perf": {"since": "warm", "max_frame_ms": ..., "memory_growth_mb": ...}}`.
+  Trace steps record the same per step.
+- When a launched app dies, read `output`: its `crash` gives the exit status or signal,
+  the native panic or fatal signal with thread and backtrace, the crash report file, the
+  OS crash report (macOS) or `coredumpctl` hint (Linux), and the last step of a trace it
+  was recording. `trace_start {"video": true}` adds `video.png` (the window, as an
+  animated PNG) to a trace when the steps' screenshots aren't enough to see what happened.
 - Record a trace while exploring or reproducing a bug: `trace_start`, drive the app,
   `trace_stop`. Its `index.html` shows every step with before/after screenshots and
   errors; its `flow.json` replays the actions and expects that succeeded. Save a flow
   that covers a fix or feature under the app's `smoke/` as a regression test, run it
   with `run_flow`, and run them all with `mix gpui.smoke` (launches the app, replays
   every flow, fails naming the failing step or a health problem; `--headless`,
-  `--junit`). Failed flows keep their trace under `_build/gpui_smoke/<flow>-<hash>/`.
+  `--junit`; `--jobs N` runs them on N headless instances, each with its own data
+  directories). Failed flows keep their trace under `_build/gpui_smoke/<flow>-<hash>/`.
+- When a person shows how to reproduce something, have them record it instead of
+  describing it: `mix gpui.record --out smoke/<name>.json` (visible window; or
+  `record_start` / `record_stop` on a running app) writes their clicks and typing as a
+  flow with `#id` targets; add the `expect` steps and keep it.
+- After a UI change, `mix gpui.monkey APP_DIR --duration 2m` throws random input at the
+  app headless and stops at the first logged error, crash, dead process or hung
+  command, printing the seed and failing step and writing a trace and a `flow.json`
+  that replays it (`mix gpui.smoke <flow> --headless`). `--exclude` destructive buttons.
 - Add a screenshot expectation (`expect {"screenshot": "<name>"}`, optionally with a
   `target`) to a smoke flow when a change is about how something looks (layout,
   styling, theme, a visual bug), not for state a text or value `expect` already pins.

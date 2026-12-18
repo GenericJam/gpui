@@ -246,6 +246,60 @@ defmodule GPUI.Codegen.Native.Window do
     clock_impl(nif_env(), runtime, action, milliseconds, caret)
   end
 
+  # The system's text size setting as a scale: `action` "read", "follow" / "unfollow"
+  # (the calling process is sent `{:gpui_system_text_scale, scale}` on every change), or
+  # "simulate" with `scale` (0: the system's setting again). Returns `{scale, simulated}`.
+  @nif schedule: :dirty_io
+  @spec text_scale(String.t(), R.f64()) :: R.nif_result(term())
+  defnif text_scale(action, scale) do
+    text_scale_impl(nif_env(), action, scale)
+  end
+
+  # The light or dark appearance the app's windows report: `mode` "" reads it, "light" or
+  # "dark" simulates it, "system" follows the system's again. Returns `{mode, simulated}`.
+  @nif schedule: :dirty_io
+  @spec appearance(R.resource(RuntimeResource.t()), String.t()) :: R.nif_result(term())
+  defnif appearance(runtime, mode) do
+    appearance_impl(nif_env(), runtime, mode)
+  end
+
+  # The app's clipboard: `action` "read", "write" (`text`) or "clear". Returns its text
+  # after, or nil.
+  @nif schedule: :dirty_io
+  @spec clipboard(R.resource(RuntimeResource.t()), String.t(), String.t()) ::
+          R.nif_result(term())
+  defnif clipboard(runtime, action, text) do
+    clipboard_impl(nif_env(), runtime, action, text)
+  end
+
+  # A window's frames after the first `since` it drew (build-and-paint milliseconds each,
+  # the most recent 4096 kept) and the process's resident memory, for
+  # `GPUI.Inspector.perf`.
+  @spec frame_times(
+          R.resource(RuntimeResource.t()),
+          R.u64(),
+          R.u64()
+        ) :: R.nif_result(term())
+  defnif frame_times(runtime, window_id, since) do
+    frame_times_impl(nif_env(), runtime, window_id, since)
+  end
+
+  # Crashes the process on purpose ("panic", "segv" or "abort"), for tests of crash
+  # reports; development builds only.
+  @spec test_crash(String.t()) :: R.nif_result(term())
+  defnif test_crash(kind) do
+    test_crash_impl(nif_env(), kind)
+  end
+
+  # Real platform input the runtime's windows received, for `GPUI.Inspector.record_start`:
+  # `action` "start" clears and starts observing, "drain" returns what was observed since
+  # the last call, "stop" returns it and stops.
+  @nif schedule: :dirty_io
+  @spec observe_input(R.resource(RuntimeResource.t()), String.t()) :: R.nif_result(term())
+  defnif observe_input(runtime, action) do
+    observe_input_impl(nif_env(), runtime, action)
+  end
+
   @type root :: %{
           required(:tree) => term()
         }
@@ -258,7 +312,8 @@ defmodule GPUI.Codegen.Native.Window do
           required(:resizable) => boolean(),
           required(:chrome) => chrome(),
           required(:lifecycle) => [Lifecycle.t()],
-          required(:commands) => [{String.t(), String.t()}],
+          required(:commands) => [{String.t(), String.t(), boolean()}],
+          required(:release_focus) => boolean(),
           required(:root) => root()
         }
 
@@ -275,7 +330,8 @@ defmodule GPUI.Codegen.Native.Window do
           required(:focus) => boolean(),
           required(:blur) => boolean(),
           required(:appearance) => boolean(),
-          required(:commands) => [{String.t(), String.t()}],
+          required(:commands) => [{String.t(), String.t(), boolean()}],
+          required(:release_focus) => boolean(),
           required(:tree) => term()
         }
 
@@ -320,6 +376,7 @@ defmodule GPUI.Codegen.Native.Window do
            blur: blur,
            appearance: appearance,
            commands: decoded.commands,
+           release_focus: decoded.release_focus,
            tree: decoded.root.tree
          }}
 

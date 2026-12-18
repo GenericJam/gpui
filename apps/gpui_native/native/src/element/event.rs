@@ -14,7 +14,9 @@ pub(crate) fn attach_accessible_action_target(
 
     let enabled = !accessibility.disabled;
     let mut element = super::apply_accessibility_semantics(element, accessibility);
-    element = element.debug_selector(|| test_id.clone());
+    element = element
+        .debug_selector(|| test_id.clone())
+        .accessibility_id(test_id.clone());
     let focus = focus.tab_stop(enabled);
     if enabled {
         if let Ok(mut handles) = runtime.focus_handles.lock() {
@@ -47,6 +49,7 @@ pub(crate) fn attach_accessible_action_target(
 pub(crate) fn apply_click_event(
     element: gpui::Div,
     element_id: String,
+    accessibility_id: Option<String>,
     event: Option<String>,
     accessibility: super::AccessibilitySemantics,
     runtime: SharedRuntime,
@@ -64,6 +67,12 @@ pub(crate) fn apply_click_event(
         element_id
     };
     let element = element.debug_selector(|| debug_selector).id(element_id);
+    // An element the app gave an id is found by it through accessibility (UI Automation's
+    // AutomationId, macOS's AXIdentifier) too.
+    let element = match accessibility_id {
+        Some(id) => element.accessibility_id(id),
+        None => element,
+    };
     let element = super::apply_window_control(element, window_control, runtime.clone(), window_id);
     let element = match item_drag_source {
         Some(source) => {

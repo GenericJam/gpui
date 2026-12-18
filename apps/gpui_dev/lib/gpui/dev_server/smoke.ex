@@ -14,7 +14,8 @@ defmodule GPUI.DevServer.Smoke do
           optional(:attempts) => non_neg_integer(),
           optional(:report) => map() | nil,
           optional(:error) => String.t() | nil,
-          optional(:trace) => Path.t() | nil
+          optional(:trace) => Path.t() | nil,
+          optional(:job) => pos_integer() | nil
         }
 
   @doc "How to record a flow, for the message when there are none."
@@ -61,7 +62,8 @@ defmodule GPUI.DevServer.Smoke do
       end
     end)
     |> case do
-      {:ok, reversed} -> {:ok, Enum.reverse(reversed)}
+      # A file named as well as found in a directory given runs once.
+      {:ok, reversed} -> {:ok, reversed |> Enum.reverse() |> Enum.uniq_by(&Path.expand/1)}
       error -> error
     end
   end
@@ -102,6 +104,140 @@ defmodule GPUI.DevServer.Smoke do
     suffix = if attempt == 1, do: "", else: "-attempt-#{attempt}"
     Path.join(Path.expand(root), "#{slug(name)}-#{binary_part(hash, 0, 8)}#{suffix}")
   end
+
+  @doc """
+  The environment parallel job `job` runs its app with, so instances share no data: its
+  own `GPUI_SMOKE_DATA_DIR`, XDG data/config/cache/state directories and `TMPDIR` under
+  `root/jobs/<job>/`, and `GPUI_SMOKE_JOB`. The directories are created.
+  """
+  @spec job_env(Path.t(), pos_integer()) :: %{String.t() => String.t()}
+  def job_env(root, job) do
+    dir = Path.join([Path.expand(root), "jobs", to_string(job)])
+
+    dirs =
+      for {name, sub} <- [
+            {"GPUI_SMOKE_DATA_DIR", "data"},
+            {"XDG_DATA_HOME", "data"},
+            {"XDG_CONFIG_HOME", "config"},
+            {"XDG_CACHE_HOME", "cache"},
+            {"XDG_STATE_HOME", "state"},
+            {"TMPDIR", "tmp"}
+          ],
+          into: %{},
+          do: {name, Path.join(dir, sub)}
+
+    Enum.each(Map.values(dirs), &File.mkdir_p!/1)
+    Map.put(dirs, "GPUI_SMOKE_JOB", to_string(job))
+  end
+
+  @doc """
+  Runs `items` on `workers`, each worker one item at a time from a shared queue (the next
+  free worker takes the next item), and returns the results in the items' order.
+  `run.(item, worker)` returns `{result, worker}`: the worker the next item gets (an app
+  restarted, say). Options:
+
+    * `:failed?` — whether a result failed (default never);
+    * `:fail_fast` — after a failure no item starts; those left get `:not_run.(item)`;
+    * `:crashed` — `fn item, message -> result end` for an item whose run raised;
+    * `:on_message` — called, in the calling process, with each `message` a run sends
+      with `say/1` (output stays with the caller, in order).
+  """
+  @spec parallel([item], [worker], (item, worker -> {result, worker}), keyword()) :: [result]
+        when item: term(), worker: term(), result: term()
+  def parallel(items, workers, run, opts \\ []) do
+    failed? = Keyword.get(opts, :failed?, fn _result -> false end)
+    crashed = Keyword.get(opts, :crashed, fn _item, message -> {:crashed, message} end)
+    coordinator = self()
+    ref = make_ref()
+
+    pids =
+      for worker <- workers do
+        spawn_link(fn -> work(coordinator, ref, worker, run, crashed) end)
+      end
+
+    queue = items |> Enum.with_index() |> :queue.from_list()
+
+    state = %{
+      queue: queue,
+      results: %{},
+      halted: false,
+      busy: length(pids),
+      on_message: Keyword.get(opts, :on_message, fn _message -> :ok end)
+    }
+
+    state = coordinate(ref, state, failed?, opts[:fail_fast] == true)
+    not_run = Keyword.get(opts, :not_run, fn _item -> :not_run end)
+
+    results =
+      Enum.reduce(:queue.to_list(state.queue), state.results, fn {item, index}, results ->
+        Map.put(results, index, not_run.(item))
+      end)
+
+    for index <- 0..(length(items) - 1)//1, do: results[index]
+  end
+
+  defp coordinate(_ref, %{busy: 0} = state, _failed?, _fail_fast), do: state
+
+  defp coordinate(ref, state, failed?, fail_fast) do
+    receive do
+      {^ref, :next, pid} ->
+        case state.halted || :queue.out(state.queue) do
+          {{:value, {item, index}}, queue} ->
+            send(pid, {ref, :item, item, index})
+            coordinate(ref, %{state | queue: queue}, failed?, fail_fast)
+
+          _empty_or_halted ->
+            send(pid, {ref, :done})
+            coordinate(ref, %{state | busy: state.busy - 1}, failed?, fail_fast)
+        end
+
+      {^ref, :result, index, result} ->
+        halted = state.halted or (fail_fast and failed?.(result))
+        state = %{state | results: Map.put(state.results, index, result), halted: halted}
+        coordinate(ref, state, failed?, fail_fast)
+
+      {:smoke_say, ^ref, message} ->
+        state.on_message.(message)
+        coordinate(ref, state, failed?, fail_fast)
+    end
+  end
+
+  @doc "From a run inside `parallel/4`: hands `message` to its `:on_message`."
+  @spec say(term()) :: :ok
+  def say(message) do
+    {coordinator, ref} = Process.get(:smoke_coordinator)
+    send(coordinator, {:smoke_say, ref, message})
+    :ok
+  end
+
+  defp work(coordinator, ref, worker, run, crashed) do
+    Process.put(:smoke_coordinator, {coordinator, ref})
+    send(coordinator, {ref, :next, self()})
+
+    receive do
+      {^ref, :item, item, index} ->
+        {result, worker} =
+          try do
+            run.(item, worker)
+          catch
+            # Whatever a run raised is that item's result; the job goes on.
+            kind, reason ->
+              {crashed.(item, failure_message(kind, reason, __STACKTRACE__)), worker}
+          end
+
+        send(coordinator, {ref, :result, index, result})
+        work(coordinator, ref, worker, run, crashed)
+
+      {^ref, :done} ->
+        :ok
+    end
+  end
+
+  defp failure_message(:error, reason, stacktrace),
+    do: Exception.message(Exception.normalize(:error, reason, stacktrace))
+
+  defp failure_message(kind, reason, stacktrace),
+    do: Exception.format_banner(kind, reason, stacktrace)
 
   @doc "Deletes `dir` when it lies strictly inside `root`; refuses anything else."
   @spec remove_inside!(Path.t(), Path.t()) :: :ok
@@ -183,25 +319,30 @@ defmodule GPUI.DevServer.Smoke do
     end
   end
 
-  @doc "The summary table: one row per flow."
+  @doc "The summary table: one row per flow (with the job that ran it, run in parallel)."
   @spec summary_lines([result()]) :: [String.t()]
   def summary_lines(results) do
+    jobs? = Enum.any?(results, &is_integer(&1[:job]))
+
     rows =
       for result <- results do
         report = result[:report] || %{}
+        job = if jobs?, do: [if(result[:job], do: to_string(result.job), else: "-")], else: []
 
-        [
-          result.name,
-          to_string(result.status),
-          steps_cell(result.status, report),
-          to_string(result[:attempts] || 0),
-          health_cell(result.status, report),
-          if(is_integer(report["duration_ms"]), do: "#{report["duration_ms"]} ms", else: "-"),
-          result[:trace] || ""
-        ]
+        job ++
+          [
+            result.name,
+            to_string(result.status),
+            steps_cell(result.status, report),
+            to_string(result[:attempts] || 0),
+            health_cell(result.status, report),
+            if(is_integer(report["duration_ms"]), do: "#{report["duration_ms"]} ms", else: "-"),
+            result[:trace] || ""
+          ]
       end
 
-    table = [["flow", "status", "steps", "attempts", "health", "time", "trace"] | rows]
+    header = ["flow", "status", "steps", "attempts", "health", "time", "trace"]
+    table = [if(jobs?, do: ["job" | header], else: header) | rows]
 
     widths =
       Enum.zip_with(table, fn column -> column |> Enum.map(&String.length/1) |> Enum.max() end)

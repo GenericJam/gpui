@@ -18,6 +18,7 @@ defmodule GPUI.UI do
   require ComponentsSchema
 
   @max_file_bytes 25 * 1_024 * 1_024
+  @max_input_lines 64
 
   @type select_option ::
           String.t()
@@ -256,10 +257,44 @@ defmodule GPUI.UI do
   Increment `focus_request` to request native focus after validation or another
   application-owned transition.
 
+  `multiline: true` makes a wrapping field that is always editable: it starts
+  `min_lines` tall (default 1), grows with its text up to `max_lines` (default 4,
+  at most #{@max_input_lines}) and then scrolls inside. With `submit_policy: "submit"`
+  (the default) Enter sends `phx-submit` and Shift+Enter inserts a newline;
+  `"newline"` makes Enter insert a newline. It reads as a multi-line text field.
+
   #{ComponentsSchema.component_options_doc(:ui_input)}
   """
   @spec input(input_options()) :: Element.t()
+  def input(assigns) when is_map(assigns) do
+    if Map.get(assigns, :multiline) == true, do: validate_multiline_input!(assigns)
+    component(:ui_input, assigns)
+  end
+
   def input(assigns), do: component(:ui_input, assigns)
+
+  defp validate_multiline_input!(assigns) do
+    min_lines = Map.get(assigns, :min_lines, 1)
+    max_lines = Map.get(assigns, :max_lines, 4)
+
+    if Map.get(assigns, :masked) == true,
+      do: raise(ArgumentError, "ui_input masked cannot be multiline")
+
+    if is_integer(max_lines) and max_lines > @max_input_lines,
+      do:
+        raise(
+          ArgumentError,
+          "ui_input max_lines must be at most #{@max_input_lines}, got: #{max_lines}"
+        )
+
+    if is_integer(min_lines) and is_integer(max_lines) and min_lines > max_lines,
+      do:
+        raise(
+          ArgumentError,
+          "ui_input min_lines must be less than or equal to max_lines, " <>
+            "got: #{min_lines} > #{max_lines}"
+        )
+  end
 
   @doc """
   Builds a persistent native GPUI Component select.

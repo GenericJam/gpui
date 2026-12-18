@@ -146,6 +146,7 @@ defmodule GPUI.MixProject do
           GPUI.Event,
           GPUI.Raster,
           GPUI.ResourceRef,
+          GPUI.Stream,
           GPUI.Schema.Extension,
           GPUI.Schema.Extension.Support,
           GPUI.Tailwind,
@@ -169,6 +170,7 @@ defmodule GPUI.MixProject do
           GPUI.Inspector.Flow,
           GPUI.Inspector.Screenshot,
           GPUI.Inspector.PNG,
+          GPUI.Inspector.Perf,
           Mix.Tasks.Gpui.Inspect
         ]
       ]
@@ -248,6 +250,7 @@ defmodule GPUI.MixProject do
       GPUI.Inspector.Flow,
       GPUI.Inspector.Screenshot,
       GPUI.Inspector.PNG,
+      GPUI.Inspector.Perf,
       Mix.Tasks.Gpui.Inspect,
       Mix.Tasks.Gpui.Release.Check
     ]

@@ -2,10 +2,11 @@ defmodule GPUI.Codegen.Native.Boundary do
   @moduledoc "Defines shared metadata and generated Elixir façades for native boundaries."
 
   @native_test_facade [
-    start: {:native_test_start, [:width, :height]},
+    start: {:native_test_start, [:width, :height, :commands, :release_focus]},
     render: {:native_test_render, [:id, :tree]},
     focus: {:native_test_focus, [:id, :target]},
     click: {:native_test_click, [:id, :target]},
+    hover: {:native_test_hover, [:id, :target]},
     drag: {:native_test_drag, [:id, :from_x, :from_y, :to_x, :to_y]},
     click_at: {:native_test_click_at, [:id, :x, :y]},
     scroll: {:native_test_scroll, [:id, :target, :delta_x, :delta_y]},
@@ -16,6 +17,7 @@ defmodule GPUI.Codegen.Native.Boundary do
     advance: {:native_test_advance, [:id, :milliseconds]},
     press: {:native_test_key, [:id, :key]},
     events: {:native_test_events, [:id]},
+    accessibility: {:native_test_accessibility, [:id]},
     stop: {:native_test_stop, [:id]}
   ]
 
@@ -24,6 +26,7 @@ defmodule GPUI.Codegen.Native.Boundary do
     render: "Renders a tree into a deterministic native-test session.",
     focus: "Focuses a target in a deterministic native-test session.",
     click: "Clicks a target in a deterministic native-test session.",
+    hover: "Moves the pointer over a target in a deterministic native-test session.",
     drag: "Drags between logical points in a deterministic native-test session.",
     click_at: "Clicks coordinates in a deterministic native-test session.",
     scroll: "Scrolls a target in a deterministic native-test session.",
@@ -34,6 +37,7 @@ defmodule GPUI.Codegen.Native.Boundary do
     advance: "Advances a deterministic native-test session's clock.",
     press: "Presses a key in a deterministic native-test session.",
     events: "Drains events from a deterministic native-test session.",
+    accessibility: "Returns the accessibility tree of a deterministic native-test session.",
     stop: "Stops a deterministic native-test session."
   }
 

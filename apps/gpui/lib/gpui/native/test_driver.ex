@@ -2,8 +2,8 @@ defmodule GPUI.Native.TestDriver do
   @moduledoc "Generated low-level façade for deterministic native-test NIF commands.\n\n`GPUI.Test` owns the public ExUnit workflow. This module keeps the\ngenerated boundary scoped and is intended for GPUI's supervised native\ntest adapter rather than direct application use.\n"
   (
     @doc "Starts a deterministic native-test session."
-    def start(width, height) do
-      GPUI.Native.Backend.native_test_start(width, height)
+    def start(width, height, commands, release_focus) do
+      GPUI.Native.Backend.native_test_start(width, height, commands, release_focus)
     end
   )
 
@@ -25,6 +25,13 @@ defmodule GPUI.Native.TestDriver do
     @doc "Clicks a target in a deterministic native-test session."
     def click(id, target) do
       GPUI.Native.Backend.native_test_click(id, target)
+    end
+  )
+
+  (
+    @doc "Moves the pointer over a target in a deterministic native-test session."
+    def hover(id, target) do
+      GPUI.Native.Backend.native_test_hover(id, target)
     end
   )
 
@@ -95,6 +102,13 @@ defmodule GPUI.Native.TestDriver do
     @doc "Drains events from a deterministic native-test session."
     def events(id) do
       GPUI.Native.Backend.native_test_events(id)
+    end
+  )
+
+  (
+    @doc "Returns the accessibility tree of a deterministic native-test session."
+    def accessibility(id) do
+      GPUI.Native.Backend.native_test_accessibility(id)
     end
   )
 

@@ -29,7 +29,10 @@ defmodule GPUI.DevServer.Traces do
     :ok
   end
 
-  @doc "The most recent traces, newest first: id, dir, name, app, steps, failed, recording."
+  @doc """
+  The most recent traces, newest first: id, dir, name, app, the recording app's os_pid,
+  steps, failed, recording.
+  """
   @spec list(pos_integer()) :: [map()]
   def list(limit \\ @limit) do
     (registered() ++ under_root())
@@ -54,6 +57,7 @@ defmodule GPUI.DevServer.Traces do
             dir: dir,
             name: header["name"] || Path.basename(dir),
             app: header["app"],
+            os_pid: header["os_pid"],
             started_at: header["started_at"],
             steps: length(steps),
             failed: Enum.count(steps, &(&1["ok"] != true)),

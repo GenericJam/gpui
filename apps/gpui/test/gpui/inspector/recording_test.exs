@@ -1,0 +1,341 @@
+defmodule GPUI.Inspector.RecordingTest do
+  use ExUnit.Case, async: true
+
+  alias GPUI.Inspector.Recording
+
+  # The macOS shape: cmd is the primary modifier.
+  defp recording, do: Recording.new(primary: "cmd")
+
+  defp record(observations, state \\ recording()),
+    do: observations |> Enum.reduce(state, &Recording.add(&2, &1)) |> Recording.steps()
+
+  defp press(target, point, opts \\ []) do
+    base = %{
+      point: point,
+      button: Keyword.get(opts, :button, "left"),
+      clicks: Keyword.get(opts, :clicks, 1),
+      modifiers: Keyword.get(opts, :modifiers, []),
+      target: target,
+      position: Keyword.get(opts, :position, [5, 5]),
+      element: Keyword.get(opts, :element, %{type: :div, value: nil, precise: false}),
+      window: opts[:window]
+    }
+
+    [Map.put(base, :kind, :down), Map.merge(base, %{kind: :up, point: opts[:to] || point})]
+  end
+
+  defp key(key, text, focused, modifiers \\ []),
+    do: %{kind: :key, key: key, text: text, modifiers: modifiers, focused: focused}
+
+  defp keys(text, focused),
+    do: for(char <- String.graphemes(text), do: key(String.downcase(char), char, focused))
+
+  @email %{target: "email", editable: true, value: ""}
+
+  describe "pointer input" do
+    test "a press and release in place is a click on its target" do
+      assert record(press("save", {10, 10})) == [
+               %{"cmd" => "click", "args" => %{"target" => "save"}}
+             ]
+    end
+
+    test "right clicks and held modifiers are kept, the primary modifier portably" do
+      steps =
+        record(press("row-1", {10, 10}, button: "right", modifiers: ["shift", "cmd"]))
+
+      assert steps == [
+               %{
+                 "cmd" => "click",
+                 "args" => %{
+                   "target" => "row-1",
+                   "button" => "right",
+                   "modifiers" => ["primary", "shift"]
+                 }
+               }
+             ]
+    end
+
+    test "the second click of a double click turns the click into a dblclick" do
+      steps = record(press("item", {10, 10}) ++ press("item", {10, 10}, clicks: 2))
+      assert steps == [%{"cmd" => "dblclick", "args" => %{"target" => "item"}}]
+    end
+
+    test "a press that moves past the drag threshold is a drag between positioned targets" do
+      steps =
+        record([
+          %{
+            kind: :down,
+            point: {10, 10},
+            button: "left",
+            clicks: 1,
+            modifiers: [],
+            target: "grip-1",
+            position: [4, 6],
+            element: nil
+          },
+          %{
+            kind: :up,
+            point: {10, 90},
+            button: "left",
+            clicks: 1,
+            modifiers: [],
+            target: %{"role" => "listitem", "name" => "Row 3", "exact" => true},
+            position: [20.04, 2],
+            element: nil
+          }
+        ])
+
+      assert steps == [
+               %{
+                 "cmd" => "drag",
+                 "args" => %{
+                   "from" => %{"test_id" => "grip-1", "position" => [4, 6]},
+                   "to" => %{
+                     "role" => "listitem",
+                     "name" => "Row 3",
+                     "exact" => true,
+                     "position" => [20, 2]
+                   }
+                 }
+               }
+             ]
+    end
+
+    test "a small wobble during a click is still a click" do
+      assert [%{"cmd" => "click"}] = record(press("save", {10, 10}, to: {12, 11}))
+    end
+
+    test "a click where the place matters (a slider) lands at the same place" do
+      element = %{type: :ui_slider, value: "3", precise: true}
+      steps = record(press("volume", {10, 10}, element: element, position: [42.5, 8]))
+
+      assert steps == [
+               %{
+                 "cmd" => "click",
+                 "args" => %{"target" => %{"test_id" => "volume", "position" => [42.5, 8]}}
+               }
+             ]
+    end
+
+    test "a press on nothing is a click at the point; other windows are named" do
+      steps = record(press(nil, {12.345, 7}, window: 2))
+      assert steps == [%{"cmd" => "click", "args" => %{"target" => [12.3, 7], "window" => 2}}]
+    end
+  end
+
+  describe "keyboard input" do
+    test "typing into an input is one fill with the text it ended up showing" do
+      steps =
+        record(
+          press("email", {5, 5}) ++
+            keys("ada@x", @email) ++
+            [%{kind: :value, target: "email", value: "ada@x.org"}] ++
+            press("save", {5, 40})
+        )
+
+      assert steps == [
+               %{"cmd" => "click", "args" => %{"target" => "email"}},
+               %{"cmd" => "fill", "args" => %{"target" => "email", "text" => "ada@x.org"}},
+               %{"cmd" => "click", "args" => %{"target" => "save"}}
+             ]
+    end
+
+    test "without the input's value, typed text and backspaces are replayed onto what it showed" do
+      focused = %{@email | value: "ab"}
+      observed = keys("cd", focused) ++ [key("backspace", nil, focused)] ++ keys("é", focused)
+
+      assert record(observed) == [
+               %{"cmd" => "fill", "args" => %{"target" => "email", "text" => "abcé"}}
+             ]
+    end
+
+    test "typing that leaves the input as it was records nothing" do
+      focused = %{@email | value: "a"}
+      assert record([key("b", "b", focused), key("backspace", nil, focused)]) == []
+    end
+
+    test "keys that end typing are presses, after the fill" do
+      steps =
+        record(
+          keys("hi", @email) ++
+            [
+              key("enter", "\r", @email),
+              key("tab", "\t", @email, ["shift"]),
+              key("s", "s", nil, ["cmd"])
+            ]
+        )
+
+      assert steps == [
+               %{"cmd" => "fill", "args" => %{"target" => "email", "text" => "hi"}},
+               %{"cmd" => "press", "args" => %{"key" => "enter"}},
+               %{"cmd" => "press", "args" => %{"key" => "shift-tab"}},
+               %{"cmd" => "press", "args" => %{"key" => "primary-s"}}
+             ]
+    end
+
+    test "editing shortcuts inside an input stay part of its fill" do
+      observed =
+        [key("a", "a", @email, ["cmd"])] ++
+          keys("new", @email) ++ [%{kind: :value, target: "email", value: "new"}]
+
+      assert record(observed) == [
+               %{"cmd" => "fill", "args" => %{"target" => "email", "text" => "new"}}
+             ]
+    end
+
+    test "text typed where no input has focus is one type step" do
+      canvas = %{target: "canvas", editable: false, value: nil}
+
+      assert record(keys("ok", canvas) ++ keys("!", nil)) == [
+               %{"cmd" => "type", "args" => %{"text" => "ok"}},
+               %{"cmd" => "type", "args" => %{"text" => "!"}}
+             ]
+    end
+
+    test "typing into a second input starts a second fill" do
+      name = %{target: "name", editable: true, value: ""}
+
+      assert record(keys("a", @email) ++ keys("b", name)) == [
+               %{"cmd" => "fill", "args" => %{"target" => "email", "text" => "a"}},
+               %{"cmd" => "fill", "args" => %{"target" => "name", "text" => "b"}}
+             ]
+    end
+
+    test "on other platforms ctrl is the primary modifier and cmd stays cmd" do
+      state = Recording.new(primary: "ctrl")
+
+      assert record([key("s", "s", nil, ["ctrl"]), key("q", "q", nil, ["cmd"])], state) == [
+               %{"cmd" => "press", "args" => %{"key" => "primary-s"}},
+               %{"cmd" => "press", "args" => %{"key" => "cmd-q"}}
+             ]
+    end
+  end
+
+  describe "scrolling" do
+    test "wheel turns over one area add up to one scroll; another area starts another" do
+      scroll = fn target, dy -> %{kind: :scroll, target: target, dx: 0, dy: dy} end
+
+      steps = record([scroll.("list", 30), scroll.("list", 45.5), scroll.("pane", -10)])
+
+      assert steps == [
+               %{"cmd" => "scroll", "args" => %{"target" => "list", "dx" => 0, "dy" => 75.5}},
+               %{"cmd" => "scroll", "args" => %{"target" => "pane", "dx" => 0, "dy" => -10}}
+             ]
+    end
+  end
+
+  describe "line breaks and reversals" do
+    test "a run that types into a multi-line value replays its keystrokes, not a fill" do
+      notes = %{target: "notes", editable: true, value: "first\n"}
+
+      observed =
+        keys("ab", notes) ++
+          [key("backspace", nil, notes), %{kind: :value, target: "notes", value: "first\na"}]
+
+      # A fill would type the line break as Enter, which may submit the input.
+      assert record(observed) == [
+               %{"cmd" => "type", "args" => %{"text" => "ab"}},
+               %{"cmd" => "press", "args" => %{"key" => "backspace"}}
+             ]
+    end
+
+    test "wheel turns that change direction are separate scrolls" do
+      scroll = fn dx, dy -> %{kind: :scroll, target: "list", dx: dx, dy: dy} end
+
+      assert record([scroll.(0, 40), scroll.(0, 20), scroll.(0, -15), scroll.(5, -5)]) == [
+               %{"cmd" => "scroll", "args" => %{"target" => "list", "dx" => 0, "dy" => 60}},
+               %{"cmd" => "scroll", "args" => %{"target" => "list", "dx" => 5, "dy" => -20}}
+             ]
+
+      assert [_, _] = record([scroll.(30, 0), scroll.(-30, 0)])
+    end
+  end
+
+  describe "selects, files and dialogs" do
+    test "the steps that chose a select's option become one select_option" do
+      select = %{type: :ui_select, value: "red", precise: false}
+
+      steps =
+        record(
+          press("save", {5, 5}) ++
+            press("color", {5, 30}, element: select) ++
+            press(%{"role" => "option", "name" => "Blue", "exact" => true}, {5, 80}) ++
+            [%{kind: :value, target: "color", value: "blue"}]
+        )
+
+      assert steps == [
+               %{"cmd" => "click", "args" => %{"target" => "save"}},
+               %{"cmd" => "select_option", "args" => %{"target" => "color", "option" => "blue"}}
+             ]
+    end
+
+    test "a select that kept its value leaves the clicks as they were" do
+      select = %{type: :ui_select, value: "red", precise: false}
+
+      observed =
+        press("color", {5, 30}, element: select) ++
+          [%{kind: :value, target: "color", value: "red"}]
+
+      assert [%{"cmd" => "click"}] = record(observed)
+    end
+
+    test "a file dialog's answer is queued before the action that opened it" do
+      steps =
+        record(
+          press("open", {5, 5}) ++
+            [%{kind: :answer, value: ["/tmp/a.txt"]}] ++
+            press("import", {5, 40}) ++ [%{kind: :answer, value: nil}]
+        )
+
+      assert steps == [
+               %{"cmd" => "file_chooser", "args" => %{"paths" => ["/tmp/a.txt"]}},
+               %{"cmd" => "click", "args" => %{"target" => "open"}},
+               %{"cmd" => "file_chooser", "args" => %{"cancel" => true}},
+               %{"cmd" => "click", "args" => %{"target" => "import"}}
+             ]
+    end
+
+    test "a dialog's answer goes before the latest action in its own window" do
+      steps =
+        record(
+          press("open", {5, 5}, window: 2) ++
+            press("save", {5, 40}) ++ [%{kind: :answer, value: ["/tmp/a.txt"], window: 2}]
+        )
+
+      assert steps == [
+               %{"cmd" => "file_chooser", "args" => %{"paths" => ["/tmp/a.txt"], "window" => 2}},
+               %{"cmd" => "click", "args" => %{"target" => "open", "window" => 2}},
+               %{"cmd" => "click", "args" => %{"target" => "save"}}
+             ]
+    end
+
+    test "files dragged in and dropped are a drop_files; one that left is nothing" do
+      steps =
+        record([
+          %{kind: :file_enter, paths: ["/tmp/a.png"]},
+          %{kind: :file_exit},
+          %{kind: :file_enter, paths: ["/tmp/b.png"]},
+          %{kind: :file_drop, target: "dropzone"}
+        ])
+
+      assert steps == [
+               %{
+                 "cmd" => "drop_files",
+                 "args" => %{"target" => "dropzone", "paths" => ["/tmp/b.png"]}
+               }
+             ]
+    end
+  end
+
+  test "what is being gathered shows up in the steps and is reported as watched" do
+    state = Enum.reduce(keys("x", @email), recording(), &Recording.add(&2, &1))
+
+    assert Recording.typing?(state)
+    assert Recording.watching(state) == [{nil, "email"}]
+
+    assert Recording.flow(state, "draft") == %{
+             "name" => "draft",
+             "steps" => [%{"cmd" => "fill", "args" => %{"target" => "email", "text" => "x"}}]
+           }
+  end
+end

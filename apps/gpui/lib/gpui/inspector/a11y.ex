@@ -395,6 +395,53 @@ defmodule GPUI.Inspector.A11y do
   defp problem_fix("reverse"),
     do: "don't bind Tab or Shift+Tab to custom focus moves that disagree"
 
+  ## Outline
+
+  @doc """
+  Accessibility nodes (`role`, `name`, `id`, state, `value`, `children`) as the YAML-like
+  outline `aria_snapshot` gives, one line per node:
+
+      - button "Save" #save [disabled]
+      - textbox "Title" #title: Invoice
+  """
+  @spec outline([map()]) :: String.t()
+  def outline(nodes), do: IO.iodata_to_binary(Enum.map(nodes, &outline(&1, 0)))
+
+  # A text run drawn cut short reads in full, marked as more than shows.
+  defp outline(%{role: "text", name: name, truncated: true}, depth),
+    do: [indent(depth), "- text [truncated]: ", name, "\n"]
+
+  defp outline(%{role: "text", name: name}, depth),
+    do: [indent(depth), "- text: ", name, "\n"]
+
+  defp outline(node, depth) do
+    name = if node[:name], do: " #{inspect(node.name)}", else: ""
+    id = if node[:id], do: " ##{node.id}", else: ""
+
+    flags =
+      for {key, value} <- [
+            checked: node[:checked],
+            selected: node[:selected],
+            expanded: node[:expanded],
+            focused: node[:focused],
+            live: node[:live],
+            disabled: node[:enabled] == false
+          ],
+          value not in [nil, false],
+          do: if(value == true, do: "#{key}", else: "#{key}=#{value}")
+
+    flags = if flags == [], do: "", else: " [#{Enum.join(flags, ", ")}]"
+    value = if node[:value] in [nil, ""], do: "", else: ": #{node.value}"
+    children = node[:children] || []
+    head = [indent(depth), "- ", node.role, name, id, flags, value]
+
+    if children == [],
+      do: [head, "\n"],
+      else: [head, ":\n" | Enum.map(children, &outline(&1, depth + 1))]
+  end
+
+  defp indent(depth), do: String.duplicate("  ", depth)
+
   ## Tab order
 
   @doc "A stop's identity in a walk: its id, else its tag and tree position."

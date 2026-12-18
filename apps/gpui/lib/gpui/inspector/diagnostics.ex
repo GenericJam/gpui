@@ -244,6 +244,7 @@ defmodule GPUI.Inspector.Diagnostics do
     state = :sys.get_state(GenServer.whereis(runtime))
     module = state.display_module
     Code.ensure_loaded(module)
+    headless = function_exported?(module, :headless?, 0) and module.headless?()
 
     %{
       commands: GPUI.Inspector.Server.commands(),
@@ -251,7 +252,11 @@ defmodule GPUI.Inspector.Diagnostics do
       input: function_exported?(module, :inject_input, 3),
       screenshot: function_exported?(module, :capture_window, 3),
       clock: function_exported?(module, :clock, 2),
-      headless: function_exported?(module, :headless?, 0) and module.headless?(),
+      environment: function_exported?(module, :environment, 2),
+      frame_times: function_exported?(module, :frame_times, 3),
+      headless: headless,
+      # A person's input to record: real windows on the screen.
+      record: function_exported?(module, :observe_input, 2) and not headless,
       reload: Code.ensure_loaded?(Mix.Project) and Mix.Project.get() != nil,
       os: :os.type() |> Tuple.to_list() |> Enum.map_join("/", &to_string/1)
     }

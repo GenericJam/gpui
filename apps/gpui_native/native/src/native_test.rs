@@ -34,6 +34,10 @@ enum TestCommand {
         element_id: &'static str,
         reply: TestCommandReply<()>,
     },
+    Hover {
+        element_id: &'static str,
+        reply: TestCommandReply<()>,
+    },
     ClickAt {
         x: f32,
         y: f32,
@@ -79,6 +83,9 @@ enum TestCommand {
     Events {
         reply: TestCommandReply<Vec<NativeEvent>>,
     },
+    A11y {
+        reply: TestCommandReply<Vec<TestA11yNode>>,
+    },
     Stop {
         reply: Option<TestCommandReply<()>>,
     },
@@ -109,6 +116,34 @@ struct TestSession {
     runtime: SharedRuntime,
     view: gpui::Entity<ElixirRoot>,
     context: gpui::VisualTestContext,
+    /// A simulated screen reader is connected: every frame builds the accessibility tree.
+    a11y_active: bool,
+}
+
+/// One node of the window's accessibility tree as the platform adapters (and through them
+/// screen readers) get it, read with AccessKit's own consumer: the name is the one a
+/// screen reader announces (a button's comes from the text inside it). `parent` is the
+/// index of the parent node in the list (none for the window's top-level nodes).
+#[cfg(feature = "native-test")]
+#[derive(Clone, Debug, NifMap)]
+pub(crate) struct TestA11yNode {
+    pub(crate) parent: Option<u32>,
+    pub(crate) role: String,
+    pub(crate) name: Option<String>,
+    pub(crate) value: Option<String>,
+    pub(crate) description: Option<String>,
+    /// The element's GPUI id (AccessKit's author id).
+    pub(crate) id: Option<String>,
+    pub(crate) focused: bool,
+    /// `"true"`, `"false"` or `"mixed"` for a checkable node.
+    pub(crate) checked: Option<String>,
+    pub(crate) selected: Option<bool>,
+    pub(crate) expanded: Option<bool>,
+    pub(crate) disabled: bool,
+    /// A text field that takes more than one line.
+    pub(crate) multiline: bool,
+    /// `"polite"` or `"assertive"` on a live region itself.
+    pub(crate) live: Option<String>,
 }
 
 #[cfg(feature = "native-test")]
@@ -164,14 +199,19 @@ fn selector(
 }
 
 #[cfg(feature = "native-test")]
-fn initialize(width: f32, height: f32) -> TestSession {
+fn initialize(
+    width: f32,
+    height: f32,
+    commands: Vec<CommandBinding>,
+    release_focus: bool,
+) -> TestSession {
     let mut app = gpui::TestAppContext::single();
     app.update(gpui_component::init);
     let runtime = Arc::new(crate::runtime::RuntimeState::new());
-    let state = Arc::new(crate::WindowState::new(
-        ElementNode::empty_root(),
-        Vec::new(),
-    ));
+    let state = Arc::new(
+        crate::WindowState::new(ElementNode::empty_root(), commands)
+            .with_release_focus(release_focus),
+    );
     let runtime_for_view = runtime.clone();
     let view_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
     let view_for_window = view_slot.clone();
@@ -202,6 +242,82 @@ fn initialize(width: f32, height: f32) -> TestSession {
         runtime,
         view,
         context: context.clone(),
+        a11y_active: false,
+    }
+}
+
+/// The window's accessibility tree as a list in tree order (each node after its parent).
+#[cfg(feature = "native-test")]
+fn accessibility_nodes(update: gpui::accesskit::TreeUpdate) -> Vec<TestA11yNode> {
+    let tree = accesskit_consumer::Tree::new(update, true);
+    let mut nodes = Vec::new();
+    for child in tree.state().root().children() {
+        push_accessibility_node(child, None, &mut nodes);
+    }
+    nodes
+}
+
+#[cfg(feature = "native-test")]
+fn push_accessibility_node(
+    node: accesskit_consumer::Node<'_>,
+    parent: Option<u32>,
+    nodes: &mut Vec<TestA11yNode>,
+) {
+    use gpui::accesskit::{Live, Role, Toggled};
+
+    if node.is_hidden() {
+        return;
+    }
+    let role = node.role();
+    let mut name = node.label();
+    let mut value = node.value();
+    // A run of text (a label made of its text) reads as that text.
+    let role_name = match role {
+        Role::Label | Role::TextRun if name.is_none() => {
+            name = value.take();
+            "text".to_string()
+        }
+        Role::Button => "button".to_string(),
+        Role::CheckBox => "checkbox".to_string(),
+        Role::ListItem => "listitem".to_string(),
+        Role::ProgressIndicator => "progress".to_string(),
+        Role::RadioButton => "radio".to_string(),
+        Role::TabList => "tablist".to_string(),
+        Role::TabPanel => "tabpanel".to_string(),
+        Role::TextRun => "text".to_string(),
+        Role::TextInput | Role::MultilineTextInput => "textbox".to_string(),
+        Role::TreeItem => "treeitem".to_string(),
+        other => format!("{other:?}").to_lowercase(),
+    };
+    let index = nodes.len() as u32;
+    nodes.push(TestA11yNode {
+        parent,
+        role: role_name,
+        name,
+        value,
+        description: node.description(),
+        id: node.author_id().map(str::to_string),
+        focused: node.is_focused(),
+        checked: node.toggled().map(|toggled| {
+            match toggled {
+                Toggled::True => "true",
+                Toggled::False => "false",
+                Toggled::Mixed => "mixed",
+            }
+            .to_string()
+        }),
+        selected: node.is_selected(),
+        expanded: node.data().is_expanded(),
+        disabled: node.is_disabled(),
+        multiline: role == Role::MultilineTextInput,
+        live: match node.data().live() {
+            Some(Live::Polite) => Some("polite".to_string()),
+            Some(Live::Assertive) => Some("assertive".to_string()),
+            _ => None,
+        },
+    });
+    for child in node.children() {
+        push_accessibility_node(child, Some(index), nodes);
     }
 }
 
@@ -230,7 +346,14 @@ fn target_bounds(
 }
 
 #[cfg(feature = "native-test")]
-pub(crate) fn start(width: f32, height: f32) -> Result<NativeTestSessionResource, String> {
+pub(crate) fn start(
+    width: f32,
+    height: f32,
+    window_commands: Vec<(String, String, bool)>,
+    release_focus: bool,
+) -> Result<NativeTestSessionResource, String> {
+    let window_commands = crate::nif::validate_window_commands(window_commands)
+        .map_err(|_| "invalid_window_commands".to_string())?;
     let (commands, receiver) = std::sync::mpsc::sync_channel(MAX_PENDING_COMMANDS);
     let (ready, readiness) = std::sync::mpsc::sync_channel(1);
 
@@ -239,7 +362,7 @@ pub(crate) fn start(width: f32, height: f32) -> Result<NativeTestSessionResource
         .spawn(move || {
             let ready_after_panic = ready.clone();
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                let session = initialize(width, height);
+                let session = initialize(width, height, window_commands, release_focus);
                 let _ = ready.send(Ok(()));
                 run_initialized(session, receiver);
             }));
@@ -324,6 +447,17 @@ fn handle_non_stop_command(session: &mut TestSession, command: TestCommand) {
                 session
                     .context
                     .simulate_click(bounds.center(), gpui::Modifiers::default());
+            });
+            let _ = reply.send(result);
+        }
+        TestCommand::Hover { element_id, reply } => {
+            let result = target_bounds(&mut session.context, element_id).map(|bounds| {
+                session.context.simulate_mouse_move(
+                    bounds.center(),
+                    None,
+                    gpui::Modifiers::default(),
+                );
+                session.context.run_until_parked();
             });
             let _ = reply.send(result);
         }
@@ -442,6 +576,19 @@ fn handle_non_stop_command(session: &mut TestSession, command: TestCommand) {
                 .map(|mut events| std::mem::take(&mut *events));
             let _ = reply.send(result);
         }
+        TestCommand::A11y { reply } => {
+            if !session.a11y_active {
+                session.a11y_active = session.context.simulate_a11y_activation();
+            }
+            draw_root(session);
+            let result = session
+                .context
+                .a11y_tree()
+                .filter(|_tree| session.a11y_active)
+                .map(accessibility_nodes)
+                .ok_or_else(|| "accessibility_unavailable".to_string());
+            let _ = reply.send(result);
+        }
         TestCommand::Stop { .. } => unreachable!(),
     }
 }
@@ -473,6 +620,14 @@ pub(crate) fn click(
 ) -> Result<(), String> {
     let element_id = selector(session, element_id)?;
     execute(session, |reply| TestCommand::Click { element_id, reply })
+}
+#[cfg(feature = "native-test")]
+pub(crate) fn hover(
+    session: &rustler::ResourceArc<NativeTestSessionResource>,
+    element_id: String,
+) -> Result<(), String> {
+    let element_id = selector(session, element_id)?;
+    execute(session, |reply| TestCommand::Hover { element_id, reply })
 }
 #[cfg(feature = "native-test")]
 pub(crate) fn click_at(
@@ -568,6 +723,12 @@ pub(crate) fn events(
     session: &rustler::ResourceArc<NativeTestSessionResource>,
 ) -> Result<Vec<NativeEvent>, String> {
     execute(session, |reply| TestCommand::Events { reply })
+}
+#[cfg(feature = "native-test")]
+pub(crate) fn accessibility(
+    session: &rustler::ResourceArc<NativeTestSessionResource>,
+) -> Result<Vec<TestA11yNode>, String> {
+    execute(session, |reply| TestCommand::A11y { reply })
 }
 #[cfg(feature = "native-test")]
 pub(crate) fn stop(

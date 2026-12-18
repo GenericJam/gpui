@@ -47,6 +47,10 @@ pub(crate) struct TestWindowState {
     appearance: WindowAppearance,
     external_drag_files: Vec<(PathBuf, bool)>,
     start_external_drag_result: bool,
+    // GPUI-ELIXIR PATCH: what the window gave its accessibility adapter: the callbacks
+    // (to connect a simulated assistive technology) and the last tree update.
+    a11y_callbacks: Option<crate::A11yCallbacks>,
+    a11y_tree: Option<accesskit::TreeUpdate>,
 }
 
 #[derive(Clone)]
@@ -110,8 +114,35 @@ impl TestWindow {
             appearance: WindowAppearance::Light,
             external_drag_files: Vec::new(),
             start_external_drag_result: false,
+            a11y_callbacks: None,
+            a11y_tree: None,
         })))
     }
+
+    // GPUI-ELIXIR PATCH: test windows can be read as a screen reader reads them.
+    /// Connects a simulated assistive technology, as a screen reader connecting to the
+    /// platform's accessibility adapter does: from the next frame on, the window builds
+    /// its accessibility tree and sends every update here ([`Self::a11y_tree`]). Returns
+    /// whether the window has accessibility at all (not for `new_inaccessible` apps).
+    pub fn simulate_a11y_activation(&self) -> bool {
+        let mut lock = self.0.lock();
+        let Some(callbacks) = lock.a11y_callbacks.as_ref() else {
+            return false;
+        };
+        let initial = (callbacks.activation)();
+        if lock.a11y_tree.is_none() {
+            lock.a11y_tree = initial;
+        }
+        true
+    }
+
+    // GPUI-ELIXIR PATCH: see `simulate_a11y_activation`.
+    /// The last accessibility tree update the window sent to the platform adapter: each
+    /// frame's is the whole tree.
+    pub fn a11y_tree(&self) -> Option<accesskit::TreeUpdate> {
+        self.0.lock().a11y_tree.clone()
+    }
+
     pub fn simulate_scheduled_frame(&self) -> bool {
         let callback = {
             let mut state = self.0.lock();
@@ -397,6 +428,16 @@ impl PlatformWindow for TestWindow {
 
     fn on_hit_test_window_control(&self, callback: Box<dyn FnMut() -> Option<WindowControlArea>>) {
         self.0.lock().hit_test_window_control_callback = Some(callback);
+    }
+
+    // GPUI-ELIXIR PATCH: kept for `simulate_a11y_activation` / `a11y_tree`.
+    fn a11y_init(&self, callbacks: crate::A11yCallbacks) {
+        self.0.lock().a11y_callbacks = Some(callbacks);
+    }
+
+    // GPUI-ELIXIR PATCH: kept for `a11y_tree`.
+    fn a11y_tree_update(&self, tree_update: accesskit::TreeUpdate) {
+        self.0.lock().a11y_tree = Some(tree_update);
     }
 
     fn on_appearance_changed(&self, callback: Box<dyn FnMut()>) {

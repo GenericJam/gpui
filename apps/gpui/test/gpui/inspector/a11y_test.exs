@@ -41,6 +41,23 @@ defmodule GPUI.Inspector.A11yTest do
 
   defp rules(%{findings: findings}), do: Enum.map(findings, &{&1.rule, &1.element[:id]})
 
+  test "a control's name from its content leaves out text that isn't displayed" do
+    tree =
+      tree([
+        node(:button, %{id: "save"}, [
+          "Save",
+          node(:span, %{style: [display: :none]}, ["Delete"])
+        ])
+      ])
+
+    model =
+      model(tree, [
+        element(1, "div", {10, 10, 80, 24}, 1, id: "save", role: "button", features: ["click"])
+      ])
+
+    assert [%{role: "button", name: "Save", id: "save"}] = Model.aria(model, 1)
+  end
+
   describe "contrast" do
     test "the WCAG ratio of a color pair, whichever comes first" do
       assert A11y.contrast_ratio([0, 0, 0], [1, 1, 1]) == 21.0
@@ -550,6 +567,41 @@ defmodule GPUI.Inspector.A11yTest do
       assert messages =~ ~s(stays on button "a" #a for 2 presses)
       assert messages =~ "outside the 400.0×300.0 window"
       assert messages =~ "it has no size (0.0×10.0)"
+    end
+  end
+
+  describe "truncated text" do
+    test "reads in full, marked truncated, in find and the outline" do
+      tree =
+        tree([
+          node(:div, %{id: "place", class: "truncate"}, ["Taxes and other documents"]),
+          node(:div, %{id: "short"}, ["Desktop"])
+        ])
+
+      model =
+        model(tree, [
+          element(0, "div", {0, 0, 400, 300}, 0),
+          element(1, "div", {10, 10, 60, 20}, 1, id: "place"),
+          element(2, "text", {10, 10, 60, 20}, 2,
+            text: "Taxes and other documents",
+            truncated: true
+          ),
+          element(3, "div", {10, 40, 60, 20}, 3, id: "short"),
+          element(4, "text", {10, 40, 50, 20}, 4, text: "Desktop", truncated: false)
+        ])
+
+      texts = model.elements |> Enum.filter(&(&1.tag == "text")) |> Enum.map(&Model.public/1)
+
+      assert [
+               %{text: "Taxes and other documents", name: "Taxes and other documents"} = cut,
+               %{text: "Desktop"} = whole
+             ] = texts
+
+      assert cut.truncated
+      refute Map.has_key?(whole, :truncated)
+
+      assert A11y.outline(Model.aria(model, 0)) ==
+               "- text [truncated]: Taxes and other documents\n- text: Desktop\n"
     end
   end
 

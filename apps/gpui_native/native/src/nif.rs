@@ -3,19 +3,19 @@ use crate::*;
 mod generated_test_operations {
     #[cfg(feature = "native-test")]
     use crate::native_test::{
-        advance, bounds, click, click_at, drag, events, focus, idle, input, key, render, resize,
-        scroll, start, stop,
+        accessibility, advance, bounds, click, click_at, drag, events, focus, hover, idle, input,
+        key, render, resize, scroll, start, stop,
     };
     use crate::*;
     use rustler::Error;
     include!("generated/test_operations.rs");
 }
 pub(crate) use generated_test_operations::{
-    native_test_advance_impl, native_test_bounds_impl, native_test_click_at_impl,
-    native_test_click_impl, native_test_drag_impl, native_test_events_impl, native_test_focus_impl,
-    native_test_idle_impl, native_test_input_impl, native_test_key_impl, native_test_render_impl,
-    native_test_resize_impl, native_test_scroll_impl, native_test_start_impl,
-    native_test_stop_impl,
+    native_test_accessibility_impl, native_test_advance_impl, native_test_bounds_impl,
+    native_test_click_at_impl, native_test_click_impl, native_test_drag_impl,
+    native_test_events_impl, native_test_focus_impl, native_test_hover_impl, native_test_idle_impl,
+    native_test_input_impl, native_test_key_impl, native_test_render_impl, native_test_resize_impl,
+    native_test_scroll_impl, native_test_start_impl, native_test_stop_impl,
 };
 
 pub(crate) fn host_info_impl<'a>(env: Env<'a>) -> NifResult<Term<'a>> {
@@ -202,12 +202,14 @@ pub(crate) fn open_window_impl<'a>(
         blur,
         appearance,
         commands,
+        release_focus,
         tree,
     } = config;
     let tree = ui_scale::decoding(runtime.state.ui_scale(), || decode_element_node(tree))?;
     let min_size = min_width.zip(min_height);
     let commands = validate_window_commands(commands)?;
-    let shared_window = Arc::new(WindowState::new(tree, commands));
+    let shared_window =
+        Arc::new(WindowState::new(tree, commands).with_release_focus(release_focus));
     let (reply, receiver) = std::sync::mpsc::sync_channel(1);
 
     let command = WindowCommand::Open {
@@ -243,12 +245,23 @@ pub(crate) fn open_window_impl<'a>(
 const OPEN_WINDOW_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
 #[cfg(feature = "real-gpui")]
-fn validate_window_commands(commands: Vec<(String, String)>) -> NifResult<Vec<CommandBinding>> {
-    gpui_core::window_codec::validate_commands(&commands).map_err(|_| rustler::Error::BadArg)?;
+/// A window's `{id, shortcut, window_priority}` commands (`GPUI.Command.to_payload/1`).
+pub(crate) fn validate_window_commands(
+    commands: Vec<(String, String, bool)>,
+) -> NifResult<Vec<CommandBinding>> {
+    let pairs = commands
+        .iter()
+        .map(|(id, shortcut, _priority)| (id.clone(), shortcut.clone()))
+        .collect::<Vec<_>>();
+    gpui_core::window_codec::validate_commands(&pairs).map_err(|_| rustler::Error::BadArg)?;
 
     commands
         .into_iter()
-        .map(|(id, shortcut)| CommandBinding::new(id, shortcut).map_err(|_| rustler::Error::BadArg))
+        .map(|(id, shortcut, window_priority)| {
+            CommandBinding::new(id, shortcut)
+                .map(|command| command.with_window_priority(window_priority))
+                .map_err(|_| rustler::Error::BadArg)
+        })
         .collect()
 }
 
@@ -416,6 +429,7 @@ pub(crate) fn stop_runtime_impl<'a>(
     match execute_window_command(&runtime, command, receiver) {
         Ok(()) => {
             runtime.stopped.store(true, Ordering::Release);
+            crate::stream::close_all(&runtime.state);
             runtime
                 .state
                 .resources
@@ -464,6 +478,7 @@ pub(crate) fn set_theme_impl<'a>(
     )
 }
 
+#[cfg(feature = "real-gpui")]
 pub(crate) fn set_fonts_impl<'a>(
     env: Env<'a>,
     runtime: ResourceArc<RuntimeResource>,
@@ -493,7 +508,8 @@ pub(crate) fn set_fonts_impl<'a>(
 }
 
 /// Sets the display's UI scale for the trees it decodes from now on (the display sends its
-/// windows' trees again so they take it).
+/// windows' trees again so they take it) and for the sizes of windows it opens, and grows
+/// open windows smaller than their minimum size at it.
 #[cfg(feature = "real-gpui")]
 pub(crate) fn set_ui_scale_impl<'a>(
     env: Env<'a>,
@@ -504,7 +520,15 @@ pub(crate) fn set_ui_scale_impl<'a>(
         return Ok((atoms::error(), "invalid_ui_scale").encode(env));
     }
     runtime.state.set_ui_scale(scale as f32);
-    Ok((atoms::ok(), scale).encode(env))
+    let (reply, receiver) = std::sync::mpsc::sync_channel(1);
+    let command = WindowCommand::UiScale {
+        runtime_id: runtime.id,
+        reply,
+    };
+    encode_command_result(
+        env,
+        execute_window_command(&runtime, command, receiver).map(|()| scale),
+    )
 }
 
 /// A template's `px` length in window points at the display's UI scale (`ui_scale`).
@@ -513,6 +537,7 @@ pub(crate) fn template_points(value: f32) -> f32 {
     ui_scale::points(value)
 }
 
+#[cfg(feature = "real-gpui")]
 pub(crate) fn activate_window_impl<'a>(
     env: Env<'a>,
     runtime: ResourceArc<RuntimeResource>,
@@ -532,6 +557,7 @@ pub(crate) fn activate_window_impl<'a>(
     )
 }
 
+#[cfg(feature = "real-gpui")]
 pub(crate) fn request_window_attention_impl<'a>(
     env: Env<'a>,
     runtime: ResourceArc<RuntimeResource>,
@@ -551,6 +577,7 @@ pub(crate) fn request_window_attention_impl<'a>(
     )
 }
 
+#[cfg(feature = "real-gpui")]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn prompt_path_impl<'a>(
     env: Env<'a>,
@@ -580,6 +607,7 @@ pub(crate) fn prompt_path_impl<'a>(
     )
 }
 
+#[cfg(feature = "real-gpui")]
 pub(crate) fn system_open_impl<'a>(
     env: Env<'a>,
     runtime: ResourceArc<RuntimeResource>,
@@ -599,6 +627,7 @@ pub(crate) fn system_open_impl<'a>(
     )
 }
 
+#[cfg(feature = "real-gpui")]
 pub(crate) fn set_menus_impl<'a>(
     env: Env<'a>,
     runtime: ResourceArc<RuntimeResource>,
@@ -617,6 +646,7 @@ pub(crate) fn set_menus_impl<'a>(
     )
 }
 
+#[cfg(feature = "real-gpui")]
 pub(crate) fn encode_command_result<T: Encoder>(
     env: Env,
     result: Result<T, String>,

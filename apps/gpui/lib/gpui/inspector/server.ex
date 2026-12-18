@@ -32,11 +32,16 @@ defmodule GPUI.Inspector.Server do
     * accessibility: `tab_order`, `a11y_audit`, `announcements` (live regions are
       recorded from the endpoint's start, `GPUI.Inspector.Announcements`);
     * animation time: `clock` (pause, advance, finish or resume animations);
+    * the app's environment: `ui_scale`, `text_scale` (simulates the system's text size
+      setting), `appearance` (light or dark, without the OS setting) and `clipboard`;
+    * performance: `perf` (frame times per window and memory since a mark);
     * the application: `logs`, `mark`, `health`, `attest`, `reload`, `eval`,
       `capabilities`, `specs`;
     * recording and replaying: `trace_start` / `trace_stop` record every command the
       endpoint handles in between as a trace (`GPUI.Inspector.Trace`) and write a viewer
-      and a replayable flow; `run_flow` replays one (`GPUI.Inspector.Flow`).
+      and a replayable flow; `record_start` / `record_stop` turn what a person does with
+      the real mouse and keyboard into a flow (`GPUI.Inspector.Recorder`); `run_flow`
+      replays one (`GPUI.Inspector.Flow`).
 
   A request may carry `"trace": false` to stay out of a trace being recorded (a
   dashboard polling the app, say).
@@ -105,7 +110,8 @@ defmodule GPUI.Inspector.Server do
        runtime: runtime,
        runtime_ref: runtime_ref,
        app: inspect(app),
-       trace: nil
+       trace: nil,
+       recording: nil
      }}
   end
 
@@ -121,17 +127,50 @@ defmodule GPUI.Inspector.Server do
     opts =
       [path: args["path"], screenshots: args["screenshots"] != false, app: state.app]
       |> Keyword.merge(if args["name"], do: [name: args["name"]], else: [])
+      |> Keyword.merge(if args["video"] == true, do: [video: video_opts(args)], else: [])
 
     case Trace.start(state.runtime, opts) do
       {:ok, trace} ->
         ref = Process.monitor(trace)
-        reply = %{dir: Trace.dir(trace), screenshots: opts[:screenshots]}
+        reply = %{dir: Trace.dir(trace), screenshots: opts[:screenshots], video: !!opts[:video]}
         {:reply, {:ok, reply}, %{state | trace: {trace, ref}}}
 
       {:error, message} ->
         {:reply, {:error, message}, state}
     end
   end
+
+  def handle_call({:record_start, _args}, _from, %{recording: {_recorder, _ref}} = state),
+    do: {:reply, {:error, "a recording is running; record_stop it first"}, state}
+
+  # Until the stopped recorder is gone it may still turn input observation off.
+  def handle_call({:record_start, _args}, _from, %{recording: {:stopping, _, _}} = state),
+    do: {:reply, {:error, "the last recording is still stopping; try again"}, state}
+
+  def handle_call({:record_start, args}, _from, state) do
+    opts =
+      for {key, arg} <- [path: "path", name: "name", window: "window"],
+          args[arg],
+          do: {key, args[arg]}
+
+    case GPUI.Inspector.record_start(state.runtime, opts) do
+      {:ok, recorder} ->
+        reply = %{recording: true, path: opts[:path] && Path.expand(opts[:path])}
+        {:reply, {:ok, reply}, %{state | recording: {recorder, Process.monitor(recorder)}}}
+
+      {:error, message} ->
+        {:reply, {:error, message}, state}
+    end
+  end
+
+  def handle_call(:record_stop, from, %{recording: {recorder, ref}} = state)
+      when is_pid(recorder) do
+    spawn(fn -> GenServer.reply(from, stop_recording(recorder)) end)
+    {:noreply, %{state | recording: {:stopping, recorder, ref}}}
+  end
+
+  def handle_call(:record_stop, _from, state),
+    do: {:reply, {:error, "nothing is recording; record_start first"}, state}
 
   def handle_call(:trace_stop, _from, %{trace: nil} = state),
     do: {:reply, {:error, "no trace is recording; trace_start one first"}, state}
@@ -144,6 +183,17 @@ defmodule GPUI.Inspector.Server do
     {:noreply, %{state | trace: nil}}
   end
 
+  defp video_opts(args),
+    do: for({key, arg} <- [fps: "fps", max_s: "video_max_s"], args[arg], do: {key, args[arg]})
+
+  defp stop_recording(recorder) do
+    %{name: name, steps: steps, path: path} = GPUI.Inspector.record_stop(recorder)
+    {:ok, %{name: name, steps: length(steps), path: path, flow: %{name: name, steps: steps}}}
+  catch
+    :exit, reason ->
+      {:error, "the recording ended before it could be stopped: #{inspect(reason)}"}
+  end
+
   defp stop_trace(trace) do
     {:ok, Trace.stop(trace)}
   catch
@@ -153,6 +203,10 @@ defmodule GPUI.Inspector.Server do
   @impl GenServer
   def handle_info({:DOWN, ref, :process, trace, _reason}, %{trace: {trace, ref}} = state),
     do: {:noreply, %{state | trace: nil}}
+
+  def handle_info({:DOWN, ref, :process, recorder, _reason}, %{recording: recording} = state)
+      when recording in [{recorder, ref}, {:stopping, recorder, ref}],
+      do: {:noreply, %{state | recording: nil}}
 
   def handle_info({:DOWN, ref, :process, _runtime, _reason}, %{runtime_ref: ref} = state),
     do: {:stop, :normal, state}
@@ -243,8 +297,15 @@ defmodule GPUI.Inspector.Server do
 
   # Starting and stopping a trace is the endpoint's own state; every other command is
   # recorded while a trace runs, unless the request opted out.
-  defp dispatch(server, _runtime, cmd, args, _traced?) when cmd in ~w(trace_start trace_stop) do
-    request = if cmd == "trace_start", do: {:trace_start, args}, else: :trace_stop
+  defp dispatch(server, _runtime, cmd, args, _traced?)
+       when cmd in ~w(trace_start trace_stop record_start record_stop) do
+    request =
+      case cmd do
+        "trace_start" -> {:trace_start, args}
+        "record_start" -> {:record_start, args}
+        "trace_stop" -> :trace_stop
+        "record_stop" -> :record_stop
+      end
 
     case GenServer.call(server, request, 120_000) do
       {:ok, result} -> result
@@ -276,6 +337,14 @@ defmodule GPUI.Inspector.Server do
     do: "the application didn't answer: #{inspect(reason)}"
 
   def error_message(:throw, value, _stacktrace), do: "uncaught throw: #{inspect(value)}"
+
+  @environment_scale %{
+    "oneOf" => [
+      %{"type" => "number", "exclusiveMinimum" => 0},
+      %{"type" => "string", "enum" => ["system"]}
+    ],
+    "description" => "A scale (1.0 = as written) or \"system\"."
+  }
 
   @window %{"type" => "integer", "description" => "Window id (default: the first window)."}
   @timeout %{
@@ -508,9 +577,14 @@ defmodule GPUI.Inspector.Server do
       description:
         "Click the target's centre (move, press, release). #{@waits} is visible (scrolled into " <>
           "view), stable, enabled and would receive the click; on timeout the error names the " <>
-          "failing check and what covers it. #{@action_result}",
+          "failing check and what covers it. On a select or combobox, option opens it and " <>
+          "chooses that option, as select_option does. #{@action_result}",
       args: %{
         "target" => @target,
+        "option" => %{
+          "type" => "string",
+          "description" => "A select's or combobox's option (label or value) to choose."
+        },
         "modifiers" => @modifiers,
         "button" => @button,
         "click_count" => %{"type" => "integer"},
@@ -802,6 +876,36 @@ defmodule GPUI.Inspector.Server do
       args: %{"clear" => %{"type" => "boolean"}}
     },
     %{
+      name: "perf",
+      description:
+        "How fast each window drew and how much memory the app holds since a mark: per " <>
+          "window the frames drawn, avg_ms / p95_ms / max_ms build-and-paint time and slow " <>
+          "frames (over slow_ms, default 16.7); memory beam_mb and rss_mb (the process's " <>
+          "resident memory) with their growth since the mark. Without the mark, frames since " <>
+          "each window opened. mark: NAME takes a mark afterwards (after a garbage " <>
+          "collection): mark after warming the app up, act, then perf since: NAME or expect " <>
+          "perf. Traces record this per step.",
+      args: %{
+        "since" => %{
+          "type" => "string",
+          "description" => "The mark to measure from (default \"default\")."
+        },
+        "mark" => %{
+          "type" => ["string", "boolean"],
+          "description" => "Take this mark after measuring (true: \"default\")."
+        },
+        "slow_ms" => %{
+          "type" => "number",
+          "description" => "Frames slower than this many ms count as slow (default 16.7)."
+        },
+        "gc" => %{
+          "type" => "boolean",
+          "description" => "Collect garbage before reading memory."
+        },
+        "window" => @window
+      }
+    },
+    %{
       name: "clock",
       description:
         "Control animation time for stable screenshots: pause (animations hold their frame, " <>
@@ -823,6 +927,44 @@ defmodule GPUI.Inspector.Server do
         },
         "caret" => %{"type" => "string", "enum" => ~w(hide initial)}
       }
+    },
+    %{
+      name: "ui_scale",
+      description:
+        "The app's UI scale: how much bigger than written its templates' lengths (sizes, " <>
+          "fonts, spacing) are. scale sets it (a number) or \"system\" makes it follow the " <>
+          "system's text size from then on; none reads it. A change lays every window out " <>
+          "again, tells each root view {:ui_scale, scale} and returns once the app is quiet " <>
+          "and drawn. Returns {ui_scale, system} (system: whether it follows the system's text size).",
+      args: %{"scale" => @environment_scale}
+    },
+    %{
+      name: "text_scale",
+      description:
+        "The system's text size setting as the app reads it (1.0 = default). scale simulates " <>
+          "the user changing it (a number); \"system\" ends the simulation; none reads it. " <>
+          "An app with ui_scale: :system reacts exactly as to a real change (lays out at the " <>
+          "new scale, root views hear {:ui_scale, scale}). The OS setting is never touched. " <>
+          "Returns {text_scale, simulated, ui_scale, system} once the app is quiet and drawn.",
+      args: %{"scale" => @environment_scale}
+    },
+    %{
+      name: "appearance",
+      description:
+        "The light or dark appearance the app's windows report. mode light or dark makes " <>
+          "every window report it as if the system's appearance changed (views hear " <>
+          ":appearance, themes that follow it follow); system goes back to the system's; " <>
+          "none reads it. The OS setting is never touched. Returns {appearance, simulated} " <>
+          "once the app is quiet and drawn.",
+      args: %{"mode" => %{"type" => "string", "enum" => ~w(light dark system)}}
+    },
+    %{
+      name: "clipboard",
+      description:
+        "The app's clipboard: set puts text on it (the app's Cmd/Ctrl+V pastes it), clear: " <>
+          "true empties it, none reads it. Returns {text} (null when it holds no text). " <>
+          "Headless it is the process's own clipboard; otherwise the system's.",
+      args: %{"set" => %{"type" => "string"}, "clear" => %{"type" => "boolean"}}
     },
     %{
       name: "expect",
@@ -920,6 +1062,14 @@ defmodule GPUI.Inspector.Server do
           "type" => "integer",
           "description" => "announced: only announcements after this mark (from announcements)."
         },
+        "perf" => %{
+          "type" => "object",
+          "description" =>
+            "Frame times and memory since a perf mark stay within limits, checked once: " <>
+              "{max_frame_ms, p95_frame_ms, avg_frame_ms (each window's), slow_frames, " <>
+              "min_frames, memory_growth_mb (resident memory), beam_growth_mb, since (mark, " <>
+              "default \"default\"), slow_ms}. Memory limits need the mark, e.g. after a warm-up."
+        },
         "exact" => %{"type" => "boolean"},
         "timeout" => @timeout,
         "window" => @window
@@ -1015,6 +1165,23 @@ defmodule GPUI.Inspector.Server do
         "screenshots" => %{
           "type" => "boolean",
           "description" => "Capture before/after screenshots (default true)."
+        },
+        "video" => %{
+          "type" => "boolean",
+          "description" =>
+            "Also record the window continuously (development builds; headless works) into " <>
+              "<dir>/video.png, an animated PNG shown next to the steps in index.html."
+        },
+        "fps" => %{
+          "type" => "integer",
+          "minimum" => 1,
+          "maximum" => 30,
+          "description" => "Video frames a second (default 10)."
+        },
+        "video_max_s" => %{
+          "type" => "integer",
+          "minimum" => 1,
+          "description" => "Stop recording video after this many seconds (default 120)."
         }
       }
     },
@@ -1026,6 +1193,35 @@ defmodule GPUI.Inspector.Server do
           "flow.json (the actions, expects, waits and file_chooser answers that succeeded, " <>
           "replayable with run_flow or mix gpui.smoke; save it as a regression test). Returns " <>
           "{dir, steps, failed, screenshots, files, index, flow}.",
+      args: %{}
+    },
+    %{
+      name: "record_start",
+      description:
+        "Record what a person does in the app's windows with the real mouse and keyboard as " <>
+          "a flow, as a test recorder does: clicks, double and right clicks, drags, wheel " <>
+          "turns, typing (one fill per input with the text it ended up showing), other keys " <>
+          "(press), select choices (select_option), files dragged in (drop_files) and system " <>
+          "file dialog answers (file_chooser, queued before the action that opened it). " <>
+          "Targets are #id, else role and name, else text. Commands sent to this endpoint are " <>
+          "not recorded. Needs a visible window (a headless app gets no real input). Returns " <>
+          "{recording, path}. One recording at a time.",
+      args: %{
+        "path" => %{
+          "type" => "string",
+          "description" =>
+            "Absolute path of the flow JSON to write; it is rewritten as the recording grows."
+        },
+        "name" => %{"type" => "string", "description" => "The flow's name (default recording)."},
+        "window" => %{"type" => "integer", "description" => "Record only this window."}
+      }
+    },
+    %{
+      name: "record_stop",
+      description:
+        "Stop the recording record_start began; writes its path once more. Returns {name, " <>
+          "steps (how many), path, flow: {name, steps}}: replay the flow with run_flow or " <>
+          "save it under the app's smoke/ for mix gpui.smoke.",
       args: %{}
     },
     %{
@@ -1108,6 +1304,17 @@ defmodule GPUI.Inspector.Server do
     command(runtime, cmd, args, opts(args) ++ context)
   end
 
+  defp environment_scale(nil), do: nil
+  defp environment_scale("system"), do: :system
+  defp environment_scale(scale) when is_number(scale) and scale > 0, do: scale
+
+  defp environment_scale(other),
+    do:
+      raise(
+        ArgumentError,
+        "scale must be a positive number or \"system\", got: #{inspect(other)}"
+      )
+
   defp clock_action(args) do
     case Enum.filter(
            [:pause, :resume, :finish, :advance],
@@ -1166,8 +1373,11 @@ defmodule GPUI.Inspector.Server do
   defp command(runtime, "events", args, _opts), do: Inspector.events(runtime, args["limit"] || 50)
   defp command(runtime, "screenshot", args, opts), do: screenshot(runtime, args, opts)
 
+  defp command(runtime, "click", args, opts),
+    do: Inspector.click(runtime, fetch!(args, "target"), given(args, [:option]) ++ opts)
+
   defp command(runtime, cmd, args, opts)
-       when cmd in ~w(click dblclick hover clear check uncheck focus scroll_to move down up),
+       when cmd in ~w(dblclick hover clear check uncheck focus scroll_to move down up),
        do: apply(Inspector, String.to_existing_atom(cmd), [runtime, fetch!(args, "target"), opts])
 
   defp command(runtime, "fill", args, opts),
@@ -1227,6 +1437,31 @@ defmodule GPUI.Inspector.Server do
   defp command(runtime, "opened", args, _opts),
     do: Inspector.opened(runtime, clear: args["clear"] == true)
 
+  defp command(runtime, "ui_scale", args, _opts),
+    do: Inspector.ui_scale(runtime, environment_scale(args["scale"]))
+
+  defp command(runtime, "text_scale", args, _opts),
+    do: Inspector.text_scale(runtime, environment_scale(args["scale"]))
+
+  defp command(runtime, "appearance", args, _opts) do
+    mode =
+      case args["mode"] do
+        nil -> nil
+        mode when mode in ~w(light dark system) -> String.to_existing_atom(mode)
+        other -> raise ArgumentError, "mode must be light, dark or system, got: #{inspect(other)}"
+      end
+
+    Inspector.appearance(runtime, mode)
+  end
+
+  defp command(runtime, "clipboard", args, _opts) do
+    cond do
+      args["clear"] == true -> Inspector.clipboard(runtime, :clear)
+      is_binary(args["set"]) -> Inspector.clipboard(runtime, {:set, args["set"]})
+      true -> Inspector.clipboard(runtime, :get)
+    end
+  end
+
   defp command(runtime, "clock", args, _opts) do
     caret_opts = if caret = args["caret"], do: [caret: clock_caret(caret)], else: []
 
@@ -1235,6 +1470,9 @@ defmodule GPUI.Inspector.Server do
       status -> status
     end
   end
+
+  defp command(runtime, "perf", args, opts),
+    do: Inspector.perf(runtime, given(args, ~w(since mark slow_ms gc)a) ++ opts)
 
   defp command(runtime, "expect", args, opts) do
     assertion = Map.drop(args, ~w(target window timeout force modifiers button click_count))
@@ -1265,6 +1503,13 @@ defmodule GPUI.Inspector.Server do
       raise(
         ArgumentError,
         "#{cmd} is the endpoint's; from Elixir use GPUI.Inspector.Trace.start/2 and stop/1"
+      )
+
+  defp command(_runtime, cmd, _args, _opts) when cmd in ~w(record_start record_stop),
+    do:
+      raise(
+        ArgumentError,
+        "#{cmd} is the endpoint's; from Elixir use GPUI.Inspector.record_start/2 and record_stop/1"
       )
 
   defp command(runtime, "run_flow", args, _opts) do

@@ -285,6 +285,43 @@ defmodule GPUI.Inspector.TraceTest do
       assert %{"steps" => [%{"cmd" => "check"}]} = flow |> File.read!() |> JSON.decode!()
     end
 
+    test "the video frames of a trace whose app crashed become its video, kept from then on",
+         %{dir: dir} do
+      # What a crashed app left: steps, no end line, and its recorder's frames.
+      File.mkdir_p!(Path.join(dir, "video"))
+
+      File.write!(Path.join(dir, "trace.jsonl"), [
+        ~s({"type":"trace","os_pid":"1","started_at":"2026-12-17T10:00:00Z"}\n),
+        ~s({"type":"step","index":1,"cmd":"click","args":{},"ok":true,"time":"2026-12-17T10:00:01Z"}\n)
+      ])
+
+      frames =
+        for {seed, at} <- [{1, 0}, {2, 300}] do
+          file = "00000#{seed}.png"
+          png = GPUI.Inspector.PNG.encode(:binary.copy(<<seed, 0, 0, 255>>, 4), 2, 2)
+          File.write!(Path.join([dir, "video", file]), png)
+          JSON.encode!(%{file: file, at_ms: at, width: 2, height: 2})
+        end
+
+      File.write!(Path.join([dir, "video", "frames.jsonl"]), [
+        ~s({"fps":10}\n) | Enum.map(frames, &[&1, "\n"])
+      ])
+
+      for _again <- 1..2 do
+        assert {:ok, %{index: index}} = Trace.write_report(dir)
+        assert File.read!(index) =~ ~s(<img class="video" src="video.png")
+      end
+
+      assert {:ok, %{ended: %{"video" => %{"file" => "video.png", "frames" => 2}}}} =
+               Trace.read(dir)
+
+      assert dir |> lines() |> Enum.count(&(&1["type"] == "end")) == 1
+      refute File.exists?(Path.join(dir, "video"))
+
+      assert {:ok, %{frames: [%{delay_ms: 300}, %{delay_ms: 100}]}} =
+               GPUI.Inspector.PNG.decode_animation(File.read!(Path.join(dir, "video.png")))
+    end
+
     test "a stop waits for a step another process is still running, and records it",
          %{runtime: runtime, dir: dir} do
       Process.register(self(), :trace_test_owner)

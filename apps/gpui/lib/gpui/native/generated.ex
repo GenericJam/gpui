@@ -122,11 +122,55 @@ defmodule GPUI.Native.Generated do
         :erlang.nif_error(:nif_not_loaded)
       end
 
+      def text_scale(_action, _scale) do
+        :erlang.nif_error(:nif_not_loaded)
+      end
+
+      def appearance(_runtime, _mode) do
+        :erlang.nif_error(:nif_not_loaded)
+      end
+
+      def clipboard(_runtime, _action, _text) do
+        :erlang.nif_error(:nif_not_loaded)
+      end
+
+      def frame_times(_runtime, _window_id, _since) do
+        :erlang.nif_error(:nif_not_loaded)
+      end
+
+      def test_crash(_kind) do
+        :erlang.nif_error(:nif_not_loaded)
+      end
+
+      def observe_input(_runtime, _action) do
+        :erlang.nif_error(:nif_not_loaded)
+      end
+
       def put_resource(_runtime, _resource_id, _resource) do
         :erlang.nif_error(:nif_not_loaded)
       end
 
       def drop_resource(_runtime, _resource_id) do
+        :erlang.nif_error(:nif_not_loaded)
+      end
+
+      def stream_open(_runtime, _stream_id) do
+        :erlang.nif_error(:nif_not_loaded)
+      end
+
+      def stream_push(_stream, _data, _format, _width, _height, _stride) do
+        :erlang.nif_error(:nif_not_loaded)
+      end
+
+      def stream_close(_stream) do
+        :erlang.nif_error(:nif_not_loaded)
+      end
+
+      def stream_stats(_stream) do
+        :erlang.nif_error(:nif_not_loaded)
+      end
+
+      def stream_await(_stream, _seq, _timeout_ms) do
         :erlang.nif_error(:nif_not_loaded)
       end
 
@@ -138,7 +182,7 @@ defmodule GPUI.Native.Generated do
         :erlang.nif_error(:nif_not_loaded)
       end
 
-      def native_test_start(_width, _height) do
+      def native_test_start(_width, _height, _commands, _release_focus) do
         :erlang.nif_error(:nif_not_loaded)
       end
 
@@ -159,6 +203,10 @@ defmodule GPUI.Native.Generated do
       end
 
       def native_test_click(_session, _target) do
+        :erlang.nif_error(:nif_not_loaded)
+      end
+
+      def native_test_hover(_session, _target) do
         :erlang.nif_error(:nif_not_loaded)
       end
 
@@ -191,6 +239,10 @@ defmodule GPUI.Native.Generated do
       end
 
       def native_test_events(_session) do
+        :erlang.nif_error(:nif_not_loaded)
+      end
+
+      def native_test_accessibility(_session) do
         :erlang.nif_error(:nif_not_loaded)
       end
 

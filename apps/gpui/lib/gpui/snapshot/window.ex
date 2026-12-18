@@ -22,7 +22,8 @@ defmodule GPUI.Snapshot.Window do
           required(:resizable) => boolean(),
           required(:chrome) => GPUI.WindowSpec.chrome(),
           required(:lifecycle) => [GPUI.View.window_event()],
-          required(:commands) => [{String.t(), String.t()}],
+          required(:commands) => [{String.t(), String.t(), boolean()}],
+          required(:release_focus) => boolean(),
           required(:root) => root() | nil
         }
 end

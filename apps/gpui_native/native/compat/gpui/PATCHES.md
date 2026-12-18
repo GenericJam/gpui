@@ -53,11 +53,32 @@ Changes from upstream (each marked `// GPUI-ELIXIR PATCH:`):
   as the App drops) only with `GPUI_LEAK_DETECTION=1`. Development builds turn on
   test-support, and with it leak detection, for window capture; since the VM-halt hook
   ends GPUI and drops the App, every exit of such a build panicked otherwise.
+- `src/window.rs`: `observe_platform_input(fn(&PlatformInput, &Window))` sets a
+  process-global observer that every platform window's input callback calls with the
+  event before `Window::dispatch_event`: real pointer, keyboard, scroll and file-drop input
+  only, since simulated input calls `dispatch_event` / `dispatch_keystroke` directly.
+  `GPUI.Inspector.record_start` turns a person's session into a flow from it (`gpui_nif`'s
+  `src/record.rs`, unit-tested there; covered end to end by `gpui_native`'s
+  `record_test.exs` E2E).
+- `src/app.rs`, `src/window.rs`: `App::simulate_window_appearance(Option<WindowAppearance>)`
+  makes `App::window_appearance` and every window's `Window::appearance` report the given
+  light/dark appearance instead of the system's (windows opened meanwhile start with it)
+  and runs the windows' appearance observers as a change of the system setting does;
+  `None` follows the system again (`App::simulated_window_appearance` reads it).
+  `GPUI.Inspector.appearance` switches an app between
+  light and dark with it, without touching the OS setting (covered by `gpui_native`'s
+  `environment_test.exs` E2E). The platform-drawn window chrome keeps the system's look.
 - `Cargo.toml`: workspace inheritance replaced by the values Zed's workspace gave
   (`edition`, its `[workspace.lints]`, dependency versions and features; Zed crates as
   `git = "https://github.com/zed-industries/zed"`, the source ID the rest of the build
   uses); examples and dev-dependencies dropped; `publish = false`.
 - `LICENSE-APACHE`: a copy of Zed's root `LICENSE-APACHE` in place of upstream's symlink.
+- `src/platform/test/window.rs`, `src/app/test_context.rs`: test windows keep the
+  accessibility callbacks and the last tree update; `simulate_a11y_activation` connects a
+  simulated screen reader and `a11y_tree` returns what the window sent the adapter
+  (`GPUI.Test.aria_snapshot/2`).
+- `src/window/a11y.rs`: a focus handle tracked by a wrapper and the control inside it
+  focuses the inner node; upstream's second `set_focus` panicked in debug builds.
 
 Not routed through the clock: input timing (gesture momentum, the input-rate tracker,
 double-click detection) and executor timers in general.

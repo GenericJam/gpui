@@ -22,8 +22,11 @@ mod component_options;
 use component_options::{radio_options_to_owner, select_options_to_owner};
 #[cfg(feature = "real-gpui")]
 mod clock;
+mod crash;
 #[cfg(not(feature = "real-gpui"))]
 mod disabled;
+#[cfg(feature = "real-gpui")]
+use crash::test_crash_impl;
 mod event;
 #[cfg(feature = "real-gpui")]
 use clock::clock_impl;
@@ -38,11 +41,34 @@ mod inspect;
 #[cfg(feature = "real-gpui")]
 use inspect::{capture_window_impl, inject_input_impl, inspect_layout_impl, inspect_window_impl};
 mod native_test;
+#[cfg(feature = "real-gpui")]
+mod perf;
+#[cfg(feature = "real-gpui")]
+use perf::frame_times_impl;
+#[cfg(feature = "real-gpui")]
+mod record;
+#[cfg(feature = "real-gpui")]
+use record::observe_input_impl;
 #[cfg(feature = "components")]
 mod rendered_control;
 #[cfg(feature = "real-gpui")]
 mod resource;
 mod runtime;
+#[cfg(feature = "real-gpui")]
+mod stream;
+#[cfg(feature = "real-gpui")]
+use stream::{
+    stream_await_impl, stream_close_impl, stream_open_impl, stream_push_impl, stream_stats_impl,
+    StreamResource,
+};
+#[cfg(feature = "real-gpui")]
+mod system_text_scale;
+#[cfg(feature = "real-gpui")]
+use system_text_scale::text_scale_impl;
+#[cfg(feature = "real-gpui")]
+mod environment;
+#[cfg(feature = "real-gpui")]
+use environment::{appearance_impl, clipboard_impl};
 mod text_buffer;
 #[cfg(feature = "real-gpui")]
 mod ui_scale;
@@ -111,6 +137,7 @@ use window::*;
 use window_codec::*;
 
 fn load(env: Env, _load_info: Term) -> bool {
+    crash::install();
     runtime::stop_gpui_on_halt(env);
     true
 }

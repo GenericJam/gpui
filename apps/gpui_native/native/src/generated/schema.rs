@@ -487,6 +487,7 @@ pub(crate) struct ContainerNode {
     pub(crate) item_drag_over: Option<String>,
     pub(crate) item_drop: Option<String>,
     pub(crate) pointer: Option<String>,
+    pub(crate) title: Option<String>,
 }
 #[derive(Clone, Debug)]
 #[cfg(feature = "real-gpui")]
@@ -740,6 +741,7 @@ pub(crate) fn decode_container_node<'a>(
             item_drag_over: string_attr(term, atoms::phx_item_drag_over()),
             item_drop: string_attr(term, atoms::phx_item_drop()),
             pointer: string_attr(term, atoms::phx_pointer()),
+            title: non_empty_string_attr(term, atoms::title()),
         }),
     )
 }
@@ -2834,6 +2836,10 @@ pub(crate) struct InputComponentNode {
     pub(crate) cleanable: bool,
     pub(crate) masked: bool,
     pub(crate) loading: bool,
+    pub(crate) multiline: bool,
+    pub(crate) min_lines: u64,
+    pub(crate) max_lines: u64,
+    pub(crate) submit_policy: Option<String>,
     pub(crate) change: Option<String>,
     pub(crate) submit: Option<String>,
     pub(crate) focus: Option<String>,
@@ -2858,6 +2864,19 @@ pub(crate) fn decode_generated_input_component<'a>(
         cleanable: component_bool_attr(term, atoms::cleanable())?.unwrap_or(false),
         masked: component_bool_attr(term, atoms::masked())?.unwrap_or(false),
         loading: component_bool_attr(term, atoms::loading())?.unwrap_or(false),
+        multiline: component_bool_attr(term, atoms::multiline())?.unwrap_or(false),
+        min_lines: component_positive_integer_attr(term, atoms::min_lines())?
+            .unwrap_or(1),
+        max_lines: component_positive_integer_attr(term, atoms::max_lines())?
+            .unwrap_or(4),
+        submit_policy: match component_enum_attr(
+            term,
+            atoms::submit_policy(),
+            &vec!["submit", "newline"],
+        )? {
+            Some(value) => Some(value),
+            None => Some("submit".to_string()),
+        },
         change: component_string_attr(term, atoms::phx_change())?,
         submit: component_string_attr(term, atoms::phx_submit())?,
         focus: component_string_attr(term, atoms::phx_focus())?,

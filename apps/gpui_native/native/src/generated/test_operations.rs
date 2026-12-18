@@ -39,6 +39,25 @@ pub(crate) fn native_test_click_impl<'a>(
     Ok((atoms::error(), "native_test_disabled").encode(env))
 }
 #[cfg(feature = "native-test")]
+pub(crate) fn native_test_hover_impl<'a>(
+    env: Env<'a>,
+    session: ResourceArc<native_test::NativeTestSessionResource>,
+    request: TargetRequest,
+) -> NifResult<Term<'a>> {
+    match hover(&session, request.target) {
+        Ok(_unit) => Ok((atoms::ok(), atoms::ok()).encode(env)),
+        Err(reason) => Ok((atoms::error(), reason).encode(env)),
+    }
+}
+#[cfg(not(feature = "native-test"))]
+pub(crate) fn native_test_hover_impl<'a>(
+    env: Env<'a>,
+    _session: ResourceArc<native_test::NativeTestSessionResource>,
+    _request: TargetRequest,
+) -> NifResult<Term<'a>> {
+    Ok((atoms::error(), "native_test_disabled").encode(env))
+}
+#[cfg(feature = "native-test")]
 pub(crate) fn native_test_input_impl<'a>(
     env: Env<'a>,
     session: ResourceArc<native_test::NativeTestSessionResource>,
@@ -242,8 +261,10 @@ pub(crate) fn native_test_start_impl<'a>(
     env: Env<'a>,
     width: f64,
     height: f64,
+    commands: Vec<(String, String, bool)>,
+    release_focus: bool,
 ) -> NifResult<Term<'a>> {
-    match start(width as f32, height as f32) {
+    match start(width as f32, height as f32, commands, release_focus) {
         Ok(session) => Ok((atoms::ok(), ResourceArc::new(session)).encode(env)),
         Err(reason) => Ok((atoms::error(), reason).encode(env)),
     }
@@ -253,6 +274,25 @@ pub(crate) fn native_test_start_impl<'a>(
     env: Env<'a>,
     _width: f64,
     _height: f64,
+    _commands: Vec<(String, String, bool)>,
+    _release_focus: bool,
+) -> NifResult<Term<'a>> {
+    Ok((atoms::error(), "native_test_disabled").encode(env))
+}
+#[cfg(feature = "native-test")]
+pub(crate) fn native_test_accessibility_impl<'a>(
+    env: Env<'a>,
+    session: ResourceArc<native_test::NativeTestSessionResource>,
+) -> NifResult<Term<'a>> {
+    match accessibility(&session) {
+        Ok(nodes) => Ok((atoms::ok(), nodes).encode(env)),
+        Err(reason) => Ok((atoms::error(), reason).encode(env)),
+    }
+}
+#[cfg(not(feature = "native-test"))]
+pub(crate) fn native_test_accessibility_impl<'a>(
+    env: Env<'a>,
+    _session: ResourceArc<native_test::NativeTestSessionResource>,
 ) -> NifResult<Term<'a>> {
     Ok((atoms::error(), "native_test_disabled").encode(env))
 }

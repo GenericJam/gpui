@@ -48,6 +48,9 @@ defmodule GPUI.Test.NativeSession do
   def click(%UI{} = ui, {x, y}), do: call(ui, {:click, point!({x, y})})
   def click(%UI{} = ui, target), do: call(ui, {:click, target!(target)})
 
+  @spec hover(UI.t(), String.t()) :: UI.t()
+  def hover(%UI{} = ui, target), do: call(ui, {:hover, target!(target)})
+
   def drag(%UI{} = ui, from, to), do: call(ui, {:drag, point!(from), point!(to)})
 
   @spec scroll(UI.t(), String.t(), keyword()) :: UI.t()
@@ -69,11 +72,30 @@ defmodule GPUI.Test.NativeSession do
   @spec advance(UI.t(), non_neg_integer()) :: UI.t()
   def advance(%UI{} = ui, milliseconds), do: call(ui, {:advance, advance!(milliseconds)})
 
+  @spec accessibility(UI.t()) :: [map()]
+  def accessibility(%UI{} = ui), do: call(ui, :accessibility)
+
   @impl GenServer
   def init(opts) do
     owner = Keyword.fetch!(opts, :owner)
     {width, height} = opts |> Keyword.get(:size, {640, 480}) |> size!()
-    session = native!(nil, :start, {width, height}, NativeTest.start(width, height))
+
+    commands =
+      opts
+      |> Keyword.get(:commands, [])
+      |> GPUI.Command.validate_all!()
+      |> Enum.map(&GPUI.Command.to_payload/1)
+
+    release_focus = opts |> Keyword.get(:release_focus, true) |> release_focus!()
+
+    session =
+      native!(
+        nil,
+        :start,
+        {width, height},
+        NativeTest.start(width, height, commands, release_focus)
+      )
+
     ref = make_ref()
     Process.monitor(owner)
     {:ok, %{session: session, owner: owner, ref: ref}}
@@ -99,6 +121,9 @@ defmodule GPUI.Test.NativeSession do
 
   def handle_call({:click, ref, target}, _from, %{ref: ref} = state),
     do: reply(state, :click, target, NativeTest.click(state.session, target))
+
+  def handle_call({:hover, ref, target}, _from, %{ref: ref} = state),
+    do: reply(state, :hover, target, NativeTest.hover(state.session, target))
 
   def handle_call({:drag, ref, {x1, y1} = from, {x2, y2} = to}, _from, %{ref: ref} = state),
     do: reply(state, :drag, {from, to}, NativeTest.drag(state.session, x1, y1, x2, y2))
@@ -137,6 +162,13 @@ defmodule GPUI.Test.NativeSession do
   def handle_call({:advance, ref, milliseconds}, _from, %{ref: ref} = state)
       when is_integer(milliseconds) and milliseconds >= 0,
       do: reply(state, :advance, milliseconds, NativeTest.advance(state.session, milliseconds))
+
+  def handle_call({:accessibility, ref}, _from, %{ref: ref} = state) do
+    case native_result(state, :accessibility, nil, NativeTest.accessibility(state.session)) do
+      {:ok, nodes} -> {:reply, nodes, deliver_events(state)}
+      {:error, error} -> {:reply, {:error, error}, state}
+    end
+  end
 
   @impl GenServer
   def handle_info({:DOWN, _monitor, :process, owner, _reason}, %{owner: owner} = state),
@@ -269,6 +301,11 @@ defmodule GPUI.Test.NativeSession do
         ArgumentError,
         "expected only delta: {x, y} within ±#{@max_scroll_delta}, got: #{inspect(opts)}"
       )
+
+  defp release_focus!(release_focus) when is_boolean(release_focus), do: release_focus
+
+  defp release_focus!(other),
+    do: raise(ArgumentError, "expected release_focus: to be a boolean, got: #{inspect(other)}")
 
   defp text!(text) when is_binary(text) and byte_size(text) <= @max_input_bytes, do: text
 

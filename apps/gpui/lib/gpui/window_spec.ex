@@ -21,7 +21,8 @@ defmodule GPUI.WindowSpec do
           resizable: boolean(),
           chrome: chrome(),
           root: root() | nil,
-          commands: [GPUI.Command.t()]
+          commands: [GPUI.Command.t()],
+          release_focus: boolean()
         }
 
   @enforce_keys [:title]
@@ -34,7 +35,8 @@ defmodule GPUI.WindowSpec do
     :root,
     resizable: true,
     chrome: :system,
-    commands: []
+    commands: [],
+    release_focus: true
   ]
 
   @doc "Builds and validates a declarative window specification."
@@ -67,7 +69,8 @@ defmodule GPUI.WindowSpec do
           resizable: resizable,
           chrome: chrome,
           root: root,
-          commands: commands
+          commands: commands,
+          release_focus: release_focus
         } = window
       ) do
     validate_title!(title)
@@ -82,6 +85,9 @@ defmodule GPUI.WindowSpec do
     end
 
     unless is_boolean(resizable), do: raise(ArgumentError, "window resizable must be a boolean")
+
+    unless is_boolean(release_focus),
+      do: raise(ArgumentError, "window release_focus must be a boolean")
 
     unless chrome in [:system, :content],
       do: raise(ArgumentError, "window chrome must be :system or :content")

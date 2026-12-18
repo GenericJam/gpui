@@ -357,6 +357,27 @@ defmodule GPUI.Session do
     end
   end
 
+  # The display's UI scale changed: the root view hears `{:ui_scale, scale}`.
+  defp handle_event(%{type: :ui_scale, window_id: window_id, value: scale} = native_event, state) do
+    case Enum.find(state.windows, &(&1.id == window_id)) do
+      %WindowSpec{root: {module, assigns}} = window ->
+        assigns = Map.new(assigns)
+        message = {:ui_scale, scale}
+
+        with {:ok, result} <-
+               safe_callback(module, :handle_info, [message, assigns], {:noreply, assigns}),
+             {:ok, next_state} <-
+               apply_view_result(result, native_event, state, window, module, :handle_info) do
+          {native_event, next_state}
+        else
+          {:error, reason} -> {Map.put(native_event, :error, reason), state}
+        end
+
+      nil ->
+        {native_event, state}
+    end
+  end
+
   defp handle_event(
          %{type: type, window_id: window_id, event: event} = native_event,
          state

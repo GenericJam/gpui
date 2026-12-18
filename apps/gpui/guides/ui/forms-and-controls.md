@@ -69,6 +69,28 @@ value. Increment `focus_request` to focus the input after a failed submission;
 using a monotonically increasing request avoids repeatedly stealing focus during
 ordinary rerenders.
 
+A long value that must stay visible and editable uses a multi-line input: it
+wraps, grows from `min_lines` to `max_lines` and then scrolls inside. Enter still
+emits `phx-submit` (Shift+Enter inserts a newline); `submit_policy="newline"`
+makes Enter insert one instead. It reads as a multi-line text field.
+
+```elixir
+<UI.input
+  id="document-name"
+  label="Name"
+  value={assigns.name}
+  multiline={true}
+  max_lines={3}
+  phx-change="name_changed"
+  phx-submit="save"
+/>
+```
+
+Any element or `<button>` takes a `title`: the full text of a truncated label, shown
+in the window as a tooltip after the pointer rests on it (or it has keyboard focus)
+for half a second, hidden on leave, press or Escape. Truncated text runs read in full
+to the inspector, which marks them `truncated`.
+
 Select, combobox, tabs, and radio-group options accept strings,
 `{label, value}` tuples, or `%{label: label, value: value}` maps. Radio maps may
 also set `disabled: true`. Option values must be unique.

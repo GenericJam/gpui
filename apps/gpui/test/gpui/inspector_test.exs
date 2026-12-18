@@ -306,6 +306,8 @@ defmodule GPUI.InspectorTest do
 
     alias GPUI.Inspector.NativeUI
 
+    @languages ~w(rust elixir zig)
+
     @impl GPUI.Display
     defdelegate start_link(opts), to: GPUI.Test.Display
     @impl GPUI.Display
@@ -388,6 +390,35 @@ defmodule GPUI.InspectorTest do
       GPUI.Test.change(runtime, "named", name <> character)
     end
 
+    # The language select, when the form has one: a click opens its list on the current
+    # option, arrows move through it and enter chooses, as the native select does.
+    defp handle_input(%{kind: "up", x: x, y: y}, runtime)
+         when x >= 10 and x < 170 and y >= 160 and y < 190 do
+      current = Inspector.assigns(runtime).language
+
+      :persistent_term.put(
+        {__MODULE__, :highlight},
+        Enum.find_index(@languages, &(&1 == current))
+      )
+    end
+
+    defp handle_input(%{kind: "key", key: key}, runtime) when key in ~w(up down enter) do
+      case {:persistent_term.get({__MODULE__, :highlight}, nil), key} do
+        {nil, _key} ->
+          :ok
+
+        {at, "down"} ->
+          :persistent_term.put({__MODULE__, :highlight}, min(at + 1, length(@languages) - 1))
+
+        {at, "up"} ->
+          :persistent_term.put({__MODULE__, :highlight}, max(at - 1, 0))
+
+        {at, "enter"} ->
+          :persistent_term.erase({__MODULE__, :highlight})
+          GPUI.Test.change(runtime, "language_changed", Enum.at(@languages, at))
+      end
+    end
+
     defp handle_input(_input, _runtime), do: :ok
 
     # Menus and file dialogs as GPUI.Display.Native keeps them while inspecting.
@@ -434,6 +465,9 @@ defmodule GPUI.InspectorTest do
 
     def covering(id, bounds, order),
       do: element(id, 99, "div", bounds, order, ["click"])
+
+    # The language select laid out after the form's controls (no status line shown).
+    def language_select, do: element("language", 7, "ui_select", {10, 160, 160, 30}, 6, ["click"])
   end
 
   defmodule FormView do
@@ -456,8 +490,27 @@ defmodule GPUI.InspectorTest do
         <div id="agree" accessibility_role="checkbox" accessibility_label="Agree" accessibility_checked={assigns.agree} phx-click="toggle"><text>Agree</text></div>
         <div id="save" accessibility_role="button" accessibility_disabled={assigns.saving} phx-click="save"><text>Save</text></div>
         {status}
+        <.language_select :if={assigns[:language]} value={assigns[:language]} />
       </div>
       """
+    end
+
+    # The element GPUI.UI.select builds (gpui_components isn't loaded in this app's tests).
+    def language_select(assigns) do
+      options =
+        for {label, value} <- [{"Rust", "rust"}, {"Elixir", "elixir"}, {"Zig", "zig"}],
+            do: %{label: label, value: value}
+
+      %GPUI.Element{
+        type: :ui_select,
+        attrs: [
+          id: "language",
+          label: "Language",
+          value: assigns.value,
+          options: options,
+          "phx-change": "language_changed"
+        ]
+      }
     end
 
     @impl GPUI.View
@@ -471,6 +524,9 @@ defmodule GPUI.InspectorTest do
       do: {:noreply, %{assigns | agree: not assigns.agree}}
 
     def handle_event("save", _event, assigns), do: {:noreply, %{assigns | status: "Saved"}}
+
+    def handle_event("language_changed", %{value: language}, assigns),
+      do: {:noreply, Map.put(assigns, :language, language)}
 
     def handle_event("open_file", %{value: paths}, assigns),
       do: {:noreply, %{assigns | file: paths}}
@@ -501,6 +557,7 @@ defmodule GPUI.InspectorTest do
       :persistent_term.put({FormDisplay, :native_ui}, GPUI.Inspector.NativeUI.new())
       :persistent_term.erase({FormDisplay, :extra})
       :persistent_term.erase({FormDisplay, :selected})
+      :persistent_term.erase({FormDisplay, :highlight})
       args = Map.get(context, :form, [])
       runtime = start_runtime!(FormApp, display: FormDisplay, args: args)
       :persistent_term.put({FormDisplay, :runtime}, runtime)
@@ -732,6 +789,34 @@ defmodule GPUI.InspectorTest do
       assert %{queued: [["/tmp/a.txt"]]} = Inspector.file_chooser(form)
     end
 
+    test "a system dialog's answer is noted for a recording; other change events aren't" do
+      alias GPUI.Inspector.NativeUI
+
+      state =
+        NativeUI.new()
+        |> NativeUI.system_prompt(%{window_id: 1, event: "import"})
+        |> NativeUI.system_prompt(%{window_id: 1, event: "export"})
+        |> NativeUI.note_events([
+          %{type: :change, window_id: 1, event: "title_changed", value: "Draft"},
+          %{type: :change, window_id: 2, event: "import", value: ["/tmp/other.csv"]},
+          %{type: :change, window_id: 1, event: "export", value: nil},
+          %{type: :change, window_id: 1, event: "import", value: ["/tmp/a.csv", "/tmp/b.csv"]}
+        ])
+
+      assert {answered, state} = NativeUI.take_answered(state)
+
+      assert answered == [
+               %{window_id: 1, event: "export", value: nil},
+               %{window_id: 1, event: "import", value: ["/tmp/a.csv", "/tmp/b.csv"]}
+             ]
+
+      # Answered dialogs are done: a later change with the same event is the app's own.
+      state =
+        NativeUI.note_events(state, [%{type: :change, window_id: 1, event: "import", value: []}])
+
+      assert {[], _state} = NativeUI.take_answered(state)
+    end
+
     test "opened keeps only the last 100, oldest first", %{form: form} do
       state =
         Enum.reduce(1..105, GPUI.Inspector.NativeUI.new(), fn n, state ->
@@ -777,6 +862,45 @@ defmodule GPUI.InspectorTest do
 
       assert %{closed: false} = Inspector.close(form, timeout: 50)
       assert_received {:display_event, %{type: :window_close_request}}
+    end
+
+    @tag form: [language: "rust"]
+    test "click with option: opens a select and chooses the option, reporting the change",
+         %{form: form} do
+      :persistent_term.put({FormDisplay, :extra}, [FormDisplay.language_select()])
+
+      assert %{
+               value: "zig",
+               selected: %{label: "Zig", value: "zig"},
+               events: [%{event: "language_changed", value: "zig"}],
+               effect: %{assigns_changed: [:language], verdict: "changed state"}
+             } = Inspector.click(form, [role: "combobox", name: "Language"], option: "Zig")
+
+      assert %{value: "elixir", effect: %{assigns_changed: [:language]}} =
+               GPUI.Inspector.Server.run(form, "click", %{
+                 "target" => "language",
+                 "option" => "elixir"
+               })
+
+      assert Inspector.assigns(form).language == "elixir"
+
+      error =
+        assert_raise ArgumentError, fn -> Inspector.click(form, "language", option: "Go") end
+
+      assert error.message =~ ~s|has no option "Go"; options: "Rust" (rust)|
+
+      error = assert_raise ArgumentError, fn -> Inspector.click(form, "save", option: "Zig") end
+      assert error.message =~ "is no select or combobox"
+    end
+
+    @tag form: [language: "rust"]
+    test "a bare click that only opens a select says how to choose in it", %{form: form} do
+      :persistent_term.put({FormDisplay, :extra}, [FormDisplay.language_select()])
+
+      assert %{events: [], effect: %{verdict: verdict}} = Inspector.click(form, "language")
+      assert verdict =~ ~r/^no .*; a click only opens combobox "Language" #language: click it/
+      assert verdict =~ "option: LABEL (--option) or use select_option"
+      assert Inspector.assigns(form).language == "rust"
     end
   end
 

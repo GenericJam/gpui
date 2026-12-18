@@ -30,6 +30,9 @@ pub(crate) struct RuntimeState {
     component_host: OnceLock<gpui_components::host::ComponentHost>,
     #[cfg(feature = "real-gpui")]
     pub(crate) resources: Mutex<HashMap<String, Arc<crate::gpui::RenderImage>>>,
+    /// Open streamed image resources (`GPUI.Stream`), by resource id.
+    #[cfg(feature = "real-gpui")]
+    pub(crate) streams: Mutex<HashMap<String, Arc<crate::stream::Stream>>>,
     #[cfg(feature = "real-gpui")]
     pub(crate) input_values: Mutex<HashMap<String, String>>,
     #[cfg(feature = "real-gpui")]
@@ -51,9 +54,18 @@ pub(crate) struct RuntimeState {
     /// `phx-pointer` containers whose primary button is down, by (window, id).
     #[cfg(feature = "real-gpui")]
     pub(crate) pointer_held: Mutex<std::collections::HashMap<(u64, String), std::time::Instant>>,
+    /// `title` tooltips waiting or shown, by (window, element id).
+    #[cfg(feature = "real-gpui")]
+    pub(crate) tooltips: crate::element::tooltip::Tooltips,
     /// Layout recording for `GPUI.Inspector`.
     #[cfg(feature = "real-gpui")]
     pub(crate) inspector: crate::inspect::Inspector,
+    /// Real platform input observed for `GPUI.Inspector.record_start`.
+    #[cfg(feature = "real-gpui")]
+    pub(crate) recorder: crate::record::Recorder,
+    /// Each window's recent frame times, for `GPUI.Inspector.perf`.
+    #[cfg(feature = "real-gpui")]
+    pub(crate) frame_times: crate::perf::FrameTimes,
     /// The display's UI scale (`crate::ui_scale`), as `f32` bits.
     #[cfg(feature = "real-gpui")]
     ui_scale: AtomicU32,
@@ -69,6 +81,8 @@ impl RuntimeState {
             component_host: OnceLock::new(),
             #[cfg(feature = "real-gpui")]
             resources: Mutex::new(HashMap::new()),
+            #[cfg(feature = "real-gpui")]
+            streams: Mutex::new(HashMap::new()),
             #[cfg(feature = "real-gpui")]
             input_values: Mutex::new(HashMap::new()),
             #[cfg(feature = "real-gpui")]
@@ -88,7 +102,13 @@ impl RuntimeState {
             #[cfg(feature = "real-gpui")]
             pointer_held: Mutex::new(std::collections::HashMap::new()),
             #[cfg(feature = "real-gpui")]
+            tooltips: crate::element::tooltip::Tooltips::default(),
+            #[cfg(feature = "real-gpui")]
             inspector: crate::inspect::Inspector::new(),
+            #[cfg(feature = "real-gpui")]
+            recorder: crate::record::Recorder::new(),
+            #[cfg(feature = "real-gpui")]
+            frame_times: crate::perf::FrameTimes::default(),
             #[cfg(feature = "real-gpui")]
             ui_scale: AtomicU32::new(crate::ui_scale::DEFAULT.to_bits()),
         }
@@ -150,6 +170,9 @@ impl RuntimeResource {
 #[cfg(feature = "real-gpui")]
 impl Drop for RuntimeResource {
     fn drop(&mut self) {
+        // A display gone without stopping its runtime: its streams' decoders end and the
+        // handles the app still holds refuse frames.
+        crate::stream::close_all(&self.state);
         if !self.stopped.swap(true, Ordering::AcqRel) {
             let _ = self
                 .command_tx

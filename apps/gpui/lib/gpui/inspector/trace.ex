@@ -25,26 +25,33 @@ defmodule GPUI.Inspector.Trace do
     * `shots/NNNN/<name>-expected.png`, `-actual.png`, `-diff.png` — a screenshot
       expectation's baseline, capture and difference when they didn't match
       (`GPUI.Inspector.Screenshot`);
+    * `video.png` — with `video: true`, the window recorded continuously as an animated
+      PNG (development builds), shown next to the steps;
     * `index.html` — a viewer that needs no server and loads nothing from the network:
       open it in a browser;
     * `flow.json` — the replayable steps that succeeded, as a `GPUI.Inspector.Flow`.
 
   `index.html` and `flow.json` are written when the trace stops, also when the runtime
   or the process that started the trace goes away; `write_report/1` writes them again
-  from `trace.jsonl` (a trace cut short by a crash, say).
+  from `trace.jsonl` (a trace cut short by a crash, say), and encodes the video frames a
+  crash left behind.
 
   A step line has `index` (from 1), `time`, `cmd`, `args`, `window`, `ok` with `result`
   or `error`, `verdict` (an action's `effect.verdict`, an assertion's pass),
   `duration_ms`, `screenshots` (`{"before": file, "after": file}` and a failed screenshot
   comparison's `expected`, `actual` and `diff`, or why there are none),
-  `aria_snapshot` (after the step) and `logs` (warnings and errors logged meanwhile).
+  `aria_snapshot` (after the step), `logs` (warnings and errors logged meanwhile) and
+  `perf`: the frames each window drew during the step (`window`, `frames`, `avg_ms`,
+  `p95_ms`, `max_ms`, `slow`, see `GPUI.Inspector.Perf`) and `memory` (`beam_mb`, `rss_mb`
+  and their growth during the step). The header line notes the recording `os_pid`, the
+  end line the `video`.
   """
 
   use GenServer
 
   alias GPUI.Inspector
-  alias GPUI.Inspector.{Flow, Log, Server}
-  alias GPUI.Inspector.Trace.Viewer
+  alias GPUI.Inspector.{Flow, Log, Perf, Server}
+  alias GPUI.Inspector.Trace.{Video, Viewer}
 
   @version 1
   @stop_wait_ms 30_000
@@ -60,7 +67,8 @@ defmodule GPUI.Inspector.Trace do
           screenshots: non_neg_integer(),
           files: [String.t()],
           index: Path.t(),
-          flow: Path.t()
+          flow: Path.t(),
+          video: Path.t() | nil
         }
 
   @doc "Where traces go unless told otherwise: `<user cache>/gpui/traces`."
@@ -74,6 +82,10 @@ defmodule GPUI.Inspector.Trace do
       the time);
     * `:screenshots` — capture the window around acting and asserting steps (default
       `true`; builds without window capture record that it was unavailable);
+    * `:video` — `true` or `[fps: 10, max_s: 120]`: also record the (first) window
+      continuously, `fps` frames a second for at most `max_s` seconds, into `video.png`
+      when the trace stops (frames that don't change are not repeated; frames go to disk
+      as they are captured);
     * `:app` — the application's name for the viewer.
 
   The trace stops by itself, writing its report, when `runtime` or the calling process
@@ -121,6 +133,7 @@ defmodule GPUI.Inspector.Trace do
     mark = Log.mark()
     time = DateTime.utc_now()
     {before, step} = if captured?, do: shoot(step, window, "before"), else: {nil, step}
+    perf_before = perf_snapshot(step.runtime)
     started = System.monotonic_time(:microsecond)
 
     # A failed screenshot expectation leaves its images in the step's own folder.
@@ -134,6 +147,7 @@ defmodule GPUI.Inspector.Trace do
       end
 
     duration_ms = div(System.monotonic_time(:microsecond) - started, 1_000)
+    perf = perf_since(step.runtime, perf_before)
     {after_shot, step} = if captured?, do: shoot(step, window, "after"), else: {nil, step}
 
     record =
@@ -147,6 +161,7 @@ defmodule GPUI.Inspector.Trace do
         duration_ms: duration_ms,
         logs: Enum.map(Log.since(mark, :warning), &Map.take(&1, [:time, :level, :message]))
       }
+      |> then(&if(perf, do: Map.put(&1, :perf, perf), else: &1))
       |> Map.merge(outcome_fields(cmd, outcome, stacktrace, step))
       |> Map.merge(
         capture_fields(captured?, step, window, {before, after_shot}, compared(step, results))
@@ -187,6 +202,8 @@ defmodule GPUI.Inspector.Trace do
   @spec summary(Path.t()) :: {:ok, summary()} | {:error, String.t()}
   def summary(dir) do
     with {:ok, %{steps: steps}} <- read(dir) do
+      video = File.regular?(Path.join(dir, "video.png"))
+
       shots =
         Enum.reduce(steps, 0, fn
           %{"screenshots" => %{} = files}, sum -> sum + map_size(files)
@@ -200,9 +217,12 @@ defmodule GPUI.Inspector.Trace do
          failed: Enum.count(steps, &(&1["ok"] != true)),
          screenshots: shots,
          files:
-           ["trace.jsonl", "index.html", "flow.json"] ++ if(shots > 0, do: ["shots/"], else: []),
+           ["trace.jsonl", "index.html", "flow.json"] ++
+             if(shots > 0, do: ["shots/"], else: []) ++
+             if(video, do: ["video.png"], else: []),
          index: Path.join(dir, "index.html"),
-         flow: Path.join(dir, "flow.json")
+         flow: Path.join(dir, "flow.json"),
+         video: video && Path.join(dir, "video.png")
        }}
     end
   end
@@ -241,11 +261,36 @@ defmodule GPUI.Inspector.Trace do
     with {:ok, trace} <- read(dir) do
       index = Path.join(dir, "index.html")
       flow = Path.join(dir, "flow.json")
+      trace = end_with_left_video(trace, dir)
       File.write!(index, Viewer.render(trace))
       Flow.write!(flow, Flow.from_steps(trace.steps, flow_name(dir, trace.trace)))
       {:ok, %{index: index, flow: flow}}
     end
   end
+
+  # A trace whose app crashed before it stopped (not one this process is still recording)
+  # that left video frames: they become `video.png`, and an end line notes it, so the
+  # trace reads as ended with its video from now on.
+  defp end_with_left_video(%{ended: nil, trace: %{"os_pid" => os_pid}} = trace, dir)
+       when os_pid != nil do
+    if os_pid != System.pid() and File.dir?(Path.join(dir, "video")) do
+      ended =
+        normalize_result(%{
+          type: "end",
+          reason: "cut short: its app stopped before the trace did",
+          stopped_at: DateTime.to_iso8601(DateTime.utc_now()),
+          steps: length(trace.steps),
+          video: Video.encode(dir)
+        })
+
+      append!(dir, ended)
+      %{trace | ended: ended}
+    else
+      trace
+    end
+  end
+
+  defp end_with_left_video(trace, _dir), do: trace
 
   @doc """
   The viewer page for a trace directory as its `trace.jsonl` is now (also while it is
@@ -264,9 +309,11 @@ defmodule GPUI.Inspector.Trace do
   def init(opts) do
     runtime = Keyword.fetch!(opts, :runtime)
     dir = Path.expand(opts[:path] || default_dir())
+    video_opts = video_opts(opts[:video])
 
     with :ok <- File.mkdir_p(dir),
-         :ok <- clean(dir) do
+         :ok <- clean(dir),
+         {:ok, video} <- start_video(runtime, dir, video_opts) do
       runtime_ref = Process.monitor(runtime)
       owner_ref = Process.monitor(Keyword.fetch!(opts, :owner))
 
@@ -280,7 +327,9 @@ defmodule GPUI.Inspector.Trace do
         app: opts[:app],
         started_at: DateTime.to_iso8601(DateTime.utc_now()),
         os: :os.type() |> Tuple.to_list() |> Enum.map_join("/", &to_string/1),
-        screenshots: capture == :on
+        os_pid: System.pid(),
+        screenshots: capture == :on,
+        video: video_opts && Video.settings(video_opts)
       }
 
       append!(dir, header)
@@ -295,18 +344,36 @@ defmodule GPUI.Inspector.Trace do
          capture: capture,
          ends: %{runtime_ref => "the runtime stopped", owner_ref => "its owner stopped"},
          running: %{},
-         stopping: nil
+         stopping: nil,
+         video: video
        }}
     else
+      {:video_error, reason} -> {:stop, reason}
       {:error, reason} -> {:stop, "can't write a trace to #{dir}: #{format_error(reason)}"}
     end
   end
 
   # A reused directory starts empty of an earlier trace's files.
   defp clean(dir) do
-    for name <- ~w(trace.jsonl index.html flow.json), do: File.rm(Path.join(dir, name))
+    for name <- ~w(trace.jsonl index.html flow.json video.png), do: File.rm(Path.join(dir, name))
     File.rm_rf(Path.join(dir, "shots"))
+    File.rm_rf(Path.join(dir, "video"))
     :ok
+  end
+
+  defp video_opts(nil), do: nil
+  defp video_opts(false), do: nil
+  defp video_opts(true), do: []
+  defp video_opts(opts) when is_list(opts), do: opts
+
+  defp start_video(_runtime, _dir, nil), do: {:ok, nil}
+
+  defp start_video(runtime, dir, opts) do
+    case Video.start(runtime, dir, opts) do
+      {:ok, recorder} -> {:ok, recorder}
+      {:error, reason} when is_binary(reason) -> {:video_error, reason}
+      {:error, reason} -> {:video_error, "the video recorder didn't start: #{inspect(reason)}"}
+    end
   end
 
   defp format_error(reason) when is_atom(reason), do: :file.format_error(reason)
@@ -391,7 +458,8 @@ defmodule GPUI.Inspector.Trace do
       type: "end",
       reason: reason,
       stopped_at: DateTime.to_iso8601(DateTime.utc_now()),
-      steps: state.steps
+      steps: state.steps,
+      video: stop_video(state.video)
     })
 
     {:ok, _report} = write_report(state.dir)
@@ -405,12 +473,35 @@ defmodule GPUI.Inspector.Trace do
     {:stop, :normal, state}
   end
 
+  defp stop_video(nil), do: nil
+  defp stop_video(recorder), do: Video.stop(recorder)
+
   defp append!(dir, record),
     do: File.write!(Path.join(dir, "trace.jsonl"), [JSON.encode!(record), "\n"], [:append])
+
+  # What a step cost: frames each window drew and memory, from a snapshot taken before
+  # it. A runtime without frame timing still has memory; a dead one has neither.
+  defp perf_snapshot(runtime) do
+    Perf.snapshot(runtime)
+  catch
+    :exit, _gone -> nil
+  end
+
+  defp perf_since(_runtime, nil), do: nil
+
+  defp perf_since(runtime, before) do
+    runtime
+    |> Perf.measure(before, drawn_only: true)
+    |> Map.take([:windows, :memory])
+  catch
+    :exit, _gone -> nil
+  end
 
   ## Steps
 
   defp normalize(args) when is_map(args), do: args |> JSON.encode!() |> JSON.decode!()
+
+  defp normalize_result(result), do: result |> Server.jsonable() |> normalize()
 
   defp outcome_fields(cmd, {:ok, result}, _stacktrace, step) do
     result = keep_png(cmd, result, step)

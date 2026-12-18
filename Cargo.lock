@@ -2548,7 +2548,9 @@ dependencies = [
 name = "gpui_nif"
 version = "0.2.0"
 dependencies = [
+ "accesskit_consumer 0.38.0",
  "anyhow",
+ "ashpd",
  "futures",
  "gpui",
  "gpui-component",
@@ -2565,6 +2567,8 @@ dependencies = [
  "smallvec",
  "unicode-segmentation",
  "windows 0.61.3",
+ "x11rb",
+ "zune-jpeg 0.5.15",
 ]
 
 [[package]]

@@ -13,15 +13,21 @@ defmodule GPUI.Inspector.NativeUI do
     * Opened: the URLs and paths the application asked the system to open or reveal, in
       order, the last 100 only (`GPUI.Inspector.opened/2`). A headless application
       hands none of them to the system, so this is the only place they show up.
+    * Answered: how a person answered the system file dialogs that opened (nothing was
+      queued), so a recording (`GPUI.Inspector.record_start/2`) can queue the same
+      answers when it replays.
 
   Displays hold this state and implement `c:GPUI.Display.native_ui/2` with `describe/1`,
-  `queue/2`, `clear/1` and `take_opened/1`; the functions here are pure.
+  `queue/2`, `clear/1`, `take_opened/1` and `take_answered/1` (noting system dialogs with
+  `system_prompt/2` and the events they drain with `note_events/2`); the functions here
+  are pure.
   """
 
   @opened_limit 100
 
-  # `opened` is newest first, at most `@opened_limit` long.
-  defstruct menus: [], queued: [], opened: []
+  # `opened` and `answered` are newest first, `opened` at most `@opened_limit` long;
+  # `prompts` (system dialogs waiting for a person) oldest first.
+  defstruct menus: [], queued: [], opened: [], prompts: [], answered: []
 
   @typedoc "Chosen paths, or `:cancel`."
   @type answer :: [String.t()] | :cancel
@@ -33,7 +39,16 @@ defmodule GPUI.Inspector.NativeUI do
   """
   @type opened :: %{kind: :url | :path | :reveal, target: String.t()}
 
-  @type t :: %__MODULE__{menus: [map()], queued: [answer()], opened: [opened()]}
+  @typedoc "A system file dialog a person answered: its window, event and the paths (nil: cancelled)."
+  @type answered :: %{window_id: pos_integer(), event: String.t(), value: [String.t()] | nil}
+
+  @type t :: %__MODULE__{
+          menus: [map()],
+          queued: [answer()],
+          opened: [opened()],
+          prompts: [map()],
+          answered: [answered()]
+        }
 
   @doc "Empty state."
   @spec new() :: t()
@@ -83,6 +98,47 @@ defmodule GPUI.Inspector.NativeUI do
   @doc "Queues an agent's answer for the next file dialog."
   @spec queue(t(), answer()) :: t()
   def queue(state, answer), do: %{state | queued: state.queued ++ [answer]}
+
+  @doc "A system file dialog opened for `request` (`window_id`, `event`): a person answers it."
+  @spec system_prompt(t(), %{window_id: pos_integer(), event: String.t()}) :: t()
+  def system_prompt(state, %{window_id: window_id, event: event}),
+    do: %{state | prompts: state.prompts ++ [%{window_id: window_id, event: event}]}
+
+  @doc """
+  Notes the answers to open system dialogs among `events` (the change event each sends
+  when a person chose paths or cancelled).
+  """
+  @spec note_events(t(), [map()]) :: t()
+  def note_events(%{prompts: []} = state, _events), do: state
+
+  def note_events(state, events) do
+    Enum.reduce(events, state, fn
+      %{type: :change, window_id: window_id, event: event} = change, state ->
+        prompt = %{window_id: window_id, event: event}
+
+        if prompt in state.prompts do
+          answer = Map.put(prompt, :value, dialog_value(change[:value]))
+
+          %{
+            state
+            | prompts: List.delete(state.prompts, prompt),
+              answered: [answer | state.answered]
+          }
+        else
+          state
+        end
+
+      _other, state ->
+        state
+    end)
+  end
+
+  defp dialog_value(paths) when is_list(paths), do: paths
+  defp dialog_value(_cancelled), do: nil
+
+  @doc "How people answered system file dialogs (oldest first), and the state with none noted."
+  @spec take_answered(t()) :: {[answered()], t()}
+  def take_answered(state), do: {Enum.reverse(state.answered), %{state | answered: []}}
 
   @doc "Drops every queued answer, so the next file dialog is the system's again."
   @spec clear(t()) :: t()

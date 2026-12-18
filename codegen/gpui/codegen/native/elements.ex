@@ -55,7 +55,8 @@ defmodule GPUI.Codegen.Native.Elements do
           required(:item_drag_end) => R.option(String.t()),
           required(:item_drag_over) => R.option(String.t()),
           required(:item_drop) => R.option(String.t()),
-          required(:pointer) => R.option(String.t())
+          required(:pointer) => R.option(String.t()),
+          required(:title) => R.option(String.t())
         }
 
   @type anchored_layer_node :: %{
@@ -295,7 +296,8 @@ defmodule GPUI.Codegen.Native.Elements do
          item_drag_end: string_attr(term, Atoms.phx_item_drag_end()),
          item_drag_over: string_attr(term, Atoms.phx_item_drag_over()),
          item_drop: string_attr(term, Atoms.phx_item_drop()),
-         pointer: string_attr(term, Atoms.phx_pointer())
+         pointer: string_attr(term, Atoms.phx_pointer()),
+         title: non_empty_string_attr(term, Atoms.title())
        )
      )}
   end

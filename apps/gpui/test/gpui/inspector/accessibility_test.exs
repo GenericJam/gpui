@@ -203,6 +203,18 @@ defmodule GPUI.Inspector.AccessibilityTest do
     end
   end
 
+  describe "releasing focus" do
+    test "GPUI.Runtime.blur/2 takes the focus off the window's focused control",
+         %{runtime: runtime} do
+      FocusDisplay.configure(%{stops: ~w(alpha beta gamma), focus: "beta"})
+      assert %{pass: true} = Inspector.expect(runtime, "beta", focused: true)
+
+      assert GPUI.Runtime.blur(runtime, 1) == :ok
+      assert %{pass: true} = Inspector.expect(runtime, "beta", focused: false)
+      assert focused() == nil
+    end
+  end
+
   describe "audit" do
     test "finds the control Tab doesn't reach and the hidden contrast it can't check",
          %{runtime: runtime} do
@@ -257,6 +269,21 @@ defmodule GPUI.Inspector.AccessibilityTest do
 
       assert %{announcements: [_, _]} = Inspector.announcements(runtime, clear: true)
       assert %{announcements: [], mark: 2} = Inspector.announcements(runtime)
+    end
+
+    test "a re-render that leaves a live region's text alone announces nothing",
+         %{runtime: runtime} do
+      assert %{announcements: []} = Inspector.announcements(runtime)
+      GPUI.Test.click(runtime, "save")
+      assert %{pass: true} = Inspector.expect(runtime, nil, announced: "Saved 1")
+      assert %{announcements: [_], mark: mark} = Inspector.announcements(runtime)
+
+      assert {:ok, _snapshot} = GPUI.Runtime.refresh(runtime)
+      GPUI.Test.click(runtime, "save")
+      assert %{pass: true} = Inspector.expect(runtime, nil, announced: "Saved 2")
+
+      assert %{announcements: [%{text: "Saved 2", previous: "Saved 1"}]} =
+               Inspector.announcements(runtime, since: mark)
     end
 
     test "an update the starting point already holds announces nothing", %{runtime: runtime} do

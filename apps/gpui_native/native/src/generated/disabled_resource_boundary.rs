@@ -17,3 +17,42 @@ fn drop_resource<'a>(
 ) -> NifResult<Term<'a>> {
     real_gpui_disabled()
 }
+#[rustler::nif]
+#[allow(unused_variables)]
+fn stream_open<'a>(
+    _runtime: ResourceArc<RuntimeResource>,
+    _stream_id: String,
+) -> NifResult<Term<'a>> {
+    real_gpui_disabled()
+}
+#[rustler::nif]
+#[allow(unused_variables)]
+fn stream_push<'a>(
+    _stream: ResourceArc<StreamResource>,
+    _data: Term<'a>,
+    _format: String,
+    _width: u32,
+    _height: u32,
+    _stride: u32,
+) -> NifResult<Term<'a>> {
+    real_gpui_disabled()
+}
+#[rustler::nif]
+#[allow(unused_variables)]
+fn stream_close<'a>(_stream: ResourceArc<StreamResource>) -> NifResult<Term<'a>> {
+    real_gpui_disabled()
+}
+#[rustler::nif]
+#[allow(unused_variables)]
+fn stream_stats<'a>(_stream: ResourceArc<StreamResource>) -> NifResult<Term<'a>> {
+    real_gpui_disabled()
+}
+#[rustler::nif(schedule = "DirtyIo")]
+#[allow(unused_variables)]
+fn stream_await<'a>(
+    _stream: ResourceArc<StreamResource>,
+    _seq: u64,
+    _timeout_ms: u64,
+) -> NifResult<Term<'a>> {
+    real_gpui_disabled()
+}

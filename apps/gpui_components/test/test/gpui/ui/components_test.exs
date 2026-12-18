@@ -224,6 +224,43 @@ defmodule GPUI.UI.ComponentsTest do
     end
   end
 
+  test "a multi-line input carries its line range and Enter policy" do
+    input =
+      UI.input(%{
+        id: "name",
+        label: "Name",
+        value: "Gestion immobilière Lefèvre",
+        multiline: true,
+        max_lines: 3,
+        submit_policy: "newline",
+        "phx-change": "name_changed",
+        "phx-submit": "renamed"
+      })
+
+    assert %GPUI.Element{type: :ui_input, attrs: attrs} = input
+    assert attrs[:multiline] == true
+    assert attrs[:max_lines] == 3
+    assert attrs[:submit_policy] == "newline"
+
+    base = %{id: "name", label: "Name", multiline: true, "phx-change": "name_changed"}
+
+    assert_raise ArgumentError, ~r/min_lines must be less than or equal to max_lines/, fn ->
+      UI.input(Map.merge(base, %{min_lines: 4, max_lines: 2}))
+    end
+
+    assert_raise ArgumentError, ~r/max_lines must be at most 64/, fn ->
+      UI.input(Map.put(base, :max_lines, 65))
+    end
+
+    assert_raise ArgumentError, ~r/masked cannot be multiline/, fn ->
+      UI.input(Map.put(base, :masked, true))
+    end
+
+    assert_raise ArgumentError, ~r/ui_input :submit_policy must be one of/, fn ->
+      UI.input(Map.put(base, :submit_policy, "send"))
+    end
+  end
+
   test "requires semantic labels for interactive controls" do
     assert_raise ArgumentError, ~r/ui_button :label must be a non-empty string/, fn ->
       UI.button(%{id: "save"})

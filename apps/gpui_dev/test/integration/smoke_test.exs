@@ -169,6 +169,28 @@ defmodule Mix.Tasks.Gpui.SmokeTest do
     end
   end
 
+  test "--jobs runs flows on several headless instances with their own data and fails if any fails",
+       %{tmp: tmp, flows: flows} do
+    for name <- ~w(a b), do: flow!(flows, name, [%{cmd: "settle", args: %{fake_job: true}}])
+    for name <- ~w(c d), do: flow!(flows, name, [%{cmd: "settle", args: %{fake_headless: true}}])
+
+    smoke(["--jobs", "2", flows], tmp)
+    out = output()
+
+    assert out =~ "Launching 2 headless instances"
+    assert out =~ ~r/✓ \[[12]\] a  1 steps/
+    assert out =~ ~r/\n  job\s+flow\s+status/
+    assert out =~ "All 4 flow(s) passed"
+
+    for job <- 1..2,
+        do: assert(File.dir?(Path.join([tmp, "artifacts", "jobs", "#{job}", "data"])))
+
+    flow!(flows, "e", [%{cmd: "click", args: %{target: "x", fake_error: "broke"}}])
+    error = assert_raise Mix.Error, fn -> smoke(["--jobs", "2", flows], tmp) end
+    assert error.message =~ ~s(e: step 1 (click)
+    refute error.message =~ "a:"
+  end
+
   test "drives an app that is already running, leaving it running", %{tmp: tmp, flows: flows} do
     fake =
       FakeInspector.start(fn "run_flow", args ->

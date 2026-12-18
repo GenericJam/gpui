@@ -112,7 +112,7 @@ defmodule GPUI.Element do
 
     declarative_feature? =
       motion_attrs?(attrs_map) or Map.has_key?(attrs_map, :window_control) or
-        item_drag_attrs?(attrs_map)
+        Map.has_key?(attrs_map, :title) or item_drag_attrs?(attrs_map)
 
     accessible? = GPUI.Accessibility.metadata?(attrs_map)
 

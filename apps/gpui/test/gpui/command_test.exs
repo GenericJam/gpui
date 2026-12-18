@@ -172,6 +172,8 @@ defmodule GPUI.CommandTest do
            chrome(:content)
            shortcut("refresh", "primary-r")
            shortcut("focus_filter", "primary-shift-f")
+           shortcut("scan", "space", priority: :window)
+           release_focus(false)
            root(View)
          end
        ]}
@@ -183,8 +185,9 @@ defmodule GPUI.CommandTest do
     window = %{WindowSpec.validate!(window) | id: 1}
 
     assert [
-             %Command{id: "refresh", shortcut: "primary-r"},
-             %Command{id: "focus_filter", shortcut: "primary-shift-f"}
+             %Command{id: "refresh", shortcut: "primary-r", priority: :control},
+             %Command{id: "focus_filter", shortcut: "primary-shift-f"},
+             %Command{id: "scan", shortcut: "space", priority: :window}
            ] = window.commands
 
     assert window.min_size == {320, 240}
@@ -199,9 +202,11 @@ defmodule GPUI.CommandTest do
              resizable: false,
              chrome: :content,
              commands: [
-               {"refresh", "primary-r"},
-               {"focus_filter", "primary-shift-f"}
-             ]
+               {"refresh", "primary-r", false},
+               {"focus_filter", "primary-shift-f", false},
+               {"scan", "space", true}
+             ],
+             release_focus: false
            } = GPUI.Session.Support.window_payload(window)
   end
 

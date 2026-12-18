@@ -4,6 +4,56 @@
 
 ### Added
 
+- Streamed image resources (`GPUI.Display.Native.open_stream/3`): a pushed frame's
+  binary is kept, not copied, until the stream's own decoder thread converts the latest
+  one to BGRA (JPEG through zune-jpeg; NV12 and YUY2 as BT.601 limited range) and the
+  windows that drew the stream draw again; a window frees the frame image it drew before
+  from its texture atlas once its next frame is on screen. Measured headless on an
+  Apple M4 Pro, 1280x720 at 30 fps: about 29% of one core for JPEG, 19% for NV12
+  and 14% for BGRA (the whole process, rendering included), with steady memory.
+- `title` tooltips on native containers: drawn in the window under the element (a
+  deferred, window-fitted layer) once the pointer has rested on it or it has had
+  keyboard focus for 500 ms of `gpui::animation_clock` time, hidden on leave, press or
+  Escape; gpui-component's popover colours (else the window's appearance) at the UI
+  scale; an AccessKit `tooltip` node and an inspector record (`tag: "tooltip"`).
+- Text runs record `truncated` in the inspector layout when their drawn text is shorter
+  than their string; multi-line `UI.input` (gpui-component's auto-grow input with
+  `submit_on_enter`) with the `MultilineTextInput` role; the native test op
+  `native_test_hover`.
+- Real input observation for `GPUI.Inspector.record_start/2`
+  (`GPUI.Display.Native.observe_input/2`): presses, releases, wheel turns, keystrokes
+  and files dragged in, as the platform delivered them to a visible window, at window
+  points with the layout frame they hit; injected input is not observed. The vendored
+  gpui gains `observe_platform_input` (compat/gpui/PATCHES.md). System file dialogs a
+  person answers are reported through `native_ui(:take_answered)`.
+- Each window's frames are timed from its root view's render to the end of its paint,
+  the last 4096 kept, and the process's resident memory is read (macOS, Linux, Windows)
+  for `GPUI.Inspector.perf/2` (`GPUI.Display.Native.frame_times/3`).
+- Crash reports: a native panic, a fatal signal (SIGSEGV, SIGBUS, SIGILL, SIGABRT,
+  SIGFPE) or, on Windows, an unhandled exception writes what happened, the thread and a
+  backtrace to stderr and to `GPUI_CRASH_DIR` (default `<temp dir>/gpui-crashes`), file
+  `gpui-crash-<os pid>-...txt`; the process then dies as it would have. On a fatal
+  signal the signal line is written first; its backtrace is best effort (taking it isn't
+  signal-safe, so a 5 s watchdog ends the process if it hangs) and the operating
+  system's crash report has the authoritative stack. A panic a NIF call recovers from
+  (it raises an Elixir error) is no crash: it keeps Rust's one-line message (a backtrace
+  with `RUST_BACKTRACE`) and writes no report. Development builds have
+  `GPUI.Native.Backend.test_crash/1` to crash on purpose in tests.
+- Esc that nothing handles and clicks where nothing takes the focus release keyboard
+  focus (unless the window's `release_focus` is off); window-priority shortcuts run
+  before a focused control sees their key.
+- Radio groups: the keyboard focus follows the check (arrow keys move both; a change the
+  app rejects leaves both), Tab enters the group at the checked option (or the first
+  enabled one) and leaves it in one press.
+- Elements with an `id` (also `UI.input` and `UI.select`) expose it as their
+  accessibility id (UI Automation's AutomationId, macOS's AXIdentifier).
+- A button, link, heading, tab, checkbox, radio, switch, list or tree item, dialog or
+  status without an `accessibility_label` is named by the text inside it, so screen
+  readers say "Scan" for `<button>Scan</button>` (before, they got a nameless button).
+- Native test sessions read the window's AccessKit tree (`GPUI.Test.aria_snapshot/2`).
+  With a screen reader connected, a control whose wrapper and inner element share a focus
+  handle (inputs, radio groups) no longer panics debug builds: the inner element is the
+  focused node.
 - Inspected layouts carry what the accessibility checks need (`GPUI.Inspector.a11y_audit/2`,
   `tab_order/2`): a text run's color, font size and weight in force, a container's or
   text run's own background (a solid color, or `[]` for a gradient or pattern), whether
@@ -56,11 +106,37 @@
   display keeps the installed menus for `GPUI.Inspector.menus/2` and `menu/3`.
 - `ui_scale:` display option and `GPUI.Display.Native.set_ui_scale/2`: every template
   length, font size and component length is multiplied by the scale (like a browser's
-  zoom); positions sent back to the app are divided by it, and the inspector and window
-  sizes stay in window points.
+  zoom); positions sent back to the app are divided by it, and the inspector stays in
+  window points. A window's `size` and `min_size` are template points too: it opens at
+  its size times the scale, and a window smaller than its minimum size at a new scale
+  grows to it (on macOS the minimum the system enforces follows; on Windows and Linux it
+  stays the one the window opened with). Each window's root view hears
+  `handle_info({:ui_scale, scale}, assigns)` when the scale changes.
+- `ui_scale: :system` (and `set_ui_scale(display, :system)`) follows the operating
+  system's text size setting live: the display starts at it and lays every window out
+  again whenever the user changes it. `GPUI.Display.Native.system_text_scale/0` reads
+  it: Windows' Text size (`TextScaleFactor`, changes seen through the registry), macOS
+  14+'s Accessibility › Display › Text size (seen through its preferences), GNOME's text
+  scaling factor or KDE Plasma's font size through the XDG desktop portal (changes seen
+  through its `SettingChanged` signal; without a portal `gsettings` or `kdeglobals` is
+  read once). Elsewhere it is `1.0`. Under GNOME's X11 session, where GPUI's window scale
+  (from `Xft.dpi`) already holds the text scaling factor the session started with, the
+  display applies only the rest, so text isn't scaled twice.
+- Native displays implement `c:GPUI.Display.environment/2` for the inspector: the
+  app's UI scale, a simulated system text size that displays following the system react
+  to as to a real change, a simulated light or dark appearance every window reports
+  (window `:appearance` events fire as for a system switch; the vendored gpui gains
+  `App::simulate_window_appearance`, `compat/gpui/PATCHES.md`), and the clipboard (the
+  process's own when headless, the system's otherwise). The operating system's settings
+  are never changed.
 
 ### Fixed
 
+- A `<button>`'s default padding, rounding and cursor are applied before the element's
+  own styles, so the template's classes (`px-1`, `py-0`, `rounded-none`…) override them.
+- `mix gpui.test.native` started in `apps/gpui_native` says to run it from the
+  repository root, with the command (paths made root-relative), before compiling
+  anything; it failed compiling a sibling package with an unrelated error.
 - Tab into a `text_input` focuses the text field itself, so typing after Tab lands in
   it; it focused a wrapper around the field that no typing reached.
 - Shift+Tab leaves a `UI.input`: it stayed on the field, since the field and the wrapper

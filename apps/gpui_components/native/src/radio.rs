@@ -42,6 +42,30 @@ pub fn render(node: RadioGroupNode, context: &mut RadioContext<'_>) -> RenderedC
                 .iter()
                 .position(|option| !node.disabled && !option.disabled)
         });
+    // The keyboard focus follows the check, as in a native radio group: when the checked
+    // option changed since the last render (an arrow key checked the next one and the app
+    // took it) while a radio of the group has the focus, the newly checked one takes it.
+    // A change the app rejects changes nothing, so the focus stays.
+    let last_checked =
+        context
+            .window
+            .use_keyed_state(format!("{}-checked", node.id), context.cx, |_, _| {
+                selected.clone()
+            });
+    let check_moved = last_checked.read(context.cx) != &selected;
+    if check_moved {
+        last_checked.update(context.cx, |last, _| *last = selected.clone());
+        let group_focused = focus_handles
+            .iter()
+            .any(|handle| handle.is_focused(context.window));
+        if let Some(checked) = tab_index.and_then(|index| focus_handles.get(index).cloned()) {
+            if group_focused && !checked.is_focused(context.window) {
+                context
+                    .window
+                    .defer(context.cx, move |window, cx| checked.focus(window, cx));
+            }
+        }
+    }
     let host = context.host.clone();
     let event = node.change.clone();
     let window_id = context.window_id;
@@ -81,6 +105,7 @@ pub fn render(node: RadioGroupNode, context: &mut RadioContext<'_>) -> RenderedC
         let host = host.clone();
         let event = event.clone();
         let mut radio = Radio::new(format!("{}-{value}", node.id))
+            .focus_handle(focus_handles[index].clone())
             .label(option.label)
             .checked(selected.as_ref() == Some(&value))
             .disabled(node.disabled || option.disabled)
@@ -110,7 +135,11 @@ pub fn render(node: RadioGroupNode, context: &mut RadioContext<'_>) -> RenderedC
     RenderedControl {
         element: group,
         test_id: node.id,
-        primary_focus: tab_index.and_then(|index| focus_handles.get(index).cloned()),
+        // The group's Tab stop: Tab enters it at the checked radio (or the first enabled
+        // one) and leaves it in one press.
+        primary_focus: tab_index
+            .and_then(|index| focus_handles.get(index).cloned())
+            .map(|handle| handle.tab_stop(true).tab_index(0)),
         accessibility: Accessibility::group(
             node.label,
             if horizontal {

@@ -241,6 +241,15 @@ impl A11y {
             // The focused element is properly exposed; reset the dedup so a
             // later focus on a node-less element logs again.
             self.last_focus_without_node = None;
+            // GPUI-ELIXIR PATCH: a focus handle tracked by two elements (a wrapper giving a
+            // control its role and the control inside tracking the same handle) reports
+            // focus for both; the inner one, set last, is the focused node. Upstream
+            // panicked (debug) or warned on the second call.
+            if let Some(previous) = self.nodes.focus
+                && self.focus_ids.get(&previous) == self.focus_ids.get(&node_id)
+            {
+                self.nodes.focus = None;
+            }
             self.nodes.set_focus(node_id);
         } else {
             // The element registered a focus handle and an id, but never got a

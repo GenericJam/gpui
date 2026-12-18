@@ -144,12 +144,63 @@ defmodule GPUI.Native.Facade do
         apply(GPUI.Native.Backend.module(), :clock, [_runtime, _action, _milliseconds, _caret])
       end
 
+      def text_scale(_action, _scale) do
+        apply(GPUI.Native.Backend.module(), :text_scale, [_action, _scale])
+      end
+
+      def appearance(_runtime, _mode) do
+        apply(GPUI.Native.Backend.module(), :appearance, [_runtime, _mode])
+      end
+
+      def clipboard(_runtime, _action, _text) do
+        apply(GPUI.Native.Backend.module(), :clipboard, [_runtime, _action, _text])
+      end
+
+      def frame_times(_runtime, _window_id, _since) do
+        apply(GPUI.Native.Backend.module(), :frame_times, [_runtime, _window_id, _since])
+      end
+
+      def test_crash(_kind) do
+        apply(GPUI.Native.Backend.module(), :test_crash, [_kind])
+      end
+
+      def observe_input(_runtime, _action) do
+        apply(GPUI.Native.Backend.module(), :observe_input, [_runtime, _action])
+      end
+
       def put_resource(_runtime, _resource_id, _resource) do
         apply(GPUI.Native.Backend.module(), :put_resource, [_runtime, _resource_id, _resource])
       end
 
       def drop_resource(_runtime, _resource_id) do
         apply(GPUI.Native.Backend.module(), :drop_resource, [_runtime, _resource_id])
+      end
+
+      def stream_open(_runtime, _stream_id) do
+        apply(GPUI.Native.Backend.module(), :stream_open, [_runtime, _stream_id])
+      end
+
+      def stream_push(_stream, _data, _format, _width, _height, _stride) do
+        apply(GPUI.Native.Backend.module(), :stream_push, [
+          _stream,
+          _data,
+          _format,
+          _width,
+          _height,
+          _stride
+        ])
+      end
+
+      def stream_close(_stream) do
+        apply(GPUI.Native.Backend.module(), :stream_close, [_stream])
+      end
+
+      def stream_stats(_stream) do
+        apply(GPUI.Native.Backend.module(), :stream_stats, [_stream])
+      end
+
+      def stream_await(_stream, _seq, _timeout_ms) do
+        apply(GPUI.Native.Backend.module(), :stream_await, [_stream, _seq, _timeout_ms])
       end
 
       def drain_events(_runtime) do
@@ -160,8 +211,13 @@ defmodule GPUI.Native.Facade do
         apply(GPUI.Native.Backend.module(), :inject_event, [_runtime, _event])
       end
 
-      def native_test_start(_width, _height) do
-        apply(GPUI.Native.Backend.module(), :native_test_start, [_width, _height])
+      def native_test_start(_width, _height, _commands, _release_focus) do
+        apply(GPUI.Native.Backend.module(), :native_test_start, [
+          _width,
+          _height,
+          _commands,
+          _release_focus
+        ])
       end
 
       def native_test_render(_session, _tree) do
@@ -182,6 +238,10 @@ defmodule GPUI.Native.Facade do
 
       def native_test_click(_session, _target) do
         apply(GPUI.Native.Backend.module(), :native_test_click, [_session, _target])
+      end
+
+      def native_test_hover(_session, _target) do
+        apply(GPUI.Native.Backend.module(), :native_test_hover, [_session, _target])
       end
 
       def native_test_drag(_session, _from_x, _from_y, _to_x, _to_y) do
@@ -225,6 +285,10 @@ defmodule GPUI.Native.Facade do
 
       def native_test_events(_session) do
         apply(GPUI.Native.Backend.module(), :native_test_events, [_session])
+      end
+
+      def native_test_accessibility(_session) do
+        apply(GPUI.Native.Backend.module(), :native_test_accessibility, [_session])
       end
 
       def native_test_stop(_session) do

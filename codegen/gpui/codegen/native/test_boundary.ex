@@ -84,8 +84,11 @@ defmodule GPUI.Codegen.Native.TestBoundary do
   defrust(target_request(target), do: %{target: target})
 
   @nif schedule: :dirty_io
-  @spec native_test_start(R.f64(), R.f64()) :: R.nif_result(term())
-  defnif(native_test_start(width, height), do: native_test_start_impl(nif_env(), width, height))
+  @spec native_test_start(R.f64(), R.f64(), [{String.t(), String.t(), boolean()}], boolean()) ::
+          R.nif_result(term())
+  defnif native_test_start(width, height, commands, release_focus) do
+    native_test_start_impl(nif_env(), width, height, commands, release_focus)
+  end
 
   @nif schedule: :dirty_io
   @spec native_test_render(
@@ -131,6 +134,15 @@ defmodule GPUI.Codegen.Native.TestBoundary do
         ) :: R.nif_result(term())
   defnif native_test_click(session, target) do
     native_test_click_impl(nif_env(), session, target_request(target))
+  end
+
+  @nif schedule: :dirty_io
+  @spec native_test_hover(
+          R.resource(NativeTest.NativeTestSessionResource.t()),
+          String.t()
+        ) :: R.nif_result(term())
+  defnif native_test_hover(session, target) do
+    native_test_hover_impl(nif_env(), session, target_request(target))
   end
 
   @nif schedule: :dirty_io
@@ -190,6 +202,13 @@ defmodule GPUI.Codegen.Native.TestBoundary do
   @spec native_test_events(R.resource(NativeTest.NativeTestSessionResource.t())) ::
           R.nif_result(term())
   defnif(native_test_events(session), do: native_test_events_impl(nif_env(), session))
+
+  @nif schedule: :dirty_io
+  @spec native_test_accessibility(R.resource(NativeTest.NativeTestSessionResource.t())) ::
+          R.nif_result(term())
+  defnif native_test_accessibility(session) do
+    native_test_accessibility_impl(nif_env(), session)
+  end
 
   @nif schedule: :dirty_io
   @spec native_test_stop(R.resource(NativeTest.NativeTestSessionResource.t())) ::

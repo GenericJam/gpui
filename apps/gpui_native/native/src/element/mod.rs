@@ -10,6 +10,8 @@ pub(crate) mod event;
 pub(crate) mod item_drag;
 #[cfg(feature = "real-gpui")]
 pub(crate) mod pointer;
+#[cfg(feature = "real-gpui")]
+pub(crate) mod tooltip;
 
 use event::{apply_click_event, apply_input_events};
 
@@ -58,21 +60,25 @@ impl ElementNode {
             Self::Viewport(node) => render_viewport_primitive(node.children, context),
             Self::Text(node) => {
                 let mut element = apply_generated_render_styles(gpui::div(), node.style);
-                let observer = inspecting.then(|| {
+                let full_text = inspecting.then(|| node.text.clone());
+                let text = gpui::StyledText::new(node.text);
+                let observer = full_text.map(|full_text| {
                     use gpui::Styled;
 
                     let mut meta = crate::inspect::InspectMeta::leaf(
                         element_id,
                         "text",
                         None,
-                        Some(node.text.clone()),
+                        Some(full_text),
                     );
                     // A text run's own background is what its text is drawn on.
                     meta.background =
                         crate::inspect::background_of(element.style().background.as_ref());
+                    // What it draws of its text: shorter when `truncate` cut it.
+                    meta.drawn = Some(text.layout().clone());
                     observe(meta)
                 });
-                render_text_primitive(element, node.text, observer)
+                render_text_primitive(element, text, observer)
             }
             Self::Image(node) => {
                 let observer = inspecting.then(|| {
@@ -89,8 +95,7 @@ impl ElementNode {
                     node.style,
                     node.label,
                     format!("{}-image-{element_id}", context.id_namespace),
-                    context.runtime.clone(),
-                    context.window_id,
+                    context,
                     observer,
                 )
             }
@@ -138,6 +143,7 @@ impl ContainerNode {
             item_drag_over: None,
             item_drop: None,
             pointer: None,
+            title: None,
         }
     }
 }
@@ -334,9 +340,13 @@ pub(crate) fn register_test_target(
     focus: Option<gpui::FocusHandle>,
     context: &mut ElementRenderContext<'_, '_>,
 ) -> gpui::Stateful<gpui::Div> {
-    use gpui::InteractiveElement;
+    use gpui::{InteractiveElement, StatefulInteractiveElement};
 
-    let element = element.debug_selector(|| id.clone());
+    // The id is the control's accessibility id too (UI Automation's AutomationId, macOS's
+    // AXIdentifier): automation finds it by the id the app gave it.
+    let element = element
+        .debug_selector(|| id.clone())
+        .accessibility_id(id.clone());
     if let Some(focus) = focus {
         if let Ok(mut handles) = context.runtime.focus_handles.lock() {
             handles.insert((context.window_id, id), focus.clone());
@@ -371,7 +381,7 @@ pub(crate) fn render_viewport_primitive(
 #[cfg(feature = "real-gpui")]
 pub(crate) fn render_text_primitive(
     styled: gpui::Div,
-    text: String,
+    text: gpui::StyledText,
     observer: Option<gpui::AnyElement>,
 ) -> gpui::AnyElement {
     use gpui::{IntoElement, ParentElement};
@@ -385,14 +395,15 @@ pub(crate) fn render_image_primitive(
     style: StyleAttrs,
     label: Option<String>,
     element_id: String,
-    runtime: SharedRuntime,
-    window_id: u64,
+    context: &ElementRenderContext,
     observer: Option<gpui::AnyElement>,
 ) -> gpui::AnyElement {
     use gpui::{
         div, img, InteractiveElement, IntoElement, ObjectFit, ParentElement, Role,
         StatefulInteractiveElement, Styled, StyledImage,
     };
+
+    let (runtime, window_id) = (&context.runtime, context.window_id);
 
     // A sized image element scales its raster to fit; an unsized one keeps the
     // raster's own dimensions (at the display's UI scale, like any template length).
@@ -429,17 +440,25 @@ pub(crate) fn render_image_primitive(
             fit(img(render_image), size).into_any_element()
         }
         ImageData::Ref(resource_id) => {
-            if let Some(render_image) = runtime
-                .resources
-                .lock()
-                .ok()
-                .and_then(|resources| resources.get(&resource_id).cloned())
-            {
+            // A stream's latest frame; before its first, an installed resource of the same
+            // id (a still), else nothing.
+            let streamed =
+                crate::stream::frame_for_window(runtime, &resource_id, window_id, context.window);
+            let streaming = streamed.is_some();
+            if let Some(render_image) = streamed.flatten().or_else(|| {
+                runtime
+                    .resources
+                    .lock()
+                    .ok()
+                    .and_then(|resources| resources.get(&resource_id).cloned())
+            }) {
                 let size = render_image.size(0);
                 fit(img(render_image), size).into_any_element()
+            } else if streaming {
+                div().into_any_element()
             } else {
                 let _ = push_event(
-                    &runtime,
+                    runtime,
                     NativeEvent::MissingResource {
                         window_id,
                         id: resource_id,
@@ -559,6 +578,8 @@ pub(crate) fn apply_accessibility_semantics(
     element
 }
 
+/// A tag's default look (a `<button>`'s padding, rounding and pointing hand), applied
+/// before the element's own styles so the template's classes win.
 #[cfg(feature = "real-gpui")]
 pub(crate) fn apply_container_semantics(element: gpui::Div, tag: GeneratedElementTag) -> gpui::Div {
     use gpui::Styled;
@@ -664,6 +685,7 @@ pub(crate) fn render_input_primitive(
                 focus: Some(focus_handle.clone()),
                 value_key: Some(input_id.clone()),
                 background: None,
+                drawn: None,
             },
             runtime.clone(),
             window_id,
@@ -972,6 +994,50 @@ pub(crate) fn apply_window_control(
     element
 }
 
+/// Roles whose accessible name comes from the text inside them when they have no label.
+#[cfg(feature = "real-gpui")]
+fn named_by_content(role: &AccessibilityRole) -> bool {
+    matches!(
+        role,
+        AccessibilityRole::Button
+            | AccessibilityRole::Link
+            | AccessibilityRole::Tab
+            | AccessibilityRole::Checkbox
+            | AccessibilityRole::Radio
+            | AccessibilityRole::Switch
+            | AccessibilityRole::Heading
+            | AccessibilityRole::ListItem
+            | AccessibilityRole::TreeItem
+            | AccessibilityRole::Dialog
+            | AccessibilityRole::Status
+    )
+}
+
+/// The text runs inside `children`, in order, with runs of whitespace as one space. Text
+/// that isn't displayed (`display: none`, itself or a container around it) says nothing.
+#[cfg(feature = "real-gpui")]
+fn content_text(children: &[ElementNode]) -> String {
+    fn displayed(style: &StyleAttrs) -> bool {
+        style.display.as_deref() != Some("none")
+    }
+    fn collect<'a>(children: &'a [ElementNode], texts: &mut Vec<&'a str>) {
+        for child in children {
+            match child {
+                ElementNode::Text(node) if displayed(&node.style) => texts.push(&node.text),
+                ElementNode::Div(node) if displayed(&node.style) => collect(&node.children, texts),
+                _ => {}
+            }
+        }
+    }
+    let mut texts = Vec::new();
+    collect(children, &mut texts);
+    texts
+        .iter()
+        .flat_map(|text| text.split_whitespace())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 #[cfg(feature = "real-gpui")]
 pub(crate) fn render_container_primitive(
     element_id: usize,
@@ -1009,11 +1075,13 @@ pub(crate) fn render_container_primitive(
         item_drag_over,
         item_drop,
         pointer,
+        title,
     } = node;
     let runtime = context.runtime.clone();
     let window_id = context.window_id;
-    let mut element = apply_generated_render_styles(div(), style);
-    element = apply_container_semantics(element, tag);
+    // The tag's defaults first, so the template's own classes (padding, rounding, cursor)
+    // override them.
+    let mut element = apply_generated_render_styles(apply_container_semantics(div(), tag), style);
 
     // Children added before the real ones (observers), so component children can be found
     // by position in the bounds the container reports for them.
@@ -1028,6 +1096,24 @@ pub(crate) fn render_container_primitive(
     let mut accessibility = accessibility;
     if tag == GeneratedElementTag::Button {
         accessibility.role = Some(AccessibilityRole::Button);
+    }
+    // A button, link, heading… without a label is named by the text inside it, as screen
+    // readers expect (and the inspector reads it): its text runs aren't accessibility
+    // nodes of their own, so the name goes on the element.
+    if accessibility.label.is_none() && accessibility.role.as_ref().is_some_and(named_by_content) {
+        let text = content_text(&children);
+        if !text.is_empty() {
+            accessibility.label = Some(text);
+        }
+    }
+    // A title names an element that has no other name and describes one that has, as a
+    // web page's does.
+    if let Some(title) = &title {
+        if accessibility.label.is_none() {
+            accessibility.label = Some(title.clone());
+        } else if accessibility.description.is_none() {
+            accessibility.description = Some(title.clone());
+        }
     }
 
     // A button, link, radio, switch… that answers clicks is a Tab stop (`apply_click_event`).
@@ -1125,6 +1211,7 @@ pub(crate) fn render_container_primitive(
                 focus: None,
                 value_key: None,
                 background,
+                drawn: None,
             },
             runtime.clone(),
             window_id,
@@ -1212,6 +1299,26 @@ pub(crate) fn render_container_primitive(
         element = apply_focus_contract(element, id, focus_request, focus, blur, true, context);
     }
 
+    // Last, over the children: the pointer watcher and the tooltip it shows.
+    if let Some(title) = title {
+        let focus = stable_id.as_ref().and_then(|id| {
+            let handles = runtime.focus_handles.lock().ok()?;
+            handles.get(&(window_id, id.clone())).cloned()
+        });
+        let key = stable_id
+            .clone()
+            .unwrap_or_else(|| format!("{}-{element_id}", context.id_namespace));
+        // Recorded past the window's tree positions, so it joins none of its nodes.
+        let inspect_index = inspecting.then(|| u32::MAX - element_id as u32);
+        element = element.child(tooltip::tooltip_layer(
+            key,
+            title,
+            focus,
+            inspect_index,
+            context,
+        ));
+    }
+
     if tag == GeneratedElementTag::Scroll {
         let scroll_id = stable_id.clone().unwrap_or_else(|| {
             format!(
@@ -1238,12 +1345,14 @@ pub(crate) fn render_container_primitive(
         };
         apply_container_motion(element, motion(scroll_id), accessibility, vec![])
     } else {
+        let accessibility_id = stable_id.clone();
         let element_id =
             stable_id.unwrap_or_else(|| format!("{}-{element_id}", context.id_namespace));
         let element_motion = motion(element_id.clone());
         apply_click_event(
             element,
             element_id,
+            accessibility_id,
             click,
             accessibility,
             runtime,

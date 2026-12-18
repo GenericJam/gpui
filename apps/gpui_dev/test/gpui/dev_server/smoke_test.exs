@@ -41,4 +41,125 @@ defmodule GPUI.DevServer.SmokeTest do
 
     assert File.dir?(root)
   end
+
+  test "a flow named and also found in a directory given runs once", %{tmp_dir: root} do
+    file = Path.join(root, "save.json")
+    File.write!(file, "{}")
+    File.write!(Path.join(root, "edit.json"), "{}")
+
+    assert {:ok, files} =
+             Smoke.flow_files(
+               [root, file, Path.join([root, "..", Path.basename(root), "save.json"])],
+               "smoke"
+             )
+
+    assert Enum.map(files, &Path.basename/1) == ["edit.json", "save.json"]
+  end
+
+  describe "parallel jobs" do
+    # Each run reports to the test and waits for its go, so the test decides the order
+    # they finish in.
+    defp gated(test) do
+      fn item, worker ->
+        send(test, {:started, item, worker, self()})
+
+        receive do
+          {:go, result} -> {result, worker}
+        end
+      end
+    end
+
+    defp release(item, result) do
+      assert_receive {:started, ^item, worker, pid}
+      send(pid, {:go, result})
+      worker
+    end
+
+    test "results come back in the flows' order whatever order they finish in" do
+      test = self()
+      run = Task.async(fn -> Smoke.parallel([:a, :b, :c], [1, 2], gated(test)) end)
+
+      # Two run at once; the second finishes first and its job takes the third.
+      assert_receive {:started, :a, _, a}
+      assert_receive {:started, :b, _, b}
+      send(b, {:go, "b done"})
+      release(:c, "c done")
+      send(a, {:go, "a done"})
+
+      assert Task.await(run) == ["a done", "b done", "c done"]
+    end
+
+    test "every flow runs once, and a job keeps what its last run handed back" do
+      run = fn item, {job, ran} -> {{item, job, ran}, {job, ran ++ [item]}} end
+      results = Smoke.parallel(Enum.to_list(1..8), [{:one, []}, {:two, []}], run)
+
+      assert Enum.map(results, &elem(&1, 0)) == Enum.to_list(1..8)
+
+      # Each run of a job saw exactly the items that job ran before it.
+      for {_job, runs} <- Enum.group_by(results, &elem(&1, 1)) do
+        runs = Enum.sort_by(runs, &length(elem(&1, 2)))
+        items = Enum.map(runs, &elem(&1, 0))
+
+        for {{_item, _job, ran}, n} <- Enum.with_index(runs),
+            do: assert(ran == Enum.take(items, n))
+      end
+    end
+
+    test "with fail-fast nothing starts after a failure; the rest are not run" do
+      test = self()
+
+      run =
+        Task.async(fn ->
+          Smoke.parallel([:ok, :bad, :later, :last], [:job], gated(test),
+            fail_fast: true,
+            failed?: &(&1 == :failed),
+            not_run: &{:not_run, &1}
+          )
+        end)
+
+      release(:ok, :passed)
+      release(:bad, :failed)
+      assert Task.await(run) == [:passed, :failed, {:not_run, :later}, {:not_run, :last}]
+      refute_received {:started, :later, _, _}
+    end
+
+    test "a run that raises is reported as that flow's result; the job goes on" do
+      run = fn
+        :boom, _worker -> raise "app unreachable"
+        item, worker -> {item, worker}
+      end
+
+      crashed = fn item, message -> {:crashed, item, message} end
+
+      assert Smoke.parallel([:boom, :fine], [:job], run, crashed: crashed) ==
+               [{:crashed, :boom, "app unreachable"}, :fine]
+    end
+
+    test "each job gets data directories of its own", %{tmp_dir: root} do
+      one = Smoke.job_env(root, 1)
+      two = Smoke.job_env(root, 2)
+
+      assert one["GPUI_SMOKE_JOB"] == "1"
+      assert File.dir?(one["GPUI_SMOKE_DATA_DIR"]) and File.dir?(one["TMPDIR"])
+
+      for key <- ~w(GPUI_SMOKE_DATA_DIR XDG_DATA_HOME XDG_CONFIG_HOME XDG_CACHE_HOME TMPDIR),
+          do: refute(one[key] == two[key])
+    end
+
+    test "the summary names the job that ran each flow; a single run has no job column" do
+      results = [
+        %{name: "save", file: "save.json", status: :passed, attempts: 1, job: 2, report: %{}},
+        %{name: "edit", file: "edit.json", status: :not_run}
+      ]
+
+      [header, save, edit] = Smoke.summary_lines(results)
+      assert header =~ ~r/^job\s+flow\s+status/
+      assert save =~ ~r/^2\s+save\s+passed/
+      assert edit =~ ~r/^-\s+edit\s+not_run/
+
+      [single | _] = Smoke.summary_lines([Map.delete(hd(results), :job)])
+      assert single =~ ~r/^flow\s+status/
+      assert {:error, ["edit: not run (--fail-fast)"]} = Smoke.verdict(results)
+    end
+  end
 end

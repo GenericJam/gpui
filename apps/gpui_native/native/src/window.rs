@@ -12,6 +12,9 @@ pub(crate) struct CommandBinding {
     id: String,
     shortcut: gpui::KeybindingKeystroke,
     plain_key: bool,
+    /// `priority: :window`: the command wins over a focused control's own use of the key
+    /// (a focused button's Space / Enter); a focused text field still types it.
+    window_priority: bool,
 }
 
 #[cfg(feature = "real-gpui")]
@@ -33,7 +36,13 @@ impl CommandBinding {
             id,
             shortcut: gpui::KeybindingKeystroke::from_keystroke(shortcut),
             plain_key,
+            window_priority: false,
         })
+    }
+
+    pub(crate) fn with_window_priority(mut self, window_priority: bool) -> Self {
+        self.window_priority = window_priority;
+        self
     }
 
     fn matches(&self, keystroke: &gpui::Keystroke) -> bool {
@@ -220,6 +229,9 @@ pub(crate) struct WindowState {
     /// for: until the window has it, frames have the wrong size and complete no frame waits.
     decorations: Mutex<gpui::Edges<gpui::Pixels>>,
     fit_target: Arc<Mutex<Option<gpui::Size<gpui::Pixels>>>>,
+    /// Esc nothing else handles, and a click where nothing takes the focus, let go of the
+    /// keyboard focus (`release_focus` in the window's spec; on unless turned off).
+    release_focus: bool,
 }
 
 #[cfg(feature = "real-gpui")]
@@ -236,7 +248,13 @@ impl WindowState {
             next_frame_waiters: Mutex::new(Vec::new()),
             decorations: Mutex::default(),
             fit_target: Arc::default(),
+            release_focus: true,
         }
+    }
+
+    pub(crate) fn with_release_focus(mut self, release_focus: bool) -> Self {
+        self.release_focus = release_focus;
+        self
     }
 }
 
@@ -255,6 +273,7 @@ pub(crate) struct ElixirRoot {
     #[cfg(feature = "components")]
     pub(crate) components: crate::element::component_registry::ComponentRegistry,
     command_subscription: Option<gpui::Subscription>,
+    priority_subscription: Option<gpui::Subscription>,
     tab_subscription: Option<gpui::Subscription>,
     activation_subscription: Option<gpui::Subscription>,
     appearance_subscription: Option<gpui::Subscription>,
@@ -291,6 +310,7 @@ impl ElixirRoot {
             #[cfg(feature = "components")]
             components: crate::element::component_registry::ComponentRegistry::default(),
             command_subscription: None,
+            priority_subscription: None,
             tab_subscription: None,
             activation_subscription: None,
             appearance_subscription: None,
@@ -402,17 +422,33 @@ impl ElixirRoot {
     /// element takes them through gpui-component's `Root` bindings; with nothing focused
     /// (a new window, or after a mouse click let go of a button) the keystroke reaches no
     /// binding, so the first (or last) tab stop takes the focus here.
+    ///
+    /// Esc that nothing in the window handled (no control's key handler or binding took
+    /// it) lets go of the keyboard focus, so the window's own plain-key shortcuts (Space,
+    /// Enter) reach it again, unless the window's `release_focus` is off.
     fn observe_tab_traversal(&mut self, window: &gpui::Window, cx: &mut gpui::Context<Self>) {
         if !self.observe_commands || self.tab_subscription.is_some() {
             return;
         }
 
         let expected_window = window.window_handle();
+        let release_focus = self.window_state.release_focus;
         self.tab_subscription = Some(cx.observe_keystrokes(move |_root, event, window, cx| {
             let keystroke = &event.keystroke;
             let modifiers = &keystroke.modifiers;
-            if window.window_handle() != expected_window
-                || keystroke.key != "tab"
+            if window.window_handle() != expected_window {
+                return;
+            }
+            if release_focus
+                && keystroke.key == "escape"
+                && !modifiers.modified()
+                && event.action.is_none()
+                && window.focused(cx).is_some()
+            {
+                window.blur(cx);
+                return;
+            }
+            if keystroke.key != "tab"
                 || modifiers.control
                 || modifiers.alt
                 || modifiers.platform
@@ -426,6 +462,68 @@ impl ElixirRoot {
             } else {
                 window.focus_next(cx);
             }
+        }));
+    }
+
+    /// Window commands with `priority: :window` run before anything else sees their key:
+    /// a focused button, link or radio doesn't take Space / Enter from them. They still
+    /// leave a focused text field its typing (and its editing chords), and keys to an open
+    /// dialog.
+    fn observe_priority_commands(&mut self, window: &gpui::Window, cx: &mut gpui::Context<Self>) {
+        if !self.observe_commands || self.priority_subscription.is_some() {
+            return;
+        }
+        let commands = self
+            .window_state
+            .commands
+            .iter()
+            .filter(|command| command.window_priority)
+            .cloned()
+            .collect::<Vec<_>>();
+        if commands.is_empty() {
+            return;
+        }
+
+        let expected_window = window.window_handle();
+        let root = cx.weak_entity();
+        let runtime = self.runtime.clone();
+        let window_id = self.window_id;
+        self.priority_subscription = Some(cx.intercept_keystrokes(move |event, window, cx| {
+            if window.window_handle() != expected_window {
+                return;
+            }
+            let Some(command) = commands
+                .iter()
+                .find(|command| command.matches(&event.keystroke))
+            else {
+                return;
+            };
+            let editing = root
+                .upgrade()
+                .is_some_and(|root| root.read(cx).editable_input_focused(window, cx));
+            let typed = if command.plain_key {
+                editing
+            } else {
+                editing && native_editing_shortcut(&event.keystroke)
+            };
+            #[cfg(feature = "components")]
+            let dialog_open = {
+                use gpui_component::WindowExt;
+                window.has_active_dialog(cx)
+            };
+            #[cfg(not(feature = "components"))]
+            let dialog_open = false;
+            if typed || dialog_open {
+                return;
+            }
+            let _ = push_event(
+                &runtime,
+                NativeEvent::Command {
+                    window_id,
+                    event: command.id.clone(),
+                },
+            );
+            cx.stop_propagation();
         }));
     }
 
@@ -506,6 +604,9 @@ impl Drop for ElixirRoot {
             self.runtime
                 .inspector
                 .forget_layer(self.window_id, crate::inspect::DIALOG_LAYER);
+        } else {
+            self.runtime.frame_times.forget(self.window_id);
+            crate::stream::window_closed(&self.runtime, self.window_id);
         }
     }
 }
@@ -517,7 +618,9 @@ impl gpui::Render for ElixirRoot {
         _window: &mut gpui::Window,
         cx: &mut gpui::Context<Self>,
     ) -> impl gpui::IntoElement {
+        let frame_started = std::time::Instant::now();
         self.observe_commands(_window, cx);
+        self.observe_priority_commands(_window, cx);
         self.observe_tab_traversal(_window, cx);
         self.observe_window_activation(_window, cx);
         self.observe_window_appearance(_window, cx);
@@ -533,6 +636,9 @@ impl gpui::Render for ElixirRoot {
         #[cfg(feature = "components")]
         self.components.begin_render();
         let layer = self.inspect_layer();
+        if layer != crate::inspect::DIALOG_LAYER {
+            crate::stream::window_draw_started(&self.runtime, self.window_id, _window);
+        }
         let element = crate::inspect::in_layer(layer, || {
             tree.render(&mut ElementRenderContext {
                 runtime: self.runtime.clone(),
@@ -585,7 +691,7 @@ impl gpui::Render for ElixirRoot {
                 .child(element)
                 .children(gpui_component::Root::render_dialog_layer(_window, cx))
                 .into_any_element();
-            return acknowledge_frame(element, self, _window);
+            return acknowledge_frame(element, self, _window, frame_started);
         }
 
         #[cfg(feature = "components")]
@@ -600,10 +706,10 @@ impl gpui::Render for ElixirRoot {
                 .on_key_down(move |event, window, cx| key_handler(event, window, cx))
                 .child(element)
                 .into_any_element();
-            return acknowledge_frame(element, self, _window);
+            return acknowledge_frame(element, self, _window, frame_started);
         }
 
-        acknowledge_frame(element, self, _window)
+        acknowledge_frame(element, self, _window, frame_started)
     }
 }
 
@@ -629,6 +735,7 @@ fn acknowledge_frame(
     element: gpui::AnyElement,
     root: &ElixirRoot,
     window: &gpui::Window,
+    frame_started: std::time::Instant,
 ) -> gpui::AnyElement {
     use gpui::{IntoElement, ParentElement, Styled};
     use std::sync::atomic::Ordering;
@@ -641,6 +748,7 @@ fn acknowledge_frame(
     );
     let window_state = root.window_state.clone();
     let content_root = root.inspect_layer() != crate::inspect::DIALOG_LAYER;
+    let release_focus = content_root && window_state.release_focus;
     let barrier = gpui::canvas(
         move |_bounds, window, cx| {
             if content_root && !fit_decorations(window, &window_state, cx) {
@@ -656,7 +764,23 @@ fn acknowledge_frame(
                 complete_frame(&window_state, generation, frame_generation)
             });
         },
-        |_bounds, _prepaint, _window, _cx| {},
+        move |_bounds, _prepaint, window, _cx| {
+            // A click where nothing takes the focus (nothing focusable under it: each
+            // focusable element takes the focus on mouse down and says so with
+            // `prevent_default`) lets go of the keyboard focus. Registered before the
+            // content paints, so it runs after the content's own handlers.
+            if release_focus {
+                window.on_mouse_event(|event: &gpui::MouseDownEvent, phase, window, cx| {
+                    if phase == gpui::DispatchPhase::Bubble
+                        && event.button == gpui::MouseButton::Left
+                        && !window.default_prevented()
+                        && window.focused(cx).is_some()
+                    {
+                        window.blur(cx);
+                    }
+                });
+            }
+        },
     )
     .absolute()
     .size_full();
@@ -672,7 +796,28 @@ fn acknowledge_frame(
         root_div.w(size.width).h(size.height)
     };
 
-    root_div.child(barrier).child(element).into_any_element()
+    // Painted after the content: the frame's build-and-paint time (`GPUI.Inspector.perf`),
+    // for a window's content root (a dialog's content is part of its window's frame).
+    let timer = content_root.then(|| {
+        let runtime = root.runtime.clone();
+        let window_id = root.window_id;
+        gpui::canvas(
+            |_bounds, _window, _cx| {},
+            move |_bounds, _prepaint, _window, _cx| {
+                runtime
+                    .frame_times
+                    .record(window_id, frame_started.elapsed())
+            },
+        )
+        .absolute()
+        .size_0()
+    });
+
+    root_div
+        .child(barrier)
+        .child(element)
+        .children(timer)
+        .into_any_element()
 }
 
 /// Where a window's content (its root view) is in the window, in points: all of it, but
@@ -1049,6 +1194,16 @@ pub(crate) enum WindowCommand {
         request: crate::clock::ClockRequest,
         reply: std::sync::mpsc::SyncSender<Result<crate::clock::ClockChange, String>>,
     },
+    /// Fits runtime `runtime_id`'s windows to their minimum size at the display's new UI
+    /// scale (`crate::ui_scale::fit_minimum_size`).
+    UiScale {
+        runtime_id: u64,
+        reply: WindowCommandReply,
+    },
+    /// Changes or reads the app's appearance or clipboard (`crate::environment`).
+    Environment(crate::environment::Work),
+    /// A streamed image's windows draw again (`crate::stream`).
+    StreamRedraw(crate::stream::Redraw),
 }
 
 #[cfg(all(feature = "real-gpui", feature = "components"))]
@@ -1063,6 +1218,8 @@ struct ManagedWindow {
     view: gpui::Entity<ElixirRoot>,
     state: SharedWindow,
     runtime: SharedRuntime,
+    /// The minimum size the template gave, in template points.
+    min_size: Option<(f32, f32)>,
 }
 
 #[cfg(feature = "real-gpui")]
@@ -1121,6 +1278,7 @@ pub(crate) fn run_gpui(
         gpui_component::init(cx);
 
         bind_input_keys(cx);
+        crate::record::install();
 
         let menu_tx = command_tx.clone();
         cx.on_action(move |action: &MenuCommand, _cx| {
@@ -1184,13 +1342,15 @@ fn handle_window_command(
                 let _ = close_managed_window(window, cx);
             }
 
+            // The template's sizes are template points, as its lengths are.
+            let scale = runtime.ui_scale();
             let result = open_gpui_window(
                 WindowOpenConfig {
                     title,
                     window_id,
-                    width,
-                    height,
-                    min_size,
+                    width: width * scale,
+                    height: height * scale,
+                    min_size: min_size.map(|(width, height)| (width * scale, height * scale)),
                     resizable,
                     content_chrome,
                     close_request,
@@ -1211,6 +1371,7 @@ fn handle_window_command(
                         view,
                         state: window_state,
                         runtime,
+                        min_size,
                     },
                 );
             });
@@ -1440,6 +1601,68 @@ fn handle_window_command(
             };
             let _ = reply.send(Ok(crate::clock::ClockChange { status, frames }));
         }
+        WindowCommand::UiScale { runtime_id, reply } => {
+            let result = windows
+                .iter()
+                .filter(|((owner_id, _window_id), _window)| *owner_id == runtime_id)
+                .try_for_each(|(_key, window)| {
+                    let Some((width, height)) = window.min_size else {
+                        return Ok(());
+                    };
+                    let scale = window.runtime.ui_scale();
+                    window
+                        .handle
+                        .update(cx, |_root, native_window, _cx| {
+                            crate::ui_scale::fit_minimum_size(
+                                native_window,
+                                width * scale,
+                                height * scale,
+                            )
+                        })
+                        .map_err(|error| error.to_string())
+                });
+            send_reply(reply, result);
+        }
+        WindowCommand::Environment(work) => work(cx),
+        WindowCommand::StreamRedraw(redraw) => redraw_stream(windows, redraw, cx),
+    }
+}
+
+/// Draws a streamed image's windows again for its new frame and, after a window's next
+/// frame, frees the images it no longer shows.
+#[cfg(feature = "real-gpui")]
+fn redraw_stream(
+    windows: &HashMap<WindowKey, ManagedWindow>,
+    redraw: crate::stream::Redraw,
+    cx: &mut gpui::App,
+) {
+    for (&(runtime_id, window_id), window) in windows {
+        if runtime_id != redraw.runtime_id
+            || redraw
+                .windows
+                .as_ref()
+                .is_some_and(|ids| !ids.contains(&window_id))
+        {
+            continue;
+        }
+        let released: Vec<_> = redraw
+            .release
+            .iter()
+            .filter(|(id, _image)| *id == window_id)
+            .map(|(_id, image)| image.clone())
+            .collect();
+        let view = window.view.clone();
+        let _ = window.handle.update(cx, |_root, native_window, cx| {
+            view.update(cx, |_view, cx| cx.notify());
+            native_window.refresh();
+            if !released.is_empty() {
+                native_window.on_next_frame(move |native_window, _cx| {
+                    for image in released {
+                        let _ = native_window.drop_image(image);
+                    }
+                });
+            }
+        });
     }
 }
 
@@ -1666,6 +1889,7 @@ fn handle_platform_window_closed(
             );
         }
     }
+    crate::record::forget(platform_id);
 }
 
 #[cfg(feature = "real-gpui")]
@@ -1796,6 +2020,7 @@ fn close_gpui_window(
         .ok_or_else(|| "unknown_window".to_string())?;
     let runtime = window.runtime.clone();
     runtime.inspector.forget(key.1);
+    runtime.tooltips.forget(key.1);
     close_managed_window(window, cx)?;
     push_event(&runtime, NativeEvent::WindowClosed { window_id: key.1 })
         .map_err(|_error| "runtime_lock_failed".to_string())
@@ -2110,6 +2335,11 @@ fn open_gpui_window(
             },
             |native_window, cx| {
                 native_window.set_window_title(&title);
+                crate::record::register(
+                    native_window.window_handle().window_id(),
+                    &runtime,
+                    window_id,
+                );
                 if close_request {
                     let runtime = runtime.clone();
                     native_window.on_window_should_close(cx, move |_window, _cx| {

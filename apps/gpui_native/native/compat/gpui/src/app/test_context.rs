@@ -884,6 +884,22 @@ impl VisualTestContext {
         self.simulate_window_resize(self.window, size)
     }
 
+    // GPUI-ELIXIR PATCH: the window's accessibility tree, as a screen reader gets it.
+    /// Connects a simulated assistive technology to the window and draws a frame, so
+    /// [`Self::a11y_tree`] has the window's accessibility tree. Returns whether the
+    /// window has accessibility at all.
+    pub fn simulate_a11y_activation(&mut self) -> bool {
+        let active = self.cx.test_window(self.window).simulate_a11y_activation();
+        self.run_until_parked();
+        active
+    }
+
+    // GPUI-ELIXIR PATCH: see `simulate_a11y_activation`.
+    /// The accessibility tree the window last sent to the platform adapter.
+    pub fn a11y_tree(&self) -> Option<accesskit::TreeUpdate> {
+        self.cx.test_window(self.window).a11y_tree()
+    }
+
     /// debug_bounds returns the bounds of the element with the given selector.
     pub fn debug_bounds(&mut self, selector: &'static str) -> Option<Bounds<Pixels>> {
         self.update(|window, _| window.rendered_frame.debug_bounds.get(selector).copied())

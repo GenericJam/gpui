@@ -34,9 +34,28 @@ defmodule GPUI.Native.MixProject do
     if @in_umbrella,
       do: [
         "hex.build": [&write_native_lockfile/1, "hex.build"],
-        "hex.publish": [&write_native_lockfile/1, "hex.publish"]
+        "hex.publish": [&write_native_lockfile/1, "hex.publish"],
+        "gpui.test.native": &test_native_from_root/1
       ],
       else: []
+  end
+
+  # The task runs from the umbrella root. Started here, Mix would first compile this
+  # app, whose sibling packages' dependencies are not loaded outside the umbrella
+  # (they are declared `hex:` for publishing), and fail on an unrelated error.
+  defp test_native_from_root(args) do
+    root_args =
+      Enum.map(args, fn arg ->
+        if File.exists?(arg), do: Path.relative_to(Path.expand(arg), @umbrella_root), else: arg
+      end)
+
+    Mix.raise("""
+    mix gpui.test.native runs from the repository root, not apps/gpui_native:
+
+        cd #{Path.relative_to(@umbrella_root, File.cwd!(), force: true)} && #{Enum.join(["mix", "gpui.test.native" | root_args], " ")}
+
+    Test paths are relative to the root.
+    """)
   end
 
   # The native crate and gpui-component name Zed by its repository alone, so a source

@@ -154,6 +154,51 @@ defmodule GPUI.Native.Backend do
     do: call(:clock, [runtime, action, milliseconds, caret])
 
   @doc """
+  The system's text size setting as a scale (`GPUI.Display.Native.system_text_scale/0`):
+  `action` `"read"`, `"follow"` / `"unfollow"` (the calling process is sent
+  `{:gpui_system_text_scale, scale}` whenever it changes) or `"simulate"` with `scale`
+  (`0.0`: the system's setting again). Returns `{:ok, {scale, simulated}}`.
+  """
+  def text_scale(action, scale), do: call(:text_scale, [action, scale])
+
+  @doc """
+  The light or dark appearance the app's windows report (`GPUI.Inspector.appearance/2`):
+  `mode` `""` reads it, `"light"` or `"dark"` simulates it, `"system"` follows the
+  system's again. Returns `{:ok, {"light" | "dark", simulated}}`.
+  """
+  def appearance(runtime, mode), do: call(:appearance, [runtime, mode])
+
+  @doc """
+  The app's clipboard (`GPUI.Inspector.clipboard/2`): `action` `"read"`, `"write"` (`text`)
+  or `"clear"`. Returns `{:ok, text | nil}`, its text after.
+  """
+  def clipboard(runtime, action, text), do: call(:clipboard, [runtime, action, text])
+
+  @doc """
+  A window's frames after the first `since` it drew and the process's resident memory
+  (`GPUI.Inspector.perf/2`): `{:ok, %{frames:, durations_ms:, dropped:, resident_bytes:}}`.
+  """
+  def frame_times(runtime, window_id, since),
+    do: call(:frame_times, [runtime, window_id, since])
+
+  @doc """
+  Crashes this OS process on purpose, to test crash reports: `"panic"` (a panic that
+  can't unwind, so the process aborts), `"segv"` or `"abort"`, on a thread named
+  `gpui-test-crash`, shortly after returning `{:ok, kind}`. `"caught"` panics in the call
+  itself, which recovers from it and raises (`ErlangError` `:nif_panicked`): not a crash.
+  Development builds only; others return `{:error, reason}`.
+  """
+  def test_crash(kind) when kind in ["panic", "segv", "abort", "caught"],
+    do: call(:test_crash, [kind])
+
+  @doc """
+  Real platform input the runtime's windows received (`GPUI.Inspector.record_start/2`):
+  `action` `"start"` clears and starts observing, `"drain"` returns what was observed
+  since, `"stop"` returns it and stops. Returns `{:ok, [input]}`.
+  """
+  def observe_input(runtime, action), do: call(:observe_input, [runtime, action])
+
+  @doc """
   Dispatches pointer or key input into a window as its platform would (`GPUI.Inspector`):
   `names` is `[kind, button, key]`, `numbers` is `[x, y, delta_x, delta_y]`.
   """
@@ -167,14 +212,34 @@ defmodule GPUI.Native.Backend do
   @doc "Drops a renderer resource from a native runtime."
   def drop_resource(runtime, resource_id), do: call(:drop_resource, [runtime, resource_id])
 
+  @doc "Opens a streamed image resource in a native runtime; returns its handle."
+  def stream_open(runtime, stream_id), do: call(:stream_open, [runtime, stream_id])
+
+  @doc """
+  Pushes a frame to a streamed image resource: `format` is `"rgba"`, `"bgra"`, `"nv12"`,
+  `"yuy2"` or `"jpeg"`; raw formats give their size and row `stride` (`0`: unpadded).
+  """
+  def stream_push(stream, data, format, width, height, stride),
+    do: call(:stream_push, [stream, data, format, width, height, stride])
+
+  @doc "Closes a streamed image resource."
+  def stream_close(stream), do: call(:stream_close, [stream])
+
+  @doc "What became of a streamed image resource's frames."
+  def stream_stats(stream), do: call(:stream_stats, [stream])
+
+  @doc "Waits until a window drew a stream's frame `seq` or a later one."
+  def stream_await(stream, seq, timeout_ms), do: call(:stream_await, [stream, seq, timeout_ms])
+
   @doc "Drains pending native events."
   def drain_events(runtime), do: call(:drain_events, [runtime])
 
   @doc "Injects one normalized event into a native runtime."
   def inject_event(runtime, event), do: call(:inject_event, [runtime, event])
 
-  @doc "Starts a deterministic native-test session."
-  def native_test_start(width, height), do: call(:native_test_start, [width, height])
+  @doc "Starts a deterministic native-test session with its window's commands."
+  def native_test_start(width, height, commands, release_focus),
+    do: call(:native_test_start, [width, height, commands, release_focus])
 
   @doc "Renders an element tree into a deterministic native-test session."
   def native_test_render(session, tree), do: call(:native_test_render, [session, tree])
@@ -191,6 +256,9 @@ defmodule GPUI.Native.Backend do
 
   @doc "Clicks a target in a deterministic native-test session."
   def native_test_click(session, target), do: call(:native_test_click, [session, target])
+
+  @doc "Moves the pointer over a target in a deterministic native-test session."
+  def native_test_hover(session, target), do: call(:native_test_hover, [session, target])
 
   @doc "Drags between native-test coordinates."
   def native_test_drag(session, x1, y1, x2, y2),
@@ -218,6 +286,9 @@ defmodule GPUI.Native.Backend do
 
   @doc "Drains deterministic native-test events."
   def native_test_events(session), do: call(:native_test_events, [session])
+
+  @doc "Returns a deterministic native-test session's accessibility tree."
+  def native_test_accessibility(session), do: call(:native_test_accessibility, [session])
 
   @doc "Stops a deterministic native-test session."
   def native_test_stop(session), do: call(:native_test_stop, [session])

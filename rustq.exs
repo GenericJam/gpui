@@ -283,8 +283,19 @@ generate "native-stubs", "apps/gpui/lib/gpui/native/generated.ex" do
           inspect_window: MetaAST.function!(GPUI.Codegen.Native.Window, :inspect_window),
           capture_window: MetaAST.function!(GPUI.Codegen.Native.Window, :capture_window),
           clock: MetaAST.function!(GPUI.Codegen.Native.Window, :clock),
+          text_scale: MetaAST.function!(GPUI.Codegen.Native.Window, :text_scale),
+          appearance: MetaAST.function!(GPUI.Codegen.Native.Window, :appearance),
+          clipboard: MetaAST.function!(GPUI.Codegen.Native.Window, :clipboard),
+          frame_times: MetaAST.function!(GPUI.Codegen.Native.Window, :frame_times),
+          test_crash: MetaAST.function!(GPUI.Codegen.Native.Window, :test_crash),
+          observe_input: MetaAST.function!(GPUI.Codegen.Native.Window, :observe_input),
           put_resource: MetaAST.function!(GPUI.Codegen.Native.ResourceBoundary, :put_resource),
           drop_resource: MetaAST.function!(GPUI.Codegen.Native.ResourceBoundary, :drop_resource),
+          stream_open: MetaAST.function!(GPUI.Codegen.Native.ResourceBoundary, :stream_open),
+          stream_push: MetaAST.function!(GPUI.Codegen.Native.ResourceBoundary, :stream_push),
+          stream_close: MetaAST.function!(GPUI.Codegen.Native.ResourceBoundary, :stream_close),
+          stream_stats: MetaAST.function!(GPUI.Codegen.Native.ResourceBoundary, :stream_stats),
+          stream_await: MetaAST.function!(GPUI.Codegen.Native.ResourceBoundary, :stream_await),
           drain_events: MetaAST.function!(GPUI.Codegen.Native.EventBoundary, :drain_events),
           inject_event: MetaAST.function!(GPUI.Codegen.Native.EventBoundary, :inject_event),
           native_test_start:
@@ -299,6 +310,8 @@ generate "native-stubs", "apps/gpui/lib/gpui/native/generated.ex" do
             MetaAST.function!(GPUI.Codegen.Native.TestBoundary, :native_test_focus),
           native_test_click:
             MetaAST.function!(GPUI.Codegen.Native.TestBoundary, :native_test_click),
+          native_test_hover:
+            MetaAST.function!(GPUI.Codegen.Native.TestBoundary, :native_test_hover),
           native_test_drag:
             MetaAST.function!(GPUI.Codegen.Native.TestBoundary, :native_test_drag),
           native_test_click_at:
@@ -314,6 +327,8 @@ generate "native-stubs", "apps/gpui/lib/gpui/native/generated.ex" do
             MetaAST.function!(GPUI.Codegen.Native.TestBoundary, :native_test_idle),
           native_test_events:
             MetaAST.function!(GPUI.Codegen.Native.TestBoundary, :native_test_events),
+          native_test_accessibility:
+            MetaAST.function!(GPUI.Codegen.Native.TestBoundary, :native_test_accessibility),
           native_test_stop: MetaAST.function!(GPUI.Codegen.Native.TestBoundary, :native_test_stop)
         ],
       GPUI.Native.Generated

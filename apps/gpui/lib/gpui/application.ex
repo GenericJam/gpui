@@ -30,7 +30,9 @@ defmodule GPUI.Application do
           chrome: 1,
           root: 1,
           root: 2,
-          shortcut: 2
+          shortcut: 2,
+          shortcut: 3,
+          release_focus: 1
         ]
 
       def child_spec(opts) do
@@ -82,8 +84,11 @@ defmodule GPUI.Application do
         {:root, module, assigns}, spec ->
           %{spec | root: {module, Map.new(assigns)}}
 
-        {:command, id, shortcut}, spec ->
-          %{spec | commands: spec.commands ++ [GPUI.Command.new(id, shortcut)]}
+        {:release_focus, release_focus}, spec ->
+          %{spec | release_focus: release_focus}
+
+        {:command, id, shortcut, opts}, spec ->
+          %{spec | commands: spec.commands ++ [GPUI.Command.new(id, shortcut, opts)]}
       end)
     end
   end
@@ -100,8 +105,19 @@ defmodule GPUI.Application do
   @doc "Declares whether the window uses system or application-rendered content chrome."
   defmacro chrome(value), do: quote(do: {:chrome, unquote(value)})
 
-  @doc "Binds an application command to a keyboard shortcut inside `window`."
-  defmacro shortcut(id, keys), do: quote(do: {:command, unquote(id), unquote(keys)})
+  @doc """
+  Binds an application command to a keyboard shortcut inside `window`. `priority: :window`
+  makes it win over a focused button, link or radio (see `GPUI.Command`).
+  """
+  defmacro shortcut(id, keys, opts \\ []),
+    do: quote(do: {:command, unquote(id), unquote(keys), unquote(opts)})
+
+  @doc """
+  Declares inside `window` whether Esc (when nothing in the window handles it) and a
+  click where nothing takes the focus let go of the keyboard focus, so the window's
+  plain-key shortcuts (Space, Enter) work again. On unless declared `false`.
+  """
+  defmacro release_focus(value), do: quote(do: {:release_focus, unquote(value)})
 
   @doc "Declares a root view inside `window`."
   defmacro root(module, assigns \\ []) do

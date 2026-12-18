@@ -25,6 +25,8 @@ Changes from upstream (each marked `// GPUI-ELIXIR PATCH:`):
   `Instant` is the clock's) and requests no frames while time stands still; a finished
   clock has completed the fade (the idle appearance; dragging, hovering the bar and
   always-shown scrollbars as before); the drag throttle stays on real time.
+- `src/radio.rs`: `Radio::focus_handle` makes the radio track its group's handle, so the
+  group can move the focus with the check.
 - `Cargo.toml`: workspace inheritance replaced by the values the gpui-component workspace
   gave (`edition`, `[workspace.lints]`, dependency versions and features; its sibling
   crates as `git = "https://github.com/longbridge/gpui-component"` at the pinned `rev`,

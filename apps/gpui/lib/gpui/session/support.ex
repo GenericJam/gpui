@@ -35,6 +35,7 @@ defmodule GPUI.Session.Support do
       chrome: window.chrome,
       lifecycle: window_lifecycle(window.root),
       commands: Enum.map(window.commands, &GPUI.Command.to_payload/1),
+      release_focus: window.release_focus,
       root: encode_root(window.root)
     }
   end

@@ -60,7 +60,7 @@ defmodule GPUI.Test do
         end
 
         setup context do
-          GPUI.Test.__setup_native__(context, unquote(Macro.escape(native_opts)))
+          GPUI.Test.__setup_native__(context, unquote(native_opts))
         end
       end
     end
@@ -180,6 +180,14 @@ defmodule GPUI.Test do
   @spec click(GPUI.Test.UI.t(), String.t() | {number(), number()}) :: GPUI.Test.UI.t()
   def click(%GPUI.Test.UI{} = ui, target), do: GPUI.Test.NativeSession.click(ui, target)
 
+  @doc """
+  Moves the pointer over a stable element ID in an interactive deterministic UI, as a
+  person resting the mouse on it does (its `title` tooltip shows after the delay, see
+  `advance/2`).
+  """
+  @spec hover(GPUI.Test.UI.t(), String.t()) :: GPUI.Test.UI.t()
+  def hover(%GPUI.Test.UI{} = ui, target), do: GPUI.Test.NativeSession.hover(ui, target)
+
   @doc "Scrolls a stable target by a bounded logical-pixel delta."
   @spec scroll(GPUI.Test.UI.t(), String.t(), keyword()) :: GPUI.Test.UI.t()
   def scroll(%GPUI.Test.UI{} = ui, target, opts),
@@ -213,6 +221,60 @@ defmodule GPUI.Test do
   @spec advance(GPUI.Test.UI.t(), non_neg_integer()) :: GPUI.Test.UI.t()
   def advance(%GPUI.Test.UI{} = ui, milliseconds),
     do: GPUI.Test.NativeSession.advance(ui, milliseconds)
+
+  @doc """
+  The window's accessibility tree as a screen reader gets it: built from the AccessKit
+  tree GPUI hands the platform's accessibility adapter (VoiceOver, UI Automation,
+  AT-SPI), with the names those adapters compute. Returns the YAML-like outline
+  `GPUI.Inspector.aria_snapshot/2` gives, one line per node with its role, accessible
+  name, `#id` (the element's `id`), state and value:
+
+      - button "Scan" #scan [focused]
+      - group "Plan" #plan:
+        - radio "Free" [selected]
+      - status "Saved" #status [live=polite]
+
+  Options: `within: target` outlines one element (a target as `accessible/2` takes),
+  `format: :tree` returns the nodes (`role`, `name`, `id`, `value`, `description`,
+  `checked`, `selected`, `expanded`, `focused`, `enabled: false`, `live`,
+  `multiline: true` on a multi-line text field, `children`)
+  instead. Only for native UIs (`use GPUI.Test, native: ...`).
+  """
+  @spec aria_snapshot(GPUI.Test.UI.t(), keyword()) :: String.t() | [map()]
+  def aria_snapshot(%GPUI.Test.UI{} = ui, opts \\ []) do
+    nodes = ui |> GPUI.Test.NativeSession.accessibility() |> GPUI.Test.Accessible.tree()
+
+    nodes =
+      case Keyword.fetch(opts, :within) do
+        {:ok, target} ->
+          case GPUI.Test.Accessible.find(nodes, target) do
+            nil -> raise ArgumentError, "no accessible element matches #{inspect(target)}"
+            node -> [node]
+          end
+
+        :error ->
+          nodes
+      end
+
+    if opts[:format] == :tree, do: nodes, else: GPUI.Inspector.A11y.outline(nodes)
+  end
+
+  @doc """
+  One node of the window's accessibility tree (see `aria_snapshot/2`), or `nil` when
+  nothing matches: `target` is an element `id`, `:focused` (the node with keyboard
+  focus), or `role:`, `name:` (a string or a regex) and `id:` to match.
+
+      assert %{role: "button", name: "Save", focused: true} = accessible(ui, "save")
+      assert %{id: "pro"} = accessible(ui, :focused)
+      assert %{live: "polite", name: "Saved"} = accessible(ui, role: :status)
+  """
+  @spec accessible(GPUI.Test.UI.t(), String.t() | :focused | keyword() | map()) :: map() | nil
+  def accessible(%GPUI.Test.UI{} = ui, target) do
+    ui
+    |> GPUI.Test.NativeSession.accessibility()
+    |> GPUI.Test.Accessible.tree()
+    |> GPUI.Test.Accessible.find(target)
+  end
 
   @doc """
   Dispatches a click event and returns the updated snapshot.

@@ -763,6 +763,8 @@ pub struct App {
     /// Whether the app was created by [`Application::new_inaccessible`]. No
     /// accesskit APIs will be called when this flag is set.
     pub(crate) accessibility_force_disabled: bool,
+    // GPUI-ELIXIR PATCH: see `App::simulate_window_appearance`.
+    pub(crate) simulated_window_appearance: Option<WindowAppearance>,
     flushing_effects: bool,
     pending_updates: usize,
     quit_mode: QuitMode,
@@ -863,6 +865,8 @@ impl App {
                 reduce_motion: false,
                 synced_animation_epoch,
                 accessibility_force_disabled: false,
+                // GPUI-ELIXIR PATCH: see `App::simulate_window_appearance`.
+                simulated_window_appearance: None,
 
                 #[cfg(any(test, feature = "test-support", debug_assertions))]
                 name: None,
@@ -1380,7 +1384,30 @@ impl App {
 
     /// Returns the appearance of the application's windows.
     pub fn window_appearance(&self) -> WindowAppearance {
-        self.platform.window_appearance()
+        // GPUI-ELIXIR PATCH: a simulated appearance replaces the system's.
+        self.simulated_window_appearance
+            .unwrap_or_else(|| self.platform.window_appearance())
+    }
+
+    // GPUI-ELIXIR PATCH: light/dark switched for the app alone, without the OS setting.
+    /// Makes [`App::window_appearance`] and every window's [`Window::appearance`] report
+    /// `appearance` instead of the system's, and runs the windows' appearance observers as
+    /// a change of the system setting does. `None` follows the system again (and runs them
+    /// again). Windows opened meanwhile start with it. The window chrome the platform
+    /// draws keeps the system's appearance.
+    pub fn simulate_window_appearance(&mut self, appearance: Option<WindowAppearance>) {
+        self.simulated_window_appearance = appearance;
+        for window in self.windows() {
+            window
+                .update(self, |_, window, cx| window.appearance_changed(cx))
+                .log_err();
+        }
+    }
+
+    // GPUI-ELIXIR PATCH
+    /// The appearance [`App::simulate_window_appearance`] set, if one is.
+    pub fn simulated_window_appearance(&self) -> Option<WindowAppearance> {
+        self.simulated_window_appearance
     }
 
     /// Overrides the appearance (light/dark) applied to the app's windows, independent of

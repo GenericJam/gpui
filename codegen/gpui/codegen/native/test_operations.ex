@@ -49,6 +49,21 @@ defmodule GPUI.Codegen.Native.TestOperations do
     {:ok, {Atoms.error(), "native_test_disabled"}.encode(env)}
   end
 
+  @spec native_test_hover_impl(
+          Env.t(R.lifetime(:a)),
+          R.resource(NativeTest.NativeTestSessionResource.t()),
+          TargetRequest.t()
+        ) :: R.nif_result(term())
+  @cfg feature: "native-test"
+  defrust native_test_hover_impl(env, session, request) do
+    encode_unit_result(env, hover(ref(session), request.target))
+  end
+
+  @cfg not: [feature: "native-test"]
+  defrust native_test_hover_impl(env, _session, _request) do
+    {:ok, {Atoms.error(), "native_test_disabled"}.encode(env)}
+  end
+
   @spec native_test_input_impl(
           Env.t(R.lifetime(:a)),
           R.resource(NativeTest.NativeTestSessionResource.t()),
@@ -220,18 +235,40 @@ defmodule GPUI.Codegen.Native.TestOperations do
     do: {:ok, {Atoms.error(), "native_test_disabled"}.encode(env)}
   )
 
-  @spec native_test_start_impl(Env.t(R.lifetime(:a)), R.f64(), R.f64()) ::
-          R.nif_result(term())
+  @spec native_test_start_impl(
+          Env.t(R.lifetime(:a)),
+          R.f64(),
+          R.f64(),
+          [{String.t(), String.t(), boolean()}],
+          boolean()
+        ) :: R.nif_result(term())
   @cfg feature: "native-test"
-  defrust native_test_start_impl(env, width, height) do
-    case start(cast(width, R.f32()), cast(height, R.f32())) do
+  defrust native_test_start_impl(env, width, height, commands, release_focus) do
+    case start(cast(width, R.f32()), cast(height, R.f32()), commands, release_focus) do
       {:ok, session} -> {:ok, {Atoms.ok(), ResourceArc.new(session)}.encode(env)}
       {:error, reason} -> {:ok, {Atoms.error(), reason}.encode(env)}
     end
   end
 
   @cfg not: [feature: "native-test"]
-  defrust(native_test_start_impl(env, _width, _height),
+  defrust(native_test_start_impl(env, _width, _height, _commands, _release_focus),
+    do: {:ok, {Atoms.error(), "native_test_disabled"}.encode(env)}
+  )
+
+  @spec native_test_accessibility_impl(
+          Env.t(R.lifetime(:a)),
+          R.resource(NativeTest.NativeTestSessionResource.t())
+        ) :: R.nif_result(term())
+  @cfg feature: "native-test"
+  defrust native_test_accessibility_impl(env, session) do
+    case accessibility(ref(session)) do
+      {:ok, nodes} -> {:ok, {Atoms.ok(), nodes}.encode(env)}
+      {:error, reason} -> {:ok, {Atoms.error(), reason}.encode(env)}
+    end
+  end
+
+  @cfg not: [feature: "native-test"]
+  defrust(native_test_accessibility_impl(env, _session),
     do: {:ok, {Atoms.error(), "native_test_disabled"}.encode(env)}
   )
 

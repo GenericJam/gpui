@@ -5,9 +5,9 @@ use crate::{
     checkbox::checkbox_check_icon, h_flex, text::Text, tooltip::ComponentTooltip, v_flex,
 };
 use gpui::{
-    AnyElement, App, Axis, Div, ElementId, InteractiveElement, IntoElement, ParentElement,
-    RenderOnce, Role, SharedString, StatefulInteractiveElement, StyleRefinement, Styled, Window,
-    div, prelude::FluentBuilder, px, relative, rems,
+    AnyElement, App, Axis, Div, ElementId, FocusHandle, InteractiveElement, IntoElement,
+    ParentElement, RenderOnce, Role, SharedString, StatefulInteractiveElement, StyleRefinement,
+    Styled, Window, div, prelude::FluentBuilder, px, relative, rems,
 };
 
 /// A Radio element.
@@ -29,6 +29,8 @@ pub struct Radio {
     tooltip: ComponentTooltip,
     position_in_set: Option<usize>,
     size_of_set: Option<usize>,
+    // GPUI-ELIXIR PATCH: the focus handle the radio tracks, when its group owns it.
+    focus_handle: Option<FocusHandle>,
 }
 
 impl Radio {
@@ -49,7 +51,16 @@ impl Radio {
             tooltip: ComponentTooltip::default(),
             position_in_set: None,
             size_of_set: None,
+            focus_handle: None,
         }
+    }
+
+    // GPUI-ELIXIR PATCH: a radio group moves the keyboard focus between its radios (it
+    // follows the check), so it owns their focus handles.
+    /// Track `focus_handle` instead of a handle of the radio's own.
+    pub fn focus_handle(mut self, focus_handle: FocusHandle) -> Self {
+        self.focus_handle = Some(focus_handle);
+        self
     }
 
     /// Set tooltip text for the radio.
@@ -139,10 +150,14 @@ impl ParentElement for Radio {
 impl RenderOnce for Radio {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let checked = self.checked;
-        let focus_handle = window
-            .use_keyed_state(self.id.clone(), cx, |_, cx| cx.focus_handle())
-            .read(cx)
-            .clone();
+        // GPUI-ELIXIR PATCH: the group's handle when it gave one.
+        let focus_handle = match self.focus_handle.clone() {
+            Some(focus_handle) => focus_handle,
+            None => window
+                .use_keyed_state(self.id.clone(), cx, |_, cx| cx.focus_handle())
+                .read(cx)
+                .clone(),
+        };
         let is_focused = focus_handle.is_focused(window);
         let disabled = self.disabled;
 

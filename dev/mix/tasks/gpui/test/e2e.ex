@@ -30,6 +30,7 @@ defmodule Mix.Tasks.Gpui.Test.E2e do
        apps/gpui_native/test/e2e/gpui/native/components_test.exs
        apps/gpui_native/test/e2e/gpui/native/data_table_test.exs
        apps/gpui_native/test/e2e/gpui/native/display_controls_test.exs
+       apps/gpui_native/test/e2e/gpui/native/environment_test.exs
        apps/gpui_native/test/e2e/gpui/native/file_drop_test.exs
        apps/gpui_native/test/e2e/gpui/native/form_controls_test.exs
        apps/gpui_native/test/e2e/gpui/native/halt_test.exs
@@ -39,7 +40,11 @@ defmodule Mix.Tasks.Gpui.Test.E2e do
        apps/gpui_native/test/e2e/gpui/native/interactivity_test.exs
        apps/gpui_native/test/e2e/gpui/native/lifecycle_test.exs
        apps/gpui_native/test/e2e/gpui/native/menus_test.exs
+       apps/gpui_native/test/e2e/gpui/native/perf_video_test.exs
+       apps/gpui_native/test/e2e/gpui/native/record_test.exs
        apps/gpui_native/test/e2e/gpui/native/screenshot_compare_test.exs
+       apps/gpui_native/test/e2e/gpui/native/text_fields_test.exs
+       apps/gpui_native/test/e2e/gpui/native/stream_test.exs
        apps/gpui_native/test/e2e/gpui/native/tree_test.exs
        apps/gpui_native/test/e2e/gpui/native/ui_scale_test.exs
        apps/gpui_native/test/e2e/gpui/native/virtual_list_test.exs
@@ -83,7 +88,9 @@ defmodule Mix.Tasks.Gpui.Test.E2e do
       {:unix, :darwin} ->
         paths = ["apps/gpui_native/test/e2e", "apps/gpui_dev/test/e2e"]
         run!("mix", test_command(paths), macos_env())
-      {:unix, _name} -> run_linux_groups!()
+
+      {:unix, _name} ->
+        run_linux_groups!()
     end
   end
 

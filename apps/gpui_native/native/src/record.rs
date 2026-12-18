@@ -1,0 +1,364 @@
+//! Real platform input, observed for `GPUI.Inspector.record_start`: what a person does in
+//! a window (presses, releases, scrolls, keystrokes, files dragged in), as gpui's input
+//! observer (`gpui::observe_platform_input`, a vendored-gpui patch) sees it before the
+//! window dispatches it. Simulated input (`GPUI.Inspector` actions) never reaches it.
+//!
+//! Nothing is kept until a runtime starts observing (`observe_input` "start"); while it
+//! does, its windows' input is queued until the next "drain" (at most `QUEUE_LIMIT`
+//! events, the oldest dropped first).
+
+use crate::*;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{LazyLock, Weak};
+
+const QUEUE_LIMIT: usize = 10_000;
+
+/// One input event in a window, at window content points (as `GPUI.Inspector` targets).
+#[derive(Clone, Debug, PartialEq, NifMap)]
+pub(crate) struct ObservedInput {
+    pub(crate) window_id: u64,
+    /// `down`, `up`, `scroll`, `key`, `file_enter`, `file_drop` or `file_exit`.
+    pub(crate) kind: String,
+    pub(crate) x: f64,
+    pub(crate) y: f64,
+    /// `left`, `right` or `middle` (a press or release), else empty.
+    pub(crate) button: String,
+    /// A press or release's click count: 2 for the second click of a double click.
+    pub(crate) clicks: u64,
+    /// Held modifiers: `ctrl`, `alt`, `shift`, `cmd`, `fn`.
+    pub(crate) modifiers: Vec<String>,
+    /// A keystroke's key (`a`, `enter`, `tab`, `left`, ...).
+    pub(crate) key: String,
+    /// The text the keystroke types, if any.
+    pub(crate) text: Option<String>,
+    /// A scroll's distance in points, as gpui reports it (positive moves content down/right).
+    pub(crate) dx: f64,
+    pub(crate) dy: f64,
+    /// The files dragged in (`file_enter`).
+    pub(crate) paths: Vec<String>,
+    /// The inspector's layout frame of the window when the input arrived.
+    pub(crate) frame: u64,
+}
+
+/// A runtime's observation: on or off, and what was observed since the last drain.
+pub(crate) struct Recorder {
+    on: AtomicBool,
+    queue: Mutex<std::collections::VecDeque<ObservedInput>>,
+}
+
+/// How many runtimes observe: none, and input costs one atomic load.
+static OBSERVING: AtomicUsize = AtomicUsize::new(0);
+
+/// A platform window's runtime and window id.
+type WindowOwner = (Weak<crate::runtime::RuntimeState>, u64);
+
+/// Each platform window's runtime and window id.
+static WINDOWS: LazyLock<Mutex<HashMap<gpui::WindowId, WindowOwner>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+impl Recorder {
+    pub(crate) fn new() -> Self {
+        Self {
+            on: AtomicBool::new(false),
+            queue: Mutex::new(std::collections::VecDeque::new()),
+        }
+    }
+
+    fn start(&self) {
+        if let Ok(mut queue) = self.queue.lock() {
+            queue.clear();
+        }
+        if !self.on.swap(true, Ordering::AcqRel) {
+            OBSERVING.fetch_add(1, Ordering::AcqRel);
+        }
+    }
+
+    fn stop(&self) {
+        if self.on.swap(false, Ordering::AcqRel) {
+            OBSERVING.fetch_sub(1, Ordering::AcqRel);
+        }
+    }
+
+    fn push(&self, input: ObservedInput) {
+        if let Ok(mut queue) = self.queue.lock() {
+            if queue.len() >= QUEUE_LIMIT {
+                queue.pop_front();
+            }
+            queue.push_back(input);
+        }
+    }
+
+    fn drain(&self) -> Vec<ObservedInput> {
+        self.queue
+            .lock()
+            .map(|mut queue| queue.drain(..).collect())
+            .unwrap_or_default()
+    }
+}
+
+impl Drop for Recorder {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+/// Starts showing real platform input to `observe` (once per process).
+pub(crate) fn install() {
+    gpui::observe_platform_input(observe);
+}
+
+/// Notes which runtime and window id platform window `id` is.
+pub(crate) fn register(id: gpui::WindowId, runtime: &SharedRuntime, window_id: u64) {
+    if let Ok(mut windows) = WINDOWS.lock() {
+        windows.insert(id, (Arc::downgrade(runtime), window_id));
+    }
+}
+
+/// Forgets a platform window that closed.
+pub(crate) fn forget(id: gpui::WindowId) {
+    if let Ok(mut windows) = WINDOWS.lock() {
+        windows.remove(&id);
+    }
+}
+
+fn observe(event: &gpui::PlatformInput, window: &gpui::Window) {
+    if OBSERVING.load(Ordering::Acquire) == 0 {
+        return;
+    }
+    let found = WINDOWS
+        .lock()
+        .ok()
+        .and_then(|windows| windows.get(&window.window_handle().window_id()).cloned());
+    let Some((runtime, window_id)) = found else {
+        return;
+    };
+    let Some(runtime) = runtime.upgrade() else {
+        return;
+    };
+    if !runtime.recorder.on.load(Ordering::Acquire) {
+        return;
+    }
+    let origin = crate::window::content_bounds(window).origin;
+    if let Some(mut input) = observed(event, origin, window.line_height()) {
+        input.window_id = window_id;
+        input.frame = runtime.inspector.frame(window_id);
+        runtime.recorder.push(input);
+    }
+}
+
+fn button_name(button: gpui::MouseButton) -> &'static str {
+    match button {
+        gpui::MouseButton::Left => "left",
+        gpui::MouseButton::Right => "right",
+        gpui::MouseButton::Middle => "middle",
+        _ => "other",
+    }
+}
+
+fn modifier_names(modifiers: &gpui::Modifiers) -> Vec<String> {
+    [
+        (modifiers.control, "ctrl"),
+        (modifiers.alt, "alt"),
+        (modifiers.shift, "shift"),
+        (modifiers.platform, "cmd"),
+        (modifiers.function, "fn"),
+    ]
+    .into_iter()
+    .filter(|(held, _name)| *held)
+    .map(|(_held, name)| name.to_string())
+    .collect()
+}
+
+fn input(kind: &str, position: gpui::Point<gpui::Pixels>) -> ObservedInput {
+    ObservedInput {
+        window_id: 0,
+        kind: kind.to_string(),
+        x: f32::from(position.x) as f64,
+        y: f32::from(position.y) as f64,
+        button: String::new(),
+        clicks: 0,
+        modifiers: Vec::new(),
+        key: String::new(),
+        text: None,
+        dx: 0.0,
+        dy: 0.0,
+        paths: Vec::new(),
+        frame: 0,
+    }
+}
+
+/// What `event` is worth recording, at content position (`origin` is where the content
+/// starts in the window); moves, releases of keys and modifier changes are not.
+pub(crate) fn observed(
+    event: &gpui::PlatformInput,
+    origin: gpui::Point<gpui::Pixels>,
+    line_height: gpui::Pixels,
+) -> Option<ObservedInput> {
+    use gpui::{FileDropEvent, PlatformInput};
+
+    let at = |position: gpui::Point<gpui::Pixels>| position - origin;
+    match event {
+        PlatformInput::MouseDown(event) => Some(ObservedInput {
+            button: button_name(event.button).to_string(),
+            clicks: event.click_count as u64,
+            modifiers: modifier_names(&event.modifiers),
+            ..input("down", at(event.position))
+        }),
+        PlatformInput::MouseUp(event) => Some(ObservedInput {
+            button: button_name(event.button).to_string(),
+            clicks: event.click_count as u64,
+            modifiers: modifier_names(&event.modifiers),
+            ..input("up", at(event.position))
+        }),
+        PlatformInput::ScrollWheel(event) => {
+            let delta = event.delta.pixel_delta(line_height);
+            Some(ObservedInput {
+                dx: f32::from(delta.x) as f64,
+                dy: f32::from(delta.y) as f64,
+                modifiers: modifier_names(&event.modifiers),
+                ..input("scroll", at(event.position))
+            })
+        }
+        PlatformInput::KeyDown(event) => Some(ObservedInput {
+            modifiers: modifier_names(&event.keystroke.modifiers),
+            key: event.keystroke.key.clone(),
+            text: event.keystroke.key_char.clone(),
+            ..input("key", gpui::Point::default())
+        }),
+        PlatformInput::FileDrop(FileDropEvent::Entered { position, paths }) => {
+            Some(ObservedInput {
+                paths: paths
+                    .paths()
+                    .iter()
+                    .map(|path| path.to_string_lossy().into_owned())
+                    .collect(),
+                ..input("file_enter", at(*position))
+            })
+        }
+        PlatformInput::FileDrop(FileDropEvent::Submit { position }) => {
+            Some(input("file_drop", at(*position)))
+        }
+        PlatformInput::FileDrop(FileDropEvent::Exited) => {
+            Some(input("file_exit", gpui::Point::default()))
+        }
+        _ => None,
+    }
+}
+
+/// `action` "start" clears and starts observing, "drain" returns what was observed since
+/// the last call, "stop" returns it and stops.
+pub(crate) fn observe_input_impl<'a>(
+    env: Env<'a>,
+    runtime: ResourceArc<RuntimeResource>,
+    action: String,
+) -> NifResult<Term<'a>> {
+    let recorder = &runtime.state.recorder;
+    let inputs = match action.as_str() {
+        "start" => {
+            recorder.start();
+            Vec::new()
+        }
+        "drain" => recorder.drain(),
+        "stop" => {
+            recorder.stop();
+            recorder.drain()
+        }
+        other => return Ok((atoms::error(), format!("unknown action: {other}")).encode(env)),
+    };
+    Ok((atoms::ok(), inputs).encode(env))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{point, px};
+
+    fn origin() -> gpui::Point<gpui::Pixels> {
+        point(px(0.0), px(28.0))
+    }
+
+    #[test]
+    fn presses_are_at_content_points_with_button_clicks_and_modifiers() {
+        let event = gpui::PlatformInput::MouseDown(gpui::MouseDownEvent {
+            button: gpui::MouseButton::Right,
+            position: point(px(10.0), px(48.0)),
+            modifiers: gpui::Modifiers {
+                shift: true,
+                platform: true,
+                ..Default::default()
+            },
+            click_count: 2,
+            first_mouse: false,
+        });
+        let observed = observed(&event, origin(), px(20.0)).unwrap();
+        assert_eq!(observed.kind, "down");
+        assert_eq!((observed.x, observed.y), (10.0, 20.0));
+        assert_eq!(observed.button, "right");
+        assert_eq!(observed.clicks, 2);
+        assert_eq!(observed.modifiers, vec!["shift", "cmd"]);
+    }
+
+    #[test]
+    fn keystrokes_carry_their_key_and_typed_text() {
+        let event = gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
+            keystroke: gpui::Keystroke {
+                modifiers: gpui::Modifiers {
+                    shift: true,
+                    ..Default::default()
+                },
+                key: "a".into(),
+                key_char: Some("A".into()),
+            },
+            is_held: false,
+            prefer_character_input: false,
+        });
+        let observed = observed(&event, origin(), px(20.0)).unwrap();
+        assert_eq!(observed.kind, "key");
+        assert_eq!(observed.key, "a");
+        assert_eq!(observed.text.as_deref(), Some("A"));
+        assert_eq!(observed.modifiers, vec!["shift"]);
+    }
+
+    #[test]
+    fn line_scrolls_become_points_and_moves_are_left_out() {
+        let scroll = gpui::PlatformInput::ScrollWheel(gpui::ScrollWheelEvent {
+            position: point(px(5.0), px(30.0)),
+            delta: gpui::ScrollDelta::Lines(point(0.0, -3.0)),
+            modifiers: Default::default(),
+            touch_phase: gpui::TouchPhase::Moved,
+        });
+        let observed = observed(&scroll, origin(), px(20.0)).unwrap();
+        assert_eq!(
+            (observed.kind.as_str(), observed.dx, observed.dy),
+            ("scroll", 0.0, -60.0)
+        );
+
+        let moved = gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent {
+            position: point(px(5.0), px(30.0)),
+            pressed_button: None,
+            modifiers: Default::default(),
+        });
+        assert_eq!(observed_none(&moved), None);
+    }
+
+    fn observed_none(event: &gpui::PlatformInput) -> Option<ObservedInput> {
+        observed(event, origin(), px(20.0))
+    }
+
+    #[test]
+    fn a_drain_empties_the_queue_and_the_oldest_go_first_when_full() {
+        let recorder = Recorder::new();
+        recorder.start();
+        for n in 0..(QUEUE_LIMIT + 2) {
+            recorder.push(ObservedInput {
+                clicks: n as u64,
+                ..input("down", gpui::Point::default())
+            });
+        }
+        let drained = recorder.drain();
+        assert_eq!(drained.len(), QUEUE_LIMIT);
+        assert_eq!(drained[0].clicks, 2);
+        assert!(recorder.drain().is_empty());
+        recorder.stop();
+    }
+}

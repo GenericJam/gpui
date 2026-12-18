@@ -1,10 +1,13 @@
 defmodule GPUI.DevServer.Launcher.App do
   @moduledoc false
   # One launched application process: owns its port, keeps its output, and watches for
-  # the inspector endpoint file it was told to write (`GPUI_INSPECT_FILE`).
+  # the inspector endpoint file it was told to write (`GPUI_INSPECT_FILE`). When the
+  # application dies (a non-zero exit it wasn't asked for), it gathers what is known about
+  # the crash (`GPUI.DevServer.Launcher.Crash`) into `crash` and the output.
 
   use GenServer, restart: :temporary
 
+  alias GPUI.DevServer.Launcher.Crash
   alias GPUI.Inspector.Client
 
   @max_lines 10_000
@@ -46,6 +49,8 @@ defmodule GPUI.DevServer.Launcher.App do
       os_pid: nil,
       status: :starting,
       exit_status: nil,
+      crash: nil,
+      start_seq: 0,
       endpoint: nil,
       file: endpoint_file(handle),
       lines: :queue.new(),
@@ -64,7 +69,10 @@ defmodule GPUI.DevServer.Launcher.App do
   end
 
   @impl GenServer
-  def handle_call(:info, _from, state), do: {:reply, describe(state), state}
+  def handle_call(:info, _from, state) do
+    state = refresh_crash(state)
+    {:reply, describe(state), state}
+  end
 
   def handle_call({:await_ready, timeout}, from, %{status: :starting} = state) do
     timer = Process.send_after(self(), {:ready_timeout, from}, timeout)
@@ -83,7 +91,14 @@ defmodule GPUI.DevServer.Launcher.App do
   def handle_call(:start_again, _from, %{port: nil} = state) do
     state = append(state, "--- restarting #{Enum.join(state.run.argv, " ")} ---")
 
-    case open(%{state | status: :starting, exit_status: nil, endpoint: nil, stopping: false}) do
+    case open(%{
+           state
+           | status: :starting,
+             exit_status: nil,
+             crash: nil,
+             endpoint: nil,
+             stopping: false
+         }) do
       {:ok, state} -> {:reply, :ok, state}
       {:error, message} -> {:reply, {:error, message}, state}
     end
@@ -93,6 +108,7 @@ defmodule GPUI.DevServer.Launcher.App do
     do: {:reply, {:error, "#{state.handle} is still running"}, state}
 
   def handle_call({:output, since, limit}, _from, state) do
+    state = refresh_crash(state)
     lines = :queue.to_list(state.lines)
 
     picked =
@@ -106,7 +122,14 @@ defmodule GPUI.DevServer.Launcher.App do
         nil -> since || state.seq
       end
 
-    reply = %{lines: Enum.map(picked, &elem(&1, 1)), next: next, status: state.status}
+    reply = %{
+      lines: Enum.map(picked, &elem(&1, 1)),
+      next: next,
+      status: state.status,
+      exit_status: state.exit_status,
+      crash: state.crash
+    }
+
     {:reply, {:ok, reply}, state}
   end
 
@@ -181,6 +204,7 @@ defmodule GPUI.DevServer.Launcher.App do
 
     env =
       env
+      |> Map.put_new("GPUI_CRASH_DIR", Crash.default_dir())
       |> Map.merge(%{"GPUI_INSPECT" => "1", "GPUI_INSPECT_FILE" => state.file})
       |> Enum.map(fn {k, v} -> {String.to_charlist(k), v && String.to_charlist(v)} end)
       |> Enum.map(fn
@@ -203,7 +227,15 @@ defmodule GPUI.DevServer.Launcher.App do
 
     {:os_pid, os_pid} = Port.info(port, :os_pid)
     send(self(), :poll)
-    state = %{state | port: port, os_pid: os_pid, started_at: DateTime.utc_now()}
+
+    state = %{
+      state
+      | port: port,
+        os_pid: os_pid,
+        started_at: DateTime.utc_now(),
+        start_seq: state.seq
+    }
+
     broadcast(state, :changed)
     {:ok, state}
   rescue
@@ -231,12 +263,71 @@ defmodule GPUI.DevServer.Launcher.App do
   defp exited(state, code) do
     state = if state.partial == "", do: state, else: append(%{state | partial: ""}, state.partial)
     status = if state.stopping, do: :stopped, else: :exited
+    exit = if status == :exited, do: Crash.exit_reason(code)
     state = %{state | port: nil, status: status, exit_status: code}
-    state = append(state, "--- #{status}#{if code, do: " with status #{code}"} ---")
+
+    state =
+      append(
+        state,
+        "--- #{status}#{if code, do: " with status #{code}"}#{if exit[:signal] || exit[:exception], do: " (#{exit[:signal] || exit[:exception]})"} ---"
+      )
+
+    state = if exit, do: crashed(state, exit), else: state
     File.rm(state.file)
     Enum.each(state.stop_waiters, &GenServer.reply(&1, {:ok, describe(state)}))
     broadcast(state, :changed)
     reply_ready(%{state | stop_waiters: []})
+  end
+
+  defp crashed(state, exit) do
+    output =
+      state.lines
+      |> :queue.to_list()
+      |> Enum.drop_while(fn {seq, _line} -> seq <= state.start_seq end)
+      |> Enum.map(&elem(&1, 1))
+
+    since = DateTime.to_unix(state.started_at) - 1
+    pids = app_pids(state)
+
+    crash =
+      Crash.report(%{
+        exit: exit,
+        output: output,
+        files: Crash.files(crash_dir(state), pids, since),
+        system: Crash.system_report(pids, since, exit),
+        trace: crash_trace(pids)
+      })
+
+    crash |> Crash.lines() |> Enum.reduce(%{state | crash: crash}, &append(&2, &1))
+  end
+
+  # The operating system's report (macOS) appears a few seconds after the crash.
+  defp refresh_crash(%{crash: %{system_report: _}} = state), do: state
+
+  defp refresh_crash(%{crash: %{signal: _} = crash} = state) do
+    since = DateTime.to_unix(state.started_at) - 1
+
+    case Crash.system_report(app_pids(state), since, crash) do
+      {:report, path} -> %{state | crash: Map.put(crash, :system_report, path)}
+      _none -> state
+    end
+  end
+
+  defp refresh_crash(state), do: state
+
+  defp app_pids(state),
+    do:
+      Enum.uniq(
+        Enum.reject([state.os_pid, state.endpoint && state.endpoint["os_pid"]], &is_nil/1)
+      )
+
+  defp crash_dir(state), do: state.run.env["GPUI_CRASH_DIR"] || Crash.default_dir()
+
+  # A trace directory that can't be written again (gone, read-only) has no last step.
+  defp crash_trace(pids) do
+    Crash.trace(GPUI.DevServer.Traces.list(50), pids)
+  rescue
+    File.Error -> nil
   end
 
   defp reply_ready(state) do
@@ -298,6 +389,7 @@ defmodule GPUI.DevServer.Launcher.App do
       launched_at: state.launched_at,
       started_at: state.started_at,
       exit_status: state.exit_status,
+      crash: state.crash,
       output_mark: state.seq
     }
   end

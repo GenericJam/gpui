@@ -110,6 +110,17 @@ defmodule FakeApp do
   def fake_error(%{"fake_headless" => true}),
     do: if(System.get_env("GPUI_HEADLESS") != "1", do: "not headless")
 
+  # A parallel smoke job's instance has its own data directory and number.
+  def fake_error(%{"fake_job" => true}) do
+    dir = System.get_env("GPUI_SMOKE_DATA_DIR")
+
+    cond do
+      System.get_env("GPUI_SMOKE_JOB") in [nil, ""] -> "no GPUI_SMOKE_JOB"
+      dir in [nil, ""] or not File.dir?(dir) -> "no GPUI_SMOKE_DATA_DIR"
+      true -> nil
+    end
+  end
+
   def fake_error(_args), do: nil
 
   def signal_own_group do

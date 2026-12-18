@@ -9,6 +9,11 @@ defmodule GPUI.Template do
   Lowercase tags are renderer primitives. Native components use `GPUI.UI` or
   `GPUI.UI.Overlay`; their internal `ui_*` element tags are intentionally not a
   public template surface.
+
+  Elements, components and slot entries take the HEEx directives `:if={expr}` (the
+  node is rendered only when `expr` is truthy), `:for={pattern <- enumerable}` (the
+  node is repeated per item; an `:if` on the same node filters the items) and, with
+  `:for`, `:key={expr}` (each repeated node's `id`).
   """
 
   alias GPUI.Element
@@ -40,7 +45,35 @@ defmodule GPUI.Template do
     end
   end
 
-  defp compile_node({:block, :tag, name, attrs, children, open_meta, _close_meta}, caller) do
+  @directives ~w(:if :for :key)
+
+  defp compile_node({:block, type, name, attrs, children, open_meta, close_meta}, caller)
+       when type in [:tag, :remote_component, :local_component] do
+    {directives, attrs} = split_directives(attrs, caller)
+    node = {:block, type, name, attrs, children, open_meta, close_meta}
+    node |> compile_element(caller) |> apply_directives(directives)
+  end
+
+  defp compile_node({:self_close, type, name, attrs, meta}, caller)
+       when type in [:tag, :remote_component, :local_component] do
+    {directives, attrs} = split_directives(attrs, caller)
+
+    {:self_close, type, name, attrs, meta}
+    |> compile_element(caller)
+    |> apply_directives(directives)
+  end
+
+  defp compile_node({:text, text, _meta}, _caller), do: text
+
+  defp compile_node({:body_expr, expr, meta}, _caller) do
+    Code.string_to_quoted!(expr, line: meta.line, column: meta.column)
+  end
+
+  defp compile_node({:eex, _type, expr, meta}, _caller) do
+    Code.string_to_quoted!(expr, line: meta.line, column: meta.column)
+  end
+
+  defp compile_element({:block, :tag, name, attrs, children, open_meta, _close_meta}, caller) do
     quote do
       %Element{
         type: unquote(tag_atom(name, caller, open_meta)),
@@ -57,7 +90,7 @@ defmodule GPUI.Template do
     end
   end
 
-  defp compile_node({:self_close, :tag, name, attrs, meta}, caller) do
+  defp compile_element({:self_close, :tag, name, attrs, meta}, caller) do
     quote do
       %Element{
         type: unquote(tag_atom(name, caller, meta)),
@@ -67,31 +100,111 @@ defmodule GPUI.Template do
     end
   end
 
-  defp compile_node(
-         {:block, component_type, name, attrs, children, _open_meta, _close_meta},
-         caller
-       )
-       when component_type in [:remote_component, :local_component] do
+  defp compile_element({:block, component_type, name, attrs, children, _open, _close}, caller) do
     children = Enum.reject(children, &blank_text?/1)
     {slots, children} = Enum.split_with(children, &slot_node?/1)
     children = Enum.map(children, &compile_node(&1, caller))
     component_call(component_type, name, attrs, children, compile_slots(slots, caller), caller)
   end
 
-  defp compile_node({:self_close, component_type, name, attrs, _meta}, caller)
-       when component_type in [:remote_component, :local_component] do
+  defp compile_element({:self_close, component_type, name, attrs, _meta}, caller) do
     component_call(component_type, name, attrs, [], [], caller)
   end
 
-  defp compile_node({:text, text, _meta}, _caller), do: text
+  # Takes `:if`, `:for` and `:key` out of a node's attributes. `:key` becomes the node's
+  # `id`, evaluated per item inside the comprehension.
+  defp split_directives(attrs, caller) do
+    validate_unique_attrs!(attrs, caller)
 
-  defp compile_node({:body_expr, expr, meta}, _caller) do
-    Code.string_to_quoted!(expr, line: meta.line, column: meta.column)
+    {directives, attrs} =
+      Enum.split_with(attrs, fn {name, _value, _meta} -> name in @directives end)
+
+    directives = Map.new(directives, fn {name, value, meta} -> {name, {value, meta}} end)
+
+    for {name, {value, meta}} <- directives, not match?({:expr, _expr, _meta}, value) do
+      directive_error!(
+        meta,
+        caller,
+        "#{name} expects an expression in braces, as in #{name}={...}"
+      )
+    end
+
+    {directives, attrs} = key_as_id(directives, attrs, caller)
+    {compile_directives(directives, caller), attrs}
   end
 
-  defp compile_node({:eex, _type, expr, meta}, _caller) do
-    Code.string_to_quoted!(expr, line: meta.line, column: meta.column)
+  defp key_as_id(%{":key" => {_value, meta}} = directives, _attrs, caller)
+       when not is_map_key(directives, ":for"),
+       do:
+         directive_error!(
+           meta,
+           caller,
+           ":key names the items of a :for; add :for={item <- items}"
+         )
+
+  defp key_as_id(%{":key" => {{:expr, expr, expr_meta}, meta}} = directives, attrs, caller) do
+    if List.keymember?(attrs, "id", 0),
+      do: directive_error!(meta, caller, ":key sets the element's id; give either :key or id")
+
+    key = Code.string_to_quoted!(expr, line: expr_meta.line, column: expr_meta.column)
+    id = quote(do: to_string(unquote(key)))
+    {Map.delete(directives, ":key"), attrs ++ [{"id", {:quoted, id}, meta}]}
   end
+
+  defp key_as_id(directives, attrs, _caller), do: {directives, attrs}
+
+  defp compile_directives(directives, caller) do
+    Map.new(directives, fn
+      {":if", {{:expr, expr, meta}, _attr_meta}} ->
+        {:if, Code.string_to_quoted!(expr, line: meta.line, column: meta.column)}
+
+      {":for", {{:expr, expr, meta}, attr_meta}} ->
+        {:for, generator!(expr, meta, attr_meta, caller)}
+    end)
+  end
+
+  # `:for` takes exactly one generator: `pattern <- enumerable`.
+  defp generator!(expr, meta, attr_meta, caller) do
+    case Code.string_to_quoted!("[#{expr}]", line: meta.line, column: max(meta.column - 1, 1)) do
+      [{:<-, _meta, [_pattern, _enumerable]} = generator] ->
+        generator
+
+      [_not_generator] ->
+        directive_error!(
+          attr_meta,
+          caller,
+          ":for expects a generator, as in :for={item <- items}; got: #{expr}"
+        )
+
+      _many ->
+        directive_error!(
+          attr_meta,
+          caller,
+          ":for takes one generator (item <- items); nest elements to repeat over several"
+        )
+    end
+  end
+
+  defp directive_error!(meta, caller, description) do
+    raise CompileError,
+      file: caller.file,
+      line: meta_line(meta, caller.line),
+      description: description
+  end
+
+  # `:for` repeats the node and an `:if` beside it filters the items; an `:if` alone
+  # renders the node or nothing. Either way the parent flattens the result into its
+  # children, so both read like a hand-written `for`/`if` spliced in with `{...}`.
+  defp apply_directives(ast, %{for: generator, if: condition}),
+    do: quote(do: for(unquote(generator), unquote(condition), do: unquote(ast)))
+
+  defp apply_directives(ast, %{for: generator}),
+    do: quote(do: for(unquote(generator), do: unquote(ast)))
+
+  defp apply_directives(ast, %{if: condition}),
+    do: quote(do: if(unquote(condition), do: unquote(ast), else: []))
+
+  defp apply_directives(ast, _none), do: ast
 
   defp component_call(:remote_component, name, attrs, children, slots, caller) do
     {module, function} = remote_component_target(name, caller)
@@ -122,36 +235,43 @@ defmodule GPUI.Template do
     end
   end
 
+  # A slot entry with `:if` or `:for` contributes zero or more entries, so the list is
+  # flattened at runtime only then.
   defp compile_slots(slots, caller) do
-    Enum.map(slots, fn
-      {:block, :slot, name, attrs, children, _open_meta, _close_meta} ->
+    {entries, directives?} =
+      Enum.map_reduce(slots, false, fn slot, directives? ->
+        {name, attrs, children} = slot_parts(slot)
+
+        with {_name, _value, meta} <- List.keyfind(attrs, ":key", 0) do
+          directive_error!(meta, caller, ":key is not supported on slot entries")
+        end
+
+        {directives, attrs} = split_directives(attrs, caller)
+
         children =
           children
           |> Enum.reject(&blank_text?/1)
           |> Enum.map(&compile_node(&1, caller))
 
-        slot =
+        entry =
           quote do
-            %GPUI.Template.Component.Slot{
-              attrs: unquote(compile_attrs(attrs, caller)),
-              children: List.flatten(unquote(children))
-            }
+            {unquote(compile_time_atom(name)),
+             %GPUI.Template.Component.Slot{
+               attrs: unquote(compile_attrs(attrs, caller)),
+               children: List.flatten(unquote(children))
+             }}
           end
 
-        {compile_time_atom(name), slot}
+        {apply_directives(entry, directives), directives? or directives != %{}}
+      end)
 
-      {:self_close, :slot, name, attrs, _meta} ->
-        slot =
-          quote do
-            %GPUI.Template.Component.Slot{
-              attrs: unquote(compile_attrs(attrs, caller)),
-              children: []
-            }
-          end
-
-        {compile_time_atom(name), slot}
-    end)
+    if directives?, do: quote(do: List.flatten(unquote(entries))), else: entries
   end
+
+  defp slot_parts({:block, :slot, name, attrs, children, _open_meta, _close_meta}),
+    do: {name, attrs, children}
+
+  defp slot_parts({:self_close, :slot, name, attrs, _meta}), do: {name, attrs, []}
 
   defp remote_component_target(name, caller) do
     parts = String.split(name, ".")
@@ -228,6 +348,14 @@ defmodule GPUI.Template do
   defp compile_attrs(attrs, caller) do
     validate_unique_attrs!(attrs, caller)
 
+    for {":" <> _ = name, _value, meta} <- attrs do
+      directive_error!(
+        meta,
+        caller,
+        "unknown GPUI template directive #{name}; supported: :if, :for and :key"
+      )
+    end
+
     attrs
     |> Enum.map(fn {name, value, _meta} ->
       {attr_atom(to_string(name)), compile_attr_value(value)}
@@ -296,6 +424,7 @@ defmodule GPUI.Template do
     do: Keyword.put(attrs, :class, Enum.join(unknown, " "))
 
   defp compile_attr_value({:string, value, _meta}), do: value
+  defp compile_attr_value({:quoted, ast}), do: ast
 
   defp compile_attr_value({:expr, expr, meta}) do
     Code.string_to_quoted!(expr, line: meta.line, column: meta.column)

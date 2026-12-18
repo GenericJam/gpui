@@ -34,7 +34,7 @@ library, the same on macOS, Windows and Linux.
    `checked`, `selected`, `value`, `focused`, `editable`).
 3. **Act** on a target taken from what you saw, preferably a selector:
    `fill '{"role": "textbox", "name": "Title"}' "Invoice 8"`, `check "Send copy"`,
-   `select_option language Zig`, `click '{"role": "button", "name": "Save"}'`,
+   `click language --option Zig`, `click '{"role": "button", "name": "Save"}'`,
    `press enter`, `menu File Save`. Each action waits until its target is there,
    visible (scrolled into view), stable, enabled and would itself receive the input,
    then reports the events the app handled and an `effect`. When it can't, the error
@@ -225,6 +225,18 @@ the app to settle, then reports the events it handled and an `effect`:
 `no effect: nothing handled` means the input reached nothing that answers it — the usual
 sign of a wrong target, a disabled control or a missing handler.
 
+A click on a select or combobox only opens its list, so its verdict says so and how to
+choose. Pass the option (its label or value) to open it and choose in one step, which
+reports the change as `select_option` does:
+
+```sh
+mix gpui.inspect click scan-with --option Webcam
+```
+
+Over the endpoint that is `{"target": "scan-with", "option": "Webcam"}`; from Elixir,
+`GPUI.Inspector.click(runtime, "scan-with", option: "Webcam")`; in a flow,
+`{"cmd": "click", "args": {"target": "scan-with", "option": "Webcam"}}`.
+
 A drag also reports an `outcome`, which is usually the diagnosis:
 
 - `dropped on row-5 (after)`;
@@ -275,8 +287,8 @@ page behind it doesn't take input: an action aimed there fails, naming the dialo
 - `eval CODE`: evaluates Elixir in the app with `runtime` bound — also the way to put
   test data in place (call the app's own functions) before driving the UI over it.
 - `dialogs`: open dialogs with their titles and buttons.
-- `capabilities`: the commands, the platform, and whether screenshots, input and the
-  animation clock work.
+- `capabilities`: the commands, the platform, and whether screenshots, input, the
+  animation clock and frame timing (`frame_times`) work.
 
 ### Screenshots
 
@@ -335,6 +347,87 @@ app starts itself, hover and tooltip delays, and input timing run on real time. 
 native application's clock: one for every window, in any build (not only development
 ones). Leave it running when you are done (`clock resume`). A display without a clock
 answers `{:error, :unsupported}`.
+
+## Performance
+
+`perf` says how fast the app draws and how much memory it holds, since a mark:
+
+```sh
+mix gpui.inspect perf --mark warm        # after warming the app up: take mark "warm"
+mix gpui.inspect click load-report       # ... act ...
+mix gpui.inspect perf warm               # what happened since
+mix gpui.inspect expect perf '{"since": "warm", "max_frame_ms": 50, "memory_growth_mb": 20}'
+```
+
+For each window it reports the `frames` drawn since the mark and their build-and-paint
+time, timed natively from the window's render to the end of its paint (the work a frame
+costs the app, not when the screen shows it): `avg_ms`, `p95_ms`, `max_ms`, and `slow`,
+the frames over `slow_ms` (default 16.7, a 60 Hz frame; `--slow-ms` to change). `memory`
+has the BEAM's (`beam_mb`) and the whole process's resident memory (`rss_mb`: the BEAM,
+GPUI and the graphics driver's buffers; the working set on Windows) and their growth since
+the mark. Without a mark, frames count from when each window opened. A window keeps its
+last 4096 frame times. It works the same headless and visible, on macOS, Linux and
+Windows.
+
+A mark (`--mark NAME`, `{"mark": "warm"}`, `GPUI.Inspector.perf(runtime, mark: "warm")`;
+`true` names it `"default"`, the mark `perf` and `expect perf` measure from unless given
+`since`) is taken after a full garbage collection, so growth since is memory that
+stayed. Mark after a warm-up (caches filled, fonts loaded, the screen visited once),
+then act and measure: growth across a few repetitions of the same action is what leaks.
+
+`expect perf` checks once, without retrying: `max_frame_ms`, `p95_frame_ms` and
+`avg_frame_ms` (each window's), `slow_frames` (all windows), `min_frames` (so a frame
+limit isn't met by drawing nothing), `memory_growth_mb` (resident memory) and
+`beam_growth_mb` since the mark; memory limits need the mark. A failure names each limit
+exceeded and what was measured. Flows replay `perf` marks, so a smoke flow can warm up,
+mark, act and assert. Every step of a trace records the frames drawn and the memory
+during it.
+
+## UI scale, text size, appearance and clipboard
+
+An agent checks how the app handles bigger text, dark mode and copy and paste without
+touching the computer's settings:
+
+```sh
+mix gpui.inspect ui_scale                # {ui_scale, system}: the app's scale, following the system's?
+mix gpui.inspect ui_scale 1.5            # the app's own scale (as GPUI.Display.Native.set_ui_scale/2)
+mix gpui.inspect ui_scale system         # follow the system's text size from now on
+mix gpui.inspect text_scale 1.5          # as if the user made system text 1.5 times bigger
+mix gpui.inspect text_scale system       # the real setting again
+mix gpui.inspect appearance dark         # every window reports dark, as if the system switched
+mix gpui.inspect appearance system       # the system's appearance again
+mix gpui.inspect clipboard set 'Grace Hopper'   # then press primary-v in an input pastes it
+mix gpui.inspect clipboard               # {text}: what the app copied (null when none)
+mix gpui.inspect clipboard clear
+```
+
+Over the endpoint: `ui_scale {"scale": 1.5}` (or `"system"`), `text_scale {"scale":
+1.5}`, `appearance {"mode": "dark"}`, `clipboard {"set": "text"}` / `{"clear": true}`,
+and each with `{}` to read; from Elixir, `GPUI.Inspector.ui_scale/2`, `text_scale/2`,
+`appearance/2` and `clipboard/2`. A change returns once the app has handled it and every
+window is quiet and drawn.
+
+- **`ui_scale`** sets the app's scale (`GPUI.Display.Native`'s `:ui_scale`): every
+  template length is multiplied by it, the windows lay out again and each window's root
+  view hears `handle_info({:ui_scale, scale}, assigns)`. A window smaller than its
+  `min_size` at the new scale grows to it.
+- **`text_scale`** simulates the operating system's text size setting. An app started
+  with `ui_scale: :system` reacts exactly as to the user changing the setting: it lays
+  out at the new scale and its views hear `{:ui_scale, scale}`; an app with a scale of
+  its own doesn't. `text_scale system` reads as a change back to the real setting. The
+  simulation is the native application's, so every display in the app that follows the
+  system sees it; end it when you are done.
+- **`appearance`** makes every window report light or dark: views exporting
+  `handle_window_event/3` hear `:appearance` with the new value, as for a change of the
+  system's setting, and whatever they derive from it (their theme) follows. The window
+  frame the operating system draws keeps the system's look. It is the application's,
+  for every window; `appearance system` follows the system again.
+- **`clipboard`** is the app's: headless, the process's own (nothing else sees it);
+  otherwise the system's, which other apps share. Set it before the app pastes (its
+  Cmd/Ctrl+V), read it after the app copies.
+
+The operating system's settings are never changed. `capabilities` says `environment:
+true` where the display supports these; others answer `{:error, :unsupported}`.
 
 ## Screenshot comparison
 
@@ -419,6 +512,16 @@ the `modal`, its order begins at that control, and the keyboard rules leave the 
 behind the dialog out. `expect {"tab_order": ["email", "Password",
 "/^Sign/"]}` asserts the order by ids or accessible names.
 
+**Focus and window shortcuts.** A focused button, link or radio takes Space and Enter, so
+a window's plain-key shortcut on those keys reaches the window only with nothing focused.
+`press escape` (when nothing in the window handles Esc) and a `click` on a spot where
+nothing takes the focus let go of it, as for a person; `blur` does it directly, and the
+app can with `GPUI.Runtime.blur/2`. A window declared with `release_focus(false)` keeps
+the focus on Esc and such clicks. A shortcut declared `priority: :window` fires even with
+a control focused, and the control doesn't activate. A radio group is one Tab stop, at its
+checked option; arrow keys move the check and the focus together, so after `press right`
+the newly checked radio is `focused` once the app has taken the change.
+
 **Audit.** `a11y_audit` returns findings, each with its `rule`, `severity`, the
 `element` (`id`, `role`, `name`, `tag`, `rect`), a `message` and a `fix`:
 
@@ -493,7 +596,18 @@ gpui.inspect`, an agent over `mix gpui.server`): its arguments, result or error,
 duration and the action's verdict, the `Logger` warnings and errors emitted while it ran
 and, for actions and assertions, a screenshot before and after (development builds;
 otherwise the step says capture was unavailable) and the accessibility outline after.
-`trace_start` takes `--name` and `--no-screenshots`; one trace records at a time.
+`trace_start` takes `--name` and `--no-screenshots`; one trace records at a time. Each
+step also records what it cost: the frames each window drew meanwhile with their times,
+and memory (see "Performance").
+
+`trace_start --video` (`{"video": true, "fps": 10}` over the endpoint, `video: true` or
+`[fps: 10, max_s: 120]` to `GPUI.Inspector.Trace.start/2`) also records the window
+continuously, `fps` times a second (default 10, at most 30), headless windows too, in
+development builds (it uses the screenshot capture). Frames go to disk as they are
+taken, a frame that didn't change only lengthens the one before, and recording ends
+after `video_max_s` seconds (default 120) or 512 MB of frames. When the trace stops they
+become `video.png`, an animated PNG that browsers play like a video; the viewer shows it
+beside the steps, each step marked with the time it started in it.
 
 The directory holds:
 
@@ -501,15 +615,17 @@ The directory holds:
   finishes: a crash keeps every finished step;
 - `shots/` — the screenshots, `0003-before.png` and `0003-after.png` for step 3, and a
   failed screenshot comparison's expected, actual and diff images in `0003/`;
+- `video.png` — with `--video`, the window during the trace, as an animated PNG;
 - `index.html` — a viewer to open in a browser, with no server and nothing fetched from
-  the network: each step with its screenshots, arguments, result or error and logs,
-  failed steps expanded;
+  the network: each step with its screenshots, arguments, result or error, logs and
+  frames drawn, failed steps expanded, and the video beside them;
 - `flow.json` — the steps worth replaying (below).
 
 `index.html` and `flow.json` are written when the trace stops, and also when the app or
 the endpoint goes away mid-trace. `GPUI.Inspector.Trace.write_report/1` writes them
-again from `trace.jsonl`. `mix gpui.server`'s dashboard lists recent traces and serves
-their viewers.
+again from `trace.jsonl` (and turns the video frames of a trace whose app crashed into
+`video.png`). `mix gpui.server`'s dashboard lists recent traces and serves their
+viewers.
 
 Record a trace while exploring or reproducing a bug: the viewer shows what each step saw
 and did, and the flow it writes turns the session into a regression test.
@@ -530,7 +646,8 @@ A flow is JSON whose steps are the endpoint's commands with their arguments:
 ```
 
 A trace's `flow.json` keeps the steps that changed or checked the app and succeeded:
-actions, `expect`, `settle`, `wait_for`, `menu` and `file_chooser` answers. Looking
+actions, `expect`, `settle`, `wait_for`, `menu` and `file_chooser` answers, `clock`
+changes and `perf` marks. Looking
 (`aria_snapshot`, `find`, `screenshot`, ...), failed steps, `eval` and `reload` are left
 out. Edit it freely; to put test data in place first, add an `eval` step by hand.
 
@@ -551,6 +668,58 @@ warnings are reported. `passed` is the verdict.
 inspection on, replays every flow in `smoke/` (or the files and directories given),
 stops the app and exits non-zero when a flow failed, with JUnit output, retries and a
 trace of each failing flow. See `mix help gpui.smoke`.
+
+## Recording a person's session
+
+A trace records what the inspector does; a recording records what a person does with
+the real mouse and keyboard, and turns it into a flow, as a browser test recorder does.
+`mix gpui.record` (in `gpui_dev`) launches the app in a visible window and writes
+`smoke/recording.json` (`--out`, `--name`) until you press Enter (or Ctrl-C) or close
+the app. On a running app:
+
+```sh
+mix gpui.inspect record_start /tmp/session.json   # use the app, then:
+mix gpui.inspect record_stop                      # {name, steps, path, flow}
+```
+
+What becomes a step:
+
+- a press and release: `click` (`button: "right"`, held `modifiers`), the second of a
+  double click turns it into `dblclick`; a press that moved is a `drag` from where it
+  started to where it ended (both with `position`); on a slider the click keeps its
+  `position` too;
+- typing into an input: one `fill` with the text the input ended up showing (edits,
+  Backspace, arrows and the primary shortcuts inside it included); typed text elsewhere:
+  one `type`;
+- other keys: `press`, with the platform's command modifier written `primary`
+  (`primary-s`), so the flow replays on every platform;
+- wheel turns over one scrollable area: one `scroll` with their sum;
+- the clicks or keys that chose another option in a select or combobox: one
+  `select_option`;
+- files dragged in from the file manager and dropped: `drop_files`;
+- a system file dialog's answer: `file_chooser` with the paths (or `cancel`), queued
+  before the step that opened the dialog.
+
+A step's target is the element's `#id` when that names it alone, else its role and
+exact name, else its exact text, else the `nth` of its role and name, else the point.
+Each input is matched against the window as drawn when it arrived. Input the inspector
+sends (`click`, `fill`, ..., or a flow being replayed) is never recorded, and a
+headless app's windows get no real input, so `record_start` refuses one. The flow file
+is rewritten as the recording grows, so a session that ends abruptly keeps its steps.
+Replay it with `run_flow` or `mix gpui.smoke`, and add `expect` steps for what should
+hold. From Elixir: `{:ok, recorder} = GPUI.Inspector.record_start(runtime, path: ...)`,
+`GPUI.Inspector.record_stop(recorder)`.
+
+## Monkey testing and parallel runs
+
+`mix gpui.monkey [APP_DIR] --duration 5m --seed N` (in `gpui_dev`) launches the app
+headless and does random things to it, from its accessibility tree, until the time is
+up or something breaks: an error logged, the app exiting, a dead runtime process or a
+command that never returns. It writes a trace and a `flow.json` of the steps that did
+something up to the failing one, and prints the seed and the failing step; the same
+seed picks the same actions. `--exclude` keeps it away from destructive buttons,
+`--window` to one window, `--jobs N` runs N instances. `mix gpui.smoke --jobs N` replays
+flows on N headless instances at once, each with its own data directories.
 
 ## From Elixir
 

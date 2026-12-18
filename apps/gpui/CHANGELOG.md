@@ -4,6 +4,97 @@
 
 ### Added
 
+- Streamed image resources for live video and camera frames (guide: "Live video and
+  camera frames"): `GPUI.Runtime.stream_resource/3` opens a `GPUI.Stream` that every
+  `<img raster={GPUI.ResourceRef.new(id, :raster)}>` shows; `GPUI.Stream.push/3` hands
+  a JPEG, RGBA, BGRA, NV12 or YUY2 frame to the display without a resource
+  replacement, a view render or a snapshot per frame. The display decodes off the BEAM
+  schedulers and never queues: when frames come faster than the windows draw, the
+  latest wins and the rest are dropped (`GPUI.Stream.stats/1`); frames show in push
+  order. `GPUI.Stream.await_presented/3` waits until a window drew a frame. A stream
+  lives until `GPUI.Stream.close/1`, its owner's exit or the runtime's stop. Displays
+  provide it through the optional `c:GPUI.Display.open_stream/3`.
+- `title` on `div`, `button`, `span`, `scroll`, `list` and `item`: a tooltip drawn in
+  the window under the element after the pointer rests on it, or it has keyboard focus
+  (focusable elements with an `id`), for 500 ms of animation time (`advance/2`, the
+  inspector's `clock`); leaving, a press or Escape hides it. It uses the app's theme
+  colours (the window's light or dark appearance without gpui-component) and the UI
+  scale. The title names an element that has no other name and describes one that has.
+  `GPUI.Test.hover/2` rests the pointer on an element in native tests.
+- The inspector reports a text run drawn cut short (`truncate`) with `truncated: true`
+  in `find`, and `- text [truncated]: <whole text>` in `aria_snapshot`; its `text` and
+  name are always the whole string.
+- `GPUI.Test.accessible/2` and `aria_snapshot(format: :tree)` mark a multi-line text
+  field `multiline: true`.
+- Recording a person's session as a flow (guide: "Recording a person's session"):
+  `GPUI.Inspector.record_start/2` and `record_stop/1` (endpoint `record_start` /
+  `record_stop`, `mix gpui.inspect record_start [FLOW.json]`) turn real mouse and
+  keyboard input into steps with stable targets (`#id`, else role and name, else text):
+  `click` / `dblclick` / right clicks, `drag`, one `fill` per input with the text it
+  ended up showing, `type`, `press` (with `primary` for the platform's command key),
+  coalesced `scroll`, `select_option`, `drop_files`, and `file_chooser` answers queued
+  before the action that opened a system dialog. The flow file is rewritten as the
+  recording grows; inspector input is never recorded. Displays observe real input
+  through the optional `c:GPUI.Display.observe_input/2` (`GPUI.Runtime.observe_input/2`);
+  `native_ui(:take_answered)` reports how a person answered system file dialogs;
+  `capabilities` reports `record`.
+- Performance in the inspector (guide: "Performance"): `GPUI.Inspector.perf/2`
+  (endpoint `perf`, `mix gpui.inspect perf [SINCE] [--mark NAME]`) reports, since a
+  named mark, each window's frames with their build-and-paint time (average, 95th
+  percentile, slowest, slow frames over `slow_ms`) and the BEAM's and the process's
+  resident memory with their growth; marks are taken after a garbage collection.
+  `expect perf:` checks `max_frame_ms`, `p95_frame_ms`, `avg_frame_ms`, `slow_frames`,
+  `min_frames`, `memory_growth_mb` and `beam_growth_mb` against a mark; flows replay
+  marks. Every trace step records the frames drawn and memory during it, shown in the
+  viewer. Displays time frames through the optional `c:GPUI.Display.frame_times/3`
+  (`GPUI.Runtime.frame_times/3`); `capabilities` reports `frame_times`.
+- Trace video: `trace_start` with `video: true` (`--video`, `fps`, `video_max_s`) records
+  the window continuously (development builds, headless too) into `video.png`, an
+  animated PNG played beside the steps in `index.html`, each step marked with its time
+  in it. Frames are written to disk as they are captured, unchanged ones not repeated,
+  within a duration and size limit. `GPUI.Inspector.PNG.write_animation/2` and
+  `decode_animation/1` write and read animated PNGs. Trace headers note the recording
+  `os_pid`.
+- Keyboard focus lets go when the user is done with a control: Esc that nothing in the
+  window handles, and a click where nothing takes the focus, release it, so the window's
+  plain-key shortcuts (Space, Enter) work again after Tab landed on a button. On by
+  default; `release_focus(false)` in a `window` block (`GPUI.WindowSpec` `release_focus`)
+  turns it off. `GPUI.Runtime.blur/2` releases it from the app (also from a view's
+  callbacks).
+- `shortcut(id, keys, priority: :window)` (`GPUI.Command.new/3`): the shortcut wins over a
+  focused button, link or radio, which then doesn't activate; a focused text field still
+  types the key. Window snapshots' commands are `{id, shortcut, window_priority?}` and
+  carry `release_focus`.
+- `GPUI.Test.aria_snapshot/2` and `GPUI.Test.accessible/2` for native UIs: the window's
+  accessibility tree as the platform's screen reader adapters get it (role, name, value,
+  states, focus, live politeness), as an outline or nodes, and one node by id,
+  `:focused` or role and name. Native UIs take `commands:` and `release_focus:` options
+  (`use GPUI.Test, native: [...]`).
+- The app's environment from the inspector (guide: "UI scale, text size, appearance and
+  clipboard"): `GPUI.Inspector.ui_scale/2` (endpoint `ui_scale`, `mix gpui.inspect
+  ui_scale [SCALE | system]`) reads or sets the app's UI scale or makes it follow the
+  system's text size; `text_scale/2` (`text_scale`) simulates the user changing the
+  system's text size, which an app with `ui_scale: :system` reacts to exactly as to the
+  real change; `appearance/2` (`appearance light | dark | system`) makes every window
+  report that appearance, so views hear `:appearance` as for a system switch;
+  `clipboard/2` (`clipboard [get | set TEXT | clear]`) reads, sets or clears the app's
+  clipboard. None of them changes the operating system's settings. Flows replay the
+  changes; traces capture screenshots around scale and appearance changes. Displays
+  provide them through the optional `c:GPUI.Display.environment/2`
+  (`GPUI.Runtime.environment/2`); `capabilities` reports `environment`.
+- A window's root view hears `handle_info({:ui_scale, scale}, assigns)` when its
+  display's UI scale changes (the `:ui_scale` event).
+- `~GPUI` templates take HEEx's `:if={expr}` and `:for={item <- items}` on elements,
+  components and slot entries (an `:if` beside a `:for` filters its items), with
+  `:key={expr}` giving each repeated element its `id`. They build the same elements as
+  a hand-written `if`/`for` spliced in with `{...}`. Misused directives (`:for` without
+  one generator, `:key` without `:for` or beside `id`) and any other `:`-attribute are
+  compile errors naming the problem.
+- `GPUI.Inspector.click/3` on a select or combobox takes `option:` (endpoint and flows
+  `"option"`, `mix gpui.inspect click TARGET --option OPTION`): it opens the list and
+  chooses the option by label or value in one step, reporting the change as
+  `select_option` does. A click without it says in its verdict that it only opened the
+  list and how to choose.
 - Accessibility checks an agent can assert on (guide: "Accessibility checks"):
   `GPUI.Inspector.a11y_audit/2` (endpoint `a11y_audit`, `mix gpui.inspect a11y_audit`)
   returns findings with their rule, severity, element, message and fix: controls
@@ -157,6 +248,9 @@
 
 ### Changed
 
+- A `<button>`'s default padding (10 × 6 px), 6 px rounding and pointing-hand cursor
+  now give way to the template's own classes (`px-1`, `py-0`, `rounded-none`,
+  `cursor-default`…); a plain `<button>` looks as before.
 - Geometry the application hears is labelled with the space it is in:
   `coordinate_space: "template_points"` on bounds events and
   `:template_points` on `GPUI.Transfer.Event` (was `window_native_pixels`). Template

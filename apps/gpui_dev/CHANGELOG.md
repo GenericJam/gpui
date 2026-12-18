@@ -4,6 +4,29 @@
 
 ### Added
 
+- `mix gpui.record` launches the app in a visible window (or attaches to a running one)
+  and writes what you do in it as a flow, saved as it grows, until Enter, Ctrl-C or
+  the app closing; an app it launched stops with it, however it ends. `record_start` /
+  `record_stop` are tools.
+- `mix gpui.monkey [APP_DIR] --duration 5m --seed N` drives the app headless with seeded
+  random input from its accessibility tree (clicks, unicode text, keys, scrolls, drags,
+  window resizes), checks its health after every step and stops at the first logged
+  error, app exit (with the launcher's crash details), dead process or hung command. It
+  always writes a trace and a `flow.json` that replays the run up to the failing step,
+  and prints the seed and that step. `--jobs`, `--window`, `--exclude`, `--max-steps`.
+- `mix gpui.smoke --jobs N` replays flows on N headless instances at once, each with
+  its own data directories (`GPUI_SMOKE_DATA_DIR`, XDG directories, `TMPDIR`,
+  `GPUI_SMOKE_JOB`); lines and the summary name the job, and the run fails when any flow
+  failed.
+- When a launched app dies, `output` (and its entry in `apps`) carries `crash`: the exit
+  status or signal, the native panic or fatal signal GPUI reported with its thread and
+  backtrace, the crash report files, macOS's DiagnosticReports file or a Linux
+  `coredumpctl` hint, and the last step of a trace it was recording (whose viewer is
+  written again); the output ends with a summary. Launched apps write crash reports to
+  the server's `gpui/crashes` cache directory unless their `env` sets `GPUI_CRASH_DIR`.
+- The inspector's `perf` command is a tool (frame times and memory since a mark;
+  `expect` takes `perf`), and `trace_start` takes `video` for an animated PNG of the
+  window beside the trace's steps.
 - The inspector's accessibility commands are tools: `a11y_audit` (findings with their
   rule, element and fix), `tab_order` (keyboard focus order, traps, hidden stops) and
   `announcements` (what live regions announced); `expect` takes `tab_order`, `a11y`
@@ -12,6 +35,10 @@
   dragged in from the file manager, and see which drop target took them.
 - The inspector's `clock` command is a tool: agents pause, advance, finish or resume
   a running app's animations for stable screenshots.
+- The inspector's `ui_scale`, `text_scale`, `appearance` and `clipboard` commands are
+  tools: agents set the app's UI scale, simulate a bigger system text size or the
+  system switching between light and dark (the computer's settings untouched), and put
+  text on the app's clipboard or read what it copied.
 - Added `mix gpui.server`, a local development server that agents connect to over
   the Model Context Protocol (`/mcp`, Streamable HTTP, bearer token). Agents can
   launch, stop and restart GPUI apps, read their captured output, and use every

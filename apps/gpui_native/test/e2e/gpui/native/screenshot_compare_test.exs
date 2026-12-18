@@ -5,51 +5,28 @@ defmodule GPUI.Native.ScreenshotCompareE2ETest do
   # update mode rewriting the baseline.
   use ExUnit.Case, async: false
 
+  import GPUI.TestSupport.Desktop.HeadlessProcess, only: [request!: 2, request!: 3]
+
   alias GPUI.Inspector.{Client, PNG, Screenshot}
+  alias GPUI.TestSupport.Desktop.HeadlessProcess
 
   @moduletag :e2e
   @moduletag timeout: 240_000
-
-  @project_root Mix.Project.project_file() |> Path.dirname()
-  @app Path.join(@project_root, "test/support/desktop/headless_app.exs")
-  @umbrella_root Path.expand("../..", @project_root)
-  @startup_timeout 120_000
 
   # Headless mode is per OS process, so the app runs in its own (`mix run`, this MIX_ENV,
   # already compiled).
   setup do
     id = System.unique_integer([:positive])
     tmp = Path.join(System.tmp_dir!(), "gpui-screenshot-e2e-#{id}")
-    endpoint = Path.join(tmp, "endpoint.json")
     baselines = Path.join(tmp, "baselines")
+    # Registered first, so it runs after the app is gone.
+    on_exit(fn -> File.rm_rf(tmp) end)
 
-    port =
-      Port.open({:spawn_executable, System.find_executable("mix")}, [
-        :binary,
-        :exit_status,
-        :stderr_to_stdout,
-        cd: @umbrella_root,
-        args: ["run", "--no-compile", "--no-halt", @app],
-        env: [
-          {~c"MIX_ENV", to_charlist(Mix.env())},
-          {~c"GPUI_HEADLESS", ~c"1"},
-          {~c"GPUI_INSPECT", ~c"1"},
-          {~c"GPUI_INSPECT_FILE", to_charlist(endpoint)},
-          {~c"GPUI_HEADLESS_E2E_TITLE", to_charlist("GPUI Screenshot E2E #{id}")},
-          {~c"GPUI_HEADLESS_E2E_OPEN", to_charlist(tmp)},
-          {~c"GPUI_SCREENSHOTS_DIR", to_charlist(baselines)}
-        ]
-      ])
+    wire =
+      HeadlessProcess.start!("GPUI Screenshot E2E #{id}", tmp,
+        env: [{"GPUI_SCREENSHOTS_DIR", baselines}]
+      )
 
-    {:os_pid, os_pid} = Port.info(port, :os_pid)
-
-    on_exit(fn ->
-      System.cmd("kill", [to_string(os_pid)], stderr_to_stdout: true)
-      await_exit(os_pid, System.monotonic_time(:millisecond) + 10_000)
-      File.rm_rf(tmp)
-    end)
-
-    wire = connect!(port, endpoint, System.monotonic_time(:millisecond) + @startup_timeout, "")
     %{wire: wire, tmp: tmp, baselines: baselines}
   end
 
@@ -145,44 +122,4 @@ defmodule GPUI.Native.ScreenshotCompareE2ETest do
   # rounding at its edges.
   defp inside?({x, y}, %{"x" => left, "y" => top, "width" => w, "height" => h}),
     do: x >= left - 1 and x <= left + w + 1 and y >= top - 1 and y <= top + h + 1
-
-  defp request!(wire, command, args \\ %{}) do
-    case Client.request(wire, command, args) do
-      {:ok, result} -> result
-      {:error, reason} -> flunk("#{command} failed: #{reason}")
-    end
-  end
-
-  # Startup of the app's own VM and native application is OS discovery, bounded by
-  # `deadline`; its output is kept for the failure message.
-  defp connect!(port, endpoint, deadline, output) do
-    receive do
-      {^port, {:data, data}} ->
-        connect!(port, endpoint, deadline, output <> data)
-
-      {^port, {:exit_status, status}} ->
-        flunk("the headless app exited (#{status}):\n#{output}")
-    after
-      100 ->
-        case File.exists?(endpoint) && Client.endpoint(file: endpoint) do
-          {:ok, wire} ->
-            wire
-
-          _not_yet ->
-            if System.monotonic_time(:millisecond) > deadline,
-              do: flunk("the headless app didn't start:\n#{output}"),
-              else: connect!(port, endpoint, deadline, output)
-        end
-    end
-  end
-
-  defp await_exit(os_pid, deadline) do
-    alive? = match?({_, 0}, System.cmd("kill", ["-0", to_string(os_pid)], stderr_to_stdout: true))
-
-    cond do
-      not alive? -> :ok
-      System.monotonic_time(:millisecond) > deadline -> flunk("the headless app didn't exit")
-      true -> Process.sleep(50) && await_exit(os_pid, deadline)
-    end
-  end
 end

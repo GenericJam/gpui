@@ -30,6 +30,14 @@ defmodule GPUI.TemplateTest do
     end
   end
 
+  def columns(assigns) do
+    columns =
+      for column <- Map.get(assigns, :col, []),
+          do: %GPUI.Element{type: :col, attrs: column.attrs, children: column.children}
+
+    %GPUI.Element{type: :columns, children: columns}
+  end
+
   test "builds element trees from HEEx-style templates" do
     assert %GPUI.Element{
              type: :div,
@@ -881,5 +889,169 @@ defmodule GPUI.TemplateTest do
     assert slider_attrs[:step] == 0.5
     assert slider_attrs[:"phx-change"] == "volume_changed"
     assert slider_attrs[:"phx-release"] == "volume_released"
+  end
+
+  describe ":if and :for directives" do
+    test ":if renders an element or component only when its expression is truthy" do
+      for shown <- [true, false, nil, "yes"] do
+        directive = ~GPUI"""
+        <div>
+          <text :if={shown}>Saved</text>
+          <.card :if={shown} title="Card"><text>Body</text></.card>
+          <text>Always</text>
+        </div>
+        """
+
+        title = "Card"
+        saved = if shown, do: ~GPUI"<text>Saved</text>", else: []
+        card = if shown, do: ~GPUI"<.card title={title}><text>Body</text></.card>", else: []
+
+        assert directive == ~GPUI"<div>{saved}{card}<text>Always</text></div>"
+        assert length(directive.children) == if(shown, do: 3, else: 1)
+      end
+    end
+
+    test ":for repeats an element per item and :key becomes each one's id" do
+      items = [%{id: 7, name: "Seven"}, %{id: 9, name: "Nine"}]
+
+      directive = ~GPUI"""
+      <div>
+        <text>Header</text>
+        <text :for={item <- items} :key={item.id}>{item.name}</text>
+      </div>
+      """
+
+      rows = for item <- items, do: ~GPUI"<text id={to_string(item.id)}>{item.name}</text>"
+      assert directive == ~GPUI"<div><text>Header</text>{rows}</div>"
+
+      assert [_header, %{attrs: [id: "7"], children: ["Seven"]}, %{attrs: [id: "9"]}] =
+               directive.children
+
+      assert %GPUI.Element{children: []} = ~GPUI"<div><text :for={_item <- []}>x</text></div>"
+    end
+
+    test ":if beside :for filters the items, and patterns destructure them" do
+      pairs = [{"a", 1}, {"b", 0}, {"c", 3}]
+
+      assert %GPUI.Element{
+               children: [
+                 %GPUI.Element{attrs: [id: "a"], children: ["1"]},
+                 %GPUI.Element{attrs: [id: "c"], children: ["3"]}
+               ]
+             } =
+               ~GPUI"""
+               <div>
+                 <text :for={{name, count} <- pairs} :if={count > 0} :key={name}>{to_string(count)}</text>
+               </div>
+               """
+    end
+
+    test "directives nest and repeat components, using the outer item inside" do
+      groups = [%{name: "Fruit", items: ["Apple", "Pear"]}, %{name: "Empty", items: []}]
+
+      assert %GPUI.Element{
+               type: :div,
+               children: [
+                 %GPUI.Element{
+                   type: :card,
+                   attrs: [title: "Fruit"],
+                   children: [
+                     %GPUI.Element{type: :badge, attrs: [label: "Fruit: Apple"]},
+                     %GPUI.Element{type: :badge, attrs: [label: "Fruit: Pear"]}
+                   ]
+                 },
+                 %GPUI.Element{
+                   type: :card,
+                   attrs: [title: "Empty"],
+                   children: [%GPUI.Element{type: :text, children: ["Nothing"]}]
+                 }
+               ]
+             } =
+               ~GPUI"""
+               <div>
+                 <.card :for={group <- groups} title={group.name}>
+                   <GPUI.TemplateTest.Demo.Components.badge
+                     :for={item <- group.items}
+                     label={group.name <> ": " <> item}
+                   />
+                   <text :if={group.items == []}>Nothing</text>
+                 </.card>
+               </div>
+               """
+    end
+
+    test "slot entries take :if and :for" do
+      fields = ["Name", "Size"]
+      show_date? = "Date" in fields
+
+      assert %GPUI.Element{
+               type: :columns,
+               children: [
+                 %GPUI.Element{type: :col, attrs: [label: "Name"], children: ["Name"]},
+                 %GPUI.Element{type: :col, attrs: [label: "Size"], children: ["Size"]},
+                 %GPUI.Element{type: :col, attrs: [label: "Kind"]}
+               ]
+             } =
+               ~GPUI"""
+               <.columns>
+                 <:col :for={field <- fields} label={field}>{field}</:col>
+                 <:col :if={show_date?} label="Date" />
+                 <:col label="Kind" />
+               </.columns>
+               """
+    end
+
+    test "keyed items keep their ids when unrelated assigns change or the list reorders" do
+      render = fn assigns ->
+        ~GPUI"""
+        <div>
+          <text>{assigns.status}</text>
+          <text_input
+            :for={file <- assigns.files}
+            :key={"file-" <> file.id}
+            value={file.name}
+            phx-change="rename"
+          />
+        </div>
+        """
+      end
+
+      files = [%{id: "a", name: "notes.txt"}, %{id: "b", name: "photo.png"}]
+      before = render.(%{status: "Idle", files: files})
+      later = render.(%{status: "Scanning", files: files})
+
+      assert tl(before.children) == tl(later.children)
+
+      reordered = render.(%{status: "Idle", files: Enum.reverse(files)})
+
+      ids_and_values = fn tree ->
+        for %GPUI.Element{type: :text_input, attrs: attrs} <- tree.children,
+            do: {attrs[:id], attrs[:value]}
+      end
+
+      assert ids_and_values.(reordered) == Enum.reverse(ids_and_values.(before))
+      assert ids_and_values.(before) == [{"file-a", "notes.txt"}, {"file-b", "photo.png"}]
+    end
+
+    test "misused directives are compile errors" do
+      errors = [
+        {~S|<div><text :for={items}>x</text></div>|, ~r/:for expects a generator/},
+        {~S|<div><text :for={a <- [1], b <- [2]}>x</text></div>|, ~r/:for takes one generator/},
+        {~S|<div><text :key={1}>x</text></div>|, ~r/:key names the items of a :for/},
+        {~S|<div><text :for={a <- [1]} :key={a} id="x">x</text></div>|,
+         ~r/give either :key or id/},
+        {~S|<div><text :if="true">x</text></div>|, ~r/:if expects an expression in braces/},
+        {~S|<div><text :if={true} :if={false}>x</text></div>|,
+         ~r/duplicate GPUI attribute ":if"/},
+        {~S|<div><text :unless={true}>x</text></div>|,
+         ~r/unknown GPUI template directive :unless; supported: :if, :for and :key/},
+        {~S|<.columns><:col :for={a <- [1]} :key={a} /></.columns>|,
+         ~r/:key is not supported on slot entries/}
+      ]
+
+      for {source, message} <- errors do
+        assert_raise CompileError, message, fn -> GPUI.Template.compile(source, __ENV__) end
+      end
+    end
   end
 end

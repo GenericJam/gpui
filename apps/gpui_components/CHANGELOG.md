@@ -4,6 +4,12 @@
 
 ### Added
 
+- `UI.input` `multiline: true`: an always-editable wrapping field that grows from
+  `min_lines` (default 1) to `max_lines` (default 4, at most 64) and then scrolls
+  inside; Enter sends `phx-submit` and Shift+Enter inserts a newline
+  (`submit_policy: "newline"` makes Enter insert one). `phx-change`, `phx-focus`,
+  `phx-blur`, `focus_request` and `placeholder` work as on a single-line input; it reads
+  as a multi-line text field with its value.
 - `UI.select` `menu_width:`: the open list's width in template points, for options
   longer than the box (default `0.0`, the box's own width); scaled with the display's
   UI scale.

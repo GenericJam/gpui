@@ -349,7 +349,13 @@ defmodule GPUI.Components.Schema.Declarations do
         disabled: :boolean,
         cleanable: :boolean,
         masked: :boolean,
-        loading: :boolean
+        loading: :boolean,
+        # A wrapping field that grows from min_lines to max_lines, then scrolls.
+        multiline: :boolean,
+        min_lines: {:default, :positive_integer, 1},
+        max_lines: {:default, :positive_integer, 4},
+        # Multi-line Enter: "submit" (Shift+Enter inserts a newline) or "newline".
+        submit_policy: {:default, {:enum, ["submit", "newline"]}, "submit"}
       ],
       children: false,
       events: [

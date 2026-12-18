@@ -1,0 +1,392 @@
+defmodule Mix.Tasks.Gpui.Monkey do
+  @shortdoc "Drives a GPUI app with seeded random input until something breaks"
+  @moduledoc """
+  Monkey testing: launches the app headless and, until the time is up, picks a random
+  element that takes input from its accessibility tree and does something random to it
+  (click, double or right click, fill or type random text — unicode, right-to-left,
+  emoji, very long and empty included —, keys such as Tab, Escape and Enter, scroll,
+  drag, resize the window), checking the app's health after every step. It stops at the
+  first problem:
+
+    * an error logged by the app,
+    * the app exiting (the crash the launcher saw is printed),
+    * a runtime, session or display process that died,
+    * a command the app never answered (hung).
+
+  Actions that can't be done (a target that moved or is covered) are skipped, not
+  problems.
+
+      mix gpui.monkey                                 # this directory's app, 5 minutes
+      mix gpui.monkey examples/notes --duration 30s --seed 42
+      mix gpui.monkey --jobs 4 --exclude "Delete" --exclude "/^danger-/"
+
+  Every run writes, under `--out` (default `_build/gpui_monkey/seed-<seed>/`), a trace
+  of every step (`trace/index.html`) and `flow.json`: the steps that did something, up to
+  the failing one, replayable with `mix gpui.smoke flow.json --headless` or `run_flow`.
+  The run is seeded: the same seed picks the same actions against the same screens, so
+  `--seed` reproduces a run. The seed and the failing step are printed.
+
+  ## Options
+
+    * `--duration D` — how long: `90` (seconds), `30s`, `5m`, `1h` (default 5m)
+    * `--seed N` — the random seed (default: a new one, printed)
+    * `--max-steps N` — stop after N steps
+    * `--jobs N` — N instances at once, each with its own seed (derived from `--seed`),
+      data directories (as `mix gpui.smoke --jobs`) and output under `job-<n>/`; all stop
+      at the first problem any of them finds
+    * `--window ID` — act only in this window
+    * `--exclude PATTERN` (repeatable) — never act on elements whose id or name contains
+      PATTERN (case-insensitive) or matches `/regex/`: destructive buttons, quit, logout
+    * `--command CMD` (default `mix run --no-halt`), `--env K=V` (repeatable),
+      `--timeout MS` (to start, default 120000), `--step-timeout MS` (a step not answered
+      in this long is hung, default 15000)
+    * `--screenshots` — screenshots before and after each step in the trace (slower)
+    * `--out DIR` — where the trace and flow go
+
+  ## Exit status
+
+  Non-zero when a problem was found or the app couldn't be started.
+  """
+
+  use Mix.Task
+
+  alias GPUI.DevServer.{Monkey, Smoke, Targets}
+  alias GPUI.DevServer.Monkey.Finding
+  alias GPUI.Inspector.{Client, Flow}
+
+  @switches [
+    duration: :string,
+    seed: :integer,
+    max_steps: :integer,
+    jobs: :integer,
+    window: :integer,
+    exclude: :keep,
+    command: :string,
+    env: :keep,
+    timeout: :integer,
+    step_timeout: :integer,
+    screenshots: :boolean,
+    out: :string
+  ]
+
+  @no_effect "no effect: nothing handled"
+  @action_wait_ms 1_000
+
+  @impl Mix.Task
+  def run(args) do
+    {opts, app_dir} = parse!(args)
+    seed = opts[:seed] || :rand.uniform(1_000_000_000)
+    out = Path.expand(opts[:out] || "_build/gpui_monkey/seed-#{seed}")
+    jobs = Keyword.get(opts, :jobs, 1)
+    {:ok, duration} = Monkey.parse_duration(opts[:duration] || "5m")
+    clear_artifacts!(out)
+
+    info("Monkey: seed #{seed}, #{format_ms(duration)}#{if jobs > 1, do: ", #{jobs} jobs"}")
+
+    run = %{
+      opts: opts,
+      app_dir: app_dir,
+      seed: seed,
+      out: out,
+      jobs: jobs,
+      duration: duration,
+      stop: :atomics.new(1, [])
+    }
+
+    sup = Targets.start_launcher()
+
+    results =
+      try do
+        1..jobs
+        |> Task.async_stream(&job(run, &1), timeout: :infinity, ordered: true)
+        |> Enum.map(fn {:ok, result} -> result end)
+      after
+        Supervisor.stop(sup)
+      end
+
+    report(results, run)
+  end
+
+  defp parse!(args) do
+    {opts, rest, invalid} = OptionParser.parse(args, strict: @switches)
+
+    unless invalid == [],
+      do: Mix.raise("unknown option(s): #{Enum.map_join(invalid, ", ", &elem(&1, 0))}")
+
+    app_dir =
+      case rest do
+        [] -> File.cwd!()
+        [dir] -> Path.expand(dir)
+        _more -> Mix.raise("mix gpui.monkey takes one app directory")
+      end
+
+    unless File.dir?(app_dir), do: Mix.raise("no such directory: #{app_dir}")
+    if Keyword.get(opts, :jobs, 1) < 1, do: Mix.raise("--jobs must be 1 or more")
+
+    with duration when is_binary(duration) <- opts[:duration],
+         {:error, message} <- Monkey.parse_duration(duration),
+         do: Mix.raise(message)
+
+    {opts, app_dir}
+  end
+
+  # What an earlier run with this output left (never the directory itself, which may be
+  # anything the user named).
+  defp clear_artifacts!(out) do
+    File.mkdir_p!(out)
+
+    for name <- ["trace", "flow.json", "jobs" | Path.wildcard(Path.join(out, "job-*"))],
+        path = Path.join(out, Path.basename(name)),
+        File.exists?(path),
+        do: Smoke.remove_inside!(out, path)
+  end
+
+  ## One instance
+
+  defp job(run, job) do
+    seed = Monkey.job_seed(run.seed, job)
+    dir = if run.jobs == 1, do: run.out, else: Path.join(run.out, "job-#{job}")
+    tag = if run.jobs == 1, do: "", else: "[#{job}] "
+    env = Map.new(Keyword.get_values(run.opts, :env), &Targets.env_pair!/1)
+    env = if run.jobs == 1, do: env, else: Map.merge(env, Smoke.job_env(run.out, job))
+
+    launch = [
+      command: run.opts[:command],
+      cwd: run.app_dir,
+      env: env,
+      headless: true,
+      timeout: run.opts[:timeout]
+    ]
+
+    base = %{job: job, seed: seed, dir: dir, tag: tag, steps: 0, flow: nil, trace: nil}
+
+    case Targets.launch("monkey-#{job}", launch) do
+      {:ok, target} ->
+        try do
+          drive(run, target, base)
+        after
+          Targets.stop(target)
+        end
+
+      {:error, message} ->
+        :atomics.put(run.stop, 1, 1)
+        Map.put(base, :finding, %Finding{problem: message})
+    end
+  end
+
+  defp drive(run, target, result) do
+    timeout = run.opts[:step_timeout] || 15_000
+    ep = target.endpoint
+    File.mkdir_p!(result.dir)
+
+    trace_args = %{
+      "path" => Path.join(result.dir, "trace"),
+      "name" => "monkey seed #{result.seed}",
+      "screenshots" => run.opts[:screenshots] == true
+    }
+
+    {:ok, _} = Client.request(ep, "trace_start", trace_args, timeout)
+    {:ok, %{"mark" => mark}} = Client.request(ep, "mark", %{}, timeout, trace: false)
+    info("#{result.tag}launched (seed #{result.seed}); tracing into #{trace_args["path"]}")
+
+    # The time starts once the app can be driven.
+    loop = %{
+      run: run,
+      deadline: System.monotonic_time(:millisecond) + run.duration,
+      target: target,
+      trace_dir: trace_args["path"],
+      ep: ep,
+      timeout: timeout,
+      mark: mark,
+      rng: Monkey.seed(result.seed),
+      kept: [],
+      count: 0,
+      tag: result.tag,
+      window: run.opts[:window],
+      exclude: Keyword.get_values(run.opts, :exclude)
+    }
+
+    {loop, finding} = steps(loop)
+    trace = finish_trace(loop)
+    flow = Path.join(result.dir, "flow.json")
+
+    Flow.write!(flow, %{
+      "name" => "monkey seed #{result.seed}",
+      "steps" => Enum.reverse(loop.kept)
+    })
+
+    Map.merge(result, %{steps: loop.count, flow: flow, trace: trace, finding: finding})
+  end
+
+  defp steps(loop) do
+    cond do
+      :atomics.get(loop.run.stop, 1) == 1 -> {loop, %Finding{}}
+      System.monotonic_time(:millisecond) >= loop.deadline -> {loop, %Finding{}}
+      loop.count >= (loop.run.opts[:max_steps] || :infinity) -> {loop, %Finding{}}
+      true -> step(loop)
+    end
+  end
+
+  defp step(loop) do
+    look = %{"format" => "tree", "window" => loop.window}
+
+    case Client.request(loop.ep, "aria_snapshot", look, loop.timeout, trace: false) do
+      {:ok, %{"nodes" => nodes}} ->
+        {action, rng} = Monkey.next(loop.rng, nodes, exclude: loop.exclude, window: loop.window)
+        loop = %{loop | rng: rng, count: loop.count + 1}
+        # A target that isn't actionable soon is skipped rather than waited for.
+        args = Map.put_new(action["args"], "timeout", @action_wait_ms)
+        reply = Client.request(loop.ep, action["cmd"], args, loop.timeout)
+        checked = check(loop, action["cmd"], reply)
+        loop = if keep?(reply, checked), do: %{loop | kept: [action | loop.kept]}, else: loop
+        if rem(loop.count, 50) == 0, do: info("#{loop.tag}#{loop.count} steps")
+
+        case Monkey.problem(checked) do
+          nil ->
+            steps(loop)
+
+          problem ->
+            :atomics.put(loop.run.stop, 1, 1)
+            failing = %{index: loop.count, step: action, reply: reply}
+            {loop, %Finding{problem: problem, failing: failing, details: details(checked)}}
+        end
+
+      {:error, message} ->
+        checked = check(loop, "aria_snapshot", {:error, message})
+
+        case Monkey.problem(checked) do
+          nil ->
+            {loop, %Finding{ended: "can't read the window: #{message}"}}
+
+          problem ->
+            :atomics.put(loop.run.stop, 1, 1)
+            {loop, %Finding{problem: problem, details: details(checked)}}
+        end
+    end
+  end
+
+  # What the app looks like after a step: exited, its health and errors logged since the
+  # run began.
+  defp check(loop, cmd, reply) do
+    if Targets.running?(loop.target) do
+      health = Client.request(loop.ep, "health", %{}, loop.timeout, trace: false)
+      logs = %{"since" => loop.mark, "level" => "error"}
+
+      errors =
+        case Client.request(loop.ep, "logs", logs, loop.timeout, trace: false) do
+          {:ok, entries} when is_list(entries) -> entries
+          _unreadable -> []
+        end
+
+      health = with {:ok, health} <- health, do: health
+
+      # An app that can't be reached may be exiting: give the launcher a moment to see it.
+      if match?({:error, _}, health) and exited_within?(loop.target, 3_000),
+        do: exited(loop, cmd, reply),
+        else: %{cmd: cmd, reply: reply, health: health, errors: errors, exited: nil}
+    else
+      exited(loop, cmd, reply)
+    end
+  end
+
+  defp exited_within?(target, ms) do
+    cond do
+      not Targets.running?(target) -> true
+      ms <= 0 -> false
+      true -> then(Process.sleep(100), fn :ok -> exited_within?(target, ms - 100) end)
+    end
+  end
+
+  defp exited(loop, cmd, reply) do
+    [how | details] = Targets.exit_report(loop.target.handle)
+    %{cmd: cmd, reply: reply, exited: how, details: details, health: nil, errors: []}
+  end
+
+  # A step goes into the replay flow when it did something, or is the one that broke it.
+  defp keep?({:ok, %{"effect" => %{"verdict" => @no_effect}}}, checked),
+    do: Monkey.problem(checked) != nil
+
+  defp keep?({:ok, _done}, _checked), do: true
+  defp keep?({:error, _skipped}, checked), do: Monkey.problem(checked) != nil
+
+  defp details(%{details: details}), do: details
+  defp details(_checked), do: []
+
+  # The app writes the viewer when the trace stops; for an app that died, the steps it
+  # wrote as they finished are made into one here.
+  defp finish_trace(loop) do
+    stopped =
+      Targets.running?(loop.target) and
+        match?({:ok, _}, Client.request(loop.ep, "trace_stop", %{}, 120_000))
+
+    unless stopped, do: GPUI.Inspector.Trace.write_report(loop.trace_dir)
+    index = Path.join(loop.trace_dir, "index.html")
+    if File.exists?(index), do: index
+  end
+
+  ## Report
+
+  defp report(results, run) do
+    for result <- results do
+      ended = result.finding.ended
+
+      info(
+        "#{result.tag}#{result.steps} steps (seed #{result.seed})#{if ended, do: "; " <> ended}"
+      )
+
+      if result.trace, do: info("#{result.tag}  trace: #{result.trace}")
+      if result.flow, do: info("#{result.tag}  flow:  #{result.flow}")
+    end
+
+    case {Enum.find(results, & &1.finding.problem), Enum.sum_by(results, & &1.steps)} do
+      {nil, 0} ->
+        Mix.raise("gpui.monkey took no action: the time was up before the first step")
+
+      {nil, steps} ->
+        info("\nNo problem found in #{steps} steps.")
+
+      {failed, _steps} ->
+        Mix.raise(failure(failed, run))
+    end
+  end
+
+  defp failure(result, run) do
+    step =
+      case result.finding.failing do
+        %{index: index, step: step, reply: reply} ->
+          [
+            "failing step #{index}: #{step["cmd"]} #{JSON.encode!(step["args"])}",
+            "  it answered: #{answer(reply)}"
+          ]
+
+        nil ->
+          []
+      end
+
+    reproduce = [
+      "reproduce: mix gpui.smoke #{result.flow || "<flow>"} --headless --cwd #{run.app_dir}",
+      "      or: mix gpui.monkey #{run.app_dir} --seed #{run.seed}" <>
+        if(run.jobs > 1, do: " --jobs #{run.jobs}", else: "")
+    ]
+
+    [
+      "gpui.monkey found a problem (seed #{result.seed}#{job_note(result, run)}): #{result.finding.problem}"
+    ]
+    |> Kernel.++(step)
+    |> Kernel.++(Enum.map(result.finding.details, &("  " <> &1)))
+    |> Kernel.++(reproduce)
+    |> Enum.join("\n")
+  end
+
+  defp job_note(_result, %{jobs: 1}), do: ""
+  defp job_note(result, _run), do: ", job #{result.job}"
+
+  defp answer({:ok, %{"effect" => %{"verdict" => verdict}}}), do: verdict
+  defp answer({:ok, _result}), do: "ok"
+  defp answer({:error, message}), do: message
+
+  defp format_ms(ms) when ms >= 60_000 and rem(ms, 60_000) == 0, do: "#{div(ms, 60_000)}m"
+  defp format_ms(ms), do: "#{Float.round(ms / 1_000, 1)}s"
+
+  defp info(message), do: Mix.shell().info(message)
+end

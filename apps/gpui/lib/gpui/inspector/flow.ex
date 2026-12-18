@@ -19,7 +19,8 @@ defmodule GPUI.Inspector.Flow do
 
   A trace (`GPUI.Inspector.Trace`) writes one, `flow.json`, from the steps it recorded
   that change or check the app and succeeded: actions, `expect`, `settle`, `wait_for`,
-  `menu` and `file_chooser` answers, and `clock` changes. Looking (`aria_snapshot`,
+  `menu` and `file_chooser` answers, `clock` changes, `perf` marks and changes of the app's
+  environment (`ui_scale`, `text_scale`, `appearance`, `clipboard`). Looking (`aria_snapshot`,
   `find`, `layout`, `screenshot`, ...), `eval` and `reload` are left out; add an `eval`
   step by hand to put test data in place, since it runs whatever it is given.
 
@@ -54,19 +55,22 @@ defmodule GPUI.Inspector.Flow do
   @acting ~w(click dblclick hover fill clear check uncheck select_option press type focus
              blur drag drop_files move down up scroll scroll_to resize activate close menu)
   @asserting ~w(expect wait_for)
-  @endpoint_only ~w(trace_start trace_stop run_flow)
+  @endpoint_only ~w(trace_start trace_stop record_start record_stop run_flow)
 
   @doc """
   Whether a trace captures screenshots and the accessibility outline around this step:
-  actions and assertions.
+  actions, assertions and changes of the UI scale, text size or appearance.
   """
   @spec captured?(String.t(), map()) :: boolean()
+  def captured?(cmd, args) when cmd in ~w(ui_scale text_scale appearance),
+    do: environment_change?(cmd, args)
+
   def captured?(cmd, _args), do: cmd in @acting or cmd in @asserting
 
   @doc """
   Whether a recorded step belongs in a flow: actions, assertions, waits and file dialog
-  answers (queued, cancelled or cleared), clock changes, clearing announcements; not
-  looking, `eval` or `reload`.
+  answers (queued, cancelled or cleared), clock changes, clearing announcements, changes
+  of the UI scale, text size, appearance or clipboard; not looking, `eval` or `reload`.
   """
   @spec replayable?(String.t(), map()) :: boolean()
   def replayable?("file_chooser", args),
@@ -79,7 +83,19 @@ defmodule GPUI.Inspector.Flow do
   def replayable?("clock", args),
     do: Enum.any?(~w(pause resume finish advance), &(args[&1] not in [nil, false]))
 
+  # Taking a perf mark, so a later `expect perf` measures from the same point.
+  def replayable?("perf", args), do: args["mark"] not in [nil, false]
+
+  # Changing the app's UI scale, the system text size it sees, its appearance or its
+  # clipboard; reading them is looking.
+  def replayable?(cmd, args) when cmd in ~w(ui_scale text_scale appearance clipboard),
+    do: environment_change?(cmd, args)
+
   def replayable?(cmd, _args), do: cmd in @acting or cmd in @asserting or cmd == "settle"
+
+  defp environment_change?("appearance", args), do: args["mode"] != nil
+  defp environment_change?("clipboard", args), do: args["clear"] == true or args["set"] != nil
+  defp environment_change?(_scale, args), do: args["scale"] != nil
 
   @doc "A flow named `name` from a trace's recorded steps: the replayable ones that succeeded."
   @spec from_steps([map()], String.t()) :: map()
