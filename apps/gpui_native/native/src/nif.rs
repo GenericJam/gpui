@@ -99,6 +99,22 @@ pub(crate) fn set_app_icon_impl<'a>(env: Env<'a>, _paths: Vec<String>) -> NifRes
     Ok((atoms::ok(), atoms::ok()).encode(env))
 }
 
+/// The size of the icon PNG at `path` as the app decodes it, or the decoder's error:
+/// what `mix gpui.icon` checks an image with.
+#[cfg(feature = "real-gpui")]
+pub(crate) fn check_app_icon_impl<'a>(env: Env<'a>, path: String) -> NifResult<Term<'a>> {
+    encode_command_result(env, crate::app_icon::check(&path))
+}
+
+#[cfg(not(feature = "real-gpui"))]
+pub(crate) fn check_app_icon_impl<'a>(env: Env<'a>, _path: String) -> NifResult<Term<'a>> {
+    Ok((
+        atoms::error(),
+        "this GPUI native library has no renderer, so it shows no icon",
+    )
+        .encode(env))
+}
+
 pub(crate) fn text_buffer_new_impl<'a>(
     env: Env<'a>,
     text: String,

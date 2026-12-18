@@ -71,6 +71,9 @@ defmodule GPUI.Native.Backend do
   @doc "Decodes PNG files and makes them the native application icon."
   def set_app_icon(paths), do: call(:set_app_icon, [paths])
 
+  @doc "The size of an icon PNG as the native library decodes it, or why it can't."
+  def check_app_icon(path), do: call(:check_app_icon, [path])
+
   @doc "Starts one native runtime namespace."
   def start_runtime, do: call(:start_runtime, [])
 

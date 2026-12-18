@@ -42,12 +42,7 @@ impl AppIcon {
             .iter()
             .map(|path| {
                 let bytes = std::fs::read(path).map_err(|error| format!("{path}: {error}"))?;
-                let image = image::load_from_memory_with_format(&bytes, image::ImageFormat::Png)
-                    .map_err(|error| format!("{path}: {error}"))?
-                    .into_rgba8();
-                if image.width() == 0 || image.height() == 0 {
-                    return Err(format!("{path}: empty image"));
-                }
+                let image = decode_png(&bytes).map_err(|error| format!("{path}: {error}"))?;
                 Ok((image, bytes))
             })
             .collect::<Result<Vec<_>, String>>()?;
@@ -71,6 +66,24 @@ impl AppIcon {
     pub(crate) fn rendered(&self, size: u32) -> RgbaImage {
         square(best_fit(&self.images, size), size)
     }
+}
+
+/// Decodes one icon PNG. `mix gpui.icon` checks an image with this too
+/// (`check_app_icon`), so an icon it installs is one the app can show.
+pub(crate) fn decode_png(bytes: &[u8]) -> Result<RgbaImage, String> {
+    let image = image::load_from_memory_with_format(bytes, image::ImageFormat::Png)
+        .map_err(|error| error.to_string())?
+        .into_rgba8();
+    if image.width() == 0 || image.height() == 0 {
+        return Err("empty image".to_string());
+    }
+    Ok(image)
+}
+
+/// The size of the icon PNG at `path`, decoded as the app decodes it.
+pub(crate) fn check(path: &str) -> Result<(u32, u32), String> {
+    let bytes = std::fs::read(path).map_err(|error| error.to_string())?;
+    decode_png(&bytes).map(|image| image.dimensions())
 }
 
 /// An open window as the platform knows it, for the icon: its `HWND` on Windows, its X11
@@ -735,5 +748,102 @@ mod tests {
         assert!(AppIcon::decode(&[]).is_err());
 
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    // Hand-built PNG files, for the malformed ones no encoder writes.
+    fn crc32(bytes: &[u8]) -> u32 {
+        let mut crc = 0xffff_ffff_u32;
+        for &byte in bytes {
+            crc ^= u32::from(byte);
+            for _ in 0..8 {
+                crc = if crc & 1 == 1 {
+                    (crc >> 1) ^ 0xedb8_8320
+                } else {
+                    crc >> 1
+                };
+            }
+        }
+        !crc
+    }
+
+    /// `data` as a zlib stream of one stored (uncompressed) block.
+    fn zlib_stored(data: &[u8]) -> Vec<u8> {
+        let (mut a, mut b) = (1_u32, 0_u32);
+        for &byte in data {
+            a = (a + u32::from(byte)) % 65_521;
+            b = (b + a) % 65_521;
+        }
+        let length = u16::try_from(data.len()).expect("a small fixture");
+        let mut stream = vec![0x78, 0x01, 0x01];
+        stream.extend(length.to_le_bytes());
+        stream.extend((!length).to_le_bytes());
+        stream.extend(data);
+        stream.extend(((b << 16) | a).to_be_bytes());
+        stream
+    }
+
+    fn chunk(kind: &[u8; 4], data: &[u8]) -> Vec<u8> {
+        let mut chunk = (data.len() as u32).to_be_bytes().to_vec();
+        chunk.extend(kind);
+        chunk.extend(data);
+        chunk.extend(crc32(&[&kind[..], data].concat()).to_be_bytes());
+        chunk
+    }
+
+    /// A 2×2 PNG: `depth`, `color` and `interlace` as IHDR gives them, `rows` the
+    /// filtered scanlines (each starting with its filter byte).
+    fn png(depth: u8, color: u8, interlace: u8, palette: Option<&[u8]>, rows: &[u8]) -> Vec<u8> {
+        let mut header = Vec::new();
+        header.extend(2_u32.to_be_bytes());
+        header.extend(2_u32.to_be_bytes());
+        header.extend([depth, color, 0, 0, interlace]);
+        let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+        png.extend(chunk(b"IHDR", &header));
+        if let Some(palette) = palette {
+            png.extend(chunk(b"PLTE", palette));
+        }
+        png.extend(chunk(b"IDAT", &zlib_stored(rows)));
+        png.extend(chunk(b"IEND", &[]));
+        png
+    }
+
+    /// Two rows of `bytes_per_row` pixel bytes, each after `filter`.
+    fn rows(filter: u8, bytes_per_row: usize) -> Vec<u8> {
+        (0..2)
+            .flat_map(|_| std::iter::once(filter).chain(std::iter::repeat_n(0x40, bytes_per_row)))
+            .collect()
+    }
+
+    #[test]
+    fn the_decoder_reads_the_png_kinds_icons_come_in() {
+        let palette = [255, 0, 0, 0, 0, 255];
+        let accepted = [
+            ("8-bit RGBA", png(8, 6, 0, None, &rows(0, 8))),
+            ("16-bit RGBA", png(16, 6, 0, None, &rows(0, 16))),
+            ("indexed", png(8, 3, 0, Some(&palette), &[0, 0, 1, 0, 1, 0])),
+            ("grayscale with alpha", png(8, 4, 0, None, &rows(0, 4))),
+        ];
+        for (kind, bytes) in accepted {
+            let image = decode_png(&bytes).unwrap_or_else(|error| panic!("{kind}: {error}"));
+            assert_eq!(image.dimensions(), (2, 2), "{kind}");
+        }
+        let indexed = decode_png(&png(8, 3, 0, Some(&palette), &[0, 0, 1, 0, 1, 0])).unwrap();
+        assert_eq!(indexed.get_pixel(1, 0), &Rgba([0, 0, 255, 255]));
+    }
+
+    #[test]
+    fn the_decoder_refuses_pngs_it_cannot_show() {
+        let refused = [
+            ("interlaced, no image data", png(8, 6, 1, None, &[])),
+            ("bit depth 0", png(0, 6, 0, None, &rows(0, 8))),
+            ("unknown row filter", png(8, 6, 0, None, &rows(7, 8))),
+            (
+                "indexed without a palette",
+                png(8, 3, 0, None, &[0, 0, 1, 0, 1, 0]),
+            ),
+        ];
+        for (kind, bytes) in refused {
+            assert!(decode_png(&bytes).is_err(), "{kind} decoded");
+        }
     }
 }

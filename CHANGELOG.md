@@ -20,9 +20,10 @@
   `GPUI.Application.Icon` `source` still names another PNG, or a directory of sizes.
   An icon that is missing, unreadable or can't be decoded is a logged warning, and the
   windows keep the icon they had.
-- Add `mix gpui.icon [--source PATH]` (as `mix mob.icon --source`): checks that an
-  image is a whole, undamaged square PNG of at least 256×256 (warning below 1024×1024)
-  and installs it as `priv/branding/icon.png`.
+- Add `mix gpui.icon [--source PATH]` (as `mix mob.icon --source`): decodes an image
+  with the native decoder the running app uses (so it accepts only icons the app can
+  show), checks it is square and at least 256×256 (warning below 1024×1024), and
+  installs it as `priv/branding/icon.png`. It needs `gpui_native` in the project.
 
 ### Fixed
 

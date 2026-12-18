@@ -137,8 +137,9 @@ mix gpui.icon --source artwork/icon-1024.png   # check it and install it
 mix gpui.icon                                  # check the installed icon
 ```
 
-It refuses an image that isn't a PNG, isn't square or is smaller than 256×256, and
-warns below 1024×1024. Nothing else is needed: with an identity, GPUI finds the icon in
+It decodes the image with GPUI's native library (`gpui_native`) as the running app will,
+refuses one it can't decode, isn't square or is smaller than 256×256, and warns below
+1024×1024. Nothing else is needed: with an identity, GPUI finds the icon in
 the application's `priv` (in development builds and releases alike) and scales it to
 what each platform asks for while the app runs. On Windows each window gets it as its
 big and small icon at the window's DPI (title bar, taskbar, Alt+Tab), instead of the

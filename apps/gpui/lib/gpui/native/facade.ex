@@ -46,6 +46,10 @@ defmodule GPUI.Native.Facade do
         apply(GPUI.Native.Backend.module(), :set_app_icon, [_paths])
       end
 
+      def check_app_icon(_path) do
+        apply(GPUI.Native.Backend.module(), :check_app_icon, [_path])
+      end
+
       def start_runtime() do
         apply(GPUI.Native.Backend.module(), :start_runtime, [])
       end

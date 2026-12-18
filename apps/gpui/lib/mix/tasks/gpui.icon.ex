@@ -10,11 +10,11 @@ defmodule Mix.Tasks.Gpui.Icon do
       mix gpui.icon --source PATH   # check an image and install it
       mix gpui.icon                 # check the installed icon
 
-  The image must be a square PNG at least 256×256 pixels; 1024×1024 is recommended, and
-  a smaller one is installed with a warning. The whole file is checked first (every
-  chunk's checksum, image data that decompresses to the size the header gives), so a
-  damaged or cut-off image never replaces a working icon. GPUI scales it at runtime to
-  each window icon size, so no resized copies are written.
+  The image is decoded by GPUI's native library (`gpui_native`) exactly as the running
+  app decodes its icon, so an image this task accepts is one the app can show, and a
+  damaged one never replaces a working icon. It must be a square PNG at least 256×256
+  pixels; 1024×1024 is recommended, and a smaller one is installed with a warning. GPUI
+  scales it at runtime to each window icon size, so no resized copies are written.
   """
 
   use Mix.Task
@@ -23,8 +23,6 @@ defmodule Mix.Tasks.Gpui.Icon do
   @target "priv/branding/icon.png"
   @minimum 256
   @recommended 1024
-  # PNG color type => samples per pixel.
-  @channels %{0 => 1, 2 => 3, 3 => 1, 4 => 2, 6 => 4}
 
   @impl Mix.Task
   def run(argv) do
@@ -33,6 +31,9 @@ defmodule Mix.Tasks.Gpui.Icon do
     unless File.exists?("mix.exs") do
       Mix.raise("No mix.exs found. Run mix gpui.icon from your project root.")
     end
+
+    # The native library that decodes the image is one of the project's dependencies.
+    Mix.Task.run("compile")
 
     case opts[:source] do
       nil ->
@@ -63,9 +64,18 @@ defmodule Mix.Tasks.Gpui.Icon do
 
   defp check!(path) do
     {width, height} =
-      case read_png(File.read!(path)) do
-        {:ok, size} -> size
-        {:error, reason} -> Mix.raise("#{path} #{reason}")
+      case GPUI.Native.Backend.check_app_icon(Path.expand(path)) do
+        {:ok, {width, height}} ->
+          {width, height}
+
+        {:error, :native_backend_unavailable} ->
+          Mix.raise(
+            "mix gpui.icon decodes the image with GPUI's native library, which isn't " <>
+              "available. Add gpui_native to the project's dependencies and compile it."
+          )
+
+        {:error, reason} ->
+          Mix.raise("#{path} isn't a PNG GPUI can show: #{reason}")
       end
 
     cond do
@@ -88,73 +98,4 @@ defmodule Mix.Tasks.Gpui.Icon do
 
     {width, height}
   end
-
-  # Reads the whole file as the PNG format lays it out, so a damaged or cut-off image is
-  # refused before it replaces a working icon: the IHDR chunk first, every chunk's CRC,
-  # image data that inflates to the size the header gives, and the IEND chunk. Returns
-  # the header's size.
-  defp read_png(<<137, 80, 78, 71, 13, 10, 26, 10, chunks::binary>>),
-    do: read_chunks(chunks, nil, [])
-
-  defp read_png(_other), do: {:error, "is not a PNG image"}
-
-  defp read_chunks(
-         <<length::32, type::binary-size(4), data::binary-size(length), crc::32, rest::binary>>,
-         header,
-         image_data
-       ) do
-    cond do
-      :erlang.crc32(type <> data) != crc ->
-        {:error, "is damaged: its #{type} chunk fails its checksum"}
-
-      header == nil ->
-        with {:ok, header} <- read_header(type, data), do: read_chunks(rest, header, [])
-
-      type == "IDAT" ->
-        read_chunks(rest, header, [data | image_data])
-
-      type == "IEND" ->
-        check_image_data(header, Enum.reverse(image_data))
-
-      true ->
-        read_chunks(rest, header, image_data)
-    end
-  end
-
-  defp read_chunks(_rest, _header, _image_data), do: {:error, "is truncated"}
-
-  defp read_header(
-         "IHDR",
-         <<width::32, height::32, depth, color, _compression, _filter, interlace>>
-       )
-       when width > 0 and height > 0 and is_map_key(@channels, color),
-       do:
-         {:ok,
-          %{width: width, height: height, bits: depth * @channels[color], interlace: interlace}}
-
-  defp read_header(_type, _data), do: {:error, "is not a PNG image"}
-
-  defp check_image_data(_header, []), do: {:error, "has no image data"}
-
-  defp check_image_data(header, image_data) do
-    case inflate(image_data) do
-      {:ok, raw} ->
-        if header.interlace != 0 or byte_size(raw) == expected_size(header),
-          do: {:ok, {header.width, header.height}},
-          else: {:error, "is damaged: its image data doesn't match its size"}
-
-      :error ->
-        {:error, "is damaged: its image data doesn't decompress"}
-    end
-  end
-
-  defp inflate(image_data) do
-    {:ok, :zlib.uncompress(image_data)}
-  rescue
-    ErlangError -> :error
-  end
-
-  # Each row is a filter byte and the row's pixels, packed at the header's bit depth.
-  defp expected_size(%{width: width, height: height, bits: bits}),
-    do: (div(width * bits + 7, 8) + 1) * height
 end
