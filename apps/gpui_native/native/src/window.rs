@@ -1157,6 +1157,11 @@ pub(crate) enum WindowCommand {
         name: String,
         reply: WindowCommandReply,
     },
+    /// Makes a decoded icon the application's (`crate::app_icon`).
+    SetAppIcon {
+        icon: Box<crate::app_icon::AppIcon>,
+        reply: WindowCommandReply,
+    },
     SetTheme {
         mode: NativeThemeMode,
         reply: WindowCommandReply,
@@ -1347,10 +1352,13 @@ pub(crate) fn run_gpui(
             let _window_closed_subscription = window_closed_subscription;
             let mut windows = HashMap::<WindowKey, ManagedWindow>::new();
             let mut identity: Option<(String, String)> = None;
+            let mut app_icon: Option<crate::app_icon::InstalledIcon> = None;
 
             while let Some(command) = commands.next().await {
                 let quit = matches!(command, WindowCommand::Quit);
-                cx.update(|cx| handle_window_command(command, &mut windows, &mut identity, cx));
+                cx.update(|cx| {
+                    handle_window_command(command, &mut windows, &mut identity, &mut app_icon, cx)
+                });
                 if quit {
                     // Dropping the receiver closes the channel: later commands are refused.
                     break;
@@ -1369,6 +1377,7 @@ fn handle_window_command(
     command: WindowCommand,
     windows: &mut HashMap<WindowKey, ManagedWindow>,
     identity: &mut Option<(String, String)>,
+    app_icon: &mut Option<crate::app_icon::InstalledIcon>,
     cx: &mut gpui::App,
 ) {
     match command {
@@ -1410,12 +1419,19 @@ fn handle_window_command(
                     blur,
                     appearance,
                     app_id: identity.as_ref().map(|(id, _name)| id.clone()),
+                    icon: app_icon
+                        .as_ref()
+                        .and_then(|icon| icon.window_options_icon()),
                 },
                 window_state.clone(),
                 runtime.clone(),
                 cx,
             )
             .map(|(handle, view)| {
+                if let Some(icon) = app_icon.as_mut() {
+                    let _ =
+                        handle.update(cx, |_root, native_window, _cx| icon.apply(native_window));
+                }
                 windows.insert(
                     key,
                     ManagedWindow {
@@ -1509,6 +1525,21 @@ fn handle_window_command(
                 }
             };
             send_reply(reply, result);
+        }
+        WindowCommand::SetAppIcon { icon, reply } => {
+            // Headless windows are never seen: they keep the platform's icon, and a
+            // headless app stays out of the Dock.
+            if !crate::headless::enabled() {
+                let mut installed = crate::app_icon::InstalledIcon::install(*icon);
+                for window in windows.values() {
+                    let _ = window.handle.update(cx, |_root, native_window, _cx| {
+                        installed.apply(native_window)
+                    });
+                }
+                // The previous icon's native icons go only after every window has the new.
+                *app_icon = Some(installed);
+            }
+            send_reply(reply, Ok(()));
         }
         WindowCommand::SetTheme { mode, reply } => {
             let result = set_component_theme(mode, windows, cx);
@@ -2352,6 +2383,8 @@ struct WindowOpenConfig {
     /// The application identity's id: the X11 WM_CLASS / Wayland app_id a Linux desktop
     /// entry's StartupWMClass matches.
     app_id: Option<String>,
+    /// The application icon for X11's `_NET_WM_ICON` (`crate::app_icon`).
+    icon: Option<Arc<image::RgbaImage>>,
 }
 
 #[cfg(feature = "real-gpui")]
@@ -2385,6 +2418,7 @@ fn open_gpui_window(
         blur,
         appearance,
         app_id,
+        icon,
     } = config;
     // Fit the requested size into the primary display's work area (minus the taskbar,
     // dock or panels, and room for a title bar the system draws) and center it there, so
@@ -2453,6 +2487,7 @@ fn open_gpui_window(
                 app_owns_titlebar_drag: content_chrome,
                 window_decorations,
                 app_id,
+                icon,
                 ..Default::default()
             },
             |native_window, cx| {

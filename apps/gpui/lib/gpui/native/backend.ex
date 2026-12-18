@@ -68,6 +68,9 @@ defmodule GPUI.Native.Backend do
   @doc "Sets the process-global native application identity."
   def set_app_identity(identifier, name), do: call(:set_app_identity, [identifier, name])
 
+  @doc "Decodes PNG files and makes them the native application icon."
+  def set_app_icon(paths), do: call(:set_app_icon, [paths])
+
   @doc "Starts one native runtime namespace."
   def start_runtime, do: call(:start_runtime, [])
 

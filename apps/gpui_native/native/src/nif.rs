@@ -66,6 +66,39 @@ pub(crate) fn set_app_identity_impl<'a>(
     Ok((atoms::ok(), atoms::ok()).encode(env))
 }
 
+/// Decodes the application icon's PNG files here, off the GPUI thread, and installs it
+/// there (`crate::app_icon`). A file that can't be read or decoded fails the call and
+/// leaves the platform's icon.
+#[cfg(feature = "real-gpui")]
+pub(crate) fn set_app_icon_impl<'a>(env: Env<'a>, paths: Vec<String>) -> NifResult<Term<'a>> {
+    let icon = match crate::app_icon::AppIcon::decode(&paths) {
+        Ok(icon) => icon,
+        Err(reason) => return encode_command_result(env, Err::<(), _>(reason)),
+    };
+    let sender = crate::runtime::gpui_command_sender()
+        .map_err(|reason| rustler::Error::Term(Box::new(reason)))?;
+    let (reply, receiver) = std::sync::mpsc::sync_channel(1);
+    sender
+        .unbounded_send(WindowCommand::SetAppIcon {
+            icon: Box::new(icon),
+            reply,
+        })
+        .map_err(|_| rustler::Error::Term(Box::new("gpui_runtime_stopped")))?;
+
+    encode_command_result(
+        env,
+        receiver
+            .recv()
+            .map_err(|_| "gpui_runtime_stopped".to_string())
+            .and_then(|result| result),
+    )
+}
+
+#[cfg(not(feature = "real-gpui"))]
+pub(crate) fn set_app_icon_impl<'a>(env: Env<'a>, _paths: Vec<String>) -> NifResult<Term<'a>> {
+    Ok((atoms::ok(), atoms::ok()).encode(env))
+}
+
 pub(crate) fn text_buffer_new_impl<'a>(
     env: Env<'a>,
     text: String,

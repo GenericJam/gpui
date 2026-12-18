@@ -14,6 +14,8 @@ use std::{
 #[cfg(feature = "real-gpui")]
 use zed_gpui as gpui;
 
+#[cfg(feature = "real-gpui")]
+mod app_icon;
 #[cfg(feature = "components")]
 mod component_host;
 #[cfg(feature = "components")]

@@ -1,16 +1,37 @@
 defmodule GPUI.Application.Icon do
   @moduledoc """
-  Application-owned icon source metadata.
+  The application's icon, which GPUI puts on its native windows while it runs.
 
-  `source` is a relative path to an icon asset or asset directory. Platform
-  packaging remains responsible for producing bundle, executable, and desktop
-  integration resources.
+  An application keeps its branding assets in `priv/branding/`. Its icon is one master
+  image there, `priv/branding/icon.png`: a square PNG, 1024×1024 recommended, like
+  mob's `icon_source.png`. `mix gpui.icon --source PATH` checks an image and installs
+  it there (as `mix mob.icon --source` does for mob). An identity without `icon` uses
+  that file when it exists and nothing when it doesn't.
+
+  Set `icon` to use another file: `source` is a path relative to the OTP application
+  that owns the `GPUI.Application` module (`Application.app_dir/1`), so `priv/...`
+  works in development builds and releases alike. It names a PNG, or a directory of
+  PNGs that are the same artwork at several sizes (an asset set; each use takes the
+  size that fits it best, read from the images).
+
+  At runtime GPUI scales the artwork with a high-quality filter to what each platform
+  asks for: on Windows every window's big and small icon at its DPI (taskbar, Alt+Tab,
+  title bar), on Linux the X11 window icon (Wayland reads the icon from the desktop
+  entry matching the identity's id), on macOS the Dock icon. An icon that is missing or
+  can't be decoded is logged as a warning and the platform's default icon stays.
+  Headless windows keep the default.
+
+  Packaged builds still need the icon in their platform's own form (an executable
+  resource, an app bundle's `.icns`, a desktop entry's theme icon); GPUI doesn't produce
+  those yet.
   """
 
   @enforce_keys [:source]
   defstruct [:source, :description]
 
   @type t :: %__MODULE__{source: String.t(), description: String.t() | nil}
+
+  @default_source "priv/branding/icon.png"
 
   @spec new!(keyword() | map()) :: t()
   def new!(attrs), do: attrs |> then(&struct!(__MODULE__, &1)) |> validate!()
@@ -30,6 +51,69 @@ defmodule GPUI.Application.Icon do
     end
 
     icon
+  end
+
+  @doc "Where an application's icon is when its identity names none: `#{@default_source}`."
+  @spec default_source() :: String.t()
+  def default_source, do: @default_source
+
+  @doc """
+  The PNG files of `application`'s icon: `icon`'s source, or the conventional
+  `#{@default_source}` when `icon` is `nil`.
+
+  Paths are resolved against the application directory of the OTP application that
+  owns the `application` module. Returns `:none` when `icon` is `nil` and there is no
+  conventional icon, and an error when an explicit source isn't there or a directory
+  holds no PNG.
+  """
+  @spec files(t() | nil, module()) :: {:ok, [Path.t(), ...]} | :none | {:error, term()}
+  def files(nil, application) when is_atom(application) do
+    with {:ok, dir} <- app_dir(application),
+         path = Path.join(dir, @default_source),
+         true <- File.regular?(path) do
+      {:ok, [path]}
+    else
+      _missing -> :none
+    end
+  end
+
+  def files(%__MODULE__{source: source}, application) when is_atom(application) do
+    with {:ok, dir} <- app_dir(application) do
+      path = Path.join(dir, source)
+
+      cond do
+        File.dir?(path) -> pngs_in(path)
+        File.regular?(path) -> {:ok, [path]}
+        true -> {:error, {:icon_not_found, path}}
+      end
+    end
+  end
+
+  defp app_dir(application) do
+    case Application.get_application(application) do
+      nil ->
+        {:error, {:no_otp_application, application}}
+
+      otp_app ->
+        try do
+          {:ok, Application.app_dir(otp_app)}
+        rescue
+          ArgumentError -> {:error, {:no_otp_application, application}}
+        end
+    end
+  end
+
+  defp pngs_in(dir) do
+    dir
+    |> File.ls!()
+    |> Enum.filter(&(String.downcase(Path.extname(&1)) == ".png"))
+    |> Enum.sort()
+    |> Enum.map(&Path.join(dir, &1))
+    |> Enum.filter(&File.regular?/1)
+    |> case do
+      [] -> {:error, {:no_png_in_icon_directory, dir}}
+      paths -> {:ok, paths}
+    end
   end
 
   defp valid_source?(source)

@@ -87,7 +87,7 @@ defmodule Examples.PipelineMonitor.App do
 
   @impl GPUI.Application
   def identity do
-    GPUI.Application.Identity.new!(id: "dev.gpui.pipeline-monitor", name: "Pipeline Monitor", icon: GPUI.Application.Icon.new!(source: "priv/branding/pipeline-monitor", description: "Pipeline Monitor application icon"))
+    GPUI.Application.Identity.new!(id: "dev.gpui.pipeline-monitor", name: "Pipeline Monitor")
   end
 
   @impl GPUI.Application

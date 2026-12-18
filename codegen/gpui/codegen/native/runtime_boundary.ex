@@ -18,6 +18,10 @@ defmodule GPUI.Codegen.Native.RuntimeBoundary do
   end
 
   @nif schedule: :dirty_io
+  @spec set_app_icon([String.t()]) :: R.nif_result(term())
+  defnif(set_app_icon(paths), do: set_app_icon_impl(nif_env(), paths))
+
+  @nif schedule: :dirty_io
   @spec start_runtime() :: R.nif_result(term())
   defnif(start_runtime(), do: start_runtime_impl(nif_env()))
 

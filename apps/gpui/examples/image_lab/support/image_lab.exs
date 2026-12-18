@@ -326,11 +326,7 @@ defmodule Examples.ImageLab.App do
 
   @impl GPUI.Application
   def identity do
-    GPUI.Application.Identity.new!(
-      id: "dev.gpui.image-lab",
-      name: "Image Lab",
-      icon: GPUI.Application.Icon.new!(source: "priv/branding/image-lab", description: "Image Lab application icon")
-    )
+    GPUI.Application.Identity.new!(id: "dev.gpui.image-lab", name: "Image Lab")
   end
 
   @impl GPUI.Application

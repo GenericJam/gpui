@@ -428,6 +428,7 @@ defmodule GPUI.Display.Native do
 
     with :ok <- native_compiled(),
          :ok <- initialize_identity(identity),
+         :ok <- initialize_icon(identity, Keyword.get(opts, :application)),
          {:ok, runtime} <- GPUI.Native.Backend.start_runtime(),
          :ok <-
            initialize_fonts(
@@ -869,6 +870,25 @@ defmodule GPUI.Display.Native do
 
       {:error, reason} ->
         {:error, {:application_identity_failed, reason}}
+    end
+  end
+
+  # The icon is cosmetic: one that can't be found or decoded is a warning, and the
+  # windows keep the platform's icon.
+  defp initialize_icon(nil, _application), do: :ok
+  defp initialize_icon(_identity, nil), do: :ok
+
+  defp initialize_icon(%GPUI.Application.Identity{icon: icon}, application) do
+    with {:ok, files} <- GPUI.Application.Icon.files(icon, application),
+         {:ok, _value} <- GPUI.Native.Backend.set_app_icon(files) do
+      :ok
+    else
+      :none ->
+        :ok
+
+      {:error, reason} ->
+        Logger.warning("GPUI: the application icon was not applied: #{inspect(reason)}")
+        :ok
     end
   end
 

@@ -115,6 +115,54 @@ children = [
 Supervisor.start_link(children, strategy: :one_for_one)
 ```
 
+## Identity and icon
+
+An application names itself with `identity/0`: a reverse-DNS id (the Linux window
+class and desktop entry name) and a display name.
+
+```elixir
+@impl GPUI.Application
+def identity do
+  GPUI.Application.Identity.new!(id: "com.example.my-app", name: "My App")
+end
+```
+
+`priv/branding/` is where an application keeps its branding assets. Its icon is one
+master image, `priv/branding/icon.png`: a square PNG, 1024×1024 recommended. This
+follows mob, whose apps keep a 1024×1024 `icon_source.png` and run `mix mob.icon
+--source PATH`; here the task is `mix gpui.icon`, run from the project root:
+
+```sh
+mix gpui.icon --source artwork/icon-1024.png   # check it and install it
+mix gpui.icon                                  # check the installed icon
+```
+
+It refuses an image that isn't a PNG, isn't square or is smaller than 256×256, and
+warns below 1024×1024. Nothing else is needed: with an identity, GPUI finds the icon in
+the application's `priv` (in development builds and releases alike) and scales it to
+what each platform asks for while the app runs. On Windows each window gets it as its
+big and small icon at the window's DPI (title bar, taskbar, Alt+Tab), instead of the
+icon of the executable running the VM (`erl.exe` in development); X11 windows get it as
+their window icon; on macOS it becomes the Dock icon. Wayland reads the icon from the
+desktop entry named by the identity's id.
+
+To use another file, or a directory of the same artwork at several sizes (each use
+takes the size that fits it best), set `icon:` with a path relative to the
+application's directory:
+
+```elixir
+GPUI.Application.Identity.new!(
+  id: "com.example.my-app",
+  name: "My App",
+  icon: GPUI.Application.Icon.new!(source: "priv/branding/icons", description: "My App icon")
+)
+```
+
+An icon that is missing or can't be decoded is logged as a warning and the platform's
+default stays. Packaged builds still need the icon in the platform's own form (an
+executable resource, an `.icns` in the app bundle, a desktop entry's theme icon); GPUI
+doesn't produce those yet.
+
 ## Controlled events
 
 Interactive native controls are controlled by root-view assigns:

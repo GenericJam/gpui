@@ -2,9 +2,12 @@ defmodule GPUI.Application.Identity do
   @moduledoc """
   Stable process-wide identity for a GPUI application.
 
-  The identifier should use reverse-DNS form. `icon` names an application-owned
-  source asset or asset set; platform release tooling remains responsible for
-  producing macOS bundles, Windows resources, and Linux desktop entries.
+  The identifier should use reverse-DNS form. `icon` is the application's icon
+  (`GPUI.Application.Icon`), which GPUI applies to the native windows at runtime. Leave
+  it `nil` to use the conventional `priv/branding/icon.png` when the application has
+  one (`mix gpui.icon` installs it). Packaged builds still need the platform's own
+  resources (macOS bundles, Windows executable resources, Linux desktop entries) from
+  their release tooling.
   """
 
   @enforce_keys [:id, :name]

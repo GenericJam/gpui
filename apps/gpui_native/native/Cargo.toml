@@ -70,7 +70,8 @@ x11rb = { version = "0.13.1", features = ["resource_manager"], optional = true }
 libc = "0.2"
 
 [target.'cfg(target_os = "macos")'.dependencies]
-# Headless mode takes the app out of the Dock (`NSApplication.activationPolicy`).
+# Headless mode takes the app out of the Dock (`NSApplication.activationPolicy`); the
+# application icon becomes the Dock icon (`src/app_icon.rs`).
 objc = "0.2"
 
 [target.'cfg(target_os = "windows")'.dependencies]
@@ -78,8 +79,9 @@ objc = "0.2"
 # is read from the registry and watched there (`src/system_text_scale.rs`); crash reports
 # for unhandled exceptions and the process's memory (`src/crash.rs`, `src/perf.rs`); a
 # window that grows with the UI scale is kept on its monitor's work area, and its minimum
-# size follows the scale (`src/ui_scale.rs`). Zed's version.
-windows = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_Diagnostics_Debug", "Win32_System_Kernel", "Win32_System_ProcessStatus", "Win32_System_Registry", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
+# size follows the scale (`src/ui_scale.rs`); the application icon on each window at its
+# DPI (`src/app_icon.rs`). Zed's version.
+windows = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_Diagnostics_Debug", "Win32_System_Kernel", "Win32_System_ProcessStatus", "Win32_System_Registry", "Win32_System_Threading", "Win32_UI_HiDpi", "Win32_UI_WindowsAndMessaging"] }
 
 # The workspace root's [patch] tables apply inside the repository. A source build of the
 # Hex package, where this crate is its own root, gets the same ones from

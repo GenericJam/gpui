@@ -334,9 +334,13 @@ defmodule GPUI.Runtime do
     display_module = Keyword.get(opts, :display, GPUI.Display.Native)
     display_opts = Keyword.get(opts, :display_opts, [])
 
+    # The application module lets the display find the identity's icon in its OTP app.
     display_opts =
       if identity,
-        do: Keyword.put_new(display_opts, :application_identity, identity),
+        do:
+          display_opts
+          |> Keyword.put_new(:application_identity, identity)
+          |> Keyword.put_new(:application, app),
         else: display_opts
 
     with {:ok, poll_interval} <- GPUI.Display.Polling.interval(opts),
