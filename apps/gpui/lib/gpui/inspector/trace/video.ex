@@ -214,6 +214,9 @@ defmodule GPUI.Inspector.Trace.Video do
       {:error, :unsupported} ->
         %{state | stopped: "unavailable: this display can't capture windows"}
 
+      {:error, {:capture_unavailable, reason}} ->
+        %{state | stopped: "unavailable: " <> reason}
+
       # No window yet, or it closed meanwhile: look for one next time.
       _other ->
         %{state | window: nil}

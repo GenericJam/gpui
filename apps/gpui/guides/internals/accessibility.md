@@ -44,7 +44,9 @@ component's role, identity, state, and action wiring.
 The native renderer already emits accessibility nodes for several semantic
 components:
 
-- images: image role and label;
+- images: image role and label (`label`, else `alt`); `alt=""` marks an image
+  decorative: no accessibility node, and `a11y_audit` doesn't ask for a text
+  alternative (nor for an icon inside a named button or other control);
 - buttons: component-owned button/link role and label behavior;
 - inputs: input-specific roles, labels, values, and placeholders; password
   values are not exposed;
@@ -168,9 +170,28 @@ report the title and controlled expanded state.
 `accessibility_live` (`polite` or `assertive`) marks a generic element with a
 role (usually `status`) as a live region: AccessKit's `live` property, which the
 Windows (UIA LiveRegionChanged) and Linux (AT-SPI announcement) adapters
-announce whenever the node's name changes. Without an explicit
-`accessibility_label`, the region is named by the text inside it (whitespace
-collapsed, cut to 512 bytes), so its changing text is what gets read out.
+announce whenever the node's name changes, and the macOS adapter whenever its
+value changes (a live region without `accessibility_value` gets its name as its
+value). Without an explicit `accessibility_label`, the region is named by the
+text inside it (whitespace collapsed, cut to 512 bytes), so its changing text is
+what gets read out. For a one-off message (an error box rendered only while
+there is a problem) use `GPUI.Runtime.announce(runtime, window, text,
+politeness)` instead of a hidden region: the native window adds a live node of
+its own, outside the template, for each announcement, which all three adapters
+announce as it appears.
+
+Radios built from generic elements (`accessibility_role="radio"` with an `id`
+and `phx-click`, e.g. `<button>`s of a segmented control) inside an
+`accessibility_role="group"` element are one radio group, like
+`UI.radio_group`: Tab stops once, at the `accessibility_checked` radio (or the
+first enabled one), Right/Down and Left/Up click the next or previous enabled
+radio (wrapping), and the focus follows the check once the app takes it.
+
+One Esc does one thing, in this order: hides a showing `title` tooltip (and
+nothing else, as in the WAI-ARIA tooltip pattern); else a `priority: :window`
+Esc shortcut runs; else the focused control's own Esc handling (closing its
+menu or dialog); else a window Esc shortcut runs; and only when none of those
+handled it does Esc release the keyboard focus (unless `release_focus` is off).
 
 Tab and Shift+Tab move through Tab stops in document order. With nothing
 focused (a new window, or after a mouse click let go of a button) the first or

@@ -28,8 +28,25 @@ pub(crate) fn render_button_component(
         .filter(|prompt| !prompt.is_empty())
         .unwrap_or_else(|| "Choose a file".to_string());
     let file_max_bytes = node.file_max_bytes.min(25 * 1_024 * 1_024) as usize;
+    // Its focus handle is registered under its id, as a focus contract's is: the inspector
+    // focuses it and identifies it as a Tab stop.
+    let focus_handle = context
+        .runtime
+        .focus_handles
+        .lock()
+        .ok()
+        .map(|mut handles| {
+            handles
+                .entry((window_id, node.id.clone()))
+                .or_insert_with(|| context.cx.focus_handle())
+                .clone()
+        })
+        .unwrap_or_else(|| context.cx.focus_handle());
     // The id names the button for the native test harness too (`GPUI.Test` targets).
-    let mut button = Button::new(node.id.clone()).debug_selector(|| node.id);
+    let mut button = Button::new(node.id.clone())
+        .focus_handle(focus_handle)
+        .accessibility_id(node.id.clone())
+        .debug_selector(|| node.id);
 
     button = match node.variant.as_deref() {
         Some("primary") => button.primary(),

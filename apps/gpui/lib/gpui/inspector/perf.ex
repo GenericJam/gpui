@@ -65,7 +65,10 @@ defmodule GPUI.Inspector.Perf do
   What happened since `since` (a `snapshot/2`, or `nil` for since each window opened):
   each window's frames (`window:` only that one) with frames slower than `slow_ms:`
   counted as slow, and memory now with its growth since then (`gc: true` collects
-  garbage first). Windows that drew nothing are left out with `drawn_only: true`.
+  garbage first; `memory_at:` a mark's snapshot, taken now after collecting garbage, to
+  read memory from instead).
+  `memory` says `after_gc: true` when its figures are after a garbage collection.
+  Windows that drew nothing are left out with `drawn_only: true`.
   """
   @spec measure(GenServer.server(), snapshot() | nil, keyword()) :: map()
   def measure(runtime, since, opts \\ []) do
@@ -85,8 +88,19 @@ defmodule GPUI.Inspector.Perf do
       elapsed_ms: since && System.monotonic_time(:millisecond) - since.at_ms,
       slow_ms: slow_ms,
       windows: windows,
-      memory: memory(since, :erlang.memory(:total), resident(runtime, natives))
+      memory: memory_now(runtime, since, natives, opts)
     }
+  end
+
+  defp memory_now(runtime, since, natives, opts) do
+    case opts[:memory_at] do
+      nil ->
+        memory = memory(since, :erlang.memory(:total), resident(runtime, natives))
+        if opts[:gc], do: Map.put(memory, :after_gc, true), else: memory
+
+      now ->
+        since |> memory(now.beam_bytes, now.resident_bytes) |> Map.put(:after_gc, true)
+    end
   end
 
   defp frames_at(nil, _id), do: 0

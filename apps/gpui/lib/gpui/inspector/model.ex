@@ -33,7 +33,9 @@ defmodule GPUI.Inspector.Model do
     nodes = index_tree(tree)
     viewport = {0.0, 0.0, layout.width / 1, layout.height / 1}
     dialog_base = dialog_content(nodes)
-    laid_out = Enum.map(layout.elements, &in_tree(&1, dialog_base))
+
+    {laid_out, nodes} =
+      layout.elements |> Enum.map(&in_tree(&1, dialog_base)) |> place_parts(nodes)
 
     elements =
       laid_out
@@ -129,6 +131,7 @@ defmodule GPUI.Inspector.Model do
     %{
       role: element.role,
       name: element.name,
+      description: element.description,
       id: element.id,
       checked: element.checked,
       selected: element.selected,
@@ -137,10 +140,28 @@ defmodule GPUI.Inspector.Model do
       focused: element.focused || nil,
       enabled: if(element.enabled, do: nil, else: false),
       value: if(element.role in ~w(textbox combobox slider), do: element.value),
+      options: options(element),
       children: children
     }
     |> Map.reject(fn {_key, value} -> value in [nil, []] end)
   end
+
+  @doc """
+  A select's or combobox's options, each `%{label:, value:}`, in order (they aren't in
+  the tree while its list is closed); `[]` for other elements.
+  """
+  def options(%{type: type, attrs: attrs}) when type in [:ui_select, :ui_combobox],
+    do: Enum.map(attrs[:options] || [], &option/1)
+
+  def options(_element), do: []
+
+  defp option(%{label: label, value: value, disabled: true}),
+    do: %{label: label, value: value, disabled: true}
+
+  defp option(%{label: label, value: value}), do: %{label: label, value: value}
+  defp option(%{"label" => label, "value" => value}), do: %{label: label, value: value}
+  defp option({label, value}), do: %{label: label, value: value}
+  defp option(value) when is_binary(value), do: %{label: value, value: value}
 
   @doc "Whether `element` is `ancestor` or inside it in the rendered tree."
   def inside?(element, ancestor),
@@ -210,10 +231,46 @@ defmodule GPUI.Inspector.Model do
   @dialog_layer 1
 
   # Gives a dialog-layer element its position in the window's tree.
+  defp in_tree(%{layer: @dialog_layer, owner: owner} = element, base)
+       when is_integer(base) and is_integer(owner),
+       do: %{element | owner: owner + base}
+
   defp in_tree(%{layer: @dialog_layer} = element, base) when is_integer(base),
     do: %{element | index: element.index + base}
 
   defp in_tree(element, _base), do: element
+
+  # An open select's options are drawn outside the rendered tree, each recorded with its
+  # select (`owner`): each becomes a node of its own inside the select, numbered past the
+  # tree's positions, with the option's attributes (`disabled`, and `selected` for the
+  # application's value).
+  defp place_parts(elements, nodes) do
+    next = (nodes |> Map.keys() |> Enum.max(fn -> -1 end)) + 1
+
+    {elements, {nodes, _next}} =
+      Enum.map_reduce(elements, {nodes, next}, fn
+        %{owner: owner} = part, {nodes, index} when is_map_key(nodes, owner) ->
+          select = nodes[owner]
+          attrs = part_attrs(select.attrs, part[:value])
+          node = tree_node(:ui_select_option, attrs, [owner | select.ancestors], part.label)
+          {%{part | index: index}, {Map.put(nodes, index, node), index + 1}}
+
+        element, acc ->
+          {element, acc}
+      end)
+
+    {elements, nodes}
+  end
+
+  defp part_attrs(select_attrs, value) do
+    option = Enum.find(options(%{type: :ui_select, attrs: select_attrs}), &(&1.value == value))
+
+    %{
+      value: value,
+      disabled: (option && option[:disabled]) == true,
+      selected: if(select_attrs[:value] == value, do: true)
+    }
+  end
 
   ## Elements
 
@@ -283,6 +340,7 @@ defmodule GPUI.Inspector.Model do
       role: role,
       label: label,
       name: name(element, role, label, node.content, attrs),
+      description: description(attrs, label),
       visible: visible_rect != nil,
       enabled: not disabled,
       checked: checked(attrs, role),
@@ -295,8 +353,20 @@ defmodule GPUI.Inspector.Model do
     })
   end
 
-  defp label(element, attrs),
-    do: element[:label] || attrs[:accessibility_label] || attrs[:label] || attrs[:title]
+  defp label(element, attrs) do
+    element[:label] || attrs[:accessibility_label] || attrs[:label] || attrs[:title] ||
+      filled(attrs[:alt])
+  end
+
+  # A title names an element that has no other name and describes one that has, as the
+  # native tree does.
+  defp description(attrs, label) do
+    filled(attrs[:accessibility_description]) ||
+      if attrs[:title] != label, do: filled(attrs[:title])
+  end
+
+  defp filled(text) when is_binary(text) and text != "", do: text
+  defp filled(_text), do: nil
 
   defp editable(type, disabled, attrs),
     do: if(type in @editable, do: not disabled and flag(attrs[:readonly]) != true)
@@ -331,6 +401,8 @@ defmodule GPUI.Inspector.Model do
     cond do
       # One spelling whichever side named it: `list_item` (attribute), `listitem` (native).
       explicit -> explicit |> to_string() |> String.downcase() |> String.replace("_", "")
+      # `alt=""`: a decorative image, left out of the accessibility tree.
+      type == :img and attrs[:alt] == "" and is_nil(filled(attrs[:label])) -> nil
       role = @tag_roles[type] -> role
       element.tag == "text" -> "text"
       # An element answering clicks without a role reads as the button it acts as.

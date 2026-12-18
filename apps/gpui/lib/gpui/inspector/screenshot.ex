@@ -31,10 +31,13 @@ defmodule GPUI.Inspector.Screenshot do
 
   ## Baselines
 
-  One per platform, since fonts and rendering differ: `<dir>/<name>-<platform>.png`
-  with platform `darwin`, `linux` or `windows`. `dir` is `:dir`, else
-  `GPUI_SCREENSHOTS_DIR`, else `test/screenshots`, relative to the application's working
-  directory. Commit them.
+  One per platform, since fonts and rendering differ, and per display scale, since a
+  capture has the window's device pixels (twice as many each way on a 2× display):
+  `<dir>/<name>-<platform>.png` at scale 1 and `<dir>/<name>-<platform>@<scale>x.png`
+  otherwise (`settings-linux@2x.png`, `settings-darwin@1.5x.png`), with platform
+  `darwin`, `linux` or `windows`. `dir` is `:dir`, else `GPUI_SCREENSHOTS_DIR`, else
+  `test/screenshots`, relative to the application's working directory. Commit them; a
+  machine whose display has another scale makes and compares its own.
 
   A missing baseline is written from the capture and the assertion fails saying so: look
   at it, then run again. In update mode (`update: true`, `GPUI_UPDATE_SCREENSHOTS=1` in
@@ -105,12 +108,26 @@ defmodule GPUI.Inspector.Screenshot do
 
   defp size(%{width: width, height: height}), do: "#{width}×#{height}"
 
-  @doc "Where a baseline named `name` is: `<dir>/<name>-<platform>.png`, as described above."
-  @spec baseline_path(String.t(), Path.t() | nil) :: Path.t()
-  def baseline_path(name, dir \\ nil) do
+  @doc """
+  Where a baseline named `name` for captures at display `scale` is:
+  `<dir>/<name>-<platform>.png`, or `<dir>/<name>-<platform>@<scale>x.png` at a scale
+  other than 1, as described above.
+  """
+  @spec baseline_path(String.t(), Path.t() | nil, number()) :: Path.t()
+  def baseline_path(name, dir \\ nil, scale \\ 1) do
     dir = dir || System.get_env("GPUI_SCREENSHOTS_DIR") |> nonblank() || @default_dir
-    Path.join(Path.expand(dir), "#{name!(name)}-#{platform()}.png")
+    Path.join(Path.expand(dir), "#{name!(name)}-#{platform()}#{scale_suffix(scale)}.png")
   end
+
+  defp scale_suffix(scale) do
+    case scale_text(scale) do
+      "1" -> ""
+      text -> "@#{text}x"
+    end
+  end
+
+  defp scale_text(scale) when scale == trunc(scale), do: Integer.to_string(trunc(scale))
+  defp scale_text(scale), do: :erlang.float_to_binary(scale / 1, [:compact, decimals: 3])
 
   @doc "This platform's baseline suffix: `darwin`, `linux` or `windows`."
   @spec platform() :: String.t()
@@ -140,7 +157,9 @@ defmodule GPUI.Inspector.Screenshot do
 
     Map.merge(limits(all), %{
       name: name,
-      baseline: baseline_path(name, all[:dir]),
+      dir: all[:dir],
+      # Named once a capture gives the display's scale.
+      baseline: nil,
       results: Path.expand(all[:results_dir] || @results_dir),
       default_results?: all[:results_dir] == nil,
       update?:
@@ -219,6 +238,8 @@ defmodule GPUI.Inspector.Screenshot do
         [target: target, mask: settings.mask, timeout: remaining] ++ settings.capture
       )
       |> observe()
+
+    settings = %{settings | baseline: baseline_path(settings.name, settings.dir, shot.scale)}
 
     case outcome(shot, previous, mismatch, settings) do
       {:done, result} ->
@@ -373,7 +394,7 @@ defmodule GPUI.Inspector.Screenshot do
             "last capture #{actual}"
   end
 
-  defp fail!(settings, mismatch, _shot) do
+  defp fail!(settings, mismatch, shot) do
     [expected, actual, diff] = result_files(settings)
     File.mkdir_p!(settings.results)
     File.write!(expected, mismatch.baseline)
@@ -388,7 +409,8 @@ defmodule GPUI.Inspector.Screenshot do
         nil ->
           File.rm(diff)
 
-          "the capture is #{size(mismatch.actual)} pixels, the baseline #{size(mismatch.expected)}; " <>
+          "the capture is #{size(mismatch.actual)} pixels, the baseline #{size(mismatch.expected)} " <>
+            "(both at display scale #{scale_text(shot.scale)}: the window's size or layout changed); " <>
             "baseline #{settings.baseline}, expected #{expected}, actual #{actual}"
 
         result ->

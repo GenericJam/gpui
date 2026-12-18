@@ -269,12 +269,10 @@ pub(crate) fn drain_events_impl<'a>(
     env: Env<'a>,
     runtime: ResourceArc<RuntimeResource>,
 ) -> NifResult<Term<'a>> {
-    let mut events = runtime
+    let drained = runtime
         .state
-        .events
-        .lock()
-        .map_err(|_| rustler::Error::Term(Box::new("runtime_lock_failed")))?;
-    let drained = std::mem::take(&mut *events);
+        .take_events()
+        .ok_or_else(|| rustler::Error::Term(Box::new("runtime_lock_failed")))?;
     let encoded = drained
         .into_iter()
         .map(|event| encode_native_event(env, event))
@@ -291,10 +289,12 @@ pub(crate) fn update_window_impl<'a>(
     let (window_id, tree) =
         ui_scale::decoding(runtime.state.ui_scale(), || decode_update(request))?;
     let (reply, receiver) = std::sync::mpsc::sync_channel(1);
+    // The view rendered this tree after handling every event drained so far.
     let command = WindowCommand::Update {
         runtime_id: runtime.id,
         window_id,
         tree: Box::new(tree),
+        acknowledged_events: runtime.state.delivered_events(),
         reply,
     };
 
@@ -548,6 +548,29 @@ pub(crate) fn activate_window_impl<'a>(
         runtime_id: runtime.id,
         window_id,
         focus: true,
+        reply,
+    };
+
+    encode_command_result(
+        env,
+        execute_window_command(&runtime, command, receiver).map(|()| atoms::ok()),
+    )
+}
+
+#[cfg(feature = "real-gpui")]
+pub(crate) fn announce_impl<'a>(
+    env: Env<'a>,
+    runtime: ResourceArc<RuntimeResource>,
+    window_id: u64,
+    text: String,
+    politeness: String,
+) -> NifResult<Term<'a>> {
+    let (reply, receiver) = std::sync::mpsc::sync_channel(1);
+    let command = WindowCommand::Announce {
+        runtime_id: runtime.id,
+        window_id,
+        text,
+        assertive: politeness == "assertive",
         reply,
     };
 

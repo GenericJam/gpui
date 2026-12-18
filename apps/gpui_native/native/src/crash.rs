@@ -174,7 +174,7 @@ mod fatal {
         }
     }
 
-    extern "C" fn handler(signal: c_int, _info: *mut libc::siginfo_t, _context: *mut c_void) {
+    extern "C" fn handler(signal: c_int, info: *mut libc::siginfo_t, _context: *mut c_void) {
         let Some(index) = SIGNALS.iter().position(|(known, _)| *known == signal) else {
             return;
         };
@@ -186,7 +186,7 @@ mod fatal {
         }
         if !REPORTED.swap(true, Ordering::SeqCst) {
             arm_watchdog();
-            report(signal, SIGNALS[index].1);
+            report(signal, SIGNALS[index].1, unsafe { sender(info) });
         }
         // The previous handler takes the signal (the default one ends the process): raised
         // again it is delivered when this returns; a fault would recur anyway.
@@ -205,9 +205,36 @@ mod fatal {
         }
     }
 
-    /// The signal line and the report file's path with `write(2)` alone, then the
-    /// backtrace, best effort.
-    fn report(signal: c_int, name: &str) {
+    /// The process that sent the signal with `kill(2)` or `sigqueue(3)`, when another one
+    /// did: the signal then says nothing about this process's own code. `None` for a
+    /// fault (whose `si_code` says which, and whose `si_pid` isn't set) or a signal this
+    /// process raised itself (`abort`).
+    #[cfg(any(target_os = "macos", all(target_os = "linux", target_env = "gnu")))]
+    unsafe fn sender(info: *const libc::siginfo_t) -> Option<(libc::pid_t, c_int)> {
+        if info.is_null() {
+            return None;
+        }
+        let code = (*info).si_code;
+        // Linux: SI_USER (0) and the other codes of signals sent by a process are <= 0.
+        // macOS: 0 from kill(2) (its headers say SI_USER 0x10001, SI_QUEUE 0x10002). It
+        // reports a SIGSEGV or SIGBUS another process sent as a fault, without the sender.
+        let sent = if cfg!(target_os = "macos") {
+            matches!(code, 0 | 0x10001 | 0x10002)
+        } else {
+            code <= 0
+        };
+        let pid = if sent { (*info).si_pid() } else { 0 };
+        (pid > 0 && pid != libc::getpid()).then_some((pid, code))
+    }
+
+    #[cfg(not(any(target_os = "macos", all(target_os = "linux", target_env = "gnu"))))]
+    unsafe fn sender(_info: *const libc::siginfo_t) -> Option<(libc::pid_t, c_int)> {
+        None
+    }
+
+    /// The signal line (and who sent the signal, when another process did) and the report
+    /// file's path with `write(2)` alone, then the backtrace, best effort.
+    fn report(signal: c_int, name: &str, sender: Option<(libc::pid_t, c_int)>) {
         let mut header = Buffer::new();
         header.push(b"\nGPUI fatal signal ");
         header.push(name.as_bytes());
@@ -216,6 +243,16 @@ mod fatal {
         header.push(b") in thread '");
         thread_name(&mut header);
         header.push(b"'\n");
+        if let Some((pid, code)) = sender {
+            header.push(b"sent by process ");
+            header.number(pid as u64);
+            header.push(b" (si_code ");
+            if code < 0 {
+                header.push(b"-");
+            }
+            header.number(code.unsigned_abs() as u64);
+            header.push(b"): not a fault in this process\n");
+        }
 
         let file = match PATHS.get() {
             Some(paths) => unsafe {

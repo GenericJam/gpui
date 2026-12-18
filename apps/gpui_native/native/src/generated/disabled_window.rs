@@ -103,6 +103,16 @@ fn request_window_attention<'a>(
 }
 #[rustler::nif(schedule = "DirtyIo")]
 #[allow(unused_variables)]
+fn announce<'a>(
+    _runtime: ResourceArc<RuntimeResource>,
+    _window_id: u64,
+    _text: String,
+    _politeness: String,
+) -> NifResult<Term<'a>> {
+    real_gpui_disabled()
+}
+#[rustler::nif(schedule = "DirtyIo")]
+#[allow(unused_variables)]
 fn prompt_path<'a>(
     _runtime: ResourceArc<RuntimeResource>,
     _window_id: u64,
@@ -171,6 +181,10 @@ fn clock<'a>(
 #[rustler::nif(schedule = "DirtyIo")]
 #[allow(unused_variables)]
 fn text_scale<'a>(_action: String, _scale: f64) -> NifResult<Term<'a>> {
+    real_gpui_disabled()
+}
+#[rustler::nif]
+fn capture_support<'a>() -> NifResult<Term<'a>> {
     real_gpui_disabled()
 }
 #[rustler::nif(schedule = "DirtyIo")]

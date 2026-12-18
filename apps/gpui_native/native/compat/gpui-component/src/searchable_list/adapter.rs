@@ -145,6 +145,13 @@ impl<D: SearchableListDelegate + 'static> ListDelegate for SearchableListAdapter
         (self.on_cancel)(saved, window, cx);
     }
 
+    // GPUI-ELIXIR PATCH: the list passes over and refuses the items the delegate disables.
+    fn is_item_enabled(&self, ix: IndexPath, cx: &App) -> bool {
+        self.delegate
+            .item(ix)
+            .is_some_and(|item| self.delegate.is_item_enabled(ix, item, cx))
+    }
+
     fn confirm(&mut self, secondary: bool, window: &mut Window, cx: &mut Context<ListState<Self>>) {
         (self.on_confirm)(self.selected_index, secondary, window, cx);
     }

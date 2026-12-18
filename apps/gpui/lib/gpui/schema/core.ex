@@ -522,7 +522,7 @@ defmodule GPUI.Schema.Core do
     },
     %{
       __struct__: GPUI.Schema.Component,
-      attrs: [raster: :resource, label: :string],
+      attrs: [raster: :resource, label: :string, alt: :string],
       children: false,
       events: [],
       extension: nil,

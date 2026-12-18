@@ -38,8 +38,11 @@ shortcut("extend_selection_down", "shift-down")
 Plain keys belong to whichever control handles them first. A plain-key command
 does not fire while an editable text input has focus, or when a focused control
 resolved the key to one of its own actions (for example arrow navigation in an
-open menu). Enter, Space, Tab, and Escape are not accepted as plain keys because
-focused controls use them for activation and dismissal.
+open menu). Space and Enter stay with a focused button or other activatable control
+unless the command has `priority: :window`. One Esc does one thing: a showing
+tooltip only hides; else a `priority: :window` Esc command runs; else the focused
+control's own Esc (closing its menu or dialog); else an Esc command runs; and only
+when nothing handled it does Esc release the keyboard focus.
 
 Command definitions are renderer-independent window metadata. They cross local
 and remote display boundaries with the rest of the snapshot while native GPUI

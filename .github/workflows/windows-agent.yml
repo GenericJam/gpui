@@ -30,8 +30,6 @@ jobs:
     timeout-minutes: 120
     env:
       MIX_ENV: dev
-      # .cargo/config.toml's wrapper is a shell script Windows can't execute.
-      CARGO_BUILD_RUSTC_WRAPPER: ""
     defaults:
       run:
         shell: bash

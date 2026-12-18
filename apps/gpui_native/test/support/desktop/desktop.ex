@@ -80,6 +80,10 @@ defmodule GPUI.TestSupport.Desktop do
   def window_info!(%__MODULE__{} = desktop, %Window{} = window),
     do: call(desktop, {:window_info, window})
 
+  # The minimum size the window gives the window manager, in pixels (Linux).
+  def minimum_size!(%__MODULE__{} = desktop, %Window{} = window),
+    do: call(desktop, {:minimum_size, window})
+
   # Whether OS process `os_pid` has a window titled `title` on screen: `%{window: :on_screen
   # | :off_screen | :missing, app_active: boolean() | nil}` (`nil` where the platform has
   # no application activation).
@@ -96,8 +100,7 @@ defmodule GPUI.TestSupport.Desktop do
   def click!(%__MODULE__{} = desktop, %Window{} = window, opts),
     do: call(desktop, {:click, window, point!(opts)})
 
-  # Gives the window the keyboard focus, which activates it: on Linux, where Xvfb has no
-  # window manager to act on the app's own activation request.
+  # Gives the window the keyboard focus from outside the app, which activates it.
   def focus!(%__MODULE__{} = desktop, %Window{} = window),
     do: call(desktop, {:focus, window})
 
@@ -225,6 +228,9 @@ defmodule GPUI.TestSupport.Desktop do
   end
 
   defp command({:window_info, window}, state), do: backend_reply(state, window, :window_info!, [])
+
+  defp command({:minimum_size, window}, state),
+    do: backend_reply(state, window, :minimum_size!, [])
 
   defp command({:window_presence, os_pid, title}, state),
     do: {:reply, state.backend.window_presence!(os_pid, title), state}

@@ -11,7 +11,10 @@
 //! * Linux: GNOME's `org.gnome.desktop.interface text-scaling-factor`, else KDE's general
 //!   font size over its 10 pt default, through the XDG desktop portal's Settings (whose
 //!   `SettingChanged` signal reports changes); without a portal, `gsettings` or
-//!   `~/.config/kdeglobals` are read once and changes aren't seen.
+//!   `~/.config/kdeglobals` are read and changes aren't seen. xdg-desktop-portal only
+//!   offers Settings with a backend for the session: outside GNOME or KDE (or with
+//!   `XDG_CURRENT_DESKTOP` unset) `portals.conf` has to name one (`[preferred]`
+//!   `default=gnome;gtk`).
 //!
 //! Anything else (no setting, an unreadable one) reads as 1.0.
 //!
@@ -450,16 +453,28 @@ mod platform {
         }
     }
 
+    /// `gsettings get`'s answer. Its exit status counts only when it can be collected: the
+    /// BEAM ignores `SIGCHLD`, so the kernel reaps the child as it exits and waiting for it
+    /// fails (`ECHILD`). Its output, read to the end first, is the answer then; a failed
+    /// `gsettings` prints none that parses.
     fn read_gsettings() -> Option<f64> {
-        let output = std::process::Command::new("gsettings")
+        use std::io::Read;
+        use std::process::{Command, Stdio};
+
+        let mut child = Command::new("gsettings")
             .args(["get", GNOME.0, GNOME.1])
-            .output()
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
             .ok()?;
-        output
-            .status
-            .success()
-            .then(|| super::from_gnome(&String::from_utf8_lossy(&output.stdout)))
-            .flatten()
+        let mut stdout = String::new();
+        let read = child.stdout.take()?.read_to_string(&mut stdout);
+        let failed = child.wait().is_ok_and(|status| !status.success());
+        if read.is_err() || failed {
+            return None;
+        }
+        super::from_gnome(&stdout)
     }
 
     /// GPUI's X11 window scale is `Xft.dpi` / 96 unless `GPUI_X11_SCALE_FACTOR` sets it; on

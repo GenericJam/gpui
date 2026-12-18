@@ -205,6 +205,7 @@ fn render_visible_items(
 
     let runtime = root.runtime.clone();
     let window_id = root.window_id;
+    let acknowledged_events = root.window_state.acknowledged_events();
     let list_id = list.id.as_str();
     let Some(component) = root.components.virtual_list_mut(list_id) else {
         return Vec::new();
@@ -251,6 +252,7 @@ fn render_visible_items(
             let mut item_context = ElementRenderContext {
                 runtime: runtime.clone(),
                 window_id,
+                acknowledged_events,
                 next_element_id: 0,
                 id_namespace: format!("virtual-{list_id}-{item_id}"),
                 active_input_ids: &mut active_input_ids,
@@ -258,6 +260,7 @@ fn render_visible_items(
                 components: &mut component.components,
                 window,
                 cx,
+                radio_group: None,
             };
             item.children
                 .into_iter()

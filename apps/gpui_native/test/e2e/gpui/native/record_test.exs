@@ -97,6 +97,96 @@ defmodule GPUI.Native.RecordE2ETest do
     assert assigns(replay) == recorded
   end
 
+  # A name field that Enter saves and closes, as a rename dialog does.
+  defmodule NameView do
+    use GPUI.View
+
+    alias GPUI.UI
+
+    @impl GPUI.View
+    def render(%{editing: true} = assigns) do
+      ~GPUI"""
+      <div class="flex flex-col w-full h-full gap-3 p-4 bg-white text-slate-900">
+        <UI.input id="name" label="Name" value={assigns.name} phx-change="typed" phx-submit="save" />
+      </div>
+      """
+    end
+
+    def render(assigns) do
+      ~GPUI"""
+      <div class="flex flex-col w-full h-full gap-3 p-4 bg-white text-slate-900">
+        <text id="saved">{assigns.saved}</text>
+      </div>
+      """
+    end
+
+    # Slow to take each change, as a view doing work per keystroke: what it renders lags
+    # behind the keys, and Enter arrives before it has caught up.
+    @impl GPUI.View
+    def handle_event("typed", %{value: name}, assigns) do
+      Process.sleep(80)
+      {:noreply, %{assigns | name: name}}
+    end
+
+    def handle_event("save", %{value: name}, assigns),
+      do: {:noreply, %{assigns | saved: name, editing: false}}
+
+    @impl GPUI.View
+    def handle_info({:name, name}, assigns), do: {:noreply, %{assigns | name: name}}
+  end
+
+  defmodule NameApp do
+    use GPUI.Application
+
+    @impl GPUI.Application
+    def mount(args) do
+      {:ok,
+       [
+         window args.title do
+           size(360, 160)
+           root(NameView, name: "", saved: "", editing: true)
+         end
+       ]}
+    end
+  end
+
+  test "Enter right after typing records the text the field ended up with", %{desktop: desktop} do
+    Desktop.require_capability!(desktop, :synthetic_input)
+    title = "GPUI Record Enter E2E #{System.unique_integer([:positive])}"
+    runtime = start_runtime!(desktop, app: NameApp, args: %{title: title})
+    window = Desktop.window!(desktop, title)
+    Desktop.await_frame!(desktop, runtime, 1, window)
+
+    {:ok, recorder} = Inspector.record_start(runtime, name: "rename")
+
+    Desktop.click!(desktop, window, at: center(runtime, "name"))
+    Desktop.type!(desktop, window, "Rent note")
+    Desktop.press!(desktop, window, "Return")
+    assert %{pass: true} = Inspector.expect(runtime, "saved", text: "Rent note")
+
+    assert %{steps: steps} = Inspector.record_stop(recorder)
+
+    assert steps == [
+             %{"cmd" => "click", "args" => %{"target" => "name"}},
+             %{"cmd" => "fill", "args" => %{"target" => "name", "text" => "Rent note"}},
+             %{"cmd" => "press", "args" => %{"key" => "enter"}}
+           ]
+  end
+
+  test "the inspector reads the text the view sets in a field without the focus", %{
+    desktop: desktop
+  } do
+    title = "GPUI Record Value E2E #{System.unique_integer([:positive])}"
+    runtime = start_runtime!(desktop, app: NameApp, args: %{title: title})
+    Desktop.await_frame!(desktop, runtime, 1, Desktop.window!(desktop, title))
+
+    Inspector.fill(runtime, "name", "A")
+    Inspector.blur(runtime)
+    {:ok, _snapshot} = GPUI.Runtime.send_view(runtime, 1, {:name, "B"})
+
+    assert %{pass: true} = Inspector.expect(runtime, "name", value: "B")
+  end
+
   test "input the inspector sends is not recorded", %{desktop: desktop} do
     title = "GPUI Record Simulated E2E #{System.unique_integer([:positive])}"
     runtime = start_runtime!(desktop, app: ListApp, args: %{title: title})

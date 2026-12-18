@@ -240,6 +240,7 @@ fn render_visible(
 
     let runtime = root.runtime.clone();
     let window_id = root.window_id;
+    let acknowledged_events = root.window_state.acknowledged_events();
     let tree_id = tree.id.as_str();
     let Some(component) = root.components.tree_mut(tree_id) else {
         return Vec::new();
@@ -287,6 +288,7 @@ fn render_visible(
             let mut item_context = ElementRenderContext {
                 runtime: runtime.clone(),
                 window_id,
+                acknowledged_events,
                 next_element_id: 0,
                 id_namespace: format!("tree-{tree_id}-{item_id}"),
                 active_input_ids: &mut active_input_ids,
@@ -294,6 +296,7 @@ fn render_visible(
                 components: &mut component.components,
                 window,
                 cx,
+                radio_group: None,
             };
             item.children
                 .into_iter()

@@ -111,9 +111,11 @@ pub fn create<T: 'static>(
     }
 }
 
+/// Renders `node`, drawn after the view handled the events up to `acknowledged_events`.
 pub fn render<T: 'static>(
     node: &SliderNode,
     slider: &mut ComponentSlider,
+    acknowledged_events: u64,
     window: &mut gpui::Window,
     cx: &mut gpui::Context<T>,
 ) -> gpui::AnyElement {
@@ -127,7 +129,7 @@ pub fn render<T: 'static>(
         .lock()
         .map(|mut binding| {
             binding.event = node.change.clone();
-            binding.reconcile(&node.value)
+            binding.reconcile(&node.value, acknowledged_events)
         })
         .unwrap_or(true);
     let current = number(slider.state.read(cx).value());

@@ -117,6 +117,16 @@ feed back into the template; the inspector works in window points. A window's
 scale, and a window smaller than its minimum size at a new scale grows to it. At
 the default scale of 1 the two are the same.
 
+Neither ever takes a window off the screen. A window opens no larger than the
+work area of the screen it opens on (the screen less taskbars, docks and
+panels, with room for a title bar the system draws), centered in it, and a
+window that grows to its minimum at a new scale grows only as far as its
+screen's work area holds and moves back onto it if it has to (on Wayland,
+where the compositor places windows, it only grows). The minimum the user can
+resize the window to follows the scale on macOS, Windows and X11; on Wayland it
+stays the one the window opened with. `GPUI.Inspector.windows/1` reports each
+window's `size` now, in window points.
+
 `ui_scale: :system` follows the operating system's text size setting
 (`GPUI.Display.Native.system_text_scale/0`: Windows' Text size, macOS's
 Accessibility text size, GNOME's text scaling factor or KDE's font size): the
@@ -125,6 +135,19 @@ Each window's root view hears `handle_info({:ui_scale, scale}, assigns)` when th
 scale changes, whatever changed it. Under GNOME's X11 session the window scale
 already holds the text scaling factor the session started with (through
 `Xft.dpi`), so the UI scale is only the rest: 1.0 at start.
+
+On Linux the setting is read, and changes to it heard, through the XDG desktop
+portal (xdg-desktop-portal's `org.freedesktop.portal.Settings`), which GNOME and
+KDE sessions run. Without it the app reads the setting once, when it starts
+(GNOME's with `gsettings`, KDE's from `kdeglobals`), and doesn't see it change.
+xdg-desktop-portal offers Settings only with a backend for the session: outside a
+GNOME or KDE session, or with `XDG_CURRENT_DESKTOP` unset, name one in
+`~/.config/xdg-desktop-portal/portals.conf`:
+
+```ini
+[preferred]
+default=gnome;gtk
+```
 
 Observation is opt-in and requires a non-empty `id`. Native events are emitted
 only after layout, deduplicated while geometry is unchanged, and updated after
@@ -167,12 +190,17 @@ Supported groups include:
   colors also accept percentage alpha modifiers;
 - typography, weight, line height, alignment, whitespace, ellipsis/truncation,
   and opacity, including safe arbitrary pixel and numeric values;
-- padding, margin, and gaps using Tailwind's numeric spacing convention where
-  one unit is four pixels, including decimal values such as `gap-1.5`;
+- padding, margin, and gaps (`gap-*`, and `gap-x-*` / `gap-y-*` for the column
+  or row gap alone) using Tailwind's numeric spacing convention where one unit
+  is four pixels, including decimal values such as `gap-1.5`, or arbitrary
+  pixels such as `gap-x-[10px]`;
 - width, height, and minimum/maximum dimensions using spacing values, arbitrary
   pixels, percentages, or fractions such as `w-1/2`;
 - borders, border colors, and radius, including exact arbitrary pixel radii;
-- hidden overflow clipping and native cursor feedback.
+- hidden overflow clipping and native cursor feedback. With `rounded-*`,
+  `overflow-hidden` also rounds the corners of pictures and backgrounds that fill
+  the element's corners (text, icons and content larger than the element are
+  clipped to its rectangle), and `rounded-*` on an `img` rounds the picture.
 
 ```elixir
 <div class="relative flex flex-1 basis-1/2 min-h-0 gap-1.5 p-4 overflow-hidden bg-[#101828]">

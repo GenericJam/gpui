@@ -76,6 +76,12 @@ pub(crate) fn encode_window_appearance_event<'a>(
 }
 
 pub(crate) fn push_event(runtime: &SharedRuntime, event: NativeEvent) -> NifResult<()> {
+    push_event_sequenced(runtime, event).map(|_sequence| ())
+}
+
+/// Queues `event` for the view and returns its sequence number: a rendered tree
+/// carrying a sequence at least this was drawn after the view handled the event.
+pub(crate) fn push_event_sequenced(runtime: &SharedRuntime, event: NativeEvent) -> NifResult<u64> {
     let mut events = runtime
         .events
         .lock()
@@ -103,7 +109,7 @@ pub(crate) fn push_event(runtime: &SharedRuntime, event: NativeEvent) -> NifResu
             )
         }) {
             *pending = event;
-            return Ok(());
+            return Ok(runtime.next_event_sequence());
         }
     }
 
@@ -113,14 +119,14 @@ pub(crate) fn push_event(runtime: &SharedRuntime, event: NativeEvent) -> NifResu
         if let Some(last) = events.last_mut() {
             if crate::element::pointer::is_move(last) == Some(key) {
                 *last = event;
-                return Ok(());
+                return Ok(runtime.next_event_sequence());
             }
         }
     }
 
     events.push(event);
 
-    Ok(())
+    Ok(runtime.next_event_sequence())
 }
 
 #[cfg(feature = "components")]

@@ -1,0 +1,22 @@
+# The workspace root's [patch] tables, for building this crate outside the repository:
+# an unpacked gpui_native Hex package compiled from source beside its gpui and
+# gpui_components dependencies, where this crate is its own workspace root. They keep
+# its dependency identities those of the repository. Cargo reads this file when it runs
+# in this directory, as Rustler runs it. Inside the repository the root's patches apply
+# too: they are the same, so keep the two in step.
+#
+# A [patch] in this crate's Cargo.toml would do the same for the package, but inside the
+# repository, where this crate is a workspace member, Cargo ignores it and warns on every
+# build. (Paths here are relative to this directory's parent.)
+
+[patch.crates-io]
+async-process = { git = "https://github.com/zed-industries/async-process.git", rev = "0b6d6713570af61806e1e5cb40e0f757cb93fd9d" }
+
+[patch."https://github.com/zed-industries/zed"]
+ztracing = { path = "compat/ztracing" }
+gpui_linux = { path = "compat/gpui_linux" }
+gpui_wgpu = { path = "compat/gpui_wgpu" }
+gpui = { path = "compat/gpui" }
+
+[patch."https://github.com/longbridge/gpui-component"]
+gpui-component = { path = "compat/gpui-component" }

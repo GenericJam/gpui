@@ -103,12 +103,45 @@ On Linux install:
 sudo apt-get install libxkbcommon-dev libxkbcommon-x11-dev
 ```
 
-On macOS install full Xcode and its Metal Toolchain. On Windows use the MSVC
-Rust target with Visual Studio 2022 Build Tools and a current Windows SDK.
+On macOS install full Xcode and its Metal Toolchain.
 `yeslogic-fontconfig-sys` can load Fontconfig dynamically:
 
 ```bash
 RUST_FONTCONFIG_DLOPEN=1 GPUI_BUILD_FROM_SOURCE=1 mix compile
+```
+
+Before it starts Cargo, a source build checks that `cargo` is on `PATH` (and, on
+Windows, that the C++ build tools are installed) and otherwise stops with a message
+naming what to install.
+
+### Windows
+
+A source build on Windows needs:
+
+- Rust from [rustup](https://rustup.rs) with its default MSVC toolchain
+  (`x86_64-pc-windows-msvc`; GPUI is built with Rust 1.95.0);
+- [Visual Studio 2022 Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/)
+  with the "Desktop development with C++" workload, which brings MSVC (`link.exe`)
+  and a Windows SDK. Rust finds them through the Visual Studio installer; no
+  developer prompt is needed.
+
+Open a new shell after installing either, so `PATH` has them. The first build of the
+NIF compiles all of GPUI and takes several minutes; later builds are incremental.
+
+Developer Mode (Settings › System › For developers) lets Mix symlink each dependency's
+`priv` directory into `_build`. It isn't needed: without it Mix copies `priv`, and the
+source build installs the NIF into both the package's `priv` and the build's copy.
+
+### Compilation cache
+
+Builds run with no `rustc-wrapper`. Cargo applies the GPUI repository's
+`.cargo/config.toml` to applications that depend on GPUI by path, so it names none
+(Windows couldn't run the repository's shell-script wrapper). Maintainers who use
+zccache opt in from their shell or their own `~/.cargo/config.toml`, on macOS and
+Linux:
+
+```bash
+export RUSTC_WRAPPER="$PWD/.githooks/rustc-wrapper"   # from the repository root
 ```
 
 ## Native development configurations

@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+### Changed
+
+- Bandit is an optional dependency: an app depending on `gpui_dev` gets no HTTP server
+  (Bandit, Thousand Island) unless it adds `{:bandit, "~> 1.5", only: :dev}` for
+  `mix gpui.server`, which says so when it's missing. Smoke, monkey and record need none.
+- `mix gpui.monkey --exclude` also matches a select's options, by value or label: the
+  run never chooses them and types or presses no keys into such a select (it chooses
+  its other options with `select_option`). A key with no target never goes to an
+  excluded element that has focus (only Enter and Space were held back).
+- The monkey's reproduce commands carry the run's `--command` and `--env` (and the
+  monkey's `--exclude` and `--window`), quoted for the shell.
+- A launched app's `crash` says when the fatal signal was sent by another process
+  (`sent_by`, and a summary saying it was no crash in the app's code).
+
+### Fixed
+
+- `mix compile` in `apps/gpui_dev` (and the other apps) of a fresh checkout compiles:
+  the sibling's `hex:` option, needed only by `mix hex.build`, made Mix leave out
+  `gpui`'s own dependencies (SafeRPC, Phoenix LiveView) there.
+
 ### Added
 
 - `mix gpui.record` launches the app in a visible window (or attaches to a running one)

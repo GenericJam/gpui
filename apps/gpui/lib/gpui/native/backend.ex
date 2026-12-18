@@ -114,6 +114,10 @@ defmodule GPUI.Native.Backend do
   def request_window_attention(runtime, window_id),
     do: call(:request_window_attention, [runtime, window_id])
 
+  @doc "Has screen readers announce `text` once in a window (`polite` or `assertive`)."
+  def announce(runtime, window_id, text, politeness),
+    do: call(:announce, [runtime, window_id, text, politeness])
+
   @doc """
   Shows the system open or save dialog for a window; the chosen paths arrive later as a
   `:change` event named `event` (see `GPUI.Display.Native.prompt_path/4`).
@@ -160,6 +164,13 @@ defmodule GPUI.Native.Backend do
   (`0.0`: the system's setting again). Returns `{:ok, {scale, simulated}}`.
   """
   def text_scale(action, scale), do: call(:text_scale, [action, scale])
+
+  @doc """
+  Whether windows can be captured (`capture_window/3`): `{:ok, nil}`, or
+  `{:error, reason}` for a build without window capture or a platform whose windows
+  don't render (Linux without a display).
+  """
+  def capture_support, do: call(:capture_support, [])
 
   @doc """
   The light or dark appearance the app's windows report (`GPUI.Inspector.appearance/2`):

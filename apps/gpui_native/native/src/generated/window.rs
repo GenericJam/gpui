@@ -222,6 +222,17 @@ fn request_window_attention<'a>(
 }
 #[rustler::nif(schedule = "DirtyIo")]
 #[allow(unused_variables)]
+fn announce<'a>(
+    env: Env<'a>,
+    runtime: ResourceArc<RuntimeResource>,
+    window_id: u64,
+    text: String,
+    politeness: String,
+) -> NifResult<Term<'a>> {
+    announce_impl(env, runtime, window_id, text, politeness)
+}
+#[rustler::nif(schedule = "DirtyIo")]
+#[allow(unused_variables)]
 fn prompt_path<'a>(
     env: Env<'a>,
     runtime: ResourceArc<RuntimeResource>,
@@ -298,6 +309,11 @@ fn clock<'a>(
 #[allow(unused_variables)]
 fn text_scale<'a>(env: Env<'a>, action: String, scale: f64) -> NifResult<Term<'a>> {
     text_scale_impl(env, action, scale)
+}
+#[rustler::nif]
+#[allow(unused_variables)]
+fn capture_support<'a>(env: Env<'a>) -> NifResult<Term<'a>> {
+    capture_support_impl(env)
 }
 #[rustler::nif(schedule = "DirtyIo")]
 #[allow(unused_variables)]

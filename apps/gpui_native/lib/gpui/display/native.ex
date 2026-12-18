@@ -153,6 +153,29 @@ defmodule GPUI.Display.Native do
     GenServer.call(display, {:capture_window, window_id, rect}, 30_000)
   end
 
+  @doc """
+  Whether windows can be captured: not by a build without window capture (`MIX_ENV=prod`
+  or `release`), nor on Linux without a display (neither `DISPLAY` nor `WAYLAND_DISPLAY`
+  set), where GPUI's headless platform has windows that draw nothing; run the app under a
+  display there, e.g. `xvfb-run`.
+  """
+  @impl GPUI.Display
+  def capture_support(_display) do
+    case GPUI.Native.Backend.capture_support() do
+      {:ok, nil} ->
+        :ok
+
+      {:error, "capture_unsupported" <> _} ->
+        {:error, "this native library was built without window capture (MIX_ENV=prod or release)"}
+
+      {:error, "capture_unavailable: " <> reason} ->
+        {:error, reason}
+
+      {:error, reason} ->
+        {:error, to_string(reason)}
+    end
+  end
+
   @impl GPUI.Display
   def inject_input(display, window_id, input)
       when is_integer(window_id) and window_id > 0 and is_map(input),
@@ -239,7 +262,10 @@ defmodule GPUI.Display.Native do
       `org.gnome.desktop.interface text-scaling-factor`), else KDE Plasma's general font
       size over its 10 pt default, read through the XDG desktop portal. Without a portal,
       `gsettings` (or `~/.config/kdeglobals` under KDE) is read instead, and changes are
-      not seen until the display starts again. Other desktops: `1.0`.
+      not seen until the display starts again. Other desktops: `1.0`. xdg-desktop-portal
+      offers the setting only with a backend for the session: outside GNOME or KDE, or
+      with `XDG_CURRENT_DESKTOP` unset, `~/.config/xdg-desktop-portal/portals.conf` has to
+      name one (`[preferred]` `default=gnome;gtk`) for changes to be followed.
 
   This is the setting itself. `ui_scale: :system` applies what GPUI's window scale doesn't
   already: under GNOME's X11 session the window scale follows `Xft.dpi`, which the session
@@ -305,6 +331,18 @@ defmodule GPUI.Display.Native do
   @spec request_attention(GenServer.server(), pos_integer()) :: :ok | {:error, term()}
   def request_attention(display, window_id) when is_integer(window_id) and window_id > 0,
     do: GenServer.call(display, {:request_attention, window_id})
+
+  @doc """
+  Has screen readers announce `text` once in window `window_id`
+  (`c:GPUI.Display.announce/4`, `GPUI.Runtime.announce/4`): a live region of its own,
+  outside the window's template, that the platform's screen reader bridge announces as
+  it appears (VoiceOver, Narrator/NVDA, Orca through AccessKit).
+  """
+  @impl GPUI.Display
+  def announce(display, window_id, text, politeness)
+      when is_integer(window_id) and window_id > 0 and is_binary(text) and
+             politeness in [:polite, :assertive],
+      do: GenServer.call(display, {:announce, window_id, text, politeness})
 
   @doc """
   Shows the system file dialog for window `window_id`. When the user closes it, the window's
@@ -565,6 +603,7 @@ defmodule GPUI.Display.Native do
       case GPUI.Native.Backend.capture_window(state.runtime, window_id, rect) do
         {:error, "unknown_window"} -> {:error, :window_not_found}
         {:error, "capture_unsupported" <> _} -> {:error, :capture_not_built}
+        {:error, "capture_unavailable: " <> reason} -> {:error, {:capture_unavailable, reason}}
         other -> other
       end
 
@@ -586,6 +625,22 @@ defmodule GPUI.Display.Native do
              names,
              numbers,
              Map.get(input, :modifiers) || []
+           ) do
+        {:ok, _} -> :ok
+        {:error, "unknown_window"} -> {:error, :window_not_found}
+        {:error, reason} -> {:error, reason}
+      end
+
+    {:reply, reply, state}
+  end
+
+  def handle_call({:announce, window_id, text, politeness}, _from, state) do
+    reply =
+      case GPUI.Native.Backend.announce(
+             state.runtime,
+             window_id,
+             text,
+             Atom.to_string(politeness)
            ) do
         {:ok, _} -> :ok
         {:error, "unknown_window"} -> {:error, :window_not_found}

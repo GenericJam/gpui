@@ -352,6 +352,13 @@ defmodule GPUI.Codegen.Native.Elements do
     attrs = unwrap!(decode_element_attrs(term))
     image = unwrap!(decode_image_data(unwrap!(attrs.map_get(Atoms.raster()))))
 
+    # The text alternative: `label`, else `alt` (an empty `alt` marks it decorative).
+    label =
+      case non_empty_string_attr(term, Atoms.label()) do
+        {:some, label} -> some(label)
+        nil -> non_empty_string_attr(term, Atoms.alt())
+      end
+
     {:ok,
      enum_variant(
        ElementNode,
@@ -359,7 +366,7 @@ defmodule GPUI.Codegen.Native.Elements do
        struct_literal(ImageNode,
          image: image,
          style: unwrap!(decode_style(term)),
-         label: non_empty_string_attr(term, Atoms.label())
+         label: label
        )
      )}
   end

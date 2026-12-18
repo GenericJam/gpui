@@ -5,9 +5,9 @@
 //! Escape hides it; after a press or Escape it stays hidden until both have left.
 
 use crate::{gpui, SharedRuntime};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, Weak};
+use std::sync::Mutex;
 use std::time::Duration;
 
 /// How long the pointer rests (or focus stays) before the tooltip shows.
@@ -72,8 +72,6 @@ pub(crate) struct Tooltips {
     tips: Mutex<HashMap<Key, Tip>>,
     /// The last wait's number.
     generations: AtomicU64,
-    /// Windows whose Escape key hides their tooltips.
-    escape_watched: Mutex<HashSet<u64>>,
 }
 
 impl Tooltips {
@@ -112,8 +110,9 @@ impl Tooltips {
             .unwrap_or(false)
     }
 
-    /// Escape in `window_id`: hides its tooltips. True when one was shown.
-    fn dismiss_window(&self, window_id: u64) -> bool {
+    /// Escape in `window_id` (`ElixirRoot`'s key interception): hides its tooltips. True
+    /// when one was shown, which is then all that Escape does.
+    pub(crate) fn dismiss_window(&self, window_id: u64) -> bool {
         let Ok(mut tips) = self.tips.lock() else {
             return false;
         };
@@ -131,9 +130,6 @@ impl Tooltips {
     pub(crate) fn forget(&self, window_id: u64) {
         if let Ok(mut tips) = self.tips.lock() {
             tips.retain(|(window, _id), _tip| *window != window_id);
-        }
-        if let Ok(mut watched) = self.escape_watched.lock() {
-            watched.remove(&window_id);
         }
     }
 }
@@ -165,36 +161,6 @@ fn apply(
                 .detach();
         }
     }
-}
-
-/// Hides `window_id`'s tooltips on Escape, wherever focus is (once per window).
-fn watch_escape(
-    runtime: &SharedRuntime,
-    window_id: u64,
-    window: &gpui::Window,
-    cx: &mut gpui::App,
-) {
-    let first = runtime
-        .tooltips
-        .escape_watched
-        .lock()
-        .map(|mut watched| watched.insert(window_id))
-        .unwrap_or(false);
-    if !first {
-        return;
-    }
-    let handle = window.window_handle();
-    let runtime: Weak<_> = std::sync::Arc::downgrade(runtime);
-    cx.observe_keystrokes(move |event, window, _cx| {
-        if event.keystroke.key == "escape" && window.window_handle() == handle {
-            if let Some(runtime) = runtime.upgrade() {
-                if runtime.tooltips.dismiss_window(window_id) {
-                    window.refresh();
-                }
-            }
-        }
-    })
-    .detach();
 }
 
 /// The tooltip's colours: the app's theme (gpui-component's popover colours) or, without
@@ -241,7 +207,6 @@ pub(crate) fn tooltip_layer(
     let runtime = context.runtime.clone();
     let window_id = context.window_id;
     let key: Key = (window_id, element_id);
-    watch_escape(&runtime, window_id, context.window, context.cx);
     // A focus change redraws the window, so it is seen here, before the tooltip is drawn.
     let focused = focus
         .as_ref()

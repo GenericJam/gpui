@@ -216,7 +216,9 @@ mod command_tests {
 
 #[cfg(feature = "real-gpui")]
 pub(crate) struct WindowState {
-    pub(crate) tree: Mutex<ElementNode>,
+    tree: Mutex<ElementNode>,
+    /// The sequence of the last event the view had handled when it rendered `tree`.
+    acknowledged_events: std::sync::atomic::AtomicU64,
     commands: Vec<CommandBinding>,
     requested_generation: std::sync::atomic::AtomicU64,
     rendered_generation: std::sync::atomic::AtomicU64,
@@ -239,6 +241,7 @@ impl WindowState {
     pub(crate) fn new(tree: ElementNode, commands: Vec<CommandBinding>) -> Self {
         Self {
             tree: Mutex::new(tree),
+            acknowledged_events: std::sync::atomic::AtomicU64::new(0),
             commands,
             requested_generation: std::sync::atomic::AtomicU64::new(1),
             rendered_generation: std::sync::atomic::AtomicU64::new(0),
@@ -255,6 +258,32 @@ impl WindowState {
     pub(crate) fn with_release_focus(mut self, release_focus: bool) -> Self {
         self.release_focus = release_focus;
         self
+    }
+
+    /// Takes the view's latest tree, rendered after it handled the events up to
+    /// `acknowledged_events`.
+    pub(crate) fn set_tree(&self, tree: ElementNode, acknowledged_events: u64) -> bool {
+        let Ok(mut current) = self.tree.lock() else {
+            return false;
+        };
+        *current = tree;
+        self.acknowledged_events
+            .store(acknowledged_events, std::sync::atomic::Ordering::Release);
+        true
+    }
+
+    /// The latest tree and the sequence of the last event its view had handled.
+    pub(crate) fn tree(&self) -> (ElementNode, u64) {
+        match self.tree.lock() {
+            Ok(tree) => (tree.clone(), self.acknowledged_events()),
+            Err(_) => (ElementNode::empty_root(), 0),
+        }
+    }
+
+    /// The sequence of the last event the view had handled when it rendered the tree.
+    pub(crate) fn acknowledged_events(&self) -> u64 {
+        self.acknowledged_events
+            .load(std::sync::atomic::Ordering::Acquire)
     }
 }
 
@@ -423,9 +452,10 @@ impl ElixirRoot {
     /// (a new window, or after a mouse click let go of a button) the keystroke reaches no
     /// binding, so the first (or last) tab stop takes the focus here.
     ///
-    /// Esc that nothing in the window handled (no control's key handler or binding took
-    /// it) lets go of the keyboard focus, so the window's own plain-key shortcuts (Space,
-    /// Enter) reach it again, unless the window's `release_focus` is off.
+    /// Esc that nothing in the window handled (no tooltip hid, no control's key handler or
+    /// binding took it, no window shortcut ran for it) lets go of the keyboard focus, so
+    /// the window's own plain-key shortcuts (Space, Enter) reach it again, unless the
+    /// window's `release_focus` is off.
     fn observe_tab_traversal(&mut self, window: &gpui::Window, cx: &mut gpui::Context<Self>) {
         if !self.observe_commands || self.tab_subscription.is_some() {
             return;
@@ -433,6 +463,7 @@ impl ElixirRoot {
 
         let expected_window = window.window_handle();
         let release_focus = self.window_state.release_focus;
+        let commands = self.window_state.commands.clone();
         self.tab_subscription = Some(cx.observe_keystrokes(move |_root, event, window, cx| {
             let keystroke = &event.keystroke;
             let modifiers = &keystroke.modifiers;
@@ -444,6 +475,7 @@ impl ElixirRoot {
                 && !modifiers.modified()
                 && event.action.is_none()
                 && window.focused(cx).is_some()
+                && !commands.iter().any(|command| command.matches(keystroke))
             {
                 window.blur(cx);
                 return;
@@ -465,10 +497,12 @@ impl ElixirRoot {
         }));
     }
 
-    /// Window commands with `priority: :window` run before anything else sees their key:
-    /// a focused button, link or radio doesn't take Space / Enter from them. They still
-    /// leave a focused text field its typing (and its editing chords), and keys to an open
-    /// dialog.
+    /// Before anything else sees a key: Esc with a `title` tooltip showing in the window
+    /// only hides it (the WAI-ARIA tooltip pattern), so the focused control, the window's
+    /// shortcuts and focus release see the next Esc. Then window commands with
+    /// `priority: :window` run: a focused button, link or radio doesn't take Space / Enter
+    /// from them. They still leave a focused text field its typing (and its editing
+    /// chords), and keys to an open dialog.
     fn observe_priority_commands(&mut self, window: &gpui::Window, cx: &mut gpui::Context<Self>) {
         if !self.observe_commands || self.priority_subscription.is_some() {
             return;
@@ -480,9 +514,6 @@ impl ElixirRoot {
             .filter(|command| command.window_priority)
             .cloned()
             .collect::<Vec<_>>();
-        if commands.is_empty() {
-            return;
-        }
 
         let expected_window = window.window_handle();
         let root = cx.weak_entity();
@@ -490,6 +521,14 @@ impl ElixirRoot {
         let window_id = self.window_id;
         self.priority_subscription = Some(cx.intercept_keystrokes(move |event, window, cx| {
             if window.window_handle() != expected_window {
+                return;
+            }
+            if event.keystroke.key == "escape"
+                && !event.keystroke.modifiers.modified()
+                && runtime.tooltips.dismiss_window(window_id)
+            {
+                window.refresh();
+                cx.stop_propagation();
                 return;
             }
             let Some(command) = commands
@@ -626,12 +665,7 @@ impl gpui::Render for ElixirRoot {
         self.observe_window_appearance(_window, cx);
         scale_rem_size(self.runtime.ui_scale(), _window, cx);
 
-        let tree = self
-            .window_state
-            .tree
-            .lock()
-            .map(|tree| tree.clone())
-            .unwrap_or_else(|_| ElementNode::empty_root());
+        let (tree, acknowledged_events) = self.window_state.tree();
         let mut active_input_ids = HashSet::new();
         #[cfg(feature = "components")]
         self.components.begin_render();
@@ -643,6 +677,7 @@ impl gpui::Render for ElixirRoot {
             tree.render(&mut ElementRenderContext {
                 runtime: self.runtime.clone(),
                 window_id: self.window_id,
+                acknowledged_events,
                 next_element_id: 0,
                 id_namespace: "root".to_string(),
                 active_input_ids: &mut active_input_ids,
@@ -651,6 +686,7 @@ impl gpui::Render for ElixirRoot {
                 components: &mut self.components,
                 window: _window,
                 cx,
+                radio_group: None,
             })
         });
         self.input_entities
@@ -813,10 +849,16 @@ fn acknowledge_frame(
         .size_0()
     });
 
+    // The window's latest one-off announcement, outside the app's tree.
+    let announcement = content_root
+        .then(|| root.runtime.announcements.node(root.window_id))
+        .flatten();
+
     root_div
         .child(barrier)
         .child(element)
         .children(timer)
+        .children(announcement)
         .into_any_element()
 }
 
@@ -1079,6 +1121,7 @@ pub(crate) enum WindowCommand {
         runtime_id: u64,
         window_id: u64,
         tree: Box<ElementNode>,
+        acknowledged_events: u64,
         reply: WindowCommandReply,
     },
     Close {
@@ -1132,6 +1175,14 @@ pub(crate) enum WindowCommand {
         runtime_id: u64,
         window_id: u64,
         focus: bool,
+        reply: WindowCommandReply,
+    },
+    /// Has screen readers announce `text` once (`announce`, `GPUI.Runtime.announce/4`).
+    Announce {
+        runtime_id: u64,
+        window_id: u64,
+        text: String,
+        assertive: bool,
         reply: WindowCommandReply,
     },
     /// Shows the system open or save dialog for a window (`prompt_path`); the chosen paths
@@ -1262,6 +1313,7 @@ pub(crate) fn run_gpui(
     use gpui::App;
 
     let platform = gpui_platform::current_platform(false);
+    crate::inspect::platform_started(platform.compositor_name());
     let platform = if crate::headless::enabled() {
         crate::headless::platform(platform)
     } else {
@@ -1381,9 +1433,16 @@ fn handle_window_command(
             runtime_id,
             window_id,
             tree,
+            acknowledged_events,
             reply,
         } => {
-            let result = update_gpui_window(windows, (runtime_id, window_id), *tree, cx);
+            let result = update_gpui_window(
+                windows,
+                (runtime_id, window_id),
+                *tree,
+                acknowledged_events,
+                cx,
+            );
             send_reply(reply, result);
         }
         WindowCommand::Close {
@@ -1475,6 +1534,28 @@ fn handle_window_command(
             let result = activate_gpui_window(windows, (runtime_id, window_id), focus, cx);
             send_reply(reply, result);
         }
+        WindowCommand::Announce {
+            runtime_id,
+            window_id,
+            text,
+            assertive,
+            reply,
+        } => {
+            let result = match windows.get(&(runtime_id, window_id)) {
+                Some(window) => {
+                    window
+                        .runtime
+                        .announcements
+                        .announce(window_id, text, assertive);
+                    window
+                        .handle
+                        .update(cx, |_root, native_window, _cx| native_window.refresh())
+                        .map_err(|error| error.to_string())
+                }
+                None => Err("unknown_window".to_string()),
+            };
+            send_reply(reply, result);
+        }
         WindowCommand::PromptPath {
             runtime_id,
             window_id,
@@ -1559,8 +1640,8 @@ fn handle_window_command(
                 .and_then(|window| {
                     let handle: gpui::AnyWindowHandle = window.handle.into();
                     handle
-                        .update(cx, |_root, native_window, _cx| {
-                            crate::inspect::window_info(native_window)
+                        .update(cx, |_root, native_window, cx| {
+                            crate::inspect::window_info(native_window, cx)
                         })
                         .map_err(|error| error.to_string())
                 });
@@ -1612,9 +1693,10 @@ fn handle_window_command(
                     let scale = window.runtime.ui_scale();
                     window
                         .handle
-                        .update(cx, |_root, native_window, _cx| {
+                        .update(cx, |_root, native_window, cx| {
                             crate::ui_scale::fit_minimum_size(
                                 native_window,
+                                cx,
                                 width * scale,
                                 height * scale,
                             )
@@ -1902,16 +1984,15 @@ fn update_gpui_window(
     windows: &mut HashMap<WindowKey, ManagedWindow>,
     key: WindowKey,
     tree: ElementNode,
+    acknowledged_events: u64,
     cx: &mut gpui::App,
 ) -> Result<(), String> {
     let window = windows
         .get(&key)
         .ok_or_else(|| "unknown_window".to_string())?;
-    *window
-        .state
-        .tree
-        .lock()
-        .map_err(|_| "runtime_lock_failed".to_string())? = tree;
+    if !window.state.set_tree(tree, acknowledged_events) {
+        return Err("runtime_lock_failed".to_string());
+    }
     window
         .state
         .requested_generation
@@ -2021,6 +2102,7 @@ fn close_gpui_window(
     let runtime = window.runtime.clone();
     runtime.inspector.forget(key.1);
     runtime.tooltips.forget(key.1);
+    runtime.announcements.forget(key.1);
     close_managed_window(window, cx)?;
     push_event(&runtime, NativeEvent::WindowClosed { window_id: key.1 })
         .map_err(|_error| "runtime_lock_failed".to_string())
@@ -2096,8 +2178,22 @@ fn inject_gpui_input(
                         crate::headless::note_input(window_id, &input);
                         native_window.dispatch_event(input, cx);
                     }
+                    // Pressed and released, as a keyboard does: a focused button
+                    // activates on the release of Enter or Space. The release comes on a
+                    // later turn of the main loop, as the platform's does, once what the
+                    // press started (a text field's edit) has run.
                     InjectedAction::Keystroke(keystroke) => {
-                        native_window.dispatch_keystroke(keystroke, cx);
+                        native_window.dispatch_keystroke(keystroke.clone(), cx);
+                        native_window
+                            .spawn(cx, async move |cx| {
+                                let _ = cx.update(|window, cx| {
+                                    window.dispatch_event(
+                                        gpui::PlatformInput::KeyUp(gpui::KeyUpEvent { keystroke }),
+                                        cx,
+                                    )
+                                });
+                            })
+                            .detach();
                     }
                     InjectedAction::Resize(size) => {
                         let size = window_size_for_content(native_window, size);
@@ -2290,10 +2386,36 @@ fn open_gpui_window(
         appearance,
         app_id,
     } = config;
-    // Fit the requested size into the primary display's work area (minus the taskbar or
-    // dock), so a 1440x900 window still shows its title bar and edges on a 1024x768 screen.
-    let (width, height, min_size) = fit_to_work_area(width, height, min_size, work_area(cx));
-    let bounds = Bounds::centered(None, size(px(width), px(height)), cx);
+    // Fit the requested size into the primary display's work area (minus the taskbar,
+    // dock or panels, and room for a title bar the system draws) and center it there, so
+    // all of a 1440x900 window, or a 1280x800 one at a UI scale of 1.5, can be reached on
+    // a 1280x800 screen.
+    let title_bar = if content_chrome {
+        0.0
+    } else {
+        SYSTEM_TITLE_BAR
+    };
+    let work = crate::ui_scale::work_area(cx).map(|work| {
+        [
+            f32::from(work.origin.x),
+            f32::from(work.origin.y),
+            f32::from(work.size.width),
+            f32::from(work.size.height),
+        ]
+    });
+    let (width, height, min_size) = fit_to_work_area(
+        width,
+        height,
+        min_size,
+        work.map(|[_x, _y, work_width, work_height]| (work_width, work_height - title_bar)),
+    );
+    let bounds = match work {
+        Some(work) => {
+            let (x, y) = centered_in_work_area(work, (width, height), title_bar);
+            Bounds::new(gpui::point(px(x), px(y)), size(px(width), px(height)))
+        }
+        None => Bounds::centered(None, size(px(width), px(height)), cx),
+    };
     let window_min_size = min_size.map(|(width, height)| size(px(width), px(height)));
     let titlebar = content_chrome.then(|| TitlebarOptions {
         title: Some(title.clone().into()),
@@ -2376,19 +2498,23 @@ fn native_window_root(
     view
 }
 
-/// The primary display's work area in logical pixels. Linux is left out: under X11
-/// window managers (and Xvfb in CI) the work-area query can stall the first window.
-#[cfg(feature = "real-gpui")]
-fn work_area(cx: &gpui::App) -> Option<(f32, f32)> {
-    use gpui::px;
+/// Room left above a window's content for a title bar the system draws (macOS 28 points,
+/// Windows about 31, X11 window managers' frames 30 to 45) when the window opens: its
+/// real height is known only once it is on screen.
+const SYSTEM_TITLE_BAR: f32 = 40.0;
 
-    if cfg!(target_os = "linux") {
-        return None;
-    }
-    cx.primary_display().map(|display| {
-        let visible = display.visible_bounds();
-        (visible.size.width / px(1.0), visible.size.height / px(1.0))
-    })
+/// Where a window of `size` (its content, with `title_bar` above it) opens: its frame
+/// centered in `work` (`[x, y, width, height]`), its top-left corner inside it.
+pub(crate) fn centered_in_work_area(
+    work: [f32; 4],
+    size: (f32, f32),
+    title_bar: f32,
+) -> (f32, f32) {
+    let [x, y, width, height] = work;
+    (
+        (x + (width - size.0) / 2.0).max(x),
+        (y + (height - size.1 - title_bar) / 2.0).max(y),
+    )
 }
 
 /// Shrinks a requested window size (and minimum size) to fit a work area of
@@ -2482,7 +2608,23 @@ mod decoration_fit_tests {
 
 #[cfg(test)]
 mod fit_tests {
-    use super::fit_to_work_area;
+    use super::{centered_in_work_area, fit_to_work_area};
+
+    #[test]
+    fn a_window_opens_centered_in_the_work_area_with_its_title_bar() {
+        // A 1280x800 screen with a 32-point panel at the top: a 1264x712 window and its
+        // 40-point title bar sit 8 points in from the work area's edges.
+        assert_eq!(
+            centered_in_work_area([0.0, 32.0, 1280.0, 768.0], (1264.0, 712.0), 40.0),
+            (8.0, 40.0)
+        );
+        // Larger than the work area (a minimum it can't shrink below): its top-left
+        // corner stays in it.
+        assert_eq!(
+            centered_in_work_area([0.0, 32.0, 1280.0, 768.0], (1400.0, 900.0), 0.0),
+            (0.0, 32.0)
+        );
+    }
 
     #[test]
     fn large_windows_shrink_to_the_work_area() {

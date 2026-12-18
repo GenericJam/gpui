@@ -24,7 +24,8 @@ defmodule Mix.Tasks.Gpui.Monkey do
   of every step (`trace/index.html`) and `flow.json`: the steps that did something, up to
   the failing one, replayable with `mix gpui.smoke flow.json --headless` or `run_flow`.
   The run is seeded: the same seed picks the same actions against the same screens, so
-  `--seed` reproduces a run. The seed and the failing step are printed.
+  `--seed` reproduces a run. The seed and the failing step are printed, with the commands
+  that reproduce it (with the run's `--command`, `--env`, `--exclude` and `--window`).
 
   ## Options
 
@@ -36,7 +37,11 @@ defmodule Mix.Tasks.Gpui.Monkey do
       at the first problem any of them finds
     * `--window ID` — act only in this window
     * `--exclude PATTERN` (repeatable) — never act on elements whose id or name contains
-      PATTERN (case-insensitive) or matches `/regex/`: destructive buttons, quit, logout
+      PATTERN (case-insensitive) or matches `/regex/`: destructive buttons, quit, logout.
+      A select's options are excluded by value or label: the run never chooses them, and
+      types and presses no keys into a select that has one (it chooses its other options
+      with `select_option`); a key with no target never goes to an excluded element that
+      has keyboard focus
     * `--command CMD` (default `mix run --no-halt`), `--env K=V` (repeatable),
       `--timeout MS` (to start, default 120000), `--step-timeout MS` (a step not answered
       in this long is hung, default 15000)
@@ -363,11 +368,10 @@ defmodule Mix.Tasks.Gpui.Monkey do
           []
       end
 
-    reproduce = [
-      "reproduce: mix gpui.smoke #{result.flow || "<flow>"} --headless --cwd #{run.app_dir}",
-      "      or: mix gpui.monkey #{run.app_dir} --seed #{run.seed}" <>
-        if(run.jobs > 1, do: " --jobs #{run.jobs}", else: "")
-    ]
+    reproduce =
+      run.opts
+      |> Monkey.reproduce(run.app_dir, run.seed, result.flow)
+      |> Enum.with_index(&if(&2 == 0, do: "reproduce: " <> &1, else: "      or: " <> &1))
 
     [
       "gpui.monkey found a problem (seed #{result.seed}#{job_note(result, run)}): #{result.finding.problem}"

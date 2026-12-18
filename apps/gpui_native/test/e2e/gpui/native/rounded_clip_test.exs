@@ -1,0 +1,91 @@
+defmodule GPUI.Native.RoundedClipE2ETest do
+  use ExUnit.Case, async: false
+
+  alias GPUI.Inspector
+  alias GPUI.TestSupport.Desktop
+
+  import GPUI.TestSupport.Desktop, only: [start_runtime!: 2]
+
+  setup context do
+    Desktop.setup(context, [])
+  end
+
+  @moduletag :e2e
+
+  @white {255, 255, 255}
+  @red {255, 0, 0}
+  @blue {0, 0, 255}
+
+  defmodule CornersView do
+    use GPUI.View
+
+    # A red picture and a blue panel filling rounded, overflow-hidden frames, and a
+    # picture rounded itself, on white: each one's corners must show the white behind.
+    @impl GPUI.View
+    def render(_assigns) do
+      # The frames' shape at twice their size, so the picture fills them exactly and
+      # isn't magnified on a 2x display.
+      red = GPUI.Raster.new(200, 120, :binary.copy(<<255, 0, 0, 255>>, 200 * 120))
+
+      ~GPUI"""
+      <div class="relative w-full h-full bg-[#ffffff]">
+        <div id="clipped-img" class="absolute top-[20px] left-[20px] w-[100px] h-[60px] rounded-[16px] overflow-hidden">
+          <img raster={red} label="Clipped picture" class="w-[100px] h-[60px]" />
+        </div>
+        <img id="rounded-img" raster={red} label="Rounded picture"
+          class="absolute top-[20px] left-[160px] w-[100px] h-[60px] rounded-[16px]" />
+        <div id="clipped-panel" class="absolute top-[110px] left-[20px] w-[100px] h-[60px] rounded-[16px] overflow-hidden">
+          <div class="w-full h-full bg-[#0000ff]"></div>
+        </div>
+      </div>
+      """
+    end
+  end
+
+  defmodule CornersApp do
+    use GPUI.Application
+
+    @impl GPUI.Application
+    def mount(%{title: title}) do
+      {:ok,
+       [
+         window title do
+           size(300, 200)
+           root(CornersView, [])
+         end
+       ]}
+    end
+  end
+
+  test "rounded overflow-hidden frames and rounded-* round the pictures and panels inside",
+       %{desktop: desktop} do
+    title = "GPUI Rounded Clip E2E #{System.unique_integer([:positive])}"
+    runtime = start_runtime!(desktop, app: CornersApp, args: %{title: title})
+
+    for {target, fill} <- [{"clipped-img", @red}, {"rounded-img", @red}, {"clipped-panel", @blue}] do
+      %{png: png, width: width, height: height} =
+        Inspector.screenshot(runtime, nil, target: target)
+
+      assert {:ok, ^width, ^height, pixels} = GPUI.Native.Backend.decode_image(png)
+      image = {width, pixels}
+      scale = width / 100
+
+      # Each corner pixel is outside the 16 px arc; 16 px in from it is inside.
+      for {x, y} <- [{0, 0}, {width - 1, 0}, {0, height - 1}, {width - 1, height - 1}] do
+        assert_pixel(image, {x, y}, @white, target)
+      end
+
+      for {x, y} <- [{16, 16}, {84, 16}, {16, 44}, {84, 44}, {50, 0.5}, {0.5, 30}] do
+        assert_pixel(image, {trunc(x * scale), trunc(y * scale)}, fill, target)
+      end
+    end
+  end
+
+  defp assert_pixel({width, pixels}, {x, y}, {r, g, b}, target) do
+    <<pr, pg, pb>> = binary_part(pixels, (y * width + x) * 4, 3)
+
+    assert Enum.all?(Enum.zip([pr, pg, pb], [r, g, b]), fn {got, want} -> abs(got - want) <= 8 end),
+           "#{target}: expected #{inspect({r, g, b})} at pixel #{inspect({x, y})}, " <>
+             "got #{inspect({pr, pg, pb})}"
+  end
+end

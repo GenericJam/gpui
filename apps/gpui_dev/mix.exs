@@ -5,6 +5,10 @@ defmodule GPUI.DevServer.MixProject do
   @source_url "https://github.com/elixir-crab/gpui"
   @umbrella_root __DIR__ |> Path.dirname() |> Path.dirname()
   @in_umbrella File.exists?(Path.join(@umbrella_root, "mix.exs"))
+  # `hex:` on a sibling makes `mix hex.build` list it as a package requirement, but Hex
+  # then reads that sibling's own dependencies from mix.lock, where it has none: a build
+  # started in this directory would leave out gpui's dependencies. Only the Hex tasks get it.
+  @hex_task Enum.any?(System.argv(), &(&1 in ~w(hex.build hex.publish)))
 
   def project do
     [
@@ -49,7 +53,9 @@ defmodule GPUI.DevServer.MixProject do
   defp deps do
     [
       gpui_dependency(),
-      {:bandit, "~> 1.5"},
+      # The HTTP server for `mix gpui.server` only: the other tasks need none, so an app
+      # depending on gpui_dev adds Bandit itself to run the server.
+      {:bandit, "~> 1.5", optional: true},
       {:phoenix, "~> 1.8"},
       {:phoenix_live_view, "~> 1.2.8"},
       {:ex_doc, "~> 0.40.3", only: :dev, runtime: false}
@@ -60,13 +66,15 @@ defmodule GPUI.DevServer.MixProject do
     case System.get_env("GPUI_PACKAGE_VALIDATION_ROOT") do
       nil ->
         if @in_umbrella,
-          do: {:gpui, "== #{@version}", in_umbrella: true, hex: :gpui},
+          do: {:gpui, "== #{@version}", [in_umbrella: true] ++ hex(:gpui)},
           else: {:gpui, "== #{@version}"}
 
       root ->
         {:gpui, path: Path.join(root, "gpui"), override: true}
     end
   end
+
+  defp hex(app), do: if(@hex_task, do: [hex: app], else: [])
 
   defp docs do
     [
@@ -78,5 +86,12 @@ defmodule GPUI.DevServer.MixProject do
   end
 
   defp documented_module?(module, _metadata),
-    do: module in [GPUI.DevServer, Mix.Tasks.Gpui.Server, Mix.Tasks.Gpui.Smoke]
+    do:
+      module in [
+        GPUI.DevServer,
+        Mix.Tasks.Gpui.Server,
+        Mix.Tasks.Gpui.Smoke,
+        Mix.Tasks.Gpui.Record,
+        Mix.Tasks.Gpui.Monkey
+      ]
 end

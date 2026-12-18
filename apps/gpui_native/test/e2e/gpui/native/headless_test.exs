@@ -167,6 +167,37 @@ defmodule GPUI.Native.HeadlessE2ETest do
     assert_nothing_opened(wire, opener)
   end
 
+  test "Enter in a multi-line input submits and keeps the focus, as in a shown window; " <>
+         "pasted line breaks become spaces",
+       %{wire: wire} do
+    request!(wire, "settle")
+    note = %{"role" => "textbox", "name" => "Note"}
+    request!(wire, "click", %{"target" => note})
+    request!(wire, "type", %{"text" => "Rent", "into" => note})
+    request!(wire, "press", %{"key" => "enter"})
+
+    assert %{"pass" => true} =
+             request!(wire, "expect", %{
+               "target" => "note-status",
+               "text" => "Saved: Rent; Left: 0"
+             })
+
+    assert %{"pass" => true} = request!(wire, "expect", %{"target" => "note", "focused" => true})
+    request!(wire, "settle")
+    assert %{"left" => 0, "saved" => "Rent"} = request!(wire, "assigns")
+
+    request!(wire, "clipboard", %{"set" => " note\r\nfor\nMarch"})
+    request!(wire, "press", %{"key" => "primary-v"})
+    assert %{"note" => "Rent note for March", "left" => 0} = request!(wire, "assigns")
+    request!(wire, "press", %{"key" => "shift-enter"})
+
+    assert %{"pass" => true} =
+             request!(wire, "expect", %{
+               "target" => "note-status",
+               "text" => "Saved: Rent note for March; Left: 0"
+             })
+  end
+
   # The opens above were handed nowhere: seconds later nothing has run. Not vacuous: the
   # app finds the logging stand-ins first on its PATH, and on macOS the system launches
   # the target bundle when asked.

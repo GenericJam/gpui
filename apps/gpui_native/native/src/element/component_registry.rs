@@ -21,13 +21,41 @@ use gpui_components::slider::ComponentSlider;
 use std::{
     collections::{HashMap, HashSet},
     hash::Hash,
-    sync::{Arc, Mutex},
+    sync::{
+        atomic::{AtomicU32, AtomicU8, Ordering},
+        Arc, Mutex,
+    },
 };
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone)]
 pub(crate) struct NativeSelectOption {
     pub(crate) label: gpui::SharedString,
     pub(crate) value: gpui::SharedString,
+    /// Drawn greyed out; neither the arrow keys nor a click choose it.
+    pub(crate) disabled: bool,
+    /// Its row in an open select's list and where it records itself there for the
+    /// inspector; none in a combobox.
+    pub(crate) recorder: Option<(usize, Arc<OptionRecorder>)>,
+}
+
+/// Options are the same when they read and act the same: where one records itself
+/// is the select's, not the option's.
+impl PartialEq for NativeSelectOption {
+    fn eq(&self, other: &Self) -> bool {
+        self.label == other.label && self.value == other.value && self.disabled == other.disabled
+    }
+}
+
+impl Eq for NativeSelectOption {}
+
+impl std::fmt::Debug for NativeSelectOption {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NativeSelectOption")
+            .field("label", &self.label)
+            .field("value", &self.value)
+            .field("disabled", &self.disabled)
+            .finish()
+    }
 }
 
 impl SearchableListItem for NativeSelectOption {
@@ -39,6 +67,73 @@ impl SearchableListItem for NativeSelectOption {
 
     fn value(&self) -> &Self::Value {
         &self.value
+    }
+
+    fn disabled(&self) -> bool {
+        self.disabled
+    }
+
+    fn render(&self, _window: &mut gpui::Window, _cx: &mut gpui::App) -> impl gpui::IntoElement {
+        use gpui::{IntoElement, ParentElement, Styled};
+
+        match &self.recorder {
+            Some((row, recorder)) if recorder.runtime.inspector.enabled() => gpui::div()
+                .relative()
+                .child(self.label.clone())
+                .child(recorder.observer(*row, self))
+                .into_any_element(),
+            _ => self.label.clone().into_any_element(),
+        }
+    }
+}
+
+/// Records an open select's options in the inspector's layout, as parts of the select
+/// (`InspectElement::owner`): the list draws them outside the window's rendered tree.
+pub(crate) struct OptionRecorder {
+    runtime: SharedRuntime,
+    window_id: u64,
+    /// The select's tree position and layer, as of its last render.
+    owner: AtomicU32,
+    layer: AtomicU8,
+}
+
+impl OptionRecorder {
+    pub(crate) fn new(runtime: SharedRuntime, window_id: u64) -> Self {
+        Self {
+            runtime,
+            window_id,
+            owner: AtomicU32::new(0),
+            layer: AtomicU8::new(crate::inspect::CONTENT_LAYER),
+        }
+    }
+
+    /// Where the select is in this render.
+    pub(crate) fn place(&self, owner: usize) {
+        self.owner.store(owner as u32, Ordering::Relaxed);
+        self.layer
+            .store(crate::inspect::current_layer(), Ordering::Relaxed);
+    }
+
+    fn observer(&self, row: usize, option: &NativeSelectOption) -> gpui::AnyElement {
+        let meta = crate::inspect::InspectMeta {
+            index: row as u32,
+            owner: Some(self.owner.load(Ordering::Relaxed)),
+            tag: "ui_select_option".to_string(),
+            features: if option.disabled {
+                Vec::new()
+            } else {
+                vec!["click".to_string()]
+            },
+            role: Some("option".to_string()),
+            label: Some(option.label.to_string()),
+            value: Some(option.value.to_string()),
+            ..Default::default()
+        };
+        crate::inspect::layer_observer(
+            meta,
+            self.runtime.clone(),
+            (self.window_id, self.layer.load(Ordering::Relaxed)),
+        )
     }
 }
 
@@ -159,12 +254,27 @@ pub(crate) struct InputLines {
     pub(crate) min: usize,
     pub(crate) max: usize,
     pub(crate) submit_on_enter: bool,
+    /// Whether the text may hold line breaks: without, it wraps but stays one paragraph.
+    pub(crate) newlines: bool,
 }
 
 impl InputLines {
     /// Whether an Enter (with Shift or not) submits rather than inserting a newline.
     pub(crate) fn submits(lines: Option<Self>, shift: bool) -> bool {
-        lines.is_none_or(|lines| lines.submit_on_enter && !shift)
+        lines.is_none_or(|lines| !lines.newlines || (lines.submit_on_enter && !shift))
+    }
+
+    /// Whether a Shift+Enter must submit before the input inserts a newline.
+    pub(crate) fn shift_enter_submits(lines: Option<Self>) -> bool {
+        lines.is_some_and(|lines| !lines.newlines)
+    }
+
+    /// `text` with its line breaks (a pasted CRLF as one) as spaces, when the field takes
+    /// none and it has some.
+    pub(crate) fn flattened(lines: Option<Self>, text: &str) -> Option<String> {
+        lines
+            .filter(|lines| !lines.newlines)
+            .and_then(|_lines| gpui_components::controlled::line_breaks_as_spaces(text))
     }
 }
 
@@ -185,6 +295,8 @@ pub(crate) struct ComponentSelect {
     pub(crate) state: gpui::Entity<SelectState<Vec<NativeSelectOption>>>,
     pub(crate) binding: SharedBinding<Option<String>>,
     pub(crate) options: Vec<NativeSelectOption>,
+    /// Shared by its options: where they record themselves while the list is open.
+    pub(crate) recorder: Arc<OptionRecorder>,
     pub(crate) _subscription: gpui::Subscription,
 }
 

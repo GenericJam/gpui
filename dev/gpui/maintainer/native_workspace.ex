@@ -31,11 +31,12 @@ defmodule GPUI.Maintainer.NativeWorkspace do
   end
 
   @doc "Returns decoded Cargo metadata for an explicit manifest outside the workspace."
-  @spec metadata_for_manifest!(Path.t(), [String.t()]) :: GPUI.Maintainer.CargoMetadata.Document.t()
+  @spec metadata_for_manifest!(Path.t(), [String.t()]) ::
+          GPUI.Maintainer.CargoMetadata.Document.t()
   def metadata_for_manifest!(manifest, feature_args \\ []) do
     ["metadata", "--format-version", "1" | feature_args]
     |> external_manifest_args(manifest)
-    |> command_output!()
+    |> command_output!(cd: Path.dirname(Path.expand(manifest)))
     |> decode_metadata!()
   end
 
@@ -52,7 +53,7 @@ defmodule GPUI.Maintainer.NativeWorkspace do
   def check_manifest!(manifest, options \\ []) do
     ["check" | selection_args(options)]
     |> external_manifest_args(manifest)
-    |> command_stream!()
+    |> command_stream!(cd: Path.dirname(Path.expand(manifest)))
   end
 
   @doc "Runs library tests for a package or the workspace."
@@ -82,8 +83,10 @@ defmodule GPUI.Maintainer.NativeWorkspace do
     |> command_output!()
   end
 
-  defp command_output!(command_args) do
-    case System.cmd("cargo", command_args, env: cargo_env()) do
+  # An external manifest's commands run in its directory, as Rustler runs them, so Cargo
+  # reads the configuration beside it (gpui_native's [patch] tables).
+  defp command_output!(command_args, opts \\ []) do
+    case System.cmd("cargo", command_args, [env: cargo_env()] ++ opts) do
       {output, 0} -> output
       {output, _status} -> raise "cargo #{Enum.join(command_args, " ")} failed:\n#{output}"
     end
@@ -97,12 +100,12 @@ defmodule GPUI.Maintainer.NativeWorkspace do
     |> command_stream!()
   end
 
-  defp command_stream!(command_args) do
+  defp command_stream!(command_args, opts \\ []) do
     {_, status} =
-      System.cmd("cargo", command_args,
-        env: cargo_env(),
-        into: IO.stream(),
-        stderr_to_stdout: true
+      System.cmd(
+        "cargo",
+        command_args,
+        [env: cargo_env(), into: IO.stream(), stderr_to_stdout: true] ++ opts
       )
 
     if status != 0, do: Mix.raise("cargo #{Enum.join(command_args, " ")} failed")
@@ -140,13 +143,6 @@ defmodule GPUI.Maintainer.NativeWorkspace do
     |> OptionParser.to_argv(switches: @selection_switches)
   end
 
-  defp cargo_env do
-    env = [{"RUST_FONTCONFIG_DLOPEN", System.get_env("RUST_FONTCONFIG_DLOPEN", "1")}]
-
-    if match?({:win32, _}, :os.type()) do
-      [{"CARGO_BUILD_RUSTC_WRAPPER", ""} | env]
-    else
-      env
-    end
-  end
+  defp cargo_env,
+    do: [{"RUST_FONTCONFIG_DLOPEN", System.get_env("RUST_FONTCONFIG_DLOPEN", "1")}]
 end

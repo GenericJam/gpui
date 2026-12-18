@@ -26,6 +26,10 @@ static GPUI_COMMANDS: OnceLock<mpsc::UnboundedSender<WindowCommand>> = OnceLock:
 
 pub(crate) struct RuntimeState {
     pub(crate) events: Mutex<Vec<NativeEvent>>,
+    /// How many events were ever queued (an event's sequence number is the count after
+    /// it), and how many of them the view has been given, under the `events` lock.
+    event_sequence: std::sync::atomic::AtomicU64,
+    delivered_events: std::sync::atomic::AtomicU64,
     #[cfg(feature = "components")]
     component_host: OnceLock<gpui_components::host::ComponentHost>,
     #[cfg(feature = "real-gpui")]
@@ -35,6 +39,9 @@ pub(crate) struct RuntimeState {
     pub(crate) streams: Mutex<HashMap<String, Arc<crate::stream::Stream>>>,
     #[cfg(feature = "real-gpui")]
     pub(crate) input_values: Mutex<HashMap<String, String>>,
+    /// The `input_values` key of each text field's current text, by (window, element id).
+    #[cfg(feature = "real-gpui")]
+    pub(crate) text_fields: Mutex<HashMap<(u64, String), String>>,
     #[cfg(feature = "real-gpui")]
     pub(crate) focus_requests: Mutex<HashMap<(u64, String), u64>>,
     #[cfg(feature = "real-gpui")]
@@ -43,6 +50,10 @@ pub(crate) struct RuntimeState {
     pub(crate) focus_observers: Mutex<std::collections::HashSet<(u64, String)>>,
     #[cfg(feature = "real-gpui")]
     pub(crate) focus_handles: Mutex<HashMap<(u64, String), crate::gpui::FocusHandle>>,
+    /// Controls made anew while focused whose new focus handle takes the focus over
+    /// without a focus event (`install_focus_observers`).
+    #[cfg(feature = "real-gpui")]
+    pub(crate) refocusing: Mutex<std::collections::HashSet<(u64, String)>>,
     #[cfg(feature = "real-gpui")]
     pub(crate) element_bounds: Mutex<HashMap<(u64, String), crate::event::ElementBoundsGeometry>>,
     #[cfg(feature = "real-gpui")]
@@ -57,6 +68,9 @@ pub(crate) struct RuntimeState {
     /// `title` tooltips waiting or shown, by (window, element id).
     #[cfg(feature = "real-gpui")]
     pub(crate) tooltips: crate::element::tooltip::Tooltips,
+    /// Each window's latest one-off announcement (`GPUI.Runtime.announce/4`).
+    #[cfg(feature = "real-gpui")]
+    pub(crate) announcements: crate::announce::Announcements,
     /// Layout recording for `GPUI.Inspector`.
     #[cfg(feature = "real-gpui")]
     pub(crate) inspector: crate::inspect::Inspector,
@@ -77,6 +91,8 @@ impl RuntimeState {
     pub(crate) fn new() -> Self {
         Self {
             events: Mutex::new(Vec::new()),
+            event_sequence: std::sync::atomic::AtomicU64::new(0),
+            delivered_events: std::sync::atomic::AtomicU64::new(0),
             #[cfg(feature = "components")]
             component_host: OnceLock::new(),
             #[cfg(feature = "real-gpui")]
@@ -86,6 +102,8 @@ impl RuntimeState {
             #[cfg(feature = "real-gpui")]
             input_values: Mutex::new(HashMap::new()),
             #[cfg(feature = "real-gpui")]
+            text_fields: Mutex::new(HashMap::new()),
+            #[cfg(feature = "real-gpui")]
             focus_requests: Mutex::new(HashMap::new()),
             #[cfg(feature = "real-gpui")]
             focus_bindings: Mutex::new(HashMap::new()),
@@ -93,6 +111,8 @@ impl RuntimeState {
             focus_observers: Mutex::new(std::collections::HashSet::new()),
             #[cfg(feature = "real-gpui")]
             focus_handles: Mutex::new(HashMap::new()),
+            #[cfg(feature = "real-gpui")]
+            refocusing: Mutex::new(std::collections::HashSet::new()),
             #[cfg(feature = "real-gpui")]
             element_bounds: Mutex::new(HashMap::new()),
             #[cfg(feature = "real-gpui")]
@@ -103,6 +123,8 @@ impl RuntimeState {
             pointer_held: Mutex::new(std::collections::HashMap::new()),
             #[cfg(feature = "real-gpui")]
             tooltips: crate::element::tooltip::Tooltips::default(),
+            #[cfg(feature = "real-gpui")]
+            announcements: crate::announce::Announcements::default(),
             #[cfg(feature = "real-gpui")]
             inspector: crate::inspect::Inspector::new(),
             #[cfg(feature = "real-gpui")]
@@ -121,6 +143,31 @@ impl RuntimeState {
                 crate::component_host::NifComponentEventSink::new(self.clone()),
             ))
         })
+    }
+
+    /// The sequence number of an event just queued, `events` lock held.
+    pub(crate) fn next_event_sequence(&self) -> u64 {
+        self.event_sequence
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel)
+            + 1
+    }
+
+    /// Takes the queued events for the view. A tree the view renders after handling them
+    /// has seen every event up to `delivered_events`.
+    pub(crate) fn take_events(&self) -> Option<Vec<NativeEvent>> {
+        let mut events = self.events.lock().ok()?;
+        self.delivered_events.store(
+            self.event_sequence
+                .load(std::sync::atomic::Ordering::Acquire),
+            std::sync::atomic::Ordering::Release,
+        );
+        Some(std::mem::take(&mut *events))
+    }
+
+    /// The sequence number of the last event the view has been given.
+    pub(crate) fn delivered_events(&self) -> u64 {
+        self.delivered_events
+            .load(std::sync::atomic::Ordering::Acquire)
     }
 
     /// The display's UI scale: how much bigger than written its templates' lengths are.

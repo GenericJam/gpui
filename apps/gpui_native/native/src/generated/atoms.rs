@@ -10,17 +10,17 @@ mod atoms {
         accessibility_orientation = "accessibility_orientation", accessibility_role =
         "accessibility_role", accessibility_selected = "accessibility_selected",
         accessibility_value = "accessibility_value", active = "active", align = "align",
-        align_items = "align_items", alignment = "alignment", anchor = "anchor",
-        appearance = "appearance", attrs = "attrs", auto_grow = "auto_grow", background =
-        "background", block_projections = "block_projections", blur = "blur",
-        border_color = "border_color", border_radius = "border_radius", border_width =
-        "border_width", bordered = "bordered", bottom = "bottom", bounds = "bounds",
-        branch = "branch", buffer = "buffer", cancelled = "cancelled", cell_change =
-        "cell_change", change = "change", checked = "checked", children = "children",
-        cleanable = "cleanable", click = "click", clipboard = "clipboard", clipboard_text
-        = "clipboard_text", clipboard_write = "clipboard_write", closable = "closable",
-        close_button = "close_button", collapsed = "collapsed", collapsible =
-        "collapsible", color = "color", command = "command", commands = "commands",
+        align_items = "align_items", alignment = "alignment", alt = "alt", anchor =
+        "anchor", appearance = "appearance", attrs = "attrs", auto_grow = "auto_grow",
+        background = "background", block_projections = "block_projections", blur =
+        "blur", border_color = "border_color", border_radius = "border_radius",
+        border_width = "border_width", bordered = "bordered", bottom = "bottom", bounds =
+        "bounds", branch = "branch", buffer = "buffer", cancelled = "cancelled",
+        cell_change = "cell_change", change = "change", checked = "checked", children =
+        "children", cleanable = "cleanable", click = "click", clipboard = "clipboard",
+        clipboard_text = "clipboard_text", clipboard_write = "clipboard_write", closable
+        = "closable", close_button = "close_button", collapsed = "collapsed", collapsible
+        = "collapsible", color = "color", command = "command", commands = "commands",
         compact = "compact", content = "content", copy = "copy", cursor = "cursor", dark
         = "dark", dashed = "dashed", data = "data", decorations = "decorations", delay =
         "delay", disabled = "disabled", display = "display", drag_enter = "drag_enter",
@@ -33,18 +33,18 @@ mod atoms {
         "flex_grow", flex_shrink = "flex_shrink", flex_wrap = "flex_wrap", focus =
         "focus", focus_request = "focus_request", follow = "follow", follow_request =
         "follow_request", font_size = "font_size", font_weight = "font_weight", format =
-        "format", gap = "gap", geometry = "geometry", geometry_ranges =
-        "geometry_ranges", gpui_component = "gpui_component", hard_tabs = "hard_tabs",
-        header_height = "header_height", headless = "headless", height = "height",
-        hit_test = "hit_test", hoverable = "hoverable", id = "id", indeterminate =
-        "indeterminate", inline_projections = "inline_projections", inset = "inset",
-        inset_x = "inset_x", inset_y = "inset_y", invalid_position = "invalid_position",
-        invalid_range = "invalid_range", invalid_selection = "invalid_selection",
-        item_drag_end = "item_drag_end", item_drag_over = "item_drag_over",
-        item_drag_start = "item_drag_start", item_drop = "item_drop", item_height =
-        "item_height", justify_content = "justify_content", keyboard = "keyboard",
-        keydown = "keydown", keyup = "keyup", kind = "kind", label = "label", last =
-        "last", left = "left", level = "level", light = "light", line_height =
+        "format", gap = "gap", gap_x = "gap_x", gap_y = "gap_y", geometry = "geometry",
+        geometry_ranges = "geometry_ranges", gpui_component = "gpui_component", hard_tabs
+        = "hard_tabs", header_height = "header_height", headless = "headless", height =
+        "height", hit_test = "hit_test", hoverable = "hoverable", id = "id",
+        indeterminate = "indeterminate", inline_projections = "inline_projections", inset
+        = "inset", inset_x = "inset_x", inset_y = "inset_y", invalid_position =
+        "invalid_position", invalid_range = "invalid_range", invalid_selection =
+        "invalid_selection", item_drag_end = "item_drag_end", item_drag_over =
+        "item_drag_over", item_drag_start = "item_drag_start", item_drop = "item_drop",
+        item_height = "item_height", justify_content = "justify_content", keyboard =
+        "keyboard", keydown = "keydown", keyup = "keyup", kind = "kind", label = "label",
+        last = "last", left = "left", level = "level", light = "light", line_height =
         "line_height", link = "link", loading = "loading", margin = "margin",
         margin_bottom = "margin_bottom", margin_left = "margin_left", margin_right =
         "margin_right", margin_top = "margin_top", margin_x = "margin_x", margin_y =
@@ -57,30 +57,31 @@ mod atoms {
         = "motion_easing", motion_from_opacity = "motion_from_opacity", motion_from_x =
         "motion_from_x", motion_from_y = "motion_from_y", motion_policy =
         "motion_policy", motion_request = "motion_request", multiline = "multiline",
-        multiple = "multiple", name = "name", nil = "nil", nothing_to_redo =
-        "nothing_to_redo", nothing_to_undo = "nothing_to_undo", number = "number", offset
-        = "offset", offset_x = "offset_x", offset_y = "offset_y", ok = "ok", opacity =
-        "opacity", open = "open", operation_id = "operation_id", options = "options",
-        orientation = "orientation", outline = "outline", overdraw = "overdraw", overflow
-        = "overflow", overlapping_edits = "overlapping_edits", overlay = "overlay",
-        overscan = "overscan", padding = "padding", padding_bottom = "padding_bottom",
-        padding_left = "padding_left", padding_right = "padding_right", padding_top =
-        "padding_top", padding_x = "padding_x", padding_y = "padding_y", parent_id =
-        "parent_id", phx_blur = "phx-blur", phx_bounds_change = "phx-bounds-change",
-        phx_cell_change = "phx-cell-change", phx_change = "phx-change", phx_click =
-        "phx-click", phx_clipboard_read = "phx-clipboard-read", phx_clipboard_write =
-        "phx-clipboard-write", phx_copy = "phx-copy", phx_drag_enter = "phx-drag-enter",
-        phx_drag_leave = "phx-drag-leave", phx_drag_move = "phx-drag-move", phx_drop =
-        "phx-drop", phx_file_read = "phx-file-read", phx_focus = "phx-focus",
-        phx_geometry_change = "phx-geometry-change", phx_hit_test = "phx-hit-test",
-        phx_item_drag_end = "phx-item-drag-end", phx_item_drag_over =
-        "phx-item-drag-over", phx_item_drag_start = "phx-item-drag-start", phx_item_drop
-        = "phx-item-drop", phx_keydown = "phx-keydown", phx_keyup = "phx-keyup", phx_link
-        = "phx-link", phx_pointer = "phx-pointer", phx_range = "phx-range",
-        phx_range_geometry_change = "phx-range-geometry-change", phx_release =
-        "phx-release", phx_search = "phx-search", phx_select = "phx-select",
-        phx_selection_change = "phx-selection-change", phx_sort = "phx-sort", phx_submit
-        = "phx-submit", phx_toggle = "phx-toggle", phx_transaction = "phx-transaction",
+        multiple = "multiple", name = "name", newlines = "newlines", nil = "nil",
+        nothing_to_redo = "nothing_to_redo", nothing_to_undo = "nothing_to_undo", number
+        = "number", offset = "offset", offset_x = "offset_x", offset_y = "offset_y", ok =
+        "ok", opacity = "opacity", open = "open", operation_id = "operation_id", options
+        = "options", orientation = "orientation", outline = "outline", overdraw =
+        "overdraw", overflow = "overflow", overlapping_edits = "overlapping_edits",
+        overlay = "overlay", overscan = "overscan", padding = "padding", padding_bottom =
+        "padding_bottom", padding_left = "padding_left", padding_right = "padding_right",
+        padding_top = "padding_top", padding_x = "padding_x", padding_y = "padding_y",
+        parent_id = "parent_id", phx_blur = "phx-blur", phx_bounds_change =
+        "phx-bounds-change", phx_cell_change = "phx-cell-change", phx_change =
+        "phx-change", phx_click = "phx-click", phx_clipboard_read = "phx-clipboard-read",
+        phx_clipboard_write = "phx-clipboard-write", phx_copy = "phx-copy",
+        phx_drag_enter = "phx-drag-enter", phx_drag_leave = "phx-drag-leave",
+        phx_drag_move = "phx-drag-move", phx_drop = "phx-drop", phx_file_read =
+        "phx-file-read", phx_focus = "phx-focus", phx_geometry_change =
+        "phx-geometry-change", phx_hit_test = "phx-hit-test", phx_item_drag_end =
+        "phx-item-drag-end", phx_item_drag_over = "phx-item-drag-over",
+        phx_item_drag_start = "phx-item-drag-start", phx_item_drop = "phx-item-drop",
+        phx_keydown = "phx-keydown", phx_keyup = "phx-keyup", phx_link = "phx-link",
+        phx_pointer = "phx-pointer", phx_range = "phx-range", phx_range_geometry_change =
+        "phx-range-geometry-change", phx_release = "phx-release", phx_search =
+        "phx-search", phx_select = "phx-select", phx_selection_change =
+        "phx-selection-change", phx_sort = "phx-sort", phx_submit = "phx-submit",
+        phx_toggle = "phx-toggle", phx_transaction = "phx-transaction",
         phx_viewport_change = "phx-viewport-change", placeholder = "placeholder", pointer
         = "pointer", position = "position", position_mode = "position_mode", position_x =
         "position_x", position_y = "position_y", priority = "priority", range = "range",

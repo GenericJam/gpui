@@ -122,6 +122,11 @@ pub(crate) fn apply_click_event(
         let element = if enabled {
             element
                 .on_click(move |click, window, cx| {
+                    // Enter and Space already clicked it on key down (above); gpui's own
+                    // keyboard click on their release would click it a second time.
+                    if activatable && click.is_keyboard() {
+                        return;
+                    }
                     emit_click_event_with_modifiers(
                         &pointer_runtime,
                         window_id,

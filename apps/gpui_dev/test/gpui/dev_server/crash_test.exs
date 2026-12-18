@@ -79,6 +79,28 @@ defmodule GPUI.DevServer.CrashTest do
                "GPUI test crash: a deliberate panic (test_crash)"
   end
 
+  test "a fatal signal another process sent says so, rather than reading as a fault" do
+    lines = [
+      "GPUI fatal signal SIGSEGV (11) in thread 'main'",
+      "sent by process 31337 (si_code 0): not a fault in this process",
+      "crash report: /tmp/gpui-crashes/gpui-crash-4242-fatal.txt",
+      "backtrace:",
+      "0   gpui_nif.so  0x1 gpui_nif::crash::fatal::handler"
+    ]
+
+    assert [%{kind: "signal", signal: "SIGSEGV", sent_by: 31_337} = sent] =
+             Crash.parse(lines)
+
+    assert Crash.summary(sent) ==
+             "signal SIGSEGV sent by process 31337 (thread 'main' got it): " <>
+               "not a crash in the app's code"
+
+    # A real fault has no sender.
+    [fault] = Crash.parse(List.delete_at(lines, 1))
+    refute Map.has_key?(fault, :sent_by)
+    assert Crash.summary(fault) == "fatal signal SIGSEGV in thread 'main'"
+  end
+
   test "a panic a NIF call recovered from (Rust's own message) is no report" do
     lines = [
       "thread '<unnamed>' panicked at src/crash.rs:414:20:",

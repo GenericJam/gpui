@@ -20,8 +20,12 @@ defmodule GPUI.Test.Native.LiveRegionTest do
     assert %{role: "status", live: "polite"} = empty = accessible(ui, "status")
     refute Map.has_key?(empty, :name)
 
+    # The text is the region's value too: macOS announces a live region's value, Windows
+    # and Linux its name.
     render(ui, StatusView, status: "Saved", saves: 1)
-    assert aria_snapshot(ui, within: "status") == ~s(- status "Saved" #status [live=polite]\n)
+
+    assert aria_snapshot(ui, within: "status") ==
+             ~s(- status "Saved" #status [live=polite]: Saved\n)
 
     # A re-render that leaves the region's text alone leaves its name alone: nothing new
     # to announce.

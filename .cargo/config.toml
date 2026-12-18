@@ -1,7 +1,9 @@
 [build]
-# Windows cannot execute the repository's Bash wrapper. Maintainers and CI can
-# override this with CARGO_BUILD_RUSTC_WRAPPER="" for native MSVC builds.
-rustc-wrapper = ".githooks/rustc-wrapper"
+# No rustc-wrapper here: Cargo applies this file to every build under this directory,
+# applications' path dependencies on GPUI included, and Windows can't run a shell
+# script. To cache compilation with zccache, opt in from your shell or your own
+# ~/.cargo/config.toml (see apps/gpui/guides/deployment/native-builds.md):
+#   export RUSTC_WRAPPER="$PWD/.githooks/rustc-wrapper"
 incremental = false
 
 [env]

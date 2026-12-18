@@ -2,8 +2,37 @@
 
 ## Unreleased
 
+### Fixed
+
+- A controlled `UI.input` (and select, combobox, slider, popover, dialog and dropdown
+  menu) shows the value the view renders after handling an edit, also when the view
+  answers with its previous value to refuse or normalise it. Renders drawn before the
+  view saw an edit still leave the edit alone.
+- A controlled update to a focused `UI.input` replaces only the text that changed: the
+  caret stays where it was (moved with the text around it) and the change can be undone
+  with the typing around it, instead of the caret jumping to the start and undo being
+  cleared.
+- Changing a focused multi-line `UI.input`'s `min_lines`, `max_lines`, `submit_policy`
+  or `newlines` keeps the focus without sending `phx-blur` and `phx-focus`.
+
 ### Added
 
+- Radios built from generic elements (`accessibility_role="radio"` with an `id` and
+  `phx-click`, such as the `<button>`s of a segmented control) inside an
+  `accessibility_role="group"` are one radio group: one Tab stop at the checked radio,
+  arrow keys click the next or previous enabled one, the focus follows the check.
+  A `<button>` keeps the role its template gives it.
+- `UI.button` registers its focus handle under its id and records the `focus` feature, so
+  the inspector focuses it by id and `tab_order` / `a11y_audit` identify its Tab stop
+  (vendored gpui-component `Button::focus_handle`).
+- One-off announcements (`GPUI.Runtime.announce/4`): a live node of the window's own per
+  announcement, announced by AccessKit's macOS, Windows and AT-SPI adapters as it appears.
+  Live regions also carry their name as their value, which macOS announces.
+- One Esc does one thing: with a `title` tooltip showing it only hides the tooltip; Esc a
+  window shortcut handled no longer also releases the keyboard focus.
+- Linux X11 without a window manager (Xvfb): activating a window (the inspector's
+  `activate`, `GPUI.Display.Native.activate/2`) gives it the input focus itself, so it
+  becomes active and element focus changes reach `phx-focus` / `phx-blur`.
 - Streamed image resources (`GPUI.Display.Native.open_stream/3`): a pushed frame's
   binary is kept, not copied, until the stream's own decoder thread converts the latest
   one to BGRA (JPEG through zune-jpeg; NV12 and YUY2 as BT.601 limited range) and the
@@ -132,6 +161,57 @@
 
 ### Fixed
 
+- A window is never larger than the screen's work area (less taskbars, docks and panels,
+  with room for a system title bar) and opens centered in it, on Linux too, where a
+  `size(1280, 800)` window at a UI scale of 1.5 opened 1920x1200 at (-318, -200) on a
+  1280x800 screen. A window growing to its minimum size at a new UI scale grows only as
+  far as its screen holds and moves back onto it (macOS, Windows, X11; on Wayland it
+  only grows).
+- The minimum size the user can resize a window to follows the UI scale on X11 (the
+  window's `WM_NORMAL_HINTS`) and Windows too, not only on macOS; it stayed the one
+  the window opened at.
+- Linux without a portal reads GNOME's text scaling factor again: inside the BEAM,
+  which ignores `SIGCHLD`, `gsettings`' exit status can't be collected, and the answer
+  it printed was thrown away (`system_text_scale/0` read `1.0`).
+- Linux without a display (neither `DISPLAY` nor `WAYLAND_DISPLAY`), where GPUI runs its
+  headless platform and windows draw nothing: the inspector's `capabilities` reports
+  `screenshot: false` (`c:GPUI.Display.capture_support/1`), `windows` names the platform
+  `headless` instead of `unknown`, and a screenshot fails saying a display is needed
+  instead of "render_to_image not implemented".
+- The inspector's `windows` reports each window's `size` now (`content_width` /
+  `content_height` from `inspect_window`), not the template's opening size.
+- A source build on Windows works without `CARGO_BUILD_RUSTC_WRAPPER=""`: the
+  repository's `.cargo/config.toml` no longer sets a shell-script `rustc-wrapper`, which
+  Windows can't run (it also applied to applications depending on GPUI by path).
+- A source build on Windows without Developer Mode loads its NIF: Mix copies `priv`
+  into `_build` there instead of linking it, and the renamed
+  `gpui_nif_<variant>.dll` now goes into that copy too (it failed with "The specified
+  module could not be found").
+- A source build checks for `cargo`, and on Windows for the Visual Studio C++ build
+  tools, before starting Rustler, and otherwise stops naming what to install (it failed
+  with `System.cmd("cargo", …)` `:enoent` or a linker error).
+- Builds no longer warn "patch for the non root package will be ignored": the crate's
+  `[patch]` tables for source builds of the Hex package moved to
+  `native/.cargo/config.toml`, which Cargo reads there and the repository's workspace
+  doesn't need.
+- A fatal signal another process sent (`kill -SEGV PID`) is reported as sent, with that
+  process's id (`sent by process N`), instead of as a fault in the app; macOS reports a
+  sent SIGSEGV or SIGBUS as a fault, so there only other signals say so.
+- A picture or a panel inside a `rounded-* overflow-hidden` element gets the element's
+  rounded corners where it reaches into them (they were square: gpui clips to
+  rectangles). The patched gpui keeps the element's inner corner radii while its
+  children paint and rounds the corners of images and quads that fill them
+  (`compat/gpui/PATCHES.md`); text, SVGs and paths are still clipped to the rectangle.
+  `rounded-*` on an `img` rounds the picture itself.
+- Text wrapping never breaks next to a no-break space (U+00A0, U+202F, U+2007), word
+  joiner (U+2060) or non-breaking hyphen, and a line never starts with a separator
+  (`·`, `•`, `–`, `—`…): `Saved to Documents\u00A0·\u00A0ready` no longer leaves a
+  dangling `·` at the start of a line. CJK text wraps between characters as before.
+- `UI.select`: disabled options (gpui-component's list gains
+  `ListDelegate::is_item_enabled`, `compat/gpui-component/README.md`); the select's
+  focus handle is registered under its id, so the inspector layout reports it focused;
+  an open select's options record themselves in the inspector layout as parts of the
+  select (`owner`, `tag: "ui_select_option"`, their `value`).
 - A `<button>`'s default padding, rounding and cursor are applied before the element's
   own styles, so the template's classes (`px-1`, `py-0`, `rounded-none`…) override them.
 - `mix gpui.test.native` started in `apps/gpui_native` says to run it from the

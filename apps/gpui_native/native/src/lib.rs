@@ -21,6 +21,8 @@ mod component_options;
 #[cfg(feature = "components")]
 use component_options::{radio_options_to_owner, select_options_to_owner};
 #[cfg(feature = "real-gpui")]
+mod announce;
+#[cfg(feature = "real-gpui")]
 mod clock;
 mod crash;
 #[cfg(not(feature = "real-gpui"))]
@@ -39,7 +41,10 @@ mod input;
 #[cfg(feature = "real-gpui")]
 mod inspect;
 #[cfg(feature = "real-gpui")]
-use inspect::{capture_window_impl, inject_input_impl, inspect_layout_impl, inspect_window_impl};
+use inspect::{
+    capture_support_impl, capture_window_impl, inject_input_impl, inspect_layout_impl,
+    inspect_window_impl,
+};
 mod native_test;
 #[cfg(feature = "real-gpui")]
 mod perf;
@@ -69,6 +74,10 @@ use system_text_scale::text_scale_impl;
 mod environment;
 #[cfg(feature = "real-gpui")]
 use environment::{appearance_impl, clipboard_impl};
+#[cfg(all(test, feature = "real-gpui"))]
+mod line_wrap_tests;
+#[cfg(all(test, feature = "real-gpui"))]
+mod rounded_clip_tests;
 mod text_buffer;
 #[cfg(feature = "real-gpui")]
 mod ui_scale;
@@ -76,6 +85,8 @@ mod ui_scale;
 mod window_codec;
 #[cfg(not(feature = "real-gpui"))]
 use disabled::*;
+#[cfg(feature = "components")]
+use event::push_event_sequenced;
 use event::{
     decode_event_value, encode_native_event, push_event, EventValue, InputKind, NativeEvent,
 };

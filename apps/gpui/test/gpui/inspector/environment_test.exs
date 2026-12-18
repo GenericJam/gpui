@@ -33,6 +33,32 @@ defmodule GPUI.Inspector.EnvironmentTest do
     defp reply({:clipboard, _request}), do: %{text: "copied"}
   end
 
+  # A display whose focused text field copies on the copy shortcut, as a native one does:
+  # onto the clipboard, without an event for the app.
+  defmodule CopyingDisplay do
+    @behaviour GPUI.Display
+
+    @impl GPUI.Display
+    defdelegate start_link(opts), to: GPUI.Test.Display
+    @impl GPUI.Display
+    defdelegate sync(display, snapshot), to: GPUI.Test.Display
+    @impl GPUI.Display
+    defdelegate drain_events(display), to: GPUI.Test.Display
+    @impl GPUI.Display
+    defdelegate inject_event(display, event), to: GPUI.Test.Display
+
+    @impl GPUI.Display
+    def inject_input(_display, _window_id, %{kind: "key", key: "secondary-c"}) do
+      :persistent_term.put({__MODULE__, :clipboard}, "Ada Lovelace")
+    end
+
+    def inject_input(_display, _window_id, _input), do: :ok
+
+    @impl GPUI.Display
+    def environment(_display, {:clipboard, :get}),
+      do: {:ok, %{text: :persistent_term.get({__MODULE__, :clipboard}, nil)}}
+  end
+
   defmodule ScaleView do
     use GPUI.View
 
@@ -53,7 +79,19 @@ defmodule GPUI.Inspector.EnvironmentTest do
 
   setup do
     :persistent_term.put({EnvironmentDisplay, :owner}, self())
+    :persistent_term.erase({CopyingDisplay, :clipboard})
     :ok
+  end
+
+  test "a shortcut that copies says so, though the app heard nothing" do
+    runtime = start_runtime!(ScaleApp, display: CopyingDisplay)
+
+    assert %{events: [], effect: %{verdict: "copied to the clipboard"}} =
+             Inspector.press(runtime, "primary-c")
+
+    # Copying what the clipboard already holds changes nothing to see.
+    assert %{effect: %{verdict: "no effect: nothing handled"}} =
+             Inspector.press(runtime, "primary-c")
   end
 
   test "the endpoint's arguments become the display's requests" do

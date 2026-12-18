@@ -1143,6 +1143,134 @@ pub fn observe_platform_input(observer: fn(&PlatformInput, &Window)) {
     let _ = PLATFORM_INPUT_OBSERVER.set(observer);
 }
 
+// GPUI-ELIXIR PATCH: rounded overflow clips.
+/// The rounded rectangle an element that hides its overflow and rounds its corners clips
+/// its content to: the content mask's rectangle with the element's inner corner radii
+/// (the outer radii less the border the mask leaves out, as CSS does).
+///
+/// Content masks are rectangles, so primitives painted inside take extra corner radii
+/// from it instead (`round`).
+#[derive(Clone, Copy, Debug)]
+pub struct RoundedClip {
+    bounds: Bounds<Pixels>,
+    corner_radii: Corners<Pixels>,
+}
+
+impl RoundedClip {
+    /// How far a primitive's corner may stick out of the clip's corner and still count as
+    /// filling it (layout rounding); a primitive reaching further keeps its own corners,
+    /// which the content mask cuts off.
+    const SLACK: Pixels = px(0.5);
+
+    /// A clip to `bounds` with `corner_radii`.
+    pub fn new(bounds: Bounds<Pixels>, corner_radii: Corners<Pixels>) -> Self {
+        Self {
+            bounds,
+            corner_radii,
+        }
+    }
+
+    /// The clip of an element at `bounds` with `style`, whose content mask is `mask`:
+    /// `None` unless it hides its overflow both ways and rounds a corner.
+    fn for_style(
+        style: &Style,
+        bounds: Bounds<Pixels>,
+        mask: Bounds<Pixels>,
+        rem_size: Pixels,
+    ) -> Option<Self> {
+        if style.overflow.x == crate::Overflow::Visible
+            || style.overflow.y == crate::Overflow::Visible
+        {
+            return None;
+        }
+
+        let outer = style
+            .corner_radii
+            .to_pixels(rem_size)
+            .clamp_radii_for_quad_size(bounds.size);
+        let (left, top) = (mask.left() - bounds.left(), mask.top() - bounds.top());
+        let (right, bottom) = (
+            bounds.right() - mask.right(),
+            bounds.bottom() - mask.bottom(),
+        );
+        let inner = |radius: Pixels, x: Pixels, y: Pixels| (radius - x.max(y)).max(px(0.));
+        let corner_radii = Corners {
+            top_left: inner(outer.top_left, left, top),
+            top_right: inner(outer.top_right, right, top),
+            bottom_right: inner(outer.bottom_right, right, bottom),
+            bottom_left: inner(outer.bottom_left, left, bottom),
+        };
+
+        (corner_radii != Corners::default()).then(|| Self::new(mask, corner_radii))
+    }
+
+    /// `radii` for a primitive at `bounds` painted inside this clip. A corner of the
+    /// primitive that lies outside the clip's arc gets the largest radius whose rounding
+    /// removes nothing inside the arc: the clip's radius when the corners coincide, less
+    /// as the corner moves in (a corner rounding can't follow another circle exactly, so
+    /// a sliver outside the arc may stay visible, but nothing inside it is cut). A corner
+    /// inside the rounded shape, beside the clip's straight edges, or sticking out of
+    /// the clip (cut by the content mask) keeps its radius.
+    pub fn round(&self, bounds: Bounds<Pixels>, radii: Corners<Pixels>) -> Corners<Pixels> {
+        let clip = self.bounds;
+        let max_radius = bounds.size.width.min(bounds.size.height) / 2.;
+        let corner = |radius: Pixels, clip_radius: Pixels, x: Pixels, y: Pixels| {
+            if x < -Self::SLACK || y < -Self::SLACK {
+                return radius;
+            }
+            let arc = px(Self::arc_radius(
+                f32::from(clip_radius),
+                f32::from(x).max(0.),
+                f32::from(y).max(0.),
+            ));
+            radius.max(arc.min(max_radius))
+        };
+
+        Corners {
+            top_left: corner(
+                radii.top_left,
+                self.corner_radii.top_left,
+                bounds.left() - clip.left(),
+                bounds.top() - clip.top(),
+            ),
+            top_right: corner(
+                radii.top_right,
+                self.corner_radii.top_right,
+                clip.right() - bounds.right(),
+                bounds.top() - clip.top(),
+            ),
+            bottom_right: corner(
+                radii.bottom_right,
+                self.corner_radii.bottom_right,
+                clip.right() - bounds.right(),
+                clip.bottom() - bounds.bottom(),
+            ),
+            bottom_left: corner(
+                radii.bottom_left,
+                self.corner_radii.bottom_left,
+                bounds.left() - clip.left(),
+                clip.bottom() - bounds.bottom(),
+            ),
+        }
+    }
+
+    /// The largest radius `r` for a corner inset `x` and `y` (both >= 0) from a clip
+    /// corner of radius `clip_radius` whose rounding cuts nothing inside the clip's arc;
+    /// 0 or less when the corner isn't outside the arc.
+    ///
+    /// With `u = R - min(x, y)` and `v = R - max(x, y)` (the corner's offsets from the
+    /// arc's centre), the corner's arc stays outside the clip's while
+    /// `r^2 - 2ur + u^2 + v^2 - R^2 >= 0`, so `r = u - sqrt(R^2 - v^2)`: `R` for a
+    /// corner on the clip's, `<= 0` for one inside the arc (`u^2 + v^2 <= R^2`).
+    fn arc_radius(clip_radius: f32, x: f32, y: f32) -> f32 {
+        let (u, v) = (clip_radius - x.min(y), clip_radius - x.max(y));
+        if v <= 0. {
+            return 0.;
+        }
+        u - (clip_radius * clip_radius - v * v).sqrt()
+    }
+}
+
 /// Holds the state for a specific window.
 pub struct Window {
     pub(crate) handle: AnyWindowHandle,
@@ -1170,6 +1298,8 @@ pub struct Window {
     pub(crate) element_offset_stack: Vec<Point<Pixels>>,
     pub(crate) element_opacity: f32,
     pub(crate) content_mask_stack: Vec<ContentMask<Pixels>>,
+    // GPUI-ELIXIR PATCH: rounded overflow clips around what is being painted.
+    rounded_clip_stack: Vec<RoundedClip>,
     pub(crate) requested_autoscroll: Option<Bounds<Pixels>>,
     /// The [`TextInputConfiguration`] most recently forwarded to the platform
     /// window, so that only actual changes are forwarded (reconfiguring a live
@@ -1877,6 +2007,7 @@ impl Window {
             rendered_entity_stack: Vec::new(),
             element_offset_stack: Vec::new(),
             content_mask_stack: Vec::new(),
+            rounded_clip_stack: Vec::new(),
             element_opacity: 1.0,
             requested_autoscroll: None,
             last_text_input_configuration: None,
@@ -3751,6 +3882,46 @@ impl Window {
         self.element_opacity
     }
 
+    // GPUI-ELIXIR PATCH: rounded overflow clips.
+    /// Paint with `style`'s overflow clip for an element at `bounds`: its content mask
+    /// (`Style::overflow_mask`) and, when the style also rounds its corners, a rounded
+    /// clip. Content masks are rectangles, so images and quads painted inside take their
+    /// corner radii from the rounded clip where they reach into its corners
+    /// (`clipped_corner_radii`); other primitives are clipped to the rectangle only.
+    pub(crate) fn with_overflow_clip<R>(
+        &mut self,
+        style: &Style,
+        bounds: Bounds<Pixels>,
+        f: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        let mask = style.overflow_mask(bounds, self.rem_size());
+        let rounded = mask
+            .as_ref()
+            .and_then(|mask| RoundedClip::for_style(style, bounds, mask.bounds, self.rem_size()));
+        self.with_content_mask(mask, |window| match rounded {
+            Some(clip) => {
+                window.rounded_clip_stack.push(clip);
+                let result = f(window);
+                window.rounded_clip_stack.pop();
+                result
+            }
+            None => f(window),
+        })
+    }
+
+    // GPUI-ELIXIR PATCH: rounded overflow clips.
+    /// `corner_radii` of a primitive painted at `bounds`, each corner rounded at least as
+    /// much as the rounded overflow clips around it round that place.
+    fn clipped_corner_radii(
+        &self,
+        bounds: Bounds<Pixels>,
+        corner_radii: Corners<Pixels>,
+    ) -> Corners<Pixels> {
+        self.rounded_clip_stack
+            .iter()
+            .fold(corner_radii, |radii, clip| clip.round(bounds, radii))
+    }
+
     /// Obtain the current content mask. This method should only be called during element drawing.
     pub fn content_mask(&self) -> ContentMask<Pixels> {
         self.invalidator.debug_assert_paint_or_prepaint();
@@ -4145,7 +4316,10 @@ impl Window {
             content_mask: self.snapped_content_mask(),
             background: quad.background.opacity(opacity),
             border_color: quad.border_color.opacity(opacity),
-            corner_radii: quad.corner_radii.scale(self.scale_factor()),
+            // GPUI-ELIXIR PATCH: rounded overflow clips.
+            corner_radii: self
+                .clipped_corner_radii(quad.bounds, quad.corner_radii)
+                .scale(self.scale_factor()),
             border_widths: snapped_border_widths,
             border_style: quad.border_style,
         };
@@ -4603,7 +4777,9 @@ impl Window {
         };
 
         let content_mask = self.snapped_content_mask();
-        let corner_radii = corner_radii
+        // GPUI-ELIXIR PATCH: rounded overflow clips.
+        let corner_radii = self
+            .clipped_corner_radii(visible_bounds, corner_radii)
             .clamp_radii_for_quad_size(visible_bounds.size)
             .scale(self.scale_factor());
         let opacity = self.element_opacity();

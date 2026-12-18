@@ -276,6 +276,7 @@ generate "native-stubs", "apps/gpui/lib/gpui/native/generated.ex" do
           activate_window: MetaAST.function!(GPUI.Codegen.Native.Window, :activate_window),
           request_window_attention:
             MetaAST.function!(GPUI.Codegen.Native.Window, :request_window_attention),
+          announce: MetaAST.function!(GPUI.Codegen.Native.Window, :announce),
           prompt_path: MetaAST.function!(GPUI.Codegen.Native.Window, :prompt_path),
           system_open: MetaAST.function!(GPUI.Codegen.Native.Window, :system_open),
           inspect_layout: MetaAST.function!(GPUI.Codegen.Native.Window, :inspect_layout),
@@ -284,6 +285,7 @@ generate "native-stubs", "apps/gpui/lib/gpui/native/generated.ex" do
           capture_window: MetaAST.function!(GPUI.Codegen.Native.Window, :capture_window),
           clock: MetaAST.function!(GPUI.Codegen.Native.Window, :clock),
           text_scale: MetaAST.function!(GPUI.Codegen.Native.Window, :text_scale),
+          capture_support: MetaAST.function!(GPUI.Codegen.Native.Window, :capture_support),
           appearance: MetaAST.function!(GPUI.Codegen.Native.Window, :appearance),
           clipboard: MetaAST.function!(GPUI.Codegen.Native.Window, :clipboard),
           frame_times: MetaAST.function!(GPUI.Codegen.Native.Window, :frame_times),

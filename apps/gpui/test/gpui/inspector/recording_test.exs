@@ -173,6 +173,35 @@ defmodule GPUI.Inspector.RecordingTest do
              ]
     end
 
+    test "the key or press ending the typing says what was typed, past a lagging value" do
+      # The value read while typing lags behind the keys (the view hadn't rendered the
+      # rest yet); Enter and the click arrive with what the field held.
+      for ending <- [
+            [Map.put(key("enter", "\r", @email), :field_value, "Rent note")],
+            press("save", {5, 40}) |> List.update_at(0, &Map.put(&1, :field_value, "Rent note"))
+          ] do
+        steps =
+          record(
+            keys("Rent note", @email) ++
+              [%{kind: :value, target: "email", value: "R"}] ++ ending
+          )
+
+        assert [%{"cmd" => "fill", "args" => %{"target" => "email", "text" => "Rent note"}} | _] =
+                 steps
+      end
+    end
+
+    test "a press in another window doesn't lend its field's text to the fill" do
+      other = press("search", {5, 5}, window: 2)
+      ending = List.update_at(other, 0, &Map.put(&1, :field_value, "other window"))
+      steps = record(keys("hi", @email) ++ ending)
+
+      assert [%{"cmd" => "fill", "args" => %{"target" => "email", "text" => "hi"}} | _] = steps
+      state = Enum.reduce(keys("hi", @email), recording(), &Recording.add(&2, &1))
+      refute Recording.field_value?(state, hd(ending))
+      assert Recording.field_value?(state, Map.put(hd(ending), :window, nil))
+    end
+
     test "editing shortcuts inside an input stay part of its fill" do
       observed =
         [key("a", "a", @email, ["cmd"])] ++

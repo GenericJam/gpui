@@ -629,6 +629,46 @@ defmodule GPUI.InspectorTest do
       end
     end
 
+    test "find puts the exact id first; #id is the id, as aria_snapshot writes it",
+         %{form: form} do
+      # Drawn before the Save button, whose id it contains.
+      :persistent_term.put({FormDisplay, :extra}, [
+        FormDisplay.covering("save-draft", {200, 90, 80, 30}, 0)
+      ])
+
+      found = &Enum.map(Inspector.find(form, &1), fn element -> element[:id] || element.text end)
+      assert found.("save") == ["save", "Save", "save-draft"]
+      assert found.("#save") == ["save", "save-draft"]
+
+      assert %{target: ~s(button "Save" #save)} = Inspector.hover(form, "#save")
+
+      # Shell quotes kept in the target: the error says what it names without them.
+      error = assert_raise ArgumentError, fn -> Inspector.hover(form, "'#save'", timeout: 50) end
+
+      assert error.message =~
+               ~s(the quotes are part of it: without them, "#save" is button "Save" #save)
+    end
+
+    @tag form: [language: "rust"]
+    test "a select's node in the tree lists its options, which the closed list doesn't show",
+         %{form: form} do
+      :persistent_term.put({FormDisplay, :extra}, [FormDisplay.language_select()])
+      %{nodes: nodes} = Inspector.aria_snapshot(form, format: :tree)
+
+      flatten = fn nodes, again ->
+        Enum.flat_map(nodes, &[&1 | again.(&1[:children] || [], again)])
+      end
+
+      assert %{role: "combobox", value: "rust", options: options} =
+               nodes |> flatten.(flatten) |> Enum.find(&(&1[:id] == "language"))
+
+      assert Enum.map(options, &Map.take(&1, [:label, :value])) == [
+               %{label: "Rust", value: "rust"},
+               %{label: "Elixir", value: "elixir"},
+               %{label: "Zig", value: "zig"}
+             ]
+    end
+
     @tag form: [saving: true]
     test "an action waits for its target to be enabled and says which check failed",
          %{form: form} do

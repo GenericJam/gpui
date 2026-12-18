@@ -27,7 +27,7 @@ alias GPUI.UI
 
 ## Conditional and repeated elements
 
-`:if` and `:for` work as in HEEx, on elements, components and slot entries:
+`:if`, `:else` and `:for` work on elements, components and slot entries:
 
 ```elixir
 ~GPUI"""
@@ -50,17 +50,46 @@ alias GPUI.UI
   destructure (`:for={{name, count} <- counts}`) and its variables are visible in the
   element's attributes and children. An `:if` on the same element filters the items:
   it is evaluated per item, after the `:for`.
+  `:for` takes one generator and no filters: write `:for={a <- items} :if={a > 1}`
+  rather than `:for={a <- items, a > 1}`.
+- `:else` renders the element when the `:if` sibling right before it (blank lines
+  aside) renders nothing. `:else :if={expr}` continues the chain, and `:else :for={...}`
+  repeats the fallback:
+
+  ```elixir
+  <text :if={status == :saving}>Saving…</text>
+  <text :else :if={status == :saved}>Saved</text>
+  <text :else>Not saved yet</text>
+  ```
+
 - `:key={expr}`, with `:for`, gives each repeated element its `id` (converted with
-  `to_string/1`). Native controls are matched across renders by id, so keyed items keep
-  their state (focus, scroll position, an open list) when the list reorders or when
-  unrelated assigns change.
+  `to_string/1`), in the place of the `:key` attribute, so the element is the same term
+  as one written with `id={to_string(expr)}` there. Native controls are matched across
+  renders by id, so keyed items keep their state (focus, scroll position, an open list)
+  when the list reorders or when unrelated assigns change. A key that is `nil`, or the
+  same as another item's, raises `ArgumentError` naming the template's file and line.
+
+To repeat or show a group of siblings without wrapping them in an element (which would
+change the layout), put them in a `<template>`. It takes only `:if`, `:else` and `:for`,
+and its children take its place in the parent:
+
+```elixir
+<div class="flex flex-wrap items-center gap-x-1">
+  <template :for={{crumb, index} <- Enum.with_index(assigns.crumbs)}>
+    <text :if={index > 0}>/</text>
+    <UI.button id={"crumb-" <> crumb.id} label={crumb.name} phx-click="open_crumb" />
+  </template>
+</div>
+```
 
 They build the same elements as a `for`, or an `if ... else: []`, spliced in with
-`{...}`: on a template's root element, `:for` makes the template a list and a false `:if`
-makes it `[]`, which a parent template splices in like any other. Misuse is a
-compile error: `:for` without a generator or with several, `:key` without `:for`,
-`:key` together with `id`, `:key` on a slot entry, a directive given a string instead
-of `{expr}`, a repeated directive, and any other `:`-attribute.
+`{...}`. On a template's root, `:for` (or a `<template>`) makes the template return a
+list of elements, not one element, and a false `:if` makes it `[]`; a parent template
+splices either in like any other child. Misuse is a compile error: `:for` without a
+generator, with several or with a filter, `:key` without `:for`, `:key` together with
+`id`, `:key` on a slot entry or a `<template>`, `:else` that doesn't follow an `:if`
+sibling, attributes other than directives on a `<template>`, a directive given a string
+instead of `{expr}`, a repeated directive, and any other `:`-attribute.
 
 ## Tags and components
 

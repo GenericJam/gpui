@@ -76,21 +76,11 @@ objc = "0.2"
 [target.'cfg(target_os = "windows")'.dependencies]
 # Headless mode resizes its hidden windows without activating them; the text size setting
 # is read from the registry and watched there (`src/system_text_scale.rs`); crash reports
-# for unhandled exceptions and the process's memory (`src/crash.rs`, `src/perf.rs`). Zed's
-# version.
-windows = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Diagnostics_Debug", "Win32_System_Kernel", "Win32_System_ProcessStatus", "Win32_System_Registry", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
+# for unhandled exceptions and the process's memory (`src/crash.rs`, `src/perf.rs`); a
+# window that grows with the UI scale is kept on its monitor's work area, and its minimum
+# size follows the scale (`src/ui_scale.rs`). Zed's version.
+windows = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_Diagnostics_Debug", "Win32_System_Kernel", "Win32_System_ProcessStatus", "Win32_System_Registry", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
 
-# These patches are declared here, rather than only in the repository workspace,
-# so an unpacked gpui_native Hex package has the same dependency identities when
-# it is compiled from source beside its gpui and gpui_components dependencies.
-[patch.crates-io]
-async-process = { git = "https://github.com/zed-industries/async-process.git", rev = "0b6d6713570af61806e1e5cb40e0f757cb93fd9d" }
-
-[patch."https://github.com/zed-industries/zed"]
-ztracing = { path = "compat/ztracing" }
-gpui_linux = { path = "compat/gpui_linux" }
-gpui_wgpu = { path = "compat/gpui_wgpu" }
-gpui = { path = "compat/gpui" }
-
-[patch."https://github.com/longbridge/gpui-component"]
-gpui-component = { path = "compat/gpui-component" }
+# The workspace root's [patch] tables apply inside the repository. A source build of the
+# Hex package, where this crate is its own root, gets the same ones from
+# .cargo/config.toml beside it (Rustler runs Cargo in this directory).

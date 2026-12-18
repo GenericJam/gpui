@@ -750,11 +750,15 @@ pub(crate) fn decode_image_node<'a>(
 ) -> NifResult<ElementNode> {
     let attrs = decode_element_attrs(term)?;
     let image = decode_image_data(attrs.map_get(atoms::raster())?)?;
+    let label = match non_empty_string_attr(term, atoms::label()) {
+        Some(label) => Some(label),
+        None => non_empty_string_attr(term, atoms::alt()),
+    };
     Ok(
         ElementNode::Image(ImageNode {
             image,
             style: decode_style(term)?,
-            label: non_empty_string_attr(term, atoms::label()),
+            label,
         }),
     )
 }
@@ -999,6 +1003,8 @@ pub(crate) struct StyleAttrs {
     pub(crate) line_height: Option<f32>,
     pub(crate) opacity: Option<f32>,
     pub(crate) gap: Option<f32>,
+    pub(crate) gap_x: Option<f32>,
+    pub(crate) gap_y: Option<f32>,
     pub(crate) padding: Option<f32>,
     pub(crate) padding_x: Option<f32>,
     pub(crate) padding_y: Option<f32>,
@@ -1228,6 +1234,18 @@ pub(crate) fn apply_generated_style_attr<'a>(
             let value = px_value(term);
             let valid = value.is_some();
             attrs.gap = value;
+            valid
+        }
+        value if value == atoms::gap_x() => {
+            let value = px_value(term);
+            let valid = value.is_some();
+            attrs.gap_x = value;
+            valid
+        }
+        value if value == atoms::gap_y() => {
+            let value = px_value(term);
+            let valid = value.is_some();
+            attrs.gap_y = value;
             valid
         }
         value if value == atoms::padding() => {
@@ -1660,6 +1678,18 @@ pub(crate) fn apply_generated_render_styles(
     match style.gap {
         Some(value) => {
             element = element.gap(gpui::px(value));
+        }
+        _ => {}
+    };
+    match style.gap_x {
+        Some(value) => {
+            element = element.gap_x(gpui::px(value));
+        }
+        _ => {}
+    };
+    match style.gap_y {
+        Some(value) => {
+            element = element.gap_y(gpui::px(value));
         }
         _ => {}
     };

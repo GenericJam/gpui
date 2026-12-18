@@ -127,6 +127,19 @@ defmodule GPUI.Inspector.PerfTest do
     assert %{windows: [%{frames: 4}]} = Inspector.perf(runtime)
   end
 
+  test "taking a mark reports the memory the mark holds, after collecting garbage",
+       %{runtime: runtime} do
+    report = Inspector.perf(runtime, mark: "warm")
+    mark = Perf.get_mark(runtime, "warm")
+
+    assert %{after_gc: true, beam_mb: beam_mb, rss_mb: rss_mb} = report.memory
+    assert beam_mb == Float.round(mark.beam_bytes / @mb, 2)
+    assert rss_mb == Float.round(mark.resident_bytes / @mb, 2)
+
+    refute Map.has_key?(Inspector.perf(runtime).memory, :after_gc)
+    assert %{after_gc: true} = Inspector.perf(runtime, gc: true).memory
+  end
+
   test "expect perf passes within its limits and names each one exceeded", %{runtime: runtime} do
     Inspector.perf(runtime, mark: "warm")
     TimedDisplay.draw([5.0, 8.0, 70.0])

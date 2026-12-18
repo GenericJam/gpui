@@ -129,7 +129,8 @@ mix ci
   styling, theme, a visual bug), not for state a text or value `expect` already pins.
   Mask what varies between runs (`"mask": [...]`); animations are finished and the
   caret hidden by default. Baselines are per platform,
-  `test/screenshots/<name>-<darwin|linux|windows>.png` in the app, committed with the
+  `test/screenshots/<name>-<darwin|linux|windows>.png` in the app (`@2x` before `.png`
+  for a 2× display), committed with the
   change: the first run writes a missing one and fails, so look at it and run again.
   After an intended visual change rerun with `mix gpui.smoke --update-screenshots` (or
   `update: true`), look at the rewritten images and commit them; a mismatch's

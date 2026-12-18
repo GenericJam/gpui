@@ -121,6 +121,8 @@ defmodule GPUI.Test.Native.KeyboardFocusReleaseTest do
     press(ui, :space)
     assert_receive {:gpui, ^ui, {:event, %{type: :click, event: "retry"}}}
     refute_received {:gpui, ^ui, {:event, %{type: :command, event: "scan"}}}
+    # Pressed and released: one click, not one for each.
+    refute_received {:gpui, ^ui, {:event, %{type: :click, event: "retry"}}}
 
     press(ui, :escape)
     assert accessible(ui, :focused) == nil
@@ -205,5 +207,41 @@ defmodule GPUI.Test.Native.AccessibleNameTest do
   test "a UI.input carries its id", %{ui: ui} do
     render(ui, ContentView, %{})
     assert %{role: "textbox", name: "Name", value: "Ada"} = accessible(ui, "name-field")
+  end
+end
+
+defmodule GPUI.Test.Native.ButtonFocusTest do
+  use GPUI.Test, native: [size: {320, 120}]
+
+  defmodule ToolbarView do
+    use GPUI.View
+
+    @impl GPUI.View
+    def render(_assigns) do
+      ~GPUI"""
+      <div class="flex gap-2 p-2">
+        <GPUI.UI.button id="save" label="Save" phx-click="save" />
+        <GPUI.UI.button id="cancel" label="Cancel" phx-click="cancel" />
+      </div>
+      """
+    end
+  end
+
+  test "a UI.button is a Tab stop with its id, focused by it, and Enter and Space press it",
+       %{ui: ui} do
+    render(ui, ToolbarView, %{})
+    settle(ui)
+
+    press(ui, :tab)
+    assert %{id: "save", role: "button", name: "Save", focused: true} = accessible(ui, :focused)
+
+    focus(ui, "cancel")
+    assert %{id: "cancel"} = accessible(ui, :focused)
+
+    press(ui, :enter)
+    assert_receive {:gpui, ^ui, {:event, %{type: :click, event: "cancel"}}}
+    press(ui, :space)
+    assert_receive {:gpui, ^ui, {:event, %{type: :click, event: "cancel"}}}
+    refute_receive {:gpui, ^ui, {:event, %{type: :click}}}, 100
   end
 end

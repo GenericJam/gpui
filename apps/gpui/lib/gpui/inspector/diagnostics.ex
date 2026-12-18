@@ -250,7 +250,7 @@ defmodule GPUI.Inspector.Diagnostics do
       commands: GPUI.Inspector.Server.commands(),
       layout: function_exported?(module, :inspect_layout, 2),
       input: function_exported?(module, :inject_input, 3),
-      screenshot: function_exported?(module, :capture_window, 3),
+      screenshot: function_exported?(module, :capture_window, 3) and captures?(module, state),
       clock: function_exported?(module, :clock, 2),
       environment: function_exported?(module, :environment, 2),
       frame_times: function_exported?(module, :frame_times, 3),
@@ -261,4 +261,9 @@ defmodule GPUI.Inspector.Diagnostics do
       os: :os.type() |> Tuple.to_list() |> Enum.map_join("/", &to_string/1)
     }
   end
+
+  defp captures?(module, state),
+    do:
+      not function_exported?(module, :capture_support, 1) or
+        module.capture_support(state.display) == :ok
 end

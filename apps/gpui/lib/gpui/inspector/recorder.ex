@@ -178,9 +178,11 @@ defmodule GPUI.Inspector.Recorder do
     end)
   end
 
-  # Anything but more text may end what is being typed: learn what it typed first.
+  # Anything but more text may end what is being typed: learn what it typed first, unless
+  # the input says what the field held when it arrived.
   defp before_flush?(state, observation) do
-    Recording.typing?(state.recording) and not more_text?(observation)
+    Recording.typing?(state.recording) and not more_text?(observation) and
+      not Recording.field_value?(state.recording, observation)
   end
 
   defp more_text?(%{kind: :key, text: text}) when is_binary(text),
@@ -384,6 +386,7 @@ defmodule GPUI.Inspector.Recorder do
         element = model && pointer_element(model, point)
 
         Map.merge(base, %{
+          field_value: Map.get(input, :value),
           button: input.button,
           clicks: input.clicks,
           target: model && locator(model, element),
@@ -403,6 +406,7 @@ defmodule GPUI.Inspector.Recorder do
         Map.merge(base, %{
           key: input.key,
           text: input.text,
+          field_value: Map.get(input, :value),
           focused:
             focused &&
               %{

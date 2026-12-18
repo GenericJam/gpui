@@ -70,7 +70,7 @@ pub(crate) fn render(
         .lock()
         .map(|mut binding| {
             binding.event = node.change.clone();
-            binding.reconcile(&node.open)
+            binding.reconcile(&node.open, context.acknowledged_events)
         })
         .unwrap_or(true);
     if force_open {
@@ -187,22 +187,19 @@ fn request_open(
     open: bool,
     native_applied: bool,
 ) {
-    use crate::{push_event, EventValue, InputKind, NativeEvent};
+    use crate::{push_event_sequenced, EventValue, InputKind, NativeEvent};
 
     if let Ok(mut value) = effective_open.lock() {
         *value = open;
     }
-    let event = binding.lock().ok().and_then(|mut binding| {
-        binding.event.clone().inspect(|_event| {
-            if native_applied {
-                binding.push_pending(open);
-            }
-        })
-    });
+    let event = binding
+        .lock()
+        .ok()
+        .and_then(|binding| binding.event.clone());
     let Some(event) = event else {
         return;
     };
-    let result = push_event(
+    let sequence = push_event_sequenced(
         runtime,
         NativeEvent::Input {
             kind: InputKind::Change,
@@ -211,10 +208,8 @@ fn request_open(
             value: Some(EventValue::Boolean(open)),
         },
     );
-    if result.is_err() && native_applied {
-        if let Ok(mut binding) = binding.lock() {
-            binding.pop_pending();
-        }
+    if let (true, Ok(sequence), Ok(mut binding)) = (native_applied, sequence, binding.lock()) {
+        binding.push_pending(open, sequence);
     }
 }
 

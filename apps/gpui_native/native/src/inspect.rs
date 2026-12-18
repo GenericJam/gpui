@@ -38,8 +38,11 @@ pub(crate) struct InspectElement {
     pub(crate) truncated: bool,
     /// Whether the element (a text input: its field) has keyboard focus.
     pub(crate) focused: bool,
-    /// A text input's current text.
+    /// A text input's current text; an option's value.
     pub(crate) value: Option<String>,
+    /// A part of a control drawn outside the rendered tree (an open select's option):
+    /// the control's tree position. `index` is then the part's row among its parts.
+    pub(crate) owner: Option<u32>,
     /// The clip in force where the element is painted, `[x, y, width, height]`: the
     /// bounds of its clipping and scrolling ancestors intersected, else the window's.
     pub(crate) clip: Vec<f64>,
@@ -70,6 +73,10 @@ pub(crate) struct InspectMeta {
     pub(crate) focus: Option<gpui::FocusHandle>,
     /// The `input_values` key of a text input's current text.
     pub(crate) value_key: Option<String>,
+    /// A value that doesn't change while it is shown (an option's).
+    pub(crate) value: Option<String>,
+    /// `InspectElement::owner`.
+    pub(crate) owner: Option<u32>,
     /// A container's background (`InspectElement::background`).
     pub(crate) background: Option<Vec<f64>>,
     /// A text run's layout, prepainted before its record: what it draws of `text`.
@@ -122,6 +129,8 @@ impl InspectMeta {
             text,
             focus: None,
             value_key: None,
+            value: None,
+            owner: None,
             background: None,
             drawn: None,
         }
@@ -158,11 +167,11 @@ pub(crate) fn in_layer<R>(layer: u8, render: impl FnOnce() -> R) -> R {
     result
 }
 
-fn current_layer() -> u8 {
+pub(crate) fn current_layer() -> u8 {
     LAYER.with(|current| current.get())
 }
 
-type LayerKey = (u64, u8);
+pub(crate) type LayerKey = (u64, u8);
 
 pub(crate) struct Inspector {
     enabled: AtomicBool,
@@ -246,6 +255,7 @@ impl Inspector {
                 truncated: observed.truncated,
                 focused: observed.focused,
                 value: observed.value,
+                owner: meta.owner,
                 clip: observed.clip,
                 layer: key.1,
                 color,
@@ -328,12 +338,24 @@ impl Inspector {
 /// its id, kind and label. Components draw their own elements, so their parent records
 /// their bounds (`children_recorder`). None for other nodes.
 #[cfg(feature = "components")]
-pub(crate) fn component_meta(node: &ElementNode, index: usize) -> Option<InspectMeta> {
+pub(crate) fn component_meta(
+    node: &ElementNode,
+    index: usize,
+    window_id: u64,
+    namespace: &str,
+) -> Option<InspectMeta> {
+    // A text input reads what it shows now, not what the view last rendered.
+    let value_key = match node {
+        ElementNode::InputComponent(n) if !n.masked => Some(
+            crate::element::component::form::input_value_key(window_id, namespace, &n.id),
+        ),
+        _ => None,
+    };
     let (tag, id, label, features): (&str, &String, &String, &[&str]) = match node {
-        ElementNode::ButtonComponent(n) => ("ui_button", &n.id, &n.label, &["click"]),
+        ElementNode::ButtonComponent(n) => ("ui_button", &n.id, &n.label, &["click", "focus"]),
         ElementNode::InputComponent(n) => ("ui_input", &n.id, &n.label, &["focus"]),
         ElementNode::CheckboxComponent(n) => ("ui_checkbox", &n.id, &n.label, &["click"]),
-        ElementNode::SelectComponent(n) => ("ui_select", &n.id, &n.label, &["click"]),
+        ElementNode::SelectComponent(n) => ("ui_select", &n.id, &n.label, &["click", "focus"]),
         ElementNode::ComboboxComponent(n) => ("ui_combobox", &n.id, &n.label, &["click", "focus"]),
         ElementNode::SwitchComponent(n) => ("ui_switch", &n.id, &n.label, &["click"]),
         _ => return None,
@@ -347,14 +369,21 @@ pub(crate) fn component_meta(node: &ElementNode, index: usize) -> Option<Inspect
         label: (!label.is_empty()).then(|| label.clone()),
         text: None,
         focus: None,
-        value_key: None,
+        value_key,
+        value: None,
+        owner: None,
         background: None,
         drawn: None,
     })
 }
 
 #[cfg(not(feature = "components"))]
-pub(crate) fn component_meta(_node: &ElementNode, _index: usize) -> Option<InspectMeta> {
+pub(crate) fn component_meta(
+    _node: &ElementNode,
+    _index: usize,
+    _window_id: u64,
+    _namespace: &str,
+) -> Option<InspectMeta> {
     None
 }
 
@@ -394,10 +423,14 @@ fn observe(
         .clone()
         .or_else(registered)
         .is_some_and(|handle| handle.is_focused(window));
-    let value = meta.value_key.as_ref().and_then(|value_key| {
-        let values = runtime.input_values.lock().ok()?;
-        values.get(value_key).cloned()
-    });
+    let value = meta
+        .value_key
+        .as_ref()
+        .and_then(|value_key| {
+            let values = runtime.input_values.lock().ok()?;
+            values.get(value_key).cloned()
+        })
+        .or_else(|| meta.value.clone());
     // Positions are the content's (see `crate::window::content_bounds`), like captures.
     let origin = crate::window::content_bounds(window).origin;
     let mask = window.content_mask().bounds;
@@ -445,9 +478,18 @@ pub(crate) fn element_observer(
     runtime: SharedRuntime,
     window_id: u64,
 ) -> gpui::AnyElement {
+    layer_observer(meta, runtime, (window_id, current_layer()))
+}
+
+/// An `element_observer` recording into `key`'s layer: for what is drawn outside the
+/// render of the root that owns it (an open select's options).
+pub(crate) fn layer_observer(
+    meta: InspectMeta,
+    runtime: SharedRuntime,
+    key: LayerKey,
+) -> gpui::AnyElement {
     use gpui::IntoElement;
 
-    let key = (window_id, current_layer());
     gpui::canvas(
         move |bounds, window, _cx| observe(&runtime, key, &meta, bounds, window),
         |_bounds, _prepaint, _window, _cx| {},
@@ -777,7 +819,8 @@ pub(crate) fn inject_input_impl<'a>(
     )
 }
 
-/// Where a window is: its platform, its bounds on screen in points and its scale factor.
+/// Where a window is: its platform, its bounds on screen in points, the size of its
+/// content now (window points) and its scale factor.
 #[derive(Clone, Debug, NifMap)]
 pub(crate) struct WindowInfo {
     pub(crate) platform: String,
@@ -785,30 +828,39 @@ pub(crate) struct WindowInfo {
     pub(crate) y: f64,
     pub(crate) width: f64,
     pub(crate) height: f64,
+    pub(crate) content_width: f64,
+    pub(crate) content_height: f64,
     pub(crate) scale: f64,
     pub(crate) focused: bool,
 }
 
-pub(crate) fn window_info(window: &gpui::Window) -> WindowInfo {
+pub(crate) fn window_info(window: &gpui::Window, cx: &gpui::App) -> WindowInfo {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
     let bounds = window.bounds();
+    let content = window.viewport_size();
     // gpui's inherent `Window::window_handle` returns its own handle type; the platform
-    // handle comes from the raw-window-handle trait.
+    // handle comes from the raw-window-handle trait. A window without one is the
+    // platform's own (Linux's `headless` with no display to open windows on).
     let raw = HasWindowHandle::window_handle(window).map(|handle| handle.as_raw());
     let platform = match raw {
-        Ok(RawWindowHandle::Xlib(_) | RawWindowHandle::Xcb(_)) => "x11",
-        Ok(RawWindowHandle::Wayland(_)) => "wayland",
-        Ok(RawWindowHandle::AppKit(_)) => "macos",
-        Ok(RawWindowHandle::Win32(_)) => "windows",
-        _ => "unknown",
+        Ok(RawWindowHandle::Xlib(_) | RawWindowHandle::Xcb(_)) => "x11".to_string(),
+        Ok(RawWindowHandle::Wayland(_)) => "wayland".to_string(),
+        Ok(RawWindowHandle::AppKit(_)) => "macos".to_string(),
+        Ok(RawWindowHandle::Win32(_)) => "windows".to_string(),
+        _ => match cx.compositor_name() {
+            "" => "unknown".to_string(),
+            name => name.to_lowercase(),
+        },
     };
     WindowInfo {
-        platform: platform.to_string(),
+        platform,
         x: f32::from(bounds.origin.x) as f64,
         y: f32::from(bounds.origin.y) as f64,
         width: f32::from(bounds.size.width) as f64,
         height: f32::from(bounds.size.height) as f64,
+        content_width: f32::from(content.width) as f64,
+        content_height: f32::from(content.height) as f64,
         scale: window.scale_factor() as f64,
         focused: window.is_window_active(),
     }
@@ -844,10 +896,57 @@ pub(crate) struct CapturedFrame {
     pub(crate) scale: f32,
 }
 
+/// The name of the platform GPUI started with (`App::compositor_name`: on Linux "X11",
+/// "Wayland" or "headless"), once it has.
+static PLATFORM: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
+
+/// Notes the platform GPUI started with. Called once, on the GPUI thread.
+pub(crate) fn platform_started(name: &'static str) {
+    let _ = PLATFORM.set(name);
+}
+
+/// Why windows can't be captured here, if they can't: a build without the `inspect`
+/// feature, or Linux's headless platform, which GPUI opens when neither `DISPLAY` nor
+/// `WAYLAND_DISPLAY` is set and whose windows have no renderer. Before GPUI has started,
+/// the platform it will open is the one Linux's environment names.
+pub(crate) fn capture_unavailable() -> Option<String> {
+    if !cfg!(feature = "inspect") {
+        return Some("capture_unsupported: built without the inspect feature".to_string());
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let platform = PLATFORM
+            .get()
+            .copied()
+            .unwrap_or_else(crate::gpui::guess_compositor);
+        if platform.eq_ignore_ascii_case("headless") {
+            return Some(
+                "capture_unavailable: there is no display to render windows on (neither DISPLAY \
+                 nor WAYLAND_DISPLAY is set, so GPUI runs Linux's headless platform, whose \
+                 windows draw nothing); run the app with a display, e.g. under xvfb-run"
+                    .to_string(),
+            );
+        }
+    }
+    None
+}
+
+/// The `capture_support` NIF: `{:ok, nil}` when windows can be captured, else
+/// `{:error, reason}`.
+pub(crate) fn capture_support_impl(env: Env<'_>) -> NifResult<Term<'_>> {
+    Ok(match capture_unavailable() {
+        None => (atoms::ok(), None::<String>).encode(env),
+        Some(reason) => (atoms::error(), reason).encode(env),
+    })
+}
+
 /// Renders `window`'s last frame offscreen and keeps its content: the platform renders
 /// the whole surface, client-side decorations included. Runs on the GPUI thread.
 #[cfg(feature = "inspect")]
 pub(crate) fn capture_frame(window: &gpui::Window) -> Result<CapturedFrame, String> {
+    if let Some(reason) = capture_unavailable() {
+        return Err(reason);
+    }
     let image = window
         .render_to_image()
         .map_err(|error| format!("capture_failed: {error:#}"))?;

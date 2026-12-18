@@ -43,6 +43,22 @@ defmodule GPUI.Stream do
   stops: its windows then draw without it and its images are freed. Opening a stream
   with the id of an open one closes the old one.
 
+  So a supervised process that pushes frames (a camera `GenServer`, say) opens its
+  stream in `init/1`: when it crashes, its stream closes with it, and the restarted
+  process opens a new one with the same id, which every `img` referencing that id shows
+  from its first frame, with nothing to change in the views. Its `stats/1` start from
+  zero. To keep a stream across restarts of its producer, open it in a process that
+  outlives them and pass that pid as `:owner`.
+
+  `stats/1` counts frames; it doesn't time them. For a frame rate, read it twice and
+  divide by the time between, measured by the caller:
+
+      {:ok, %{presented: before}} = GPUI.Stream.stats(camera)
+      started = System.monotonic_time(:millisecond)
+      Process.sleep(1_000)
+      {:ok, %{presented: now}} = GPUI.Stream.stats(camera)
+      fps = (now - before) * 1_000 / (System.monotonic_time(:millisecond) - started)
+
   Displays without streams (`GPUI.Test.Display`) answer `{:error, :unsupported}` to
   `GPUI.Runtime.stream_resource/3`.
   """

@@ -94,6 +94,10 @@ defmodule GPUI.Native.Generated do
         :erlang.nif_error(:nif_not_loaded)
       end
 
+      def announce(_runtime, _window_id, _text, _politeness) do
+        :erlang.nif_error(:nif_not_loaded)
+      end
+
       def prompt_path(_runtime, _window_id, _event, _mode, _directory, _name) do
         :erlang.nif_error(:nif_not_loaded)
       end
@@ -123,6 +127,10 @@ defmodule GPUI.Native.Generated do
       end
 
       def text_scale(_action, _scale) do
+        :erlang.nif_error(:nif_not_loaded)
+      end
+
+      def capture_support do
         :erlang.nif_error(:nif_not_loaded)
       end
 

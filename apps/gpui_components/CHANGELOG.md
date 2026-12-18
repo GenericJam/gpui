@@ -4,6 +4,9 @@
 
 ### Added
 
+- `UI.input` `newlines={false}` (with `multiline`): a field that wraps but never takes
+  a line break, for names and titles. Shift+Enter submits like Enter, and line breaks
+  that arrive in pasted, dropped or composed text become spaces (a CRLF one space).
 - `UI.input` `multiline: true`: an always-editable wrapping field that grows from
   `min_lines` (default 1) to `max_lines` (default 4, at most 64) and then scrolls
   inside; Enter sends `phx-submit` and Shift+Enter inserts a newline
@@ -15,6 +18,18 @@
   UI scale.
 - Radio groups (`UI.radio_group`) check the next or previous enabled option with the
   arrow keys, wrapping and skipping disabled options.
+- `UI.select` options may set `disabled: true` (as a radio group's): the open list
+  draws them greyed out, the arrow keys pass over them and a click or Enter doesn't
+  choose them; they read as disabled to assistive technology.
+
+### Fixed
+
+- A controlled `UI.select` whose `phx-change` handler keeps its `value` (an option that
+  starts an action, or a choice the app refuses) went on showing the chosen option in
+  the field and checked in the list; it shows the app's value again once the view has
+  rendered.
+- A focused `UI.select` reads as focused in the inspector (`find`, `expect focused`),
+  so `tab_order` and `a11y_audit` name it instead of reporting an unidentified stop.
 
 ## 0.2.0-rc.1 - 2026-09-02
 

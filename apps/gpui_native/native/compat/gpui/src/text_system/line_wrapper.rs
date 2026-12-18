@@ -65,17 +65,11 @@ impl LineWrapper {
                             continue;
                         }
 
-                        if Self::is_word_char(c) {
-                            if prev_c == ' ' && c != ' ' && first_non_whitespace_ix.is_some() {
-                                last_candidate_ix = ix;
-                                last_candidate_width = width;
-                            }
-                        } else {
-                            // CJK may not be space separated, e.g.: `Hello world你好世界`
-                            if c != ' ' && first_non_whitespace_ix.is_some() {
-                                last_candidate_ix = ix;
-                                last_candidate_width = width;
-                            }
+                        // GPUI-ELIXIR PATCH: break opportunities from `is_wrap_opportunity`.
+                        if Self::is_wrap_opportunity(prev_c, c) && first_non_whitespace_ix.is_some()
+                        {
+                            last_candidate_ix = ix;
+                            last_candidate_width = width;
                         }
 
                         if c != ' ' && first_non_whitespace_ix.is_none() {
@@ -104,6 +98,10 @@ impl LineWrapper {
                 };
 
                 width += item_width;
+                // GPUI-ELIXIR PATCH: the character that overflows is the next one's
+                // predecessor too; upstream kept the one before it when it returned a
+                // boundary, so the next character's break opportunity was judged wrongly.
+                prev_c = new_prev_c;
                 if width > wrap_width && ix > last_wrap_ix {
                     if let (None, Some(first_non_whitespace_ix)) = (indent, first_non_whitespace_ix)
                     {
@@ -127,8 +125,6 @@ impl LineWrapper {
 
                     return Some(Boundary::new(last_wrap_ix, indent.unwrap_or(0)));
                 }
-
-                prev_c = new_prev_c;
             }
 
             None
@@ -377,12 +373,8 @@ impl LineWrapper {
 
             let char_width = self.width_for_char(c);
 
-            if Self::is_word_char(c) {
-                if prev_c == ' ' && first_non_whitespace_ix.is_some() {
-                    last_candidate_ix = ix;
-                    last_candidate_width = width;
-                }
-            } else if c != ' ' && first_non_whitespace_ix.is_some() {
+            // GPUI-ELIXIR PATCH: break opportunities from `is_wrap_opportunity`.
+            if Self::is_wrap_opportunity(prev_c, c) && first_non_whitespace_ix.is_some() {
                 last_candidate_ix = ix;
                 last_candidate_width = width;
             }
@@ -445,6 +437,60 @@ impl LineWrapper {
         (text, Cow::Borrowed(runs))
     }
 
+    // GPUI-ELIXIR PATCH: one break rule for `wrap_line`, `truncate_wrapped_line` and
+    // `LineLayout::compute_wrap_boundaries`, with no-break glue and separators.
+    /// Whether a wrapped line may end before `c`, which follows `prev`, so that `c`
+    /// starts the next line. Callers also require a non-whitespace character earlier on
+    /// the line.
+    ///
+    /// - Never next to no-break glue (`is_no_break_glue`): `Documents\u{A0}·\u{A0}ready`
+    ///   stays together.
+    /// - Never before a separator (`is_separator`): a line doesn't start with `·`, `•`
+    ///   or a dash, it breaks after the separator's space instead.
+    /// - Before a word character, after a space or a separator (`one–two`).
+    /// - Before anything else that isn't a space: CJK may not be space separated, e.g.
+    ///   `Hello world你好世界`.
+    pub(crate) fn is_wrap_opportunity(prev: char, c: char) -> bool {
+        if c == ' '
+            || Self::is_no_break_glue(prev)
+            || Self::is_no_break_glue(c)
+            || Self::is_separator(c)
+        {
+            false
+        } else if Self::is_word_char(c) {
+            prev == ' ' || Self::is_separator(prev)
+        } else {
+            true
+        }
+    }
+
+    // GPUI-ELIXIR PATCH: no-break glue.
+    /// No line break before or after these (UAX #14 GL and WJ): no-break space, figure
+    /// space, narrow no-break space, non-breaking hyphen, word joiner and zero width
+    /// no-break space.
+    fn is_no_break_glue(c: char) -> bool {
+        matches!(
+            c,
+            '\u{00A0}' | '\u{2007}' | '\u{202F}' | '\u{2011}' | '\u{2060}' | '\u{FEFF}'
+        )
+    }
+
+    // GPUI-ELIXIR PATCH: separators that don't start a line.
+    /// Separators between items or clauses: middle dot, bullet, hyphenation point, bullet
+    /// operator, dot operator, en dash and em dash.
+    fn is_separator(c: char) -> bool {
+        matches!(
+            c,
+            '\u{00B7}'
+                | '\u{2022}'
+                | '\u{2027}'
+                | '\u{2219}'
+                | '\u{22C5}'
+                | '\u{2013}'
+                | '\u{2014}'
+        )
+    }
+
     /// Any character in this list should be treated as a word character,
     /// meaning it can be part of a word that should not be wrapped.
     pub(crate) fn is_word_char(c: char) -> bool {
@@ -486,7 +532,8 @@ impl LineWrapper {
         matches!(c, '⋯') ||
 
         // Non-breaking glue characters
-        matches!(c, '\u{202F}' | '\u{00A0}' | '\u{2011}')
+        // GPUI-ELIXIR PATCH: all of `is_no_break_glue`, with the word joiner.
+        Self::is_no_break_glue(c)
     }
 
     #[inline(always)]

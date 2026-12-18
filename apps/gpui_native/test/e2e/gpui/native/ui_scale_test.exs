@@ -97,6 +97,22 @@ defmodule GPUI.Native.UIScaleE2ETest do
     end
   end
 
+  defmodule TitledApp do
+    use GPUI.Application
+
+    @impl GPUI.Application
+    def mount(%{title: title, size: {width, height}, min_size: {min_width, min_height}}) do
+      {:ok,
+       [
+         window title do
+           size(width, height)
+           min_size(min_width, min_height)
+           root(SizedView)
+         end
+       ]}
+    end
+  end
+
   test "a 1.5 UI scale lays every template length out 1.5 times bigger, in window points",
        %{desktop: desktop} do
     plain = start_runtime!(desktop, ScaledApp, [])
@@ -155,6 +171,49 @@ defmodule GPUI.Native.UIScaleE2ETest do
     assert %{width: 600.0, height: 450.0} = bounds(runtime, "content")
   end
 
+  test "a window the UI scale makes larger than the screen opens, and grows, inside it",
+       %{desktop: desktop} do
+    title = "GPUI UI Scale Large E2E #{System.unique_integer([:positive])}"
+    # Larger than common screens even before the scale: 3000 x 2100 window points at 1.5.
+    args = %{title: title, size: {2000, 1400}, min_size: {1400, 900}}
+    runtime = start_runtime!(desktop, TitledApp, args: args, display_opts: [ui_scale: 1.5])
+
+    Inspector.settle(runtime)
+    window = Desktop.window!(desktop, title)
+    assert_on_screen!(Desktop.window_info!(desktop, window))
+
+    # The inspector reports the size it has now, in window points.
+    [%{size: [width, height]}] = Inspector.windows(runtime)
+    assert %{width: ^width, height: ^height} = bounds(runtime, "content")
+
+    # At 1.75 its minimum, 2450 x 1575, is more than the screen holds: the window grows
+    # to what fits and stays on the screen.
+    assert %{ui_scale: 1.75} = Inspector.ui_scale(runtime, 1.75)
+    Inspector.settle(runtime)
+    grown = Desktop.window_info!(desktop, window)
+    assert_on_screen!(grown)
+    assert grown.frame.width >= width and grown.frame.height >= height
+  end
+
+  @tag skip: not match?({:unix, :linux}, :os.type()) && "X11's WM_NORMAL_HINTS"
+  test "the minimum size the window manager enforces follows the UI scale",
+       %{desktop: desktop} do
+    title = "GPUI UI Scale Minimum E2E #{System.unique_integer([:positive])}"
+    args = %{title: title, size: {400, 300}, min_size: {300, 200}}
+    runtime = start_runtime!(desktop, TitledApp, args: args, display_opts: [ui_scale: 1.5])
+    Inspector.settle(runtime)
+    window = Desktop.window!(desktop, title)
+    assert %{width: 450, height: 300} = Desktop.minimum_size!(desktop, window)
+
+    # Smaller text: the user can make the window as small as the minimum is now.
+    assert %{ui_scale: 1.0} = Inspector.ui_scale(runtime, 1)
+    assert %{width: 300, height: 200} = Desktop.minimum_size!(desktop, window)
+
+    # Larger: not below the minimum at that scale.
+    assert %{ui_scale: 2.0} = Inspector.ui_scale(runtime, 2)
+    assert %{width: 600, height: 400} = Desktop.minimum_size!(desktop, window)
+  end
+
   test "ui_scale: :system starts at the system's text size and follows a change of it",
        %{desktop: desktop} do
     on_exit(fn -> GPUI.Native.Backend.text_scale("simulate", 0.0) end)
@@ -194,6 +253,15 @@ defmodule GPUI.Native.UIScaleE2ETest do
     assert %{ui_scale: following_scale, system: true} = Inspector.ui_scale(following, :system)
     assert_in_delta following_scale, 1.25 / in_window, 1.0e-9
     assert_in_delta bounds(following, "box").width, 125 / in_window, 0.01
+  end
+
+  defp assert_on_screen!(%{frame: frame, display: %{frame: screen}}) do
+    assert frame.x >= screen.x and frame.y >= screen.y,
+           "window #{inspect(frame)} starts outside the screen #{inspect(screen)}"
+
+    assert frame.x + frame.width <= screen.x + screen.width and
+             frame.y + frame.height <= screen.y + screen.height,
+           "window #{inspect(frame)} ends outside the screen #{inspect(screen)}"
   end
 
   defp bounds(runtime, id) do

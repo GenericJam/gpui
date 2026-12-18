@@ -27,11 +27,13 @@ library, the same on macOS, Windows and Linux.
    - button "Save" #save [disabled]
    ```
 
-   An `#id` is a target as it is (`click save`), which tells apart elements that read
-   the same, such as list items with one name.
+   An `#id` is a target as it is (`click save`, or `click '#save'`: in a shell, quote
+   it, or `#` starts a comment), which tells apart elements that read the same, such as
+   list items with one name.
 
    `find` returns the matching elements with bounds and state (`visible`, `enabled`,
-   `checked`, `selected`, `value`, `focused`, `editable`).
+   `checked`, `selected`, `value`, `focused`, `editable`), the one whose id is exactly
+   the text first.
 3. **Act** on a target taken from what you saw, preferably a selector:
    `fill '{"role": "textbox", "name": "Title"}' "Invoice 8"`, `check "Send copy"`,
    `click language --option Zig`, `click '{"role": "button", "name": "Save"}'`,
@@ -187,6 +189,13 @@ headless end-to-end test; Windows is implemented the same way (hidden windows, r
 without activation) and covered by CI's Windows job. `ZED_HEADLESS=1` is unrelated: a
 build switch for real GPUI without a desktop, with no windows at all.
 
+Headless windows still need a display to render on. On Linux with neither `DISPLAY` nor
+`WAYLAND_DISPLAY` set, GPUI runs its own headless platform instead: windows lay out and
+take every action, but draw nothing, so `capabilities` reports `"screenshot": false`,
+`windows` gives their `platform` as `"headless"`, and `screenshot` (and screenshot
+assertions) fail saying there is no display. Run the app under a display server there,
+e.g. `xvfb-run -a mix run --no-halt`.
+
 ## From a terminal
 
 In the application's project:
@@ -236,6 +245,14 @@ mix gpui.inspect click scan-with --option Webcam
 Over the endpoint that is `{"target": "scan-with", "option": "Webcam"}`; from Elixir,
 `GPUI.Inspector.click(runtime, "scan-with", option: "Webcam")`; in a flow,
 `{"cmd": "click", "args": {"target": "scan-with", "option": "Webcam"}}`.
+
+Choosing succeeds once the application has handled the change. An option that starts an
+action rather than picking a value ("Set up a device…") leaves the select showing the
+app's value: `value` is that value and the verdict adds `the application kept "phone"`.
+A disabled option (`disabled: true`) can't be chosen and fails with its name. While a
+select is open its options are in the layout as `option`s inside it (`selected` for the
+app's value, `enabled: false` when disabled), so `click '{"role": "option", "name":
+"Set up a device…"}'` after opening it works as well.
 
 A drag also reports an `outcome`, which is usually the diagnosis:
 
@@ -459,10 +476,13 @@ through `GPUI.Inspector.clock/3`, and puts the clock back afterwards.
 - **Masks.** `mask` is a list of targets; every element each matches is painted magenta
   in both images before comparing. Mask what changes from run to run: times, avatars,
   generated ids.
-- **Baselines** are per platform, since fonts and antialiasing differ:
-  `test/screenshots/<name>-<darwin|linux|windows>.png` under the app's working
-  directory. `GPUI_SCREENSHOTS_DIR` in the app's environment or `dir` changes the
-  directory. Commit them with the code.
+- **Baselines** are per platform, since fonts and antialiasing differ, and per display
+  scale, since a capture is in device pixels:
+  `test/screenshots/<name>-<darwin|linux|windows>.png` at scale 1 and
+  `<name>-<platform>@2x.png` (`@1.5x`, ...) at others, under the app's working
+  directory. A machine whose display has another scale writes and compares its own.
+  `GPUI_SCREENSHOTS_DIR` in the app's environment or `dir` changes the directory.
+  Commit them with the code.
 - **A missing baseline** is written from the capture and the assertion fails saying so,
   as Playwright does: look at the image, then run again.
 - **Updating.** `update: true` (`--update`), `GPUI_UPDATE_SCREENSHOTS=1` in the app's
@@ -514,13 +534,18 @@ behind the dialog out. `expect {"tab_order": ["email", "Password",
 
 **Focus and window shortcuts.** A focused button, link or radio takes Space and Enter, so
 a window's plain-key shortcut on those keys reaches the window only with nothing focused.
-`press escape` (when nothing in the window handles Esc) and a `click` on a spot where
+`press escape` (when nothing in the window handles Esc: no showing tooltip, which one Esc
+only hides, no control handling it and no window Esc shortcut) and a `click` on a spot where
 nothing takes the focus let go of it, as for a person; `blur` does it directly, and the
 app can with `GPUI.Runtime.blur/2`. A window declared with `release_focus(false)` keeps
 the focus on Esc and such clicks. A shortcut declared `priority: :window` fires even with
 a control focused, and the control doesn't activate. A radio group is one Tab stop, at its
 checked option; arrow keys move the check and the focus together, so after `press right`
-the newly checked radio is `focused` once the app has taken the change.
+the newly checked radio is `focused` once the app has taken the change. The same goes for
+`accessibility_role="radio"` elements with ids inside an `accessibility_role="group"`
+(a segmented control): arrows click the next radio. `find` and `aria_snapshot --format
+tree` give an element's `description` (`accessibility_description`, or a `title` on an
+element named otherwise).
 
 **Audit.** `a11y_audit` returns findings, each with its `rule`, `severity`, the
 `element` (`id`, `role`, `name`, `tag`, `rect`), a `message` and a `fix`:
@@ -564,7 +589,9 @@ them with `seq`, `time`, `politeness`, `text`, the `previous` text, `window`, `i
 Without `GPUI_INSPECT=1` (from Elixir), recording starts with the first
 `GPUI.Inspector.announcements/2` call. As with screen readers, a region that appears with
 its text already in it, or changes to empty text, announces nothing: render the region
-from the start and change its text. To check that an action is announced:
+from the start and change its text, or announce a one-off message with
+`GPUI.Runtime.announce/4`, recorded as it is made (no `id`, `role` or `previous`). To
+check that an action is announced:
 
 ```sh
 mix gpui.inspect announcements --clear
@@ -717,8 +744,9 @@ headless and does random things to it, from its accessibility tree, until the ti
 up or something breaks: an error logged, the app exiting, a dead runtime process or a
 command that never returns. It writes a trace and a `flow.json` of the steps that did
 something up to the failing one, and prints the seed and the failing step; the same
-seed picks the same actions. `--exclude` keeps it away from destructive buttons,
-`--window` to one window, `--jobs N` runs N instances. `mix gpui.smoke --jobs N` replays
+seed picks the same actions. `--exclude` keeps it away from destructive buttons and
+from select options (it then never types or presses keys into that select), `--window`
+to one window, `--jobs N` runs N instances. `mix gpui.smoke --jobs N` replays
 flows on N headless instances at once, each with its own data directories.
 
 ## From Elixir

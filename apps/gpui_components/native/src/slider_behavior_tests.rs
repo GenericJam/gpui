@@ -9,12 +9,13 @@ struct RecordingSink {
 }
 
 impl ComponentEventSink for RecordingSink {
-    fn emit(&self, event: ComponentEvent) -> Result<(), ComponentEventError> {
+    fn emit(&self, event: ComponentEvent) -> Result<u64, ComponentEventError> {
         if self.fail.load(Ordering::Relaxed) {
             return Err(ComponentEventError::QueueUnavailable);
         }
-        self.events.lock().unwrap().push(event);
-        Ok(())
+        let mut events = self.events.lock().unwrap();
+        events.push(event);
+        Ok(events.len() as u64)
     }
 }
 
@@ -56,9 +57,10 @@ fn change_emits_exact_payload_and_reconciles_pending_value() {
         })]
     );
     let mut binding = binding.lock().unwrap();
-    assert!(!binding.reconcile(&0.0));
-    assert!(!binding.reconcile(&3.5));
-    assert!(binding.reconcile(&9.0));
+    // A tree drawn before the view saw the change keeps the slider's value.
+    assert!(!binding.reconcile(&0.0, 0));
+    assert!(binding.reconcile(&3.5, 1));
+    assert!(binding.reconcile(&9.0, 1));
 }
 
 #[test]
@@ -82,11 +84,13 @@ fn release_only_tracks_value_and_emits_release_payload() {
             value: ComponentValue::Number(4.0),
         })]
     );
-    assert!(!binding.lock().unwrap().reconcile(&4.0));
+    let mut binding = binding.lock().unwrap();
+    assert!(!binding.reconcile(&0.0, 0));
+    assert!(binding.reconcile(&4.0, 1));
 }
 
 #[test]
-fn failed_change_rolls_back_only_newest_pending_value() {
+fn a_change_the_view_never_got_is_not_waited_for() {
     let binding = binding(Some("changed"));
     let (host, sink) = host();
     handle_slider(
@@ -105,14 +109,13 @@ fn failed_change_rolls_back_only_newest_pending_value() {
         &SliderEvent::Change(SliderValue::Single(2.0)),
     );
     let mut binding = binding.lock().unwrap();
-    assert!(!binding.reconcile(&0.0));
-    assert!(!binding.reconcile(&1.0));
-    assert!(binding.reconcile(&2.0));
+    assert!(!binding.reconcile(&0.0, 0));
+    assert!(binding.reconcile(&1.0, 1));
     assert_eq!(sink.events.lock().unwrap().len(), 1);
 }
 
 #[test]
-fn failed_release_only_rolls_back_but_failed_release_after_change_preserves_pending() {
+fn a_failed_release_is_not_waited_for_but_an_earlier_change_is() {
     for change in [None, Some("changed")] {
         let binding = binding(change);
         let (host, sink) = host();
@@ -133,7 +136,7 @@ fn failed_release_only_rolls_back_but_failed_release_after_change_preserves_pend
             1,
             &SliderEvent::Release(SliderValue::Single(2.0)),
         );
-        assert_eq!(binding.lock().unwrap().reconcile(&2.0), change.is_none());
+        assert_eq!(binding.lock().unwrap().reconcile(&2.0, 0), change.is_none());
     }
 }
 
@@ -155,7 +158,7 @@ fn unbound_events_do_not_emit_or_track_and_release_does_not_duplicate_change() {
         1,
         &SliderEvent::Release(SliderValue::Single(2.0)),
     );
-    assert!(unbound.lock().unwrap().reconcile(&2.0));
+    assert!(unbound.lock().unwrap().reconcile(&2.0, 0));
     assert!(sink.events.lock().unwrap().is_empty());
 
     let bound = binding(Some("changed"));
@@ -174,7 +177,7 @@ fn unbound_events_do_not_emit_or_track_and_release_does_not_duplicate_change() {
         &SliderEvent::Release(SliderValue::Single(2.0)),
     );
     let mut bound = bound.lock().unwrap();
-    assert!(!bound.reconcile(&2.0));
-    assert!(bound.reconcile(&2.0));
+    assert!(!bound.reconcile(&2.0, 0));
+    assert!(bound.reconcile(&2.0, 1));
     assert_eq!(sink.events.lock().unwrap().len(), 2);
 }

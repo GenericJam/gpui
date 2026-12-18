@@ -82,7 +82,6 @@ jobs:
         id: build
         uses: philss/rustler-precompiled-action@v1.1.4
         env:
-          CARGO_BUILD_RUSTC_WRAPPER: ""
           RUST_FONTCONFIG_DLOPEN: "1"
         with:
           project-name: gpui_nif

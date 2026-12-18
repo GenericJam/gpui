@@ -259,6 +259,12 @@ defmodule GPUI.UI.ComponentsTest do
     assert_raise ArgumentError, ~r/ui_input :submit_policy must be one of/, fn ->
       UI.input(Map.put(base, :submit_policy, "send"))
     end
+
+    assert_raise ArgumentError, ~r/newlines: false takes no line break/, fn ->
+      UI.input(Map.merge(base, %{newlines: false, submit_policy: "newline"}))
+    end
+
+    assert UI.input(Map.put(base, :newlines, false)).attrs[:newlines] == false
   end
 
   test "requires semantic labels for interactive controls" do

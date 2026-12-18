@@ -27,6 +27,14 @@ Changes from upstream (each marked `// GPUI-ELIXIR PATCH:`):
   always-shown scrollbars as before); the drag throttle stays on real time.
 - `src/radio.rs`: `Radio::focus_handle` makes the radio track its group's handle, so the
   group can move the focus with the check.
+- `src/button/button.rs`: `Button::focus_handle` makes the button track a handle the app
+  keeps (registered under the button's id), so the inspector can focus it and identify it
+  as a Tab stop; `Button::accessibility_id` sets its accessibility id.
+- `src/list/delegate.rs`, `src/list/list.rs`, `src/searchable_list/adapter.rs`:
+  `ListDelegate::is_item_enabled` (the searchable list's answer is its item's
+  `disabled()`): the arrow keys pass over a disabled item, Enter and a click don't
+  confirm it, and its row reads as disabled to assistive technology. Upstream only greys
+  it out.
 - `Cargo.toml`: workspace inheritance replaced by the values the gpui-component workspace
   gave (`edition`, `[workspace.lints]`, dependency versions and features; its sibling
   crates as `git = "https://github.com/longbridge/gpui-component"` at the pinned `rev`,

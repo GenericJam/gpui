@@ -420,7 +420,8 @@ defmodule GPUI.Inspector.Server do
     %{
       name: "windows",
       description:
-        "The app's windows: id, title, size, platform, screen bounds (points), scale and whether focused.",
+        "The app's windows: id, title, size (its content now, window points), platform, screen " <>
+          "bounds (points), scale and whether focused.",
       args: %{}
     },
     %{
@@ -882,9 +883,10 @@ defmodule GPUI.Inspector.Server do
           "window the frames drawn, avg_ms / p95_ms / max_ms build-and-paint time and slow " <>
           "frames (over slow_ms, default 16.7); memory beam_mb and rss_mb (the process's " <>
           "resident memory) with their growth since the mark. Without the mark, frames since " <>
-          "each window opened. mark: NAME takes a mark afterwards (after a garbage " <>
-          "collection): mark after warming the app up, act, then perf since: NAME or expect " <>
-          "perf. Traces record this per step.",
+          "each window opened. mark: NAME also takes a mark, after a garbage collection, and " <>
+          "the reply's memory is the mark's (memory.after_gc: true, as with gc: true): mark " <>
+          "after warming the app up, act, then perf since: NAME or expect perf. Traces " <>
+          "record this per step.",
       args: %{
         "since" => %{
           "type" => "string",

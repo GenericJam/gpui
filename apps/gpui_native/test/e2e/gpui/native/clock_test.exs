@@ -74,10 +74,8 @@ defmodule GPUI.Native.ClockE2ETest do
       GPUI.Native.Backend.stop_runtime(native)
     end)
 
-    # A caret is drawn only in the active window. Under Xvfb no window manager acts on
-    # the app's activation request: the X server gives the window focus instead.
+    # A caret is drawn only in the active window.
     Inspector.activate(runtime)
-    unless active?(runtime), do: Desktop.focus!(desktop, Desktop.window!(desktop, title))
 
     Inspector.focus(runtime, "name")
     name = element(runtime, "name")
@@ -124,8 +122,6 @@ defmodule GPUI.Native.ClockE2ETest do
     assert %{state: "paused"} = Inspector.clock(runtime, {:advance, ms})
     %{started: started.pixels, stepped: capture(runtime).pixels}
   end
-
-  defp active?(runtime), do: match?([%{focused: true}], Inspector.windows(runtime))
 
   defp element(runtime, id),
     do: runtime |> Inspector.find(id) |> Enum.find(&(&1.id == id))

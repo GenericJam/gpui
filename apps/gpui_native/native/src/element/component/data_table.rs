@@ -409,6 +409,7 @@ fn render_visible_rows(
 
     let runtime = root.runtime.clone();
     let window_id = root.window_id;
+    let acknowledged_events = root.window_state.acknowledged_events();
     let Some(component) = root.components.data_table_mut(&table.id) else {
         return Vec::new();
     };
@@ -475,6 +476,7 @@ fn render_visible_rows(
                 let mut cell_context = ElementRenderContext {
                     runtime: runtime.clone(),
                     window_id,
+                    acknowledged_events,
                     next_element_id: 0,
                     id_namespace: format!("table-{}-{}-{}", table.id, row_id, column.id),
                     active_input_ids: &mut active_input_ids,
@@ -482,6 +484,7 @@ fn render_visible_rows(
                     components: &mut component.collection.components,
                     window,
                     cx,
+                    radio_group: None,
                 };
                 cell.render(&mut cell_context)
             };

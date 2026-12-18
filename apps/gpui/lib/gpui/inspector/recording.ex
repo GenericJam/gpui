@@ -25,6 +25,10 @@ defmodule GPUI.Inspector.Recording do
     * `%{kind: :value, target:, value:}`: what an element (the input being typed into, a
       select being chosen in) shows now.
 
+  A press or keystroke may carry `field_value`: the text of the focused text field just
+  before it was handled. When it ends what was being typed, that is the text typed: the
+  `fill` takes it over any `:value` seen earlier, which may lag behind the keys.
+
   Every observation may carry `window` (nil for the first window). `modifiers` are
   `"ctrl"`, `"alt"`, `"shift"`, `"cmd"`; the platform's primary modifier (`"cmd"` on
   macOS, `"ctrl"` elsewhere, `new/1`'s `:primary`) is written `primary`, so the flow
@@ -77,6 +81,20 @@ defmodule GPUI.Inspector.Recording do
     Enum.uniq(typing ++ select)
   end
 
+  @doc """
+  Whether `observation` says what the input being typed into holds: it carries a
+  `field_value` and arrived in that input's window.
+  """
+  @spec field_value?(t(), observation()) :: boolean()
+  def field_value?(
+        %{pending: %{kind: :typing, editable: true, window: window}},
+        %{field_value: value} = observation
+      )
+      when is_binary(value),
+      do: observation[:window] == window
+
+  def field_value?(_state, _observation), do: false
+
   @doc "Whether keystrokes are being gathered into one typing step not written yet."
   @spec typing?(t()) :: boolean()
   def typing?(state), do: match?(%{kind: :typing}, state.pending)
@@ -84,7 +102,7 @@ defmodule GPUI.Inspector.Recording do
   @doc "Adds an observation."
   @spec add(t(), observation()) :: t()
   def add(state, %{kind: :down} = down) do
-    state |> flush() |> Map.put(:pending, %{kind: :press, down: down})
+    state |> take_field_value(down) |> flush() |> Map.put(:pending, %{kind: :press, down: down})
   end
 
   def add(%{pending: %{kind: :press, down: down}} = state, %{kind: :up} = up) do
@@ -257,9 +275,18 @@ defmodule GPUI.Inspector.Recording do
 
       true ->
         state
+        |> take_field_value(key)
         |> flush()
         |> push(step("press", with_window(%{"key" => keystroke_name(key, state.primary)}, key)))
     end
+  end
+
+  # The text the field being typed into had when an input ending the typing arrived in
+  # its window.
+  defp take_field_value(state, observation) do
+    if field_value?(state, observation),
+      do: put_in(state.pending.final, observation.field_value),
+      else: state
   end
 
   # The text a keystroke types: printable, without a command modifier.

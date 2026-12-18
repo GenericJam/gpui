@@ -1,6 +1,7 @@
 use std::{env, error::Error, fs::File, io, io::Write};
 use x11rb::{
     connection::Connection,
+    properties::WmSizeHints,
     protocol::xproto::{ClientMessageEvent, ConnectionExt, EventMask, ImageFormat},
     CURRENT_TIME,
 };
@@ -10,12 +11,14 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     match args.as_slice() {
         [command, window] if command == "close-window" => close_window(window.parse()?),
+        [command, window] if command == "minimum-size" => minimum_size(window.parse()?),
         [command, window, path] if command == "capture-window" => {
             capture_window(window.parse()?, path)
         }
         _ => Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "usage: gpui-e2e-driver close-window WINDOW_ID | capture-window WINDOW_ID PATH",
+            "usage: gpui-e2e-driver close-window WINDOW_ID | minimum-size WINDOW_ID | \
+             capture-window WINDOW_ID PATH",
         )
         .into()),
     }
@@ -42,6 +45,17 @@ fn close_window(window: u32) -> Result<(), Box<dyn Error>> {
         .send_event(false, window, EventMask::NO_EVENT, event)?
         .check()?;
     connection.flush()?;
+    Ok(())
+}
+
+/// Prints the minimum size in the window's WM_NORMAL_HINTS, `WIDTH HEIGHT` in pixels, or
+/// nothing when it gives none.
+fn minimum_size(window: u32) -> Result<(), Box<dyn Error>> {
+    let (connection, _screen) = x11rb::connect(None)?;
+    let hints = WmSizeHints::get_normal_hints(&connection, window)?.reply()?;
+    if let Some((width, height)) = hints.and_then(|hints| hints.min_size) {
+        println!("{width} {height}");
+    }
     Ok(())
 }
 

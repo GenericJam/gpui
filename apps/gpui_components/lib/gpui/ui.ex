@@ -261,7 +261,13 @@ defmodule GPUI.UI do
   `min_lines` tall (default 1), grows with its text up to `max_lines` (default 4,
   at most #{@max_input_lines}) and then scrolls inside. With `submit_policy: "submit"`
   (the default) Enter sends `phx-submit` and Shift+Enter inserts a newline;
-  `"newline"` makes Enter insert a newline. It reads as a multi-line text field.
+  `"newline"` makes Enter insert a newline. `newlines: false` makes a field that wraps
+  but never takes a line break (names, titles): Shift+Enter submits like Enter and line
+  breaks in pasted or composed text become spaces. It reads as a multi-line text field.
+
+  The field shows `value` as the view renders it after handling each `phx-change`: a
+  view refuses or rewrites an edit by rendering another value. While the field has the
+  focus only what changed is replaced, so the caret and undo history stay.
 
   #{ComponentsSchema.component_options_doc(:ui_input)}
   """
@@ -279,6 +285,13 @@ defmodule GPUI.UI do
 
     if Map.get(assigns, :masked) == true,
       do: raise(ArgumentError, "ui_input masked cannot be multiline")
+
+    if Map.get(assigns, :newlines) == false and Map.get(assigns, :submit_policy) == "newline",
+      do:
+        raise(
+          ArgumentError,
+          ~s(ui_input newlines: false takes no line break, so submit_policy can't be "newline")
+        )
 
     if is_integer(max_lines) and max_lines > @max_input_lines,
       do:
@@ -301,7 +314,13 @@ defmodule GPUI.UI do
 
   A non-empty `label` names the control for assistive technology. Options may be
   strings, `{label, value}` tuples, or maps with string `:label` and `:value`
-  fields.
+  fields; maps may additionally set `disabled: true`, which draws the option greyed out
+  in the open list and keeps both the keyboard and the pointer from choosing it.
+
+  The select is controlled: it shows `value`, the application's choice. A choice the
+  application doesn't take (its `phx-change` handler leaves `value` as it was, as for
+  an option that starts an action rather than picking a value) goes back to showing
+  `value` once the view has rendered.
 
   #{ComponentsSchema.component_options_doc(:ui_select)}
   """
@@ -345,7 +364,7 @@ defmodule GPUI.UI do
   """
   @spec radio_group(radio_group_options()) :: Element.t()
   def radio_group(%{options: options} = assigns) when is_list(options) do
-    options = Enum.map(options, &normalize_radio_option!/1)
+    options = Enum.map(options, &normalize_disableable_option!(:ui_radio_group, &1))
     values = Enum.map(options, & &1.value)
 
     if length(values) != MapSet.size(MapSet.new(values)) do
@@ -371,16 +390,17 @@ defmodule GPUI.UI do
   defp validate_non_empty_label!(component, _label),
     do: raise(ArgumentError, "#{component} requires a non-empty string label")
 
-  defp normalize_radio_option!(%{disabled: disabled} = option) when is_boolean(disabled) do
+  defp normalize_disableable_option!(type, %{disabled: disabled} = option)
+       when is_boolean(disabled) do
     option
     |> Map.delete(:disabled)
-    |> then(&normalize_options!(:ui_radio_group, [&1]))
+    |> then(&normalize_options!(type, [&1]))
     |> hd()
     |> Map.put(:disabled, disabled)
   end
 
-  defp normalize_radio_option!(option) do
-    :ui_radio_group
+  defp normalize_disableable_option!(type, option) do
+    type
     |> normalize_options!([option])
     |> hd()
     |> Map.put(:disabled, false)
@@ -944,8 +964,20 @@ defmodule GPUI.UI do
     end
   end
 
-  defp normalize_options_assigns!(type, %{options: options} = assigns) when is_list(options) do
-    options = normalize_options!(type, options)
+  defp normalize_options_assigns!(:ui_select = type, %{options: options} = assigns)
+       when is_list(options) do
+    options
+    |> Enum.map(&normalize_disableable_option!(type, &1))
+    |> then(&normalize_options_list!(type, assigns, &1))
+  end
+
+  defp normalize_options_assigns!(type, %{options: options} = assigns) when is_list(options),
+    do: normalize_options_list!(type, assigns, normalize_options!(type, options))
+
+  defp normalize_options_assigns!(type, _assigns),
+    do: raise(ArgumentError, "#{type} requires an options list")
+
+  defp normalize_options_list!(type, assigns, options) do
     values = Enum.map(options, & &1.value)
 
     if length(values) != MapSet.size(MapSet.new(values)) do
@@ -964,9 +996,6 @@ defmodule GPUI.UI do
       if is_nil(Map.get(assigns, :value)), do: Map.delete(assigns, :value), else: assigns
     end)
   end
-
-  defp normalize_options_assigns!(type, _assigns),
-    do: raise(ArgumentError, "#{type} requires an options list")
 
   defp normalize_options!(type, options) do
     Enum.map(options, fn

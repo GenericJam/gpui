@@ -5,6 +5,10 @@ defmodule GPUI.Native.MixProject do
   @source_url "https://github.com/elixir-crab/gpui"
   @umbrella_root __DIR__ |> Path.dirname() |> Path.dirname()
   @in_umbrella File.exists?(Path.join(@umbrella_root, "mix.exs"))
+  # `hex:` on a sibling makes `mix hex.build` list it as a package requirement, but Hex
+  # then reads that sibling's own dependencies from mix.lock, where it has none: a build
+  # started in this directory would leave out their dependencies. Only the Hex tasks get it.
+  @hex_task Enum.any?(System.argv(), &(&1 in ~w(hex.build hex.publish)))
 
   def project do
     [
@@ -40,9 +44,7 @@ defmodule GPUI.Native.MixProject do
       else: []
   end
 
-  # The task runs from the umbrella root. Started here, Mix would first compile this
-  # app, whose sibling packages' dependencies are not loaded outside the umbrella
-  # (they are declared `hex:` for publishing), and fail on an unrelated error.
+  # The task runs from the umbrella root, which its test paths are relative to.
   defp test_native_from_root(args) do
     root_args =
       Enum.map(args, fn arg ->
@@ -124,13 +126,15 @@ defmodule GPUI.Native.MixProject do
     case System.get_env("GPUI_PACKAGE_VALIDATION_ROOT") do
       nil ->
         if @in_umbrella,
-          do: {app, "== #{@version}", in_umbrella: true, hex: app},
+          do: {app, "== #{@version}", [in_umbrella: true] ++ hex(app)},
           else: {app, "== #{@version}"}
 
       root ->
         {app, path: Path.join(root, Atom.to_string(app)), override: true}
     end
   end
+
+  defp hex(app), do: if(@hex_task, do: [hex: app], else: [])
 
   defp docs do
     [

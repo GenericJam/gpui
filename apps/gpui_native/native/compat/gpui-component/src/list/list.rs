@@ -369,6 +369,10 @@ where
         let Some(ix) = self.selected_index else {
             return;
         };
+        // GPUI-ELIXIR PATCH: a disabled item can't be confirmed.
+        if !self.delegate.is_item_enabled(ix, cx) {
+            return;
+        }
 
         self.delegate
             .set_selected_index(self.selected_index, window, cx);
@@ -399,8 +403,28 @@ where
             return;
         }
 
-        let prev_ix = self.rows_cache.prev(self.selected_index);
-        self.select_item(prev_ix, window, cx);
+        // GPUI-ELIXIR PATCH: the arrow keys pass over disabled items.
+        if let Some(prev_ix) = self.enabled_from(self.selected_index, RowsCache::prev, cx) {
+            self.select_item(prev_ix, window, cx);
+        }
+    }
+
+    // GPUI-ELIXIR PATCH: the first item `step` reaches from `from` that the delegate
+    // enables (none when it disables every item).
+    fn enabled_from(
+        &self,
+        from: Option<IndexPath>,
+        step: fn(&RowsCache, Option<IndexPath>) -> IndexPath,
+        cx: &App,
+    ) -> Option<IndexPath> {
+        let mut ix = step(&self.rows_cache, from);
+        for _ in 0..self.rows_cache.items_count() {
+            if self.delegate.is_item_enabled(ix, cx) {
+                return Some(ix);
+            }
+            ix = step(&self.rows_cache, Some(ix));
+        }
+        None
     }
 
     pub(crate) fn on_action_select_next(
@@ -413,8 +437,10 @@ where
             return;
         }
 
-        let next_ix = self.rows_cache.next(self.selected_index);
-        self.select_item(next_ix, window, cx);
+        // GPUI-ELIXIR PATCH: the arrow keys pass over disabled items.
+        if let Some(next_ix) = self.enabled_from(self.selected_index, RowsCache::next, cx) {
+            self.select_item(next_ix, window, cx);
+        }
     }
 
     fn prepare_items_if_needed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -464,6 +490,9 @@ where
         let id = SharedString::from(format!("list-item-{}", ix));
 
         let total_items = self.rows_cache.items_count();
+        // GPUI-ELIXIR PATCH: a disabled item doesn't take the click and reads as disabled.
+        let enabled = self.delegate.is_item_enabled(ix, cx);
+        let selectable = selectable && enabled;
 
         div()
             .id(id)
@@ -471,6 +500,11 @@ where
             .aria_position_in_set(ix.row + 1)
             .aria_size_of_set(total_items)
             .aria_selected(selected)
+            .when(!enabled, |this| {
+                this.a11y_synthetic_children(|builder| {
+                    builder.parent_node().set_disabled();
+                })
+            })
             .w_full()
             .relative()
             .overflow_hidden()

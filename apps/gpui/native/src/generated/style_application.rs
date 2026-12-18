@@ -289,6 +289,18 @@ pub fn apply(element: gpui::Div, style: Style) -> gpui::Div {
         }
         _ => {}
     };
+    match style.gap_x {
+        Some(value) => {
+            element = element.gap_x(gpui::px(value));
+        }
+        _ => {}
+    };
+    match style.gap_y {
+        Some(value) => {
+            element = element.gap_y(gpui::px(value));
+        }
+        _ => {}
+    };
     match style.padding {
         Some(value) => {
             element = element.p(gpui::px(value));

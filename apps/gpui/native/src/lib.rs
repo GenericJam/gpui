@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 pub mod image_decode;
+pub mod keyboard;
 pub mod raster;
 #[cfg(feature = "native-render")]
 pub mod render;

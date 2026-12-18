@@ -11,9 +11,20 @@ defmodule GPUI.Template do
   public template surface.
 
   Elements, components and slot entries take the HEEx directives `:if={expr}` (the
-  node is rendered only when `expr` is truthy), `:for={pattern <- enumerable}` (the
-  node is repeated per item; an `:if` on the same node filters the items) and, with
-  `:for`, `:key={expr}` (each repeated node's `id`).
+  node is rendered only when `expr` is truthy), `:else` (the node is rendered when the
+  `:if` sibling right before it is not; `:else :if={expr}` continues the chain),
+  `:for={pattern <- enumerable}` (the node is repeated per item; an `:if` on the same
+  node filters the items) and, with `:for`, `:key={expr}` (each repeated node's `id`,
+  in the attribute's place; a `nil` or repeated key raises `ArgumentError`).
+
+  `<template>` groups siblings without adding an element: it takes only `:if`,
+  `:else` and `:for`, and its children take its place in the parent, so
+  `<template :for={crumb <- crumbs}>` repeats a separator and a button per crumb
+  inside one flex row.
+
+  A template whose root carries `:if` or `:for`, or is a `<template>`, returns a
+  list of elements (possibly empty) rather than one element; place it inside a
+  parent element or splice it in with `{...}`.
   """
 
   alias GPUI.Element
@@ -34,43 +45,116 @@ defmodule GPUI.Template do
       Parser.parse!(source,
         caller: caller,
         file: caller.file || "nofile",
-        line: Keyword.get(meta, :line, caller.line),
+        line: source_line(meta, caller),
+        indentation: Keyword.get(meta, :indentation, 0),
         tag_handler: GPUI.Template.Engine
       )
 
     case Enum.reject(nodes, &blank_text?/1) do
-      [node] -> compile_node(node, caller)
+      [node] -> [node] |> compile_children(caller) |> hd()
       [] -> raise ArgumentError, "GPUI templates require one root element"
       _nodes -> raise ArgumentError, "GPUI templates require exactly one root element"
     end
   end
 
-  @directives ~w(:if :for :key)
+  # A heredoc's content starts on the line after the one holding the sigil.
+  defp source_line(meta, caller) do
+    line = Keyword.get(meta, :line, caller.line)
+    if Keyword.has_key?(meta, :indentation), do: line + 1, else: line
+  end
 
-  defp compile_node({:block, type, name, attrs, children, open_meta, close_meta}, caller)
+  @directives ~w(:if :else :for :key)
+
+  # The variable a keyed `:for` binds each item's key to; the item's `id` reads it.
+  @key_var Macro.var(:key, __MODULE__)
+
+  # Compiles sibling nodes in order. An `:if` node and the `:else` nodes right after it
+  # become one conditional; everything else compiles on its own.
+  defp compile_children(nodes, caller) do
+    nodes
+    |> Enum.reject(&blank_text?/1)
+    |> Enum.map(&compile_child(&1, caller))
+    |> chain_else(caller)
+  end
+
+  defp compile_child({:block, type, name, attrs, children, open_meta, close_meta}, caller)
        when type in [:tag, :remote_component, :local_component] do
-    {directives, attrs} = split_directives(attrs, caller)
+    {directives, attrs} = split_directives(name, attrs, caller)
     node = {:block, type, name, attrs, children, open_meta, close_meta}
-    node |> compile_element(caller) |> apply_directives(directives)
+    {directives, compile_element(node, caller)}
   end
 
-  defp compile_node({:self_close, type, name, attrs, meta}, caller)
+  defp compile_child({:self_close, type, name, attrs, meta}, caller)
        when type in [:tag, :remote_component, :local_component] do
-    {directives, attrs} = split_directives(attrs, caller)
-
-    {:self_close, type, name, attrs, meta}
-    |> compile_element(caller)
-    |> apply_directives(directives)
+    {directives, attrs} = split_directives(name, attrs, caller)
+    {directives, compile_element({:self_close, type, name, attrs, meta}, caller)}
   end
 
-  defp compile_node({:text, text, _meta}, _caller), do: text
+  defp compile_child({:text, text, _meta}, _caller), do: {%{}, text}
 
-  defp compile_node({:body_expr, expr, meta}, _caller) do
-    Code.string_to_quoted!(expr, line: meta.line, column: meta.column)
+  defp compile_child({:body_expr, expr, meta}, _caller) do
+    {%{}, Code.string_to_quoted!(expr, line: meta.line, column: meta.column)}
   end
 
-  defp compile_node({:eex, _type, expr, meta}, _caller) do
-    Code.string_to_quoted!(expr, line: meta.line, column: meta.column)
+  defp compile_child({:eex, _type, expr, meta}, _caller) do
+    {%{}, Code.string_to_quoted!(expr, line: meta.line, column: meta.column)}
+  end
+
+  # Folds `{directives, ast}` siblings: an `:if` without `:for` opens a chain, each
+  # `:else :if` adds a branch to it and a plain `:else` closes it.
+  defp chain_else(children, caller) do
+    children
+    |> Enum.reduce([], fn
+      {%{else: _meta, if: condition} = directives, ast}, [{:chain, branches, :open} | rest]
+      when not is_map_key(directives, :for) ->
+        [{:chain, [{condition, ast} | branches], :open} | rest]
+
+      {%{else: meta, if: _condition, for: _generator}, _ast}, _acc ->
+        directive_error!(
+          meta,
+          caller,
+          ":else takes either :if (else-if) or :for, not both; nest the filtered :for"
+        )
+
+      {%{else: _meta} = directives, ast}, [{:chain, branches, :open} | rest] ->
+        [{:chain, branches, apply_directives(ast, directives)} | rest]
+
+      {%{else: meta}, _ast}, _acc ->
+        directive_error!(
+          meta,
+          caller,
+          ":else must follow a sibling with :if (one without :for, where :if filters the items)"
+        )
+
+      {%{if: condition} = directives, ast}, acc when not is_map_key(directives, :for) ->
+        [{:chain, [{condition, ast}], :open} | acc]
+
+      {directives, ast}, acc ->
+        [{:node, apply_directives(ast, directives)} | acc]
+    end)
+    |> Enum.reverse()
+    |> Enum.map(&finish_chain/1)
+  end
+
+  defp finish_chain({:node, ast}), do: ast
+  defp finish_chain({:chain, branches, :open}), do: finish_chain({:chain, branches, []})
+
+  # `branches` are last first, so the first `:if` ends up outermost.
+  defp finish_chain({:chain, branches, otherwise}) do
+    Enum.reduce(branches, otherwise, fn {condition, ast}, otherwise ->
+      quote(do: if(unquote(condition), do: unquote(ast), else: unquote(otherwise)))
+    end)
+  end
+
+  # `<template>` adds no element: its children take its place in the parent.
+  defp compile_element({:block, :tag, "template", attrs, children, meta, _close_meta}, caller) do
+    fragment_attrs!(attrs, meta, caller)
+    quote(do: List.flatten(unquote(compile_children(children, caller))))
+  end
+
+  defp compile_element({:self_close, :tag, "template", attrs, meta}, caller) do
+    fragment_attrs!(attrs, meta, caller)
+    []
   end
 
   defp compile_element({:block, :tag, name, attrs, children, open_meta, _close_meta}, caller) do
@@ -78,14 +162,7 @@ defmodule GPUI.Template do
       %Element{
         type: unquote(tag_atom(name, caller, open_meta)),
         attrs: unquote(compile_attrs(attrs, caller)),
-        children:
-          List.flatten(
-            unquote(
-              children
-              |> Enum.reject(&blank_text?/1)
-              |> Enum.map(&compile_node(&1, caller))
-            )
-          )
+        children: List.flatten(unquote(compile_children(children, caller)))
       }
     end
   end
@@ -101,9 +178,8 @@ defmodule GPUI.Template do
   end
 
   defp compile_element({:block, component_type, name, attrs, children, _open, _close}, caller) do
-    children = Enum.reject(children, &blank_text?/1)
     {slots, children} = Enum.split_with(children, &slot_node?/1)
-    children = Enum.map(children, &compile_node(&1, caller))
+    children = compile_children(children, caller)
     component_call(component_type, name, attrs, children, compile_slots(slots, caller), caller)
   end
 
@@ -111,17 +187,19 @@ defmodule GPUI.Template do
     component_call(component_type, name, attrs, [], [], caller)
   end
 
-  # Takes `:if`, `:for` and `:key` out of a node's attributes. `:key` becomes the node's
-  # `id`, evaluated per item inside the comprehension.
-  defp split_directives(attrs, caller) do
+  # Takes `:if`, `:else`, `:for` and `:key` out of a node's attributes. `:key` becomes
+  # the node's `id`, in its place, read from the key the comprehension binds per item.
+  defp split_directives(tag, attrs, caller) do
     validate_unique_attrs!(attrs, caller)
 
-    {directives, attrs} =
-      Enum.split_with(attrs, fn {name, _value, _meta} -> name in @directives end)
+    directives =
+      for {name, value, meta} <- attrs, name in @directives, into: %{} do
+        {name, {value, meta}}
+      end
 
-    directives = Map.new(directives, fn {name, value, meta} -> {name, {value, meta}} end)
-
-    for {name, {value, meta}} <- directives, not match?({:expr, _expr, _meta}, value) do
+    for {name, {value, meta}} <- directives,
+        name != ":else",
+        not match?({:expr, _expr, _meta}, value) do
       directive_error!(
         meta,
         caller,
@@ -129,37 +207,62 @@ defmodule GPUI.Template do
       )
     end
 
-    {directives, attrs} = key_as_id(directives, attrs, caller)
+    with %{":else" => {value, meta}} when value != nil <- directives do
+      directive_error!(
+        meta,
+        caller,
+        ":else takes no value; put the condition on the :if before it, or use :else :if={...}"
+      )
+    end
+
+    with %{":key" => {_value, meta}} when tag == "template" <- directives do
+      directive_error!(
+        meta,
+        caller,
+        ":key names one element; give each element inside <template> its own id"
+      )
+    end
+
+    attrs =
+      Enum.flat_map(attrs, fn
+        {":key", _value, meta} -> [key_as_id(directives, attrs, meta, caller)]
+        {name, _value, _meta} when name in @directives -> []
+        attr -> [attr]
+      end)
+
     {compile_directives(directives, caller), attrs}
   end
 
-  defp key_as_id(%{":key" => {_value, meta}} = directives, _attrs, caller)
-       when not is_map_key(directives, ":for"),
-       do:
-         directive_error!(
-           meta,
-           caller,
-           ":key names the items of a :for; add :for={item <- items}"
-         )
+  defp key_as_id(directives, _attrs, meta, caller) when not is_map_key(directives, ":for"),
+    do:
+      directive_error!(
+        meta,
+        caller,
+        ":key names the items of a :for; add :for={item <- items}"
+      )
 
-  defp key_as_id(%{":key" => {{:expr, expr, expr_meta}, meta}} = directives, attrs, caller) do
+  defp key_as_id(_directives, attrs, meta, caller) do
     if List.keymember?(attrs, "id", 0),
       do: directive_error!(meta, caller, ":key sets the element's id; give either :key or id")
 
-    key = Code.string_to_quoted!(expr, line: expr_meta.line, column: expr_meta.column)
-    id = quote(do: to_string(unquote(key)))
-    {Map.delete(directives, ":key"), attrs ++ [{"id", {:quoted, id}, meta}]}
+    {"id", {:quoted, @key_var}, meta}
   end
 
-  defp key_as_id(directives, attrs, _caller), do: {directives, attrs}
-
   defp compile_directives(directives, caller) do
-    Map.new(directives, fn
-      {":if", {{:expr, expr, meta}, _attr_meta}} ->
-        {:if, Code.string_to_quoted!(expr, line: meta.line, column: meta.column)}
+    Enum.reduce(directives, %{}, fn
+      {":if", {{:expr, expr, meta}, _attr_meta}}, acc ->
+        Map.put(acc, :if, Code.string_to_quoted!(expr, line: meta.line, column: meta.column))
 
-      {":for", {{:expr, expr, meta}, attr_meta}} ->
-        {:for, generator!(expr, meta, attr_meta, caller)}
+      {":for", {{:expr, expr, meta}, attr_meta}}, acc ->
+        Map.put(acc, :for, generator!(expr, meta, attr_meta, caller))
+
+      {":else", {nil, attr_meta}}, acc ->
+        Map.put(acc, :else, attr_meta)
+
+      {":key", {{:expr, expr, meta}, attr_meta}}, acc ->
+        key = Code.string_to_quoted!(expr, line: meta.line, column: meta.column)
+        location = "#{Path.relative_to_cwd(caller.file)}:#{meta_line(attr_meta, caller.line)}"
+        Map.put(acc, :key, {key, location})
     end)
   end
 
@@ -169,20 +272,61 @@ defmodule GPUI.Template do
       [{:<-, _meta, [_pattern, _enumerable]} = generator] ->
         generator
 
-      [_not_generator] ->
+      [{:<-, _meta, [_pattern, _enumerable]} | rest] ->
+        description =
+          if Enum.any?(rest, &match?({:<-, _meta, [_pattern, _enumerable]}, &1)),
+            do: ":for takes one generator (item <- items); nest elements to repeat over several",
+            else:
+              ":for takes one generator and no filters; filter with :if beside it, " <>
+                "as in :for={item <- items} :if={item.visible?}"
+
+        directive_error!(attr_meta, caller, description)
+
+      _not_generator ->
         directive_error!(
           attr_meta,
           caller,
           ":for expects a generator, as in :for={item <- items}; got: #{expr}"
         )
-
-      _many ->
-        directive_error!(
-          attr_meta,
-          caller,
-          ":for takes one generator (item <- items); nest elements to repeat over several"
-        )
     end
+  end
+
+  defp fragment_attrs!([], _meta, _caller), do: :ok
+
+  defp fragment_attrs!([{name, _value, _attr_meta} | _rest], meta, caller) do
+    directive_error!(
+      meta,
+      caller,
+      "<template> only groups its children and takes :if, :else and :for; " <>
+        "move #{name} onto an element inside it"
+    )
+  end
+
+  @doc false
+  # A keyed `:for` item's key, as its `id`.
+  @spec __key__(term(), String.t()) :: String.t()
+  def __key__(nil, location) do
+    raise ArgumentError,
+          ":key evaluated to nil at #{location}; give every item a key, as in :key={item.id}"
+  end
+
+  def __key__(key, _location), do: to_string(key)
+
+  @doc false
+  # A keyed `:for`'s `{key, node}` pairs, checked for repeated keys, as nodes.
+  @spec __keyed__([{String.t(), term()}], String.t()) :: [term()]
+  def __keyed__(pairs, location) do
+    {nodes, _seen} =
+      Enum.map_reduce(pairs, MapSet.new(), fn {key, node}, seen ->
+        if MapSet.member?(seen, key) do
+          raise ArgumentError,
+                "duplicate :key #{inspect(key)} at #{location}; keys must be unique among the items"
+        end
+
+        {node, MapSet.put(seen, key)}
+      end)
+
+    nodes
   end
 
   defp directive_error!(meta, caller, description) do
@@ -193,16 +337,35 @@ defmodule GPUI.Template do
   end
 
   # `:for` repeats the node and an `:if` beside it filters the items; an `:if` alone
-  # renders the node or nothing. Either way the parent flattens the result into its
-  # children, so both read like a hand-written `for`/`if` spliced in with `{...}`.
-  defp apply_directives(ast, %{for: generator, if: condition}),
-    do: quote(do: for(unquote(generator), unquote(condition), do: unquote(ast)))
+  # (handled by `chain_else/2`) renders the node or nothing. Either way the parent
+  # flattens the result into its children, so both read like a hand-written `for`/`if`
+  # spliced in with `{...}`.
+  defp apply_directives(ast, %{for: generator} = directives) do
+    # The `:if` expression is one filter whatever it is: `nil` filters every item out,
+    # and a literal list (truthy) is wrapped so `for` doesn't read it as its options.
+    filters =
+      case Map.fetch(directives, :if) do
+        {:ok, condition} when is_list(condition) -> [quote(do: !!unquote(condition))]
+        {:ok, condition} -> [condition]
+        :error -> []
+      end
 
-  defp apply_directives(ast, %{for: generator}),
-    do: quote(do: for(unquote(generator), do: unquote(ast)))
+    case directives do
+      %{key: {key, location}} ->
+        quote do
+          GPUI.Template.__keyed__(
+            for unquote(generator), unquote_splicing(filters) do
+              unquote(@key_var) = GPUI.Template.__key__(unquote(key), unquote(location))
+              {unquote(@key_var), unquote(ast)}
+            end,
+            unquote(location)
+          )
+        end
 
-  defp apply_directives(ast, %{if: condition}),
-    do: quote(do: if(unquote(condition), do: unquote(ast), else: []))
+      _unkeyed ->
+        quote(do: for(unquote(generator), unquote_splicing(filters), do: unquote(ast)))
+    end
+  end
 
   defp apply_directives(ast, _none), do: ast
 
@@ -235,37 +398,34 @@ defmodule GPUI.Template do
     end
   end
 
-  # A slot entry with `:if` or `:for` contributes zero or more entries, so the list is
-  # flattened at runtime only then.
+  # A slot entry with `:if`, `:else` or `:for` contributes zero or more entries, so the
+  # list is flattened at runtime only then.
   defp compile_slots(slots, caller) do
-    {entries, directives?} =
-      Enum.map_reduce(slots, false, fn slot, directives? ->
+    entries =
+      Enum.map(slots, fn slot ->
         {name, attrs, children} = slot_parts(slot)
 
         with {_name, _value, meta} <- List.keyfind(attrs, ":key", 0) do
           directive_error!(meta, caller, ":key is not supported on slot entries")
         end
 
-        {directives, attrs} = split_directives(attrs, caller)
-
-        children =
-          children
-          |> Enum.reject(&blank_text?/1)
-          |> Enum.map(&compile_node(&1, caller))
+        {directives, attrs} = split_directives(name, attrs, caller)
 
         entry =
           quote do
             {unquote(compile_time_atom(name)),
              %GPUI.Template.Component.Slot{
                attrs: unquote(compile_attrs(attrs, caller)),
-               children: List.flatten(unquote(children))
+               children: List.flatten(unquote(compile_children(children, caller)))
              }}
           end
 
-        {apply_directives(entry, directives), directives? or directives != %{}}
+        {directives, entry}
       end)
 
-    if directives?, do: quote(do: List.flatten(unquote(entries))), else: entries
+    if Enum.any?(entries, fn {directives, _entry} -> directives != %{} end),
+      do: quote(do: List.flatten(unquote(chain_else(entries, caller)))),
+      else: Enum.map(entries, &elem(&1, 1))
   end
 
   defp slot_parts({:block, :slot, name, attrs, children, _open_meta, _close_meta}),
@@ -352,7 +512,7 @@ defmodule GPUI.Template do
       directive_error!(
         meta,
         caller,
-        "unknown GPUI template directive #{name}; supported: :if, :for and :key"
+        "unknown GPUI template directive #{name}; supported: :if, :else, :for and :key"
       )
     end
 

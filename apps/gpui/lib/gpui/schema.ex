@@ -240,6 +240,8 @@ defmodule GPUI.Schema do
       render: {:option_method, :opacity, :f32}
     },
     %Style{name: :gap, field: :gap, type: :px, render: {:option_method, :gap, :px}},
+    %Style{name: :gap_x, field: :gap_x, type: :px, render: {:option_method, :gap_x, :px}},
+    %Style{name: :gap_y, field: :gap_y, type: :px, render: {:option_method, :gap_y, :px}},
     %Style{name: :padding, field: :padding, type: :px, render: {:option_method, :p, :px}},
     %Style{name: :padding_x, field: :padding_x, type: :px, render: {:option_method, :px, :px}},
     %Style{name: :padding_y, field: :padding_y, type: :px, render: {:option_method, :py, :px}},

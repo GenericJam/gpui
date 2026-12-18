@@ -88,8 +88,11 @@ defmodule GPUI.Inspector do
   end
 
   @doc """
-  The runtime's windows: `id`, `title`, `size` and, from the display, `platform`, its
-  `screen` bounds (points), `scale` and whether it is `focused`.
+  The runtime's windows: `id`, `title`, `size` (its content's `[width, height]` now, in
+  window points, as `layout/2` measures; without a display that knows, the template's
+  `size`) and, from the display, `platform`, its `screen` bounds (points, the frame
+  around the content included where the platform reports it), `scale` and whether it is
+  `focused`.
   """
   @spec windows(GenServer.server()) :: [map()]
   def windows(runtime) do
@@ -99,6 +102,7 @@ defmodule GPUI.Inspector do
       case Runtime.inspect_window(runtime, window.id) do
         {:ok, info} ->
           Map.merge(base, %{
+            size: content_size(info) || base.size,
             platform: info.platform,
             screen: Map.take(info, [:x, :y, :width, :height]),
             scale: info.scale,
@@ -113,6 +117,9 @@ defmodule GPUI.Inspector do
 
   defp size({w, h}), do: [w, h]
   defp size(other), do: other
+
+  defp content_size(%{content_width: w, content_height: h}), do: [w, h]
+  defp content_size(_info), do: nil
 
   @doc """
   The window's elements as laid out in the last complete frame (containers, text runs,
@@ -263,9 +270,11 @@ defmodule GPUI.Inspector do
   end
 
   @doc """
-  Laid-out elements matching `query`, in paint order. A string matches elements whose id,
-  label, name or text contains it (case-insensitive); a selector (see
-  `GPUI.Inspector.Locator`) matches as it does for actions, every match.
+  Laid-out elements matching `query`. A string matches elements whose id, label, name or
+  text contains it (case-insensitive; `#id` matches ids containing `id`): the element
+  with exactly that id first, then those whose label, name or text it is, then the rest,
+  each in paint order. A selector (see `GPUI.Inspector.Locator`) matches as it does for
+  actions, every match, in paint order.
   """
   @spec find(GenServer.server(), String.t() | target(), keyword()) :: [map()]
   def find(runtime, query, opts \\ []) do
@@ -278,11 +287,21 @@ defmodule GPUI.Inspector do
 
   defp matching(model, query) when is_binary(query) do
     needle = String.downcase(query)
+    id_needle = String.replace_prefix(needle, "#", "")
+    texts = &Enum.filter([&1.label, &1.name, &1[:text]], fn text -> is_binary(text) end)
+    contains? = &String.contains?(String.downcase(&1), &2)
 
-    Enum.filter(model.elements, fn element ->
-      [element.id, element.label, element.name, element[:text]]
-      |> Enum.filter(&is_binary/1)
-      |> Enum.any?(&String.contains?(String.downcase(&1), needle))
+    model.elements
+    |> Enum.filter(fn element ->
+      (is_binary(element.id) and contains?.(element.id, id_needle)) or
+        Enum.any?(texts.(element), &contains?.(&1, needle))
+    end)
+    |> Enum.sort_by(fn element ->
+      cond do
+        is_binary(element.id) and String.downcase(element.id) == id_needle -> 0
+        Enum.any?(texts.(element), &(String.downcase(&1) == needle)) -> 1
+        true -> 2
+      end
     end)
   end
 
@@ -338,7 +357,8 @@ defmodule GPUI.Inspector do
         - listitem "First" #row-1
         - text: More below
 
-  `format: :tree` returns the nodes instead (`role`, `name`, `id`, state, `children`).
+  `format: :tree` returns the nodes instead (`role`, `name`, `id`, state, a select's or
+  combobox's `options` as `%{label:, value:}`, `children`).
   `within: target` limits it to one element.
   """
   @spec aria_snapshot(GenServer.server(), keyword()) :: map()
@@ -531,6 +551,9 @@ defmodule GPUI.Inspector do
       {:error, :capture_not_built} ->
         {:error, "a release build has no window capture"}
 
+      {:error, {:capture_unavailable, reason}} ->
+        {:error, reason}
+
       {:error, reason} ->
         {:error, inspect(reason)}
     end
@@ -559,7 +582,8 @@ defmodule GPUI.Inspector do
 
   On a select or combobox, `option:` (its label or value) opens it and chooses that
   option in one step, as `select_option/4` does. A click without it only opens the list:
-  the effect's verdict then says to pass `option:`.
+  the effect's verdict then says to pass `option:`. An open select's options are in the
+  layout too (role `option`, inside the select): `click` one as any other element.
   """
   @spec click(GenServer.server(), target(), keyword()) :: map()
   def click(runtime, target, opts \\ []) do
@@ -882,6 +906,10 @@ defmodule GPUI.Inspector do
   `"primary-s"`) through the window's key bindings and focused input. Options:
   `target:` focuses that element first (as `focus/3`); `modifiers:` adds held modifiers
   (`["shift", "primary"]`).
+
+  A shortcut (a keystroke with Ctrl, Cmd or the platform's primary modifier) that changed
+  the clipboard says so in its effect: a text field copies without telling the app, so
+  its verdict is `"copied to the clipboard"` rather than `"no effect: nothing handled"`.
   """
   @spec press(GenServer.server(), String.t(), keyword()) :: map()
   def press(runtime, keystroke, opts \\ []) when is_binary(keystroke) do
@@ -889,9 +917,15 @@ defmodule GPUI.Inspector do
     if target = opts[:target], do: focus(runtime, target, Keyword.put(opts, :window, window_id))
     keystroke = keystroke(Keyword.get(opts, :modifiers, []), keystroke)
 
-    act(runtime, window_id, %{key: keystroke}, fn ->
-      input!(runtime, window_id, :key, {0, 0}, key: keystroke)
-    end)
+    clipboard? = keystroke =~ ~r/(^|-)(ctrl|cmd|super|secondary|platform)-/
+
+    act(
+      runtime,
+      window_id,
+      %{key: keystroke},
+      fn -> input!(runtime, window_id, :key, {0, 0}, key: keystroke) end,
+      clipboard: clipboard?
+    )
   end
 
   defp keystroke(modifiers, key) do
@@ -1070,7 +1104,11 @@ defmodule GPUI.Inspector do
   @doc """
   Chooses `option` (its value or its label) in the select or combobox `target`, as a
   person does with the keyboard: opens it with a click, moves to the option with the
-  arrow keys and confirms with enter. Waits until it shows the option's value after.
+  arrow keys (which pass over disabled options) and confirms with enter. Succeeds once
+  the application has handled the change: `value` is what the control shows after,
+  which is the option's value unless the application kept its own (an option that
+  starts an action, or a choice it refuses; the effect's verdict then says so). Fails
+  on a disabled option, and when no change event reached the application.
   """
   @spec select_option(GenServer.server(), target(), String.t(), keyword()) :: map()
   def select_option(runtime, target, option, opts \\ []) when is_binary(option) do
@@ -1084,25 +1122,73 @@ defmodule GPUI.Inspector do
           "#{describe_target(element, target)} is no select or combobox (ui_select, ui_combobox)"
         )
 
-    options = Enum.map(element.attrs[:options] || [], &select_option/1)
+    options = Model.options(element)
     chosen = chosen!(element, options, option)
     aimed = Map.put(aimed(element, point, model), :selected, chosen)
 
-    if element.value == chosen.value do
-      Map.merge(aimed, %{events: [], effect: no_action("already selected")})
-    else
-      keys = arrow_keys(options, element.value, chosen) ++ ["enter"]
+    cond do
+      chosen[:disabled] ->
+        raise ArgumentError,
+              "#{Model.describe(element)}: option #{inspect(chosen.label)} " <>
+                "(#{chosen.value}) is disabled and can't be chosen"
 
-      result =
-        act(runtime, window_id, aimed, fn ->
-          click_at(runtime, window_id, point)
-          settle_frame(runtime, window_id, @settle_ms)
-          Enum.each(keys, &press_key(runtime, window_id, &1))
-        end)
+      element.value == chosen.value ->
+        Map.merge(aimed, %{events: [], effect: no_action("already selected")})
 
-      value = await_value!(runtime, window_id, element, chosen.value, "select_option", opts)
-      Map.put(result, :value, value)
+      true ->
+        keys = arrow_keys(options, element.value, chosen) ++ ["enter"]
+
+        result =
+          act(runtime, window_id, aimed, fn ->
+            click_at(runtime, window_id, point)
+            settle_frame(runtime, window_id, @settle_ms)
+            Enum.each(keys, &press_key(runtime, window_id, &1))
+            # The choice's change event is handled before the action's events are read.
+            _ = Runtime.drain_events(runtime)
+          end)
+
+        chosen_result(runtime, window_id, element, chosen, result, opts)
     end
+  end
+
+  # The application got the choice: done, whether it shows it (a value) or keeps its
+  # own (an option that starts an action, or a choice it refuses).
+  defp chosen_result(runtime, window_id, element, chosen, result, opts) do
+    if Enum.any?(result.events, &chose?(&1, element, chosen)) do
+      {_observed, shown} = observe_same(model(runtime, window_id), element, :value)
+      result = Map.put(result, :value, shown)
+
+      if shown == chosen.value,
+        do: result,
+        else:
+          update_in(
+            result.effect.verdict,
+            &(&1 <>
+                "; the application kept #{inspect(shown)} (an option that starts an " <>
+                "action, or a choice it refuses)")
+          )
+    else
+      case poll(
+             runtime,
+             window_id,
+             opts,
+             &observe_same(&1, element, :value),
+             &(&1 == chosen.value)
+           ) do
+        {:ok, value} ->
+          Map.put(result, :value, value)
+
+        {:timeout, observed} ->
+          raise ArgumentError,
+                "select_option #{Model.describe(element)}: choosing #{inspect(chosen.label)} " <>
+                  "sent the application no change event; it shows #{inspect(observed)}"
+      end
+    end
+  end
+
+  defp chose?(event, element, chosen) do
+    event[:type] == :change and event[:value] == chosen.value and
+      event[:event] == (element.attrs[:"phx-change"] || event[:event])
   end
 
   defp chosen!(element, options, option) do
@@ -1112,14 +1198,24 @@ defmodule GPUI.Inspector do
               Enum.map_join(options, ", ", &"#{inspect(&1.label)} (#{&1.value})")
   end
 
-  # From the current option (the list opens on it; on none, down reaches the first).
+  # From the current option (the list opens on it; on none, down reaches the first). The
+  # arrow keys pass over disabled options: count the enabled ones.
   defp arrow_keys(options, current, chosen) do
-    to = Enum.find_index(options, &(&1 == chosen))
+    enabled = Enum.reject(options, & &1[:disabled])
+    to = Enum.find_index(enabled, &(&1 == chosen))
 
     case Enum.find_index(options, &(&1.value == current)) do
-      nil -> List.duplicate("down", to + 1)
-      from when to >= from -> List.duplicate("down", to - from)
-      from -> List.duplicate("up", from - to)
+      nil ->
+        List.duplicate("down", to + 1)
+
+      at ->
+        # Enabled options before the current one; a disabled current one sits between.
+        before = options |> Enum.take(at) |> Enum.count(&(&1[:disabled] != true))
+        from = if Enum.at(options, at)[:disabled], do: before - 0.5, else: before
+
+        if to >= from,
+          do: List.duplicate("down", ceil(to - from)),
+          else: List.duplicate("up", ceil(from - to))
     end
   end
 
@@ -1127,11 +1223,6 @@ defmodule GPUI.Inspector do
     input!(runtime, window_id, :key, {0, 0}, key: key)
     settle_frame(runtime, window_id, 30)
   end
-
-  defp select_option(%{label: label, value: value}), do: %{label: label, value: value}
-  defp select_option(%{"label" => label, "value" => value}), do: %{label: label, value: value}
-  defp select_option({label, value}), do: %{label: label, value: value}
-  defp select_option(value) when is_binary(value), do: %{label: value, value: value}
 
   @doc """
   Moves keyboard focus to `target` without clicking it (its focus handle, as the window
@@ -1564,28 +1655,31 @@ defmodule GPUI.Inspector do
   the process's resident memory (`rss_mb`) and, from a mark, their growth
   (`beam_growth_mb`, `rss_growth_mb`). `gc: true` collects garbage before reading memory.
 
-  `mark: name` (or `true` for `"default"`) then takes that mark, after collecting
-  garbage, so the next call measures from here. Mark after warming the app up, act, and
-  measure (or `expect perf:`). See `GPUI.Inspector.Perf`.
+  `mark: name` (or `true` for `"default"`) also takes that mark, after collecting
+  garbage, so the next call measures from here; the memory it reports is the mark's, so
+  after the collection too (`memory.after_gc: true` says so, as with `gc: true`). Mark
+  after warming the app up, act, and measure (or `expect perf:`). See
+  `GPUI.Inspector.Perf`.
   """
   @spec perf(GenServer.server(), keyword()) :: map()
   def perf(runtime, opts \\ []) do
     name = to_string(opts[:since] || "default")
     since = Perf.get_mark(runtime, name)
-
-    report =
-      runtime
-      |> Perf.measure(since, Keyword.take(opts, [:window, :slow_ms, :gc]))
-      |> Map.put(:since, since && name)
+    measure = Keyword.take(opts, [:window, :slow_ms, :gc])
 
     case opts[:mark] do
       mark when mark in [nil, false] ->
-        report
+        runtime
+        |> Perf.measure(since, measure)
+        |> Map.put(:since, since && name)
 
       mark ->
         mark = if mark == true, do: "default", else: to_string(mark)
-        Perf.mark(runtime, mark)
-        Map.put(report, :mark, mark)
+        now = Perf.mark(runtime, mark)
+
+        runtime
+        |> Perf.measure(since, measure |> Keyword.delete(:gc) |> Keyword.put(:memory_at, now))
+        |> Map.merge(%{since: since && name, mark: mark})
     end
   end
 
@@ -2062,6 +2156,9 @@ defmodule GPUI.Inspector do
               "screenshots need a development build: this native library was compiled with " <>
                 "MIX_ENV=prod or release, which leaves window capture out"
 
+      {:capture_unavailable, reason} ->
+        raise ArgumentError, "screenshots are unavailable here: #{reason}"
+
       reason ->
         raise ArgumentError, "screenshot failed: #{inspect(reason)}"
     end
@@ -2325,12 +2422,13 @@ defmodule GPUI.Inspector do
 
   # Runs the input, waits for the application to handle what it caused and the window to
   # draw it, and returns `result` (with what the input returned, when a map) with the
-  # handled events and the effect.
-  defp act(runtime, window_id, result, fun) do
+  # handled events and the effect. `clipboard: true` also compares the clipboard's text.
+  defp act(runtime, window_id, result, fun, opts \\ []) do
     collector = start_collector(runtime)
+    clipboard? = Keyword.get(opts, :clipboard, false)
 
     try do
-      before = effect_probe(runtime, window_id)
+      before = effect_probe(runtime, window_id, clipboard?)
       returned = fun.()
       settle_frame(runtime, window_id, @settle_ms)
       events = stop_collector(collector)
@@ -2338,7 +2436,7 @@ defmodule GPUI.Inspector do
 
       Map.merge(result, %{
         events: events,
-        effect: effect(before, effect_probe(runtime, window_id), events)
+        effect: effect(before, effect_probe(runtime, window_id, clipboard?), events)
       })
     after
       stop_collector(collector)
@@ -2404,7 +2502,7 @@ defmodule GPUI.Inspector do
     end
   end
 
-  defp effect_probe(runtime, window_id) do
+  defp effect_probe(runtime, window_id, clipboard?) do
     assigns = window(runtime, window: window_id).root.assigns
 
     frame =
@@ -2413,16 +2511,29 @@ defmodule GPUI.Inspector do
         _unavailable -> nil
       end
 
-    {assigns, frame}
+    {assigns, frame, clipboard? && clipboard_text(runtime)}
   end
 
-  defp effect({assigns_before, frame_before}, {assigns_after, frame_after}, events) do
+  # The clipboard's text as `{:text, text}`; nil on a display without clipboard control.
+  defp clipboard_text(runtime) do
+    case Runtime.environment(runtime, {:clipboard, :get}) do
+      {:ok, %{text: text}} -> {:text, text}
+      _unsupported -> nil
+    end
+  end
+
+  defp effect(
+         {assigns_before, frame_before, clipboard_before},
+         {assigns_after, frame_after, clipboard_after},
+         events
+       ) do
     changed =
       for key <- Enum.uniq(Map.keys(assigns_before) ++ Map.keys(assigns_after)),
           Map.get(assigns_before, key) != Map.get(assigns_after, key),
           do: key
 
     redrawn = frame_before != nil and frame_after != frame_before
+    copied = clipboard_before not in [nil, false] and clipboard_after != clipboard_before
 
     %{
       handled: length(events),
@@ -2432,6 +2543,8 @@ defmodule GPUI.Inspector do
         cond do
           changed != [] -> "changed state"
           events != [] -> "handled, no state change"
+          # A text field copies (or cuts a selection it then redraws) without an app event.
+          copied -> "copied to the clipboard"
           # A control's own state (a menu opening, hover) redraws without telling the app.
           redrawn -> "no app event; the window redrew (a control's own change or hover)"
           true -> "no effect: nothing handled"

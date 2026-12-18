@@ -5,6 +5,10 @@ defmodule GPUI.Components.MixProject do
   @source_url "https://github.com/elixir-crab/gpui"
   @umbrella_root __DIR__ |> Path.dirname() |> Path.dirname()
   @in_umbrella File.exists?(Path.join(@umbrella_root, "mix.exs"))
+  # `hex:` on a sibling makes `mix hex.build` list it as a package requirement, but Hex
+  # then reads that sibling's own dependencies from mix.lock, where it has none: a build
+  # started in this directory would leave out gpui's dependencies. Only the Hex tasks get it.
+  @hex_task Enum.any?(System.argv(), &(&1 in ~w(hex.build hex.publish)))
 
   def project do
     [
@@ -53,13 +57,15 @@ defmodule GPUI.Components.MixProject do
     case System.get_env("GPUI_PACKAGE_VALIDATION_ROOT") do
       nil ->
         if @in_umbrella,
-          do: {:gpui, "== #{@version}", in_umbrella: true, hex: :gpui},
+          do: {:gpui, "== #{@version}", [in_umbrella: true] ++ hex(:gpui)},
           else: {:gpui, "== #{@version}"}
 
       root ->
         {:gpui, path: Path.join(root, "gpui"), override: true}
     end
   end
+
+  defp hex(app), do: if(@hex_task, do: [hex: app], else: [])
 
   defp docs do
     [

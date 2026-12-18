@@ -23,6 +23,10 @@ defmodule GPUI.DevServer do
 
   On start the server writes its URL and token to `connection_file/0` (owner-only), so an
   agent on the same machine can find it.
+
+  It serves HTTP with [Bandit](https://hex.pm/packages/bandit), an optional dependency of
+  `gpui_dev` (the other `gpui_dev` tasks don't need it): an application that depends on
+  `gpui_dev` and runs the server adds `{:bandit, "~> 1.5", only: :dev}` to its own deps.
   """
 
   alias GPUI.DevServer.{Auth, Endpoint}
@@ -62,6 +66,12 @@ defmodule GPUI.DevServer do
   """
   @spec start(keyword()) :: {:ok, pid(), info()} | {:error, term()}
   def start(opts \\ []) do
+    if Code.ensure_loaded?(Bandit.PhoenixAdapter),
+      do: serve(opts),
+      else: {:error, :bandit_missing}
+  end
+
+  defp serve(opts) do
     token = opts[:token] || Auth.generate_token()
     Application.put_env(:gpui_dev, :token, token)
 

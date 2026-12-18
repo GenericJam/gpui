@@ -219,6 +219,7 @@ fn render_variable_item(
 
     let runtime = root.runtime.clone();
     let window_id = root.window_id;
+    let acknowledged_events = root.window_state.acknowledged_events();
     let component = root
         .components
         .virtual_collection_mut(collection_id)
@@ -230,6 +231,7 @@ fn render_variable_item(
         let mut item_context = ElementRenderContext {
             runtime: runtime.clone(),
             window_id,
+            acknowledged_events,
             next_element_id: 0,
             id_namespace: format!("variable-{collection_id}-{}", item.id),
             active_input_ids: &mut active_input_ids,
@@ -237,6 +239,7 @@ fn render_variable_item(
             components: &mut item_state.components,
             window,
             cx,
+            radio_group: None,
         };
         item.children
             .clone()

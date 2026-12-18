@@ -849,8 +849,8 @@ defmodule GPUI.TemplateTest do
     assert select_attrs[:value] == "rust"
 
     assert select_attrs[:options] == [
-             %{label: "Rust", value: "rust"},
-             %{label: "Elixir", value: "elixir"}
+             %{disabled: false, label: "Rust", value: "rust"},
+             %{disabled: false, label: "Elixir", value: "elixir"}
            ]
 
     assert select_attrs[:"phx-change"] == "language_changed"
@@ -946,6 +946,20 @@ defmodule GPUI.TemplateTest do
                """
     end
 
+    test "an :if beside :for is one filter, whatever its literal value" do
+      items = ["a", "b"]
+
+      none = ~GPUI"<div><text :for={item <- items} :if={nil}>{item}</text></div>"
+      assert none.children == []
+
+      # Lists are truthy, even ones holding `false`.
+      listed = ~GPUI"<div><text :for={item <- items} :if={[false]}>{item}</text></div>"
+      assert length(listed.children) == 2
+
+      empty_list = ~GPUI"<div><text :for={item <- items} :if={[]}>{item}</text></div>"
+      assert length(empty_list.children) == 2
+    end
+
     test "directives nest and repeat components, using the outer item inside" do
       groups = [%{name: "Fruit", items: ["Apple", "Pear"]}, %{name: "Empty", items: []}]
 
@@ -1036,7 +1050,10 @@ defmodule GPUI.TemplateTest do
     test "misused directives are compile errors" do
       errors = [
         {~S|<div><text :for={items}>x</text></div>|, ~r/:for expects a generator/},
-        {~S|<div><text :for={a <- [1], b <- [2]}>x</text></div>|, ~r/:for takes one generator/},
+        {~S|<div><text :for={a <- [1], b <- [2]}>x</text></div>|,
+         ~r/:for takes one generator \(item <- items\); nest elements/},
+        {~S|<div><text :for={a <- [1, 2], a > 1}>x</text></div>|,
+         ~r/:for takes one generator and no filters; filter with :if beside it/},
         {~S|<div><text :key={1}>x</text></div>|, ~r/:key names the items of a :for/},
         {~S|<div><text :for={a <- [1]} :key={a} id="x">x</text></div>|,
          ~r/give either :key or id/},
@@ -1044,14 +1061,197 @@ defmodule GPUI.TemplateTest do
         {~S|<div><text :if={true} :if={false}>x</text></div>|,
          ~r/duplicate GPUI attribute ":if"/},
         {~S|<div><text :unless={true}>x</text></div>|,
-         ~r/unknown GPUI template directive :unless; supported: :if, :for and :key/},
+         ~r/unknown GPUI template directive :unless; supported: :if, :else, :for and :key/},
         {~S|<.columns><:col :for={a <- [1]} :key={a} /></.columns>|,
-         ~r/:key is not supported on slot entries/}
+         ~r/:key is not supported on slot entries/},
+        {~S|<div><text>a</text><text :else>b</text></div>|,
+         ~r/:else must follow a sibling with :if/},
+        {~S|<div><text :if={true}>a</text>{"x"}<text :else>b</text></div>|,
+         ~r/:else must follow a sibling with :if/},
+        {~S|<div><text :for={a <- [1]} :if={a}>a</text><text :else>b</text></div>|,
+         ~r/:else must follow a sibling with :if/},
+        {~S|<div><text :if={true}>a</text><text :else>b</text><text :else>c</text></div>|,
+         ~r/:else must follow a sibling with :if/},
+        {~S|<text :else>b</text>|, ~r/:else must follow a sibling with :if/},
+        {~S|<div><text :if={true}>a</text><text :else={false}>b</text></div>|,
+         ~r/:else takes no value/},
+        {~S|<div><text :if={true}>a</text><text :else :for={a <- [1]} :if={a}>b</text></div>|,
+         ~r/:else takes either :if \(else-if\) or :for, not both/},
+        {~S|<div><template class="flex"><text>a</text></template></div>|,
+         ~r/<template> only groups its children .* move class onto an element inside it/},
+        {~S|<div><template :for={a <- [1]} :key={a}><text>a</text></template></div>|,
+         ~r/give each element inside <template> its own id/}
       ]
 
       for {source, message} <- errors do
         assert_raise CompileError, message, fn -> GPUI.Template.compile(source, __ENV__) end
       end
     end
+
+    test "errors in a heredoc template point at the line holding the mistake" do
+      mistakes = [
+        {~S|<text :for={items}>x</text>|, ~r/:for expects a generator/},
+        {~S|<bogus />|, ~r/unsupported GPUI tag <bogus>/},
+        {~S|<text :for={a <- [1]} :key={a} :key={a}>x</text>|, ~r/duplicate GPUI attribute/}
+      ]
+
+      # The mistake sits on line 8 of the module source, the template's third line.
+      for {mistake, message} <- mistakes do
+        error = assert_raise CompileError, fn -> compile_heredoc_probe(mistake) end
+        assert error.description =~ message
+        assert error.line == 8
+      end
+
+      {_result, diagnostics} =
+        Code.with_diagnostics(fn ->
+          ExUnit.CaptureIO.capture_io(:stderr, fn ->
+            assert_raise CompileError, fn ->
+              compile_heredoc_probe(~S|<text :if={undefined_thing}>x</text>|)
+            end
+          end)
+        end)
+
+      assert [%{message: "undefined variable \"undefined_thing\"", position: 8}] = diagnostics
+    end
+
+    test ":else renders when the :if before it doesn't, and :else :if continues the chain" do
+      for status <- [:saving, :saved, :idle] do
+        directive = ~GPUI"""
+        <div>
+          <text :if={status == :saving}>Saving</text>
+          <text :else :if={status == :saved}>Saved</text>
+          <text :else>Idle</text>
+          <text>Always</text>
+        </div>
+        """
+
+        label = %{saving: "Saving", saved: "Saved", idle: "Idle"}[status]
+        assert directive == ~GPUI"<div><text>{label}</text><text>Always</text></div>"
+      end
+
+      for files <- [[], ["a.txt", "b.txt"]] do
+        assert %GPUI.Element{children: children} =
+                 ~GPUI"""
+                 <div>
+                   <text :if={files == []}>No files</text>
+                   <text :else :for={file <- files}>{file}</text>
+                 </div>
+                 """
+
+        expected = if files == [], do: ["No files"], else: files
+        assert Enum.map(children, fn %GPUI.Element{children: [text]} -> text end) == expected
+      end
+
+      for show_date? <- [true, false] do
+        assert %GPUI.Element{children: [%GPUI.Element{attrs: [label: label]}]} =
+                 ~GPUI"""
+                 <.columns>
+                   <:col :if={show_date?} label="Date" />
+                   <:col :else label="Name" />
+                 </.columns>
+                 """
+
+        assert label == if(show_date?, do: "Date", else: "Name")
+      end
+    end
+
+    test "<template> repeats or shows a group of siblings without a wrapper element" do
+      crumbs = [%{id: "home", name: "Home"}, %{id: "docs", name: "Docs"}]
+
+      directive = ~GPUI"""
+      <div class="flex flex-wrap">
+        <template :for={{crumb, index} <- Enum.with_index(crumbs)}>
+          <text :if={index > 0}>/</text>
+          <button id={"crumb-" <> crumb.id} label={crumb.name} />
+        </template>
+      </div>
+      """
+
+      assert directive == ~GPUI"""
+             <div class="flex flex-wrap">
+               <button id="crumb-home" label="Home" />
+               <text>/</text>
+               <button id="crumb-docs" label="Docs" />
+             </div>
+             """
+
+      for signed_in? <- [true, false] do
+        assert %GPUI.Element{children: children} =
+                 ~GPUI"""
+                 <div>
+                   <template :if={signed_in?}><text>Profile</text><text>Sign out</text></template>
+                   <template :else><text>Sign in</text></template>
+                 </div>
+                 """
+
+        assert length(children) == if(signed_in?, do: 2, else: 1)
+      end
+
+      # A root `<template>` or `:for` gives a list of elements.
+      assert [%GPUI.Element{type: :text}, %GPUI.Element{type: :text}] =
+               ~GPUI"<template><text>a</text><text>b</text></template>"
+
+      assert [%GPUI.Element{attrs: [id: "home"]}, %GPUI.Element{attrs: [id: "docs"]}] =
+               ~GPUI"<text :for={crumb <- crumbs} :key={crumb.id}>{crumb.name}</text>"
+    end
+
+    test ":key gives the same tree as a hand-written id in the attribute's place" do
+      items = [%{id: 7, name: "Seven"}, %{id: 9, name: "Nine"}]
+
+      keyed = ~GPUI"""
+      <div>
+        <div :for={item <- items} phx-click="open" :key={item.id} label={item.name} />
+      </div>
+      """
+
+      written =
+        for item <- items,
+            do: ~GPUI'<div phx-click="open" id={to_string(item.id)} label={item.name} />'
+
+      assert keyed == ~GPUI"<div>{written}</div>"
+
+      assert [%{attrs: [{:"phx-click", "open"}, {:id, "7"}, {:label, "Seven"}]} | _] =
+               keyed.children
+    end
+
+    test "a nil or repeated :key raises, naming the template line" do
+      render = fn items ->
+        ~GPUI"""
+        <div>
+          <text :for={item <- items} :key={item.id}>{item.name}</text>
+        </div>
+        """
+      end
+
+      line = __ENV__.line - 5
+
+      assert_raise ArgumentError, ~r/:key evaluated to nil at .*template_test.exs:#{line}/, fn ->
+        render.([%{id: 1, name: "One"}, %{id: nil, name: "New"}])
+      end
+
+      assert_raise ArgumentError,
+                   ~r/duplicate :key "1" at .*template_test.exs:#{line}; keys must be unique/,
+                   fn -> render.([%{id: 1, name: "One"}, %{id: "1", name: "Also one"}]) end
+    end
+  end
+
+  defp compile_heredoc_probe(mistake) do
+    Code.compile_string(
+      """
+      defmodule GPUI.TemplateTest.LineProbe#{System.unique_integer([:positive])} do
+        import GPUI.Template, only: [sigil_GPUI: 2]
+
+        def render do
+          ~GPUI\"\"\"
+          <div>
+            <text>a</text>
+            #{mistake}
+          </div>
+          \"\"\"
+        end
+      end
+      """,
+      "line_probe.ex"
+    )
   end
 end

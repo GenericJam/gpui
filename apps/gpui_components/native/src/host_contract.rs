@@ -36,7 +36,9 @@ pub enum ComponentEventError {
 }
 
 pub trait ComponentEventSink: Send + Sync {
-    fn emit(&self, event: ComponentEvent) -> Result<(), ComponentEventError>;
+    /// Queues `event` for the view and returns its sequence number: a rendered tree
+    /// acknowledging that sequence was drawn after the view handled it.
+    fn emit(&self, event: ComponentEvent) -> Result<u64, ComponentEventError>;
 }
 
 #[cfg(test)]

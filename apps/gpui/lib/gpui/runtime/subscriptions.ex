@@ -25,10 +25,16 @@ defmodule GPUI.Runtime.Subscriptions do
     end
   end
 
-  @spec publish_update(map(), pid(), [map()], GPUI.Snapshot.t()) :: map()
-  def publish_update(state, source, events, snapshot) do
+  @spec publish_update(map(), pid(), [map()], GPUI.Snapshot.t(), [map()]) :: map()
+  def publish_update(state, source, events, snapshot, announcements \\ []) do
     revision = state.revision + 1
-    update = %GPUI.Runtime.Update{revision: revision, events: events, snapshot: snapshot}
+
+    update = %GPUI.Runtime.Update{
+      revision: revision,
+      events: events,
+      snapshot: snapshot,
+      announcements: announcements
+    }
 
     Enum.each(state.subscribers, fn {pid, _monitor} ->
       send(pid, {:gpui, source, update})

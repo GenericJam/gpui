@@ -20,4 +20,8 @@ Changes from upstream:
 - `src/linux/x11/window.rs`, `src/linux/wayland/window.rs`: `PlatformWindow::render_to_image`
   (feature `test-support`, as on macOS and Windows) calls the window's
   `WgpuRenderer::render_to_image`.
+- `src/linux/x11/window.rs`: `PlatformWindow::activate` with no window manager running
+  (none lists `_NET_ACTIVE_WINDOW` in the root window's `_NET_SUPPORTED`, as on a bare
+  Xvfb) raises the window and gives it the input focus itself, so it becomes active;
+  upstream's `_NET_ACTIVE_WINDOW` request went unanswered.
 - `LICENSE-APACHE`: a copy of Zed's root `LICENSE-APACHE` in place of upstream's symlink to it.

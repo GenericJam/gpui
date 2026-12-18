@@ -93,6 +93,38 @@ defmodule GPUI.DevServer.CrashE2ETest do
     assert {:ok, %{status: :exited, crash: %{summary: ^summary}}} = Launcher.info("crashing")
   end
 
+  if match?({:win32, _}, :os.type()), do: @tag(skip: "Windows has no signals to send")
+
+  test "a fatal signal another process sent is reported as sent, not as the app's fault",
+       %{tmp: tmp} do
+    assert {:ok, %{status: :running}} =
+             Launcher.launch(%{
+               "command" => @command,
+               "cwd" => @root,
+               "env" => %{
+                 "RUST_FONTCONFIG_DLOPEN" => "1",
+                 "GPUI_CRASH_DIR" => Path.join(tmp, "crashes")
+               },
+               "headless" => true,
+               "name" => "killed",
+               "timeout" => 600_000
+             })
+
+    assert {:ok, %{os_pid: os_pid}} = Launcher.info("killed")
+    # macOS reports a SIGSEGV someone sent as a fault, with no sender; Linux says who.
+    signal = if match?({:unix, :darwin}, :os.type()), do: "ABRT", else: "SEGV"
+
+    Phoenix.PubSub.subscribe(GPUI.DevServer.PubSub, "apps")
+    {_output, 0} = System.cmd("kill", ["-#{signal}", to_string(os_pid)])
+    await_exit("killed")
+
+    assert {:ok, %{status: :exited, crash: crash}} = Launcher.output("killed", nil, 1_000)
+    assert crash.exit =~ "SIG#{signal}"
+    assert crash.summary =~ ~r/^signal SIG#{signal} sent by process \d+ .*not a crash/
+    assert [%{kind: "signal", sent_by: sender} | _] = crash.reports
+    assert sender != os_pid
+  end
+
   test "a panic a NIF call recovers from is no crash: no report, and a clean exit after",
        %{tmp: tmp} do
     crashes = Path.join(tmp, "crashes")

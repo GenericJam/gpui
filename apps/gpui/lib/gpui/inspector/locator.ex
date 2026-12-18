@@ -6,7 +6,8 @@ defmodule GPUI.Inspector.Locator do
 
     * `{x, y}` (or `[x, y]` over the wire): a window point;
     * a string: an element `id`, else an accessibility label, else a text run's exact
-      text; the topmost when several match;
+      text; the topmost when several match. `#id`, as `aria_snapshot` writes an id, is
+      that id (unless an element's id, label or text is `#id` itself);
     * a selector, a map or keyword list of any of:
       * `role:` an accessibility role (`"button"`, `"textbox"`, `"checkbox"`, ...; an
         element answering clicks without a role is a `"button"`), usually with
@@ -111,7 +112,7 @@ defmodule GPUI.Inspector.Locator do
 
       {:string, text} ->
         case string_matches(model.elements, text) do
-          [] -> {:error, "nothing matches #{describe(locator)}" <> close(model, [text])}
+          [] -> {:error, "nothing matches #{describe(locator)}" <> unquoted(model, text)}
           matches -> {:ok, Enum.max_by(matches, & &1.order)}
         end
 
@@ -176,10 +177,15 @@ defmodule GPUI.Inspector.Locator do
         "position is [x, y] from the element's top-left, not #{inspect(other)}"
       )
 
-  # By id, then label, then a text run's exact text.
+  # By id, then label, then a text run's exact text, then (`#id`) the id after the `#`.
   defp string_matches(elements, text) do
     Enum.find_value(
-      [&(&1.id == text), &(&1.label == text), &(&1[:text] == text)],
+      [
+        &(&1.id == text),
+        &(&1.label == text),
+        &(&1[:text] == text),
+        &(is_binary(&1.id) and "#" <> &1.id == text)
+      ],
       [],
       fn same? ->
         case Enum.filter(elements, same?) do
@@ -301,6 +307,17 @@ defmodule GPUI.Inspector.Locator do
         key in [:name, :text, :label, :test_id, :has_text, :role],
         is_binary(value),
         do: String.trim(value, "/")
+  end
+
+  # A target written with its shell quotes ('#save'): what it names without them.
+  defp unquoted(model, text) do
+    with [_quote, inner] <- Regex.run(~r/\A(['"])(.*)\1\z/s, text, capture: :all_but_first),
+         [_ | _] = matches <- string_matches(model.elements, inner) do
+      "; the quotes are part of it: without them, #{inspect(inner)} is " <>
+        Model.describe(Enum.max_by(matches, & &1.order))
+    else
+      _ -> close(model, [text])
+    end
   end
 
   # The elements nearest the words in a failed target, for its error.

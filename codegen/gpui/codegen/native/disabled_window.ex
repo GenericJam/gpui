@@ -98,6 +98,15 @@ defmodule GPUI.Codegen.Native.DisabledWindow do
   defnif(request_window_attention(_runtime, _window_id), do: real_gpui_disabled())
 
   @nif schedule: :dirty_io
+  @spec announce(
+          R.resource(RuntimeResource.t()),
+          R.u64(),
+          String.t(),
+          String.t()
+        ) :: R.nif_result(term())
+  defnif(announce(_runtime, _window_id, _text, _politeness), do: real_gpui_disabled())
+
+  @nif schedule: :dirty_io
   @spec prompt_path(
           R.resource(RuntimeResource.t()),
           R.u64(),
@@ -164,6 +173,9 @@ defmodule GPUI.Codegen.Native.DisabledWindow do
   @nif schedule: :dirty_io
   @spec text_scale(String.t(), R.f64()) :: R.nif_result(term())
   defnif(text_scale(_action, _scale), do: real_gpui_disabled())
+
+  @spec capture_support() :: R.nif_result(term())
+  defnif(capture_support(), do: real_gpui_disabled())
 
   @nif schedule: :dirty_io
   @spec appearance(R.resource(RuntimeResource.t()), String.t()) :: R.nif_result(term())

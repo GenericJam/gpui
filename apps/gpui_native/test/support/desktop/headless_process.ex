@@ -16,7 +16,7 @@ defmodule GPUI.TestSupport.Desktop.HeadlessProcess do
   @doc """
   Starts the app titled `title`, its endpoint file in `tmp`; returns its endpoint. Options:
   `:open`, the path its Help, Open and Show buttons hand to the system (default `tmp`),
-  and `:env`, more environment variables (`{name, value}` strings).
+  and `:env`, more environment variables (`{name, value}` strings; a `nil` value unsets it).
   """
   @spec start!(String.t(), Path.t(), keyword()) :: map()
   def start!(title, tmp, opts \\ []) do
@@ -25,7 +25,7 @@ defmodule GPUI.TestSupport.Desktop.HeadlessProcess do
 
     env =
       for {name, value} <- Keyword.get(opts, :env, []),
-          do: {to_charlist(name), to_charlist(value)}
+          do: {to_charlist(name), if(value, do: to_charlist(value), else: false)}
 
     port =
       Port.open({:spawn_executable, System.find_executable("mix")}, [

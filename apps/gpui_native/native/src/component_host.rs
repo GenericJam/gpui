@@ -17,15 +17,17 @@ impl NifComponentEventSink {
 
 #[cfg(feature = "components")]
 impl ComponentEventSink for NifComponentEventSink {
-    fn emit(&self, event: ComponentEvent) -> Result<(), ComponentEventError> {
-        use crate::{push_event, InputKind};
+    fn emit(&self, event: ComponentEvent) -> Result<u64, ComponentEventError> {
+        use crate::{push_event_sequenced, InputKind};
 
         let native = match event {
             ComponentEvent::Change(value) => value_event(InputKind::Change, value),
             ComponentEvent::Release(value) => value_event(InputKind::Release, value),
-            _event => return Ok(()),
+            // Nothing is queued: the view has nothing new to see.
+            _event => return Ok(0),
         };
-        push_event(&self.runtime, native).map_err(|_error| ComponentEventError::QueueUnavailable)
+        push_event_sequenced(&self.runtime, native)
+            .map_err(|_error| ComponentEventError::QueueUnavailable)
     }
 }
 

@@ -14,7 +14,9 @@ defmodule GPUI.Inspector.Announcements do
   As screen readers do, it announces a region whose text changes while it is rendered
   (to a non-empty text), not a region that appears with its text already in it, nor
   the text a region has when recording starts: render the region empty and change its
-  text. Regions are told apart by their `id` (else their tree position).
+  text. Regions are told apart by their `id` (else their tree position). One-off
+  announcements (`GPUI.Runtime.announce/4`) are recorded as they are made, with no
+  region: no `id`, `role` or `previous`.
 
   Each announcement has a rising `seq`, the `time` (UTC, ISO 8601), the `politeness`,
   the `text` and the `previous` text, the `window` and the region's `id` and `role`.
@@ -100,15 +102,22 @@ defmodule GPUI.Inspector.Announcements do
       do: {:noreply, state}
 
   def handle_info(
-        {:gpui, runtime, %Runtime.Update{snapshot: snapshot, revision: revision}},
+        {:gpui, runtime,
+         %Runtime.Update{snapshot: snapshot, revision: revision, announcements: announced}},
         %{runtime: runtime} = state
       ) do
     current = regions(snapshot)
     time = DateTime.utc_now() |> DateTime.to_iso8601()
 
+    one_off =
+      Enum.map(announced, fn %{window: window, text: text, politeness: politeness} ->
+        %{window: window, text: text, politeness: Atom.to_string(politeness)}
+      end)
+
     state =
       current
       |> changes(state.regions)
+      |> Enum.concat(one_off)
       |> Enum.reduce(state, &record(&2, Map.put(&1, :time, time)))
 
     {:noreply, %{state | regions: current, revision: revision}}

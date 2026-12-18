@@ -72,7 +72,9 @@ ordinary rerenders.
 A long value that must stay visible and editable uses a multi-line input: it
 wraps, grows from `min_lines` to `max_lines` and then scrolls inside. Enter still
 emits `phx-submit` (Shift+Enter inserts a newline); `submit_policy="newline"`
-makes Enter insert one instead. It reads as a multi-line text field.
+makes Enter insert one instead. A name or title that may wrap but must stay one line
+takes `newlines={false}`: Shift+Enter submits too, and pasted line breaks become
+spaces. It reads as a multi-line text field.
 
 ```elixir
 <UI.input
@@ -103,8 +105,11 @@ appearing editable while silently snapping back to an unchanged Elixir value.
 events.
 
 Inputs preserve native focus, cursor, selection, clipboard, and IME state while
-controlled snapshots are reconciled. Combobox search and option replacement can
-be asynchronous.
+controlled snapshots are reconciled. A controlled value is the one the view renders
+after handling the edit: render the previous value to refuse an edit, or a rewritten
+one to normalise it; the field shows it, replacing only what changed so the caret and
+undo history stay. A render the view made before it saw an edit leaves the edit alone.
+Combobox search and option replacement can be asynchronous.
 
 ## Boolean and grouped controls
 

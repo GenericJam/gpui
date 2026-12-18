@@ -2,8 +2,26 @@
 
 ## Unreleased
 
+### Fixed
+
+- The recorder (`record_start`/`record_stop`, `mix gpui.record`) writes a `fill` with
+  the text the field held when Enter, Tab or a click ended the typing, also when that
+  key comes right after the last keystroke or the field goes away with it; before, it
+  could write the shorter text the view had rendered so far. Displays report that text
+  as observed inputs' `value` (`c:GPUI.Display.observe_input/2`), and the inspector
+  reads a `UI.input`'s value as it shows now rather than as the view last rendered it.
+
 ### Added
 
+- `GPUI.Runtime.announce(runtime, window, text, politeness \\ :polite)`: one-off screen
+  reader announcements without a hidden live region in the template (the
+  `c:GPUI.Display.announce/4` callback); subscribers get them in
+  `GPUI.Runtime.Update`'s `announcements` and the inspector's `announcements` records them.
+- `img` takes `alt`: its text alternative, or with `alt=""` a decorative image, left out
+  of the accessibility tree and of `a11y_audit`'s `alt` rule. The `alt` rule also skips
+  images inside a named button or other control.
+- The inspector's `find` and `aria_snapshot --format tree` give an element's
+  `description` (`accessibility_description`, or its `title` when something else names it).
 - Streamed image resources for live video and camera frames (guide: "Live video and
   camera frames"): `GPUI.Runtime.stream_resource/3` opens a `GPUI.Stream` that every
   `<img raster={GPUI.ResourceRef.new(id, :raster)}>` shows; `GPUI.Stream.push/3` hands
@@ -245,9 +263,42 @@
   expected, actual and diff images into the trace step (shown side by side in its
   viewer) or `_build/gpui_screenshots/`. `GPUI.Inspector.Screenshot.compare/3`
   compares two PNGs; `GPUI.Inspector.PNG` reads and writes PNGs in plain Elixir.
+- Templates: `:else` (after an `:if` sibling; `:else :if={...}` continues the chain) and
+  `<template>`, which repeats or shows a group of siblings (`<template :for={...}>`,
+  `:if`, `:else`) without adding a wrapper element.
+- Tailwind `gap-x-*` and `gap-y-*` (spacing scale or arbitrary pixels, `gap-x-[10px]`)
+  set the column or the row gap alone.
 
 ### Changed
 
+- Screenshot baselines are per display scale as well as per platform:
+  `<name>-<platform>.png` at scale 1 and `<name>-<platform>@2x.png` (`@1.5x`, ...) at
+  others, so a capture on a 2× display is compared with a 2× baseline (and a missing one
+  is written) instead of failing against a 1× one with "2560×1600 vs 1280×800". Baselines
+  made at scale 1 keep their names. `GPUI.Inspector.Screenshot.baseline_path/3` takes the
+  scale.
+- Inspector `windows` gives each window's `size` as its content is now, in window points
+  (it gave the template's opening size, in template points), when the display reports it
+  (`content_width` / `content_height` from `c:GPUI.Display.inspect_window/2`).
+- Inspector `capabilities` reports `screenshot: false` when the display says captures
+  can't work here (the new optional `c:GPUI.Display.capture_support/1`), and a screenshot
+  the display can't take there fails with its reason.
+- Inspector `find` with text lists the element whose id is exactly that text first, then
+  those whose label, name or text it is, then the rest (it was paint order only, so
+  `find search` could put `#search-clear` before `#search`).
+- Inspector `perf` with `mark:` reports the memory the mark stores, after its garbage
+  collection (it reported memory before the collection, so the growth since the mark
+  didn't add up); `memory.after_gc: true` says when memory was read after one.
+- Inspector `aria_snapshot` in `format: "tree"` gives a select's or combobox's
+  `options` (label and value), which aren't in the tree while its list is closed.
+- `GPUI.Stream`'s documentation says how a stream follows its owner across restarts
+  and how to measure a stream's frame rate from `stats/1`.
+- A keyed `:for` raises `ArgumentError` naming the template's file and line when a
+  `:key` is `nil` or repeats another item's (it used to give the id `""` or two
+  elements with the same id), and its `id` takes the `:key` attribute's place, so the
+  element equals one written with `id=` there.
+- A filter in `:for={a <- items, a > 1}` gets a compile error that suggests `:if`
+  beside `:for`.
 - A `<button>`'s default padding (10 × 6 px), 6 px rounding and pointing-hand cursor
   now give way to the template's own classes (`px-1`, `py-0`, `rounded-none`,
   `cursor-default`…); a plain `<button>` looks as before.
@@ -258,6 +309,27 @@
 
 ### Fixed
 
+- An inspector target `#id`, as `aria_snapshot` writes ids, is the element with that id
+  (it matched nothing); a target that matches nothing only because it kept its shell
+  quotes (`'#search'`) says so and names the element it means without them.
+- A copy shortcut (Ctrl/Cmd+C) that a text field handles reports the effect
+  `copied to the clipboard` instead of `no effect: nothing handled`: the field copies
+  without an app event, so the inspector now compares the clipboard around shortcuts.
+- Inspector `select_option` (and `click` with `option:`) succeeds once the application
+  has handled the change, whether or not the select then shows the option: for an
+  option that starts an action and keeps the current value, `value` is the kept value
+  and the effect's verdict says the application kept it (it used to fail with "rewrote
+  or refused the input?"). It counts arrow presses past disabled options and refuses a
+  disabled option with an error naming it. An open select's options are in the layout
+  (role `option` inside the select, `selected` for the app's value, `enabled: false` for
+  a disabled one), so `find`, `click` and `aria_snapshot` reach them.
+- Compile errors in a heredoc `~GPUI"""` template (bad directives, unknown tags,
+  duplicate attributes, undefined variables) point at their own line instead of the
+  line above.
+- An `img` (or a background) filling a `rounded-* overflow-hidden` element is clipped
+  to its rounded corners, and `rounded-*` on an `img` rounds the picture.
+- Wrapped text doesn't break next to no-break spaces or start a line with `·`, `•`
+  or a dash.
 - With the in-window menu bar (Windows, Linux) the content filled the whole
   window height below it, so its bottom was cut off by the menu bar's height;
   it now fills the area below the menu bar.

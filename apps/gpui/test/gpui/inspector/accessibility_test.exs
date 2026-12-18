@@ -271,6 +271,42 @@ defmodule GPUI.Inspector.AccessibilityTest do
       assert %{announcements: [], mark: 2} = Inspector.announcements(runtime)
     end
 
+    test "a one-off announcement is recorded and reaches subscribers", %{runtime: runtime} do
+      assert %{announcements: [], mark: mark} = Inspector.announcements(runtime)
+      :ok = GPUI.Runtime.subscribe(runtime)
+      [%{id: window}] = GPUI.Runtime.windows(runtime)
+
+      :ok = GPUI.Runtime.announce(runtime, window, "Upload failed", :assertive)
+
+      assert_receive {:gpui, ^runtime,
+                      %GPUI.Runtime.Update{
+                        announcements: [
+                          %{window: ^window, text: "Upload failed", politeness: :assertive}
+                        ]
+                      }}
+
+      assert %{pass: true} = Inspector.expect(runtime, nil, announced: "Upload failed")
+      assert %{mark: first_mark} = Inspector.announcements(runtime)
+
+      # The same text again is announced again.
+      :ok = GPUI.Runtime.announce(runtime, window, "Upload failed")
+
+      assert %{pass: true} =
+               Inspector.expect(runtime, nil, %{
+                 "announced" => "Upload failed",
+                 "since" => first_mark
+               })
+
+      assert %{
+               announcements: [
+                 %{text: "Upload failed", politeness: "assertive", window: ^window} = first,
+                 %{text: "Upload failed", politeness: "polite"}
+               ]
+             } = Inspector.announcements(runtime, since: mark)
+
+      refute Map.has_key?(first, :id)
+    end
+
     test "a re-render that leaves a live region's text alone announces nothing",
          %{runtime: runtime} do
       assert %{announcements: []} = Inspector.announcements(runtime)

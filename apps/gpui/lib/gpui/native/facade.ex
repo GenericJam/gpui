@@ -103,6 +103,10 @@ defmodule GPUI.Native.Facade do
         apply(GPUI.Native.Backend.module(), :request_window_attention, [_runtime, _window_id])
       end
 
+      def announce(_runtime, _window_id, _text, _politeness) do
+        apply(GPUI.Native.Backend.module(), :announce, [_runtime, _window_id, _text, _politeness])
+      end
+
       def prompt_path(_runtime, _window_id, _event, _mode, _directory, _name) do
         apply(GPUI.Native.Backend.module(), :prompt_path, [
           _runtime,
@@ -146,6 +150,10 @@ defmodule GPUI.Native.Facade do
 
       def text_scale(_action, _scale) do
         apply(GPUI.Native.Backend.module(), :text_scale, [_action, _scale])
+      end
+
+      def capture_support() do
+        apply(GPUI.Native.Backend.module(), :capture_support, [])
       end
 
       def appearance(_runtime, _mode) do

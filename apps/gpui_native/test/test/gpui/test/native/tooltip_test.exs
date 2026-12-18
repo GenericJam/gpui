@@ -88,3 +88,39 @@ defmodule GPUI.Test.Native.TooltipTest do
              accessible(ui, "place")
   end
 end
+
+defmodule GPUI.Test.Native.TooltipEscapeTest do
+  use GPUI.Test,
+    native: [size: {360, 160}, commands: [GPUI.Command.new("close_panel", "escape")]]
+
+  defmodule View do
+    use GPUI.View
+
+    @impl GPUI.View
+    def render(_assigns) do
+      ~GPUI"""
+      <div class="flex flex-col items-start gap-4 p-4">
+        <button id="place" title="Save to Documents" phx-click="pick">Place</button>
+      </div>
+      """
+    end
+  end
+
+  test "one Esc hides a showing tooltip and does nothing else; the next runs the shortcut",
+       %{ui: ui} do
+    render(ui, View, %{})
+    focus(ui, "place")
+    advance(ui, 500)
+    assert accessible(ui, role: :tooltip)
+
+    press(ui, :escape)
+    refute accessible(ui, role: :tooltip)
+    assert %{id: "place"} = accessible(ui, :focused)
+    refute_received {:gpui, ^ui, {:event, %{type: :command, event: "close_panel"}}}
+
+    # The window's Esc shortcut handles the next one: the focus stays.
+    press(ui, :escape)
+    assert_receive {:gpui, ^ui, {:event, %{type: :command, event: "close_panel"}}}
+    assert %{id: "place"} = accessible(ui, :focused)
+  end
+end

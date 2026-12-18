@@ -1,7 +1,8 @@
-use crate::controls::{emit_string_change, radio_key_target};
+use crate::controls::emit_string_change;
 use crate::host::ComponentHost;
 use crate::rendered_control::{Accessibility, KeyDownHandler, RenderedControl};
 use crate::RadioGroupNode;
+use gpui_core::keyboard::radio_key_target;
 use zed_gpui as gpui;
 
 pub struct RadioContext<'a> {

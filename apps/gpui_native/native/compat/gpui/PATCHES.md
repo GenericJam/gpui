@@ -80,5 +80,32 @@ Changes from upstream (each marked `// GPUI-ELIXIR PATCH:`):
 - `src/window/a11y.rs`: a focus handle tracked by a wrapper and the control inside it
   focuses the inner node; upstream's second `set_focus` panicked in debug builds.
 
+- `src/text_system/line_wrapper.rs`, `src/text_system/line_layout.rs`: one break rule,
+  `LineWrapper::is_wrap_opportunity`, for `wrap_line`, `truncate_wrapped_line` and the
+  shaped text `<text>` draws (`LineLayout::compute_wrap_boundaries`). No break before or
+  after no-break glue (U+00A0, U+2007, U+202F, U+2011, U+2060, U+FEFF; UAX #14 GL/WJ):
+  upstream broke before any non-word character after it, so
+  `Documents\u{A0}·\u{A0}ready` left a line starting with `·`. Separators (`·` `•` `‧`
+  `∙` `⋅` `–` `—`) never start a line; a line may break after one before a word. CJK
+  text breaks between characters as before. `wrap_line` also takes the character that
+  overflowed as the next one's predecessor (upstream kept the one before it, so the next
+  character's break opportunity was judged wrongly). Unit-tested in `gpui_nif`
+  (`src/line_wrap_tests.rs`, on gpui's `NoopTextSystem`).
+- `src/window.rs`, `src/elements/div.rs`: rounded overflow clips. Content masks are
+  rectangles (every renderer's shaders clip to one), so a div that hides its overflow
+  and rounds its corners also pushes a `RoundedClip` (`Window::with_overflow_clip`, its
+  inner radii less the border) while its children paint; `paint_image` and `paint_quad`
+  take extra corner radii from it (`RoundedClip::round`). A corner that coincides with the
+  clip's (within half a pixel) gets the clip's radius, so a picture or a panel filling a
+  `rounded-[8px] overflow-hidden` frame gets its corners. A corner that lies outside the
+  clip's arc but further in gets the largest radius that cuts nothing inside the arc
+  (`u - sqrt(R² - v²)` for the corner's offsets `u`, `v` from the arc's centre); a corner
+  rounding can't follow the clip's circle exactly, so a sliver outside the arc may stay
+  visible there, but no content inside the rounded shape is ever cut. A primitive inside
+  the rounded shape is untouched. Text, paths, SVGs and a primitive extending past the
+  clip's edge (more than half a pixel) are still clipped to the rectangle only.
+  `RoundedClip` is public so `gpui_nif` can unit-test it (`src/rounded_clip_tests.rs`);
+  covered end to end by `gpui_native`'s `rounded_clip_test.exs` E2E.
+
 Not routed through the clock: input timing (gesture momentum, the input-rate tracker,
 double-click detection) and executor timers in general.

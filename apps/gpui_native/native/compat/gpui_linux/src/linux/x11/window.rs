@@ -97,6 +97,29 @@ fn query_render_extent(
     })
 }
 
+// GPUI-ELIXIR PATCH: whether a window manager is running that activates windows on request:
+// it lists _NET_ACTIVE_WINDOW in the root window's _NET_SUPPORTED.
+fn window_manager_activates(xcb: &XCBConnection, root: xproto::Window, atoms: &XcbAtoms) -> bool {
+    get_reply(
+        || "X11 GetProperty for _NET_SUPPORTED failed.",
+        xcb.get_property(
+            false,
+            root,
+            atoms._NET_SUPPORTED,
+            xproto::AtomEnum::ATOM,
+            0,
+            1024,
+        ),
+    )
+    .ok()
+    .and_then(|reply| {
+        reply
+            .value32()
+            .map(|mut supported| supported.any(|atom| atom == atoms._NET_ACTIVE_WINDOW))
+    })
+    .unwrap_or(false)
+}
+
 fn resize_edge_to_moveresize(edge: ResizeEdge) -> u32 {
     match edge {
         ResizeEdge::TopLeft => 0,
@@ -1505,6 +1528,33 @@ impl PlatformWindow for X11Window {
     }
 
     fn activate(&self) {
+        // GPUI-ELIXIR PATCH: with no window manager (a bare X server, Xvfb in CI) nothing
+        // acts on _NET_ACTIVE_WINDOW and the window never became active. Raise it and give
+        // it the input focus as a window manager would; the server's FocusIn then makes
+        // it active.
+        let (root, atoms) = {
+            let state = self.0.state.borrow();
+            (state.x_root_window, state.atoms)
+        };
+        if !window_manager_activates(&self.0.xcb, root, &atoms) {
+            self.0
+                .xcb
+                .configure_window(
+                    self.0.x_window,
+                    &xproto::ConfigureWindowAux::new().stack_mode(xproto::StackMode::ABOVE),
+                )
+                .log_err();
+            self.0
+                .xcb
+                .set_input_focus(
+                    xproto::InputFocus::PARENT,
+                    self.0.x_window,
+                    xproto::Time::CURRENT_TIME,
+                )
+                .log_err();
+            xcb_flush(&self.0.xcb);
+            return;
+        }
         let data = [1, xproto::Time::CURRENT_TIME.into(), 0, 0, 0];
         let message = xproto::ClientMessageEvent::new(
             32,

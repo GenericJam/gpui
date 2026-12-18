@@ -35,6 +35,8 @@ pub(crate) fn style_to_core(wire: StyleAttrs) -> gpui_core::Style {
     style.line_height = wire.line_height;
     style.opacity = wire.opacity;
     style.gap = wire.gap;
+    style.gap_x = wire.gap_x;
+    style.gap_y = wire.gap_y;
     style.padding = wire.padding;
     style.padding_x = wire.padding_x;
     style.padding_y = wire.padding_y;

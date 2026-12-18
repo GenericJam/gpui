@@ -41,10 +41,15 @@ Add it as a development dependency next to your GPUI dependency:
 def deps do
   [
     {:gpui_native, "== 0.2.0"},
-    {:gpui_dev, "== 0.2.0", only: :dev, runtime: false}
+    {:gpui_dev, "== 0.2.0", only: :dev, runtime: false},
+    # Only for `mix gpui.server` (its HTTP server); smoke, monkey and record need none.
+    {:bandit, "~> 1.5", only: :dev}
   ]
 end
 ```
+
+Bandit is an optional dependency of `gpui_dev`, so adding `gpui_dev` brings no HTTP
+server into your app; `mix gpui.server` says so when it's missing.
 
 Your app needs nothing else: apps the server launches run with `GPUI_INSPECT=1`, and
 `mix run` builds GPUI's native library in development mode, with window capture. To
@@ -230,7 +235,7 @@ save profile`), the summary has a job column, and the run fails when any flow fa
 
 A flow's `expect` with `screenshot` compares the window (or a `target`) with a
 baseline image in the app's `test/screenshots/<name>-<darwin|linux|windows>.png`
-(see "Screenshot comparison" in the inspector guide). The first run writes a missing
+(`<name>-<platform>@2x.png` on a 2× display; see "Screenshot comparison" in the inspector guide). The first run writes a missing
 baseline and fails; a mismatch fails with the baseline, the capture and a diff image
 shown side by side in the flow's kept trace. After an intended visual change,
 `--update-screenshots` rewrites the baselines that no longer match; review and commit
@@ -269,7 +274,10 @@ process or command that never returned, and prints the seed and the failing step
 Under `--out` (default `_build/gpui_monkey/seed-<seed>/`) it always writes a trace
 (`trace/index.html`) and `flow.json`, the steps that did something up to the failing
 one: `mix gpui.smoke flow.json --headless` replays it, and the same `--seed` repeats
-the run. `mix help gpui.monkey` lists every option.
+the run (the printed commands carry the run's `--command`, `--env` and `--exclude`).
+`--exclude` also matches a select's options by value or label (`--exclude Webcam`):
+the run never chooses them, and types and presses no keys into that select. `mix help
+gpui.monkey` lists every option.
 
 ## Apps not started by the server
 

@@ -98,7 +98,11 @@ defmodule GPUI.Native.EnvironmentE2ETest do
 
     Inspector.fill(runtime, "name", "Ada Lovelace")
     Inspector.press(runtime, "primary-a", target: "name")
-    Inspector.press(runtime, "primary-c", target: "name")
+
+    # The field copies without telling the app; the verdict says what happened.
+    assert %{events: [], effect: %{verdict: "copied to the clipboard"}} =
+             Inspector.press(runtime, "primary-c", target: "name")
+
     assert %{text: "Ada Lovelace"} = Inspector.clipboard(runtime)
 
     assert %{text: nil} = Inspector.clipboard(runtime, :clear)

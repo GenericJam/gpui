@@ -76,7 +76,7 @@ pub(crate) fn render(
             .lock()
             .map(|mut binding| {
                 binding.event = node.change.clone();
-                binding.reconcile(&node.open)
+                binding.reconcile(&node.open, context.acknowledged_events)
             })
             .unwrap_or(true);
         if force_open {

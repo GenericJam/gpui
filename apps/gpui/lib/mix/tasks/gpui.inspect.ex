@@ -56,6 +56,7 @@ defmodule Mix.Tasks.Gpui.Inspect do
       mix gpui.inspect expect screenshot NAME [--target TARGET] [--mask TARGET]...
                                                  # the window looks like its baseline
                                                  # test/screenshots/NAME-<platform>.png
+                                                 # (NAME-<platform>@2x.png at scale 2)
          [--max-diff-pixels N] [--max-diff-pixel-ratio R] [--threshold 0.2]
          [--animations allow] [--caret initial] [--update] [--dir DIR]
       mix gpui.inspect expect tab_order ID_OR_NAME,...  # Tab visits exactly these, in order
@@ -70,6 +71,7 @@ defmodule Mix.Tasks.Gpui.Inspect do
       mix gpui.inspect perf [SINCE] [--mark NAME] [--slow-ms MS] [--gc]
                                                  # frames per window (avg/p95/max ms, slow)
                                                  # and memory since a mark; --mark takes one
+                                                 # (memory then after GC, as the mark's)
       mix gpui.inspect settle                    # until quiet and drawn
       mix gpui.inspect wait_for QUERY [--gone]
       mix gpui.inspect mark                      # then: logs --since MARK [--level warning]

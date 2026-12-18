@@ -201,8 +201,9 @@ defmodule GPUI.Inspector.ScreenshotTest do
     }
   end
 
+  # PictureDisplay captures at scale 2.
   defp baseline(dir, name),
-    do: Path.join([dir, "baselines", "#{name}-#{Screenshot.platform()}.png"])
+    do: Path.join([dir, "baselines", "#{name}-#{Screenshot.platform()}@2x.png"])
 
   describe "the assertion" do
     test "writes a missing baseline and fails; then an unchanged window passes",
@@ -225,6 +226,23 @@ defmodule GPUI.Inspector.ScreenshotTest do
                updated: false,
                observed: %{diff_pixels: 0, width: @width, height: @height}
              } = Inspector.expect(runtime, nil, [screenshot: "home"] ++ opts, ctx)
+    end
+
+    test "a baseline made at another display scale is not compared with this one's capture",
+         %{runtime: runtime, dir: dir, opts: opts, ctx: ctx} do
+      # A 1× baseline of the same window: half the pixels each way.
+      one_x = Path.join([dir, "baselines", "home-#{Screenshot.platform()}.png"])
+      File.mkdir_p!(Path.dirname(one_x))
+      File.write!(one_x, PNG.encode(:binary.copy(@background, 20 * 15), 20, 15))
+
+      error =
+        assert_raise ArgumentError, fn ->
+          Inspector.expect(runtime, nil, [screenshot: "home"] ++ opts, ctx)
+        end
+
+      assert error.message =~ "there was no baseline"
+      assert error.message =~ baseline(dir, "home")
+      assert File.exists?(one_x)
     end
 
     test "a changed window fails with the expected, actual and diff images; masking the change passes",
@@ -481,6 +499,16 @@ defmodule GPUI.Inspector.ScreenshotTest do
 
     assert Screenshot.baseline_path("home.png") ==
              Path.expand("test/screenshots/home-#{platform}.png")
+
+    # Per display scale: a capture at 2 has twice the pixels each way.
+    assert Screenshot.baseline_path("home", nil, 1.0) ==
+             Path.expand("test/screenshots/home-#{platform}.png")
+
+    assert Screenshot.baseline_path("home", nil, 2.0) ==
+             Path.expand("test/screenshots/home-#{platform}@2x.png")
+
+    assert Screenshot.baseline_path("home", "ui", 1.5) ==
+             Path.expand("ui/home-#{platform}@1.5x.png")
 
     System.put_env("GPUI_SCREENSHOTS_DIR", "/tmp/shots")
 

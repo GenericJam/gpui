@@ -58,6 +58,61 @@ defmodule GPUI.Inspector.A11yTest do
     assert [%{role: "button", name: "Save", id: "save"}] = Model.aria(model, 1)
   end
 
+  test "a decorative image and an icon in a named button need no text alternative" do
+    tree =
+      tree([
+        node(:div, %{}, [
+          node(:img, %{id: "decor", alt: ""}),
+          node(:button, %{id: "crop", accessibility_label: "Crop"}, [node(:img, %{id: "icon"})]),
+          node(:img, %{id: "photo"}),
+          node(:img, %{id: "map", alt: "Map of the route"})
+        ])
+      ])
+
+    model =
+      model(tree, [
+        element(1, "div", {0, 0, 400, 300}, 1),
+        element(2, "img", {10, 10, 24, 24}, 2),
+        element(3, "div", {10, 40, 80, 24}, 3, id: "crop", role: "button", features: ["click"]),
+        element(4, "img", {14, 44, 16, 16}, 4),
+        element(5, "img", {10, 70, 24, 24}, 5),
+        element(6, "img", {10, 100, 24, 24}, 6)
+      ])
+
+    assert rules(audit(model, rules: ["alt"])) == [{"alt", "photo"}]
+
+    # The decorative image isn't in the tree at all.
+    assert [
+             %{role: "button", name: "Crop", children: [%{role: "img", id: "icon"}]},
+             %{role: "img", id: "photo"},
+             %{role: "img", id: "map", name: "Map of the route"}
+           ] = Model.aria(model, 1)
+  end
+
+  test "a title describes an element something else names, and names one nothing does" do
+    tree =
+      tree([
+        node(:button, %{id: "folder", accessibility_label: "Folder X", title: "Documents › X"}),
+        node(:div, %{id: "note", title: "A note"})
+      ])
+
+    model =
+      model(tree, [
+        element(1, "div", {10, 10, 80, 24}, 1,
+          id: "folder",
+          role: "button",
+          label: "Folder X",
+          features: ["click"]
+        ),
+        element(2, "div", {10, 40, 80, 24}, 2, id: "note")
+      ])
+
+    assert [%{role: "button", name: "Folder X", description: "Documents › X"}] =
+             Model.aria(model, 1)
+
+    assert %{name: "A note", description: nil} = Enum.find(model.elements, &(&1.id == "note"))
+  end
+
   describe "contrast" do
     test "the WCAG ratio of a color pair, whichever comes first" do
       assert A11y.contrast_ratio([0, 0, 0], [1, 1, 1]) == 21.0

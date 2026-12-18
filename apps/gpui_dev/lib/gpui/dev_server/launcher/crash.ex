@@ -83,7 +83,8 @@ defmodule GPUI.DevServer.Launcher.Crash do
   order: each a map with `kind` (`"panic"`, `"signal"` or `"exception"`), `thread`, a
   panic's `location` and `message`, a signal's `signal` or an exception's `code`, the
   `backtrace` lines (at most #{@backtrace_lines}) and the `file` it was written to, when
-  the lines say.
+  the lines say. A signal another process sent (`kill`) has that process's id in
+  `sent_by` (on macOS only for signals other than SIGSEGV and SIGBUS).
   """
   @spec parse([String.t()]) :: [map()]
   def parse(lines) do
@@ -136,6 +137,14 @@ defmodule GPUI.DevServer.Launcher.Crash do
       backtrace: [],
       part: :backtrace
     }
+
+  # A signal another process sent (kill -SEGV): no fault in the app's own code.
+  defp add_line(%{kind: "signal", backtrace: []} = report, "sent by process " <> rest) do
+    case Integer.parse(rest) do
+      {pid, _rest} -> Map.put(report, :sent_by, pid)
+      :error -> report
+    end
+  end
 
   defp add_line(report, "crash report: " <> file) when not is_map_key(report, :file),
     do: %{report | part: :done} |> Map.put(:file, file)
@@ -192,6 +201,11 @@ defmodule GPUI.DevServer.Launcher.Crash do
   @spec summary(map()) :: String.t()
   def summary(%{kind: "panic"} = report),
     do: "panic in thread '#{report.thread}' at #{report.location}: #{report.message}"
+
+  def summary(%{kind: "signal", sent_by: pid} = report),
+    do:
+      "signal #{report.signal} sent by process #{pid} (thread '#{report.thread}' got it): " <>
+        "not a crash in the app's code"
 
   def summary(%{kind: "signal"} = report),
     do: "fatal signal #{report.signal} in thread '#{report.thread}'"

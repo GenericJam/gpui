@@ -132,6 +132,13 @@ pub trait ListDelegate: Sized + 'static {
     ) {
     }
 
+    // GPUI-ELIXIR PATCH: an item the delegate disables is passed over by the arrow keys
+    // and can't be confirmed by Enter or a click.
+    /// Whether the item at `ix` can be chosen, default is true.
+    fn is_item_enabled(&self, ix: IndexPath, cx: &App) -> bool {
+        true
+    }
+
     /// Set the confirm and give the selected index,
     /// this is means user have clicked the item or pressed Enter.
     ///

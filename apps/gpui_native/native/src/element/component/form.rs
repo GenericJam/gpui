@@ -5,17 +5,17 @@ use super::{apply_component_styles, component_input_height, constrain_full_size_
 #[cfg(feature = "components")]
 use crate::element::component_registry::{
     filter_options, ComponentCombobox, ComponentInput, ComponentSelect, InputLines,
-    NativeComboboxDelegate, NativeSelectOption, SharedEvent, SharedQuery,
+    NativeComboboxDelegate, NativeSelectOption, OptionRecorder, SharedEvent, SharedQuery,
 };
 #[cfg(feature = "components")]
 use crate::element::controlled::{ControlledBinding, SharedBinding};
 #[cfg(not(feature = "components"))]
 use crate::InputNode;
-#[cfg(feature = "components")]
-use crate::SelectOptionNode;
 use crate::{
     gpui, ComboboxComponentNode, ElementRenderContext, InputComponentNode, SelectComponentNode,
 };
+#[cfg(feature = "components")]
+use crate::{RadioOptionNode, SelectOptionNode};
 #[cfg(feature = "components")]
 use std::sync::{Arc, Mutex};
 
@@ -63,7 +63,7 @@ fn choice_accessibility(
     label: String,
     value: Option<&str>,
     placeholder: Option<String>,
-    options: &[SelectOptionNode],
+    options: &[NativeSelectOption],
 ) -> ChoiceAccessibility {
     ChoiceAccessibility {
         label,
@@ -73,12 +73,12 @@ fn choice_accessibility(
 }
 
 #[cfg(feature = "components")]
-fn selected_choice_label(value: Option<&str>, options: &[SelectOptionNode]) -> Option<String> {
+fn selected_choice_label(value: Option<&str>, options: &[NativeSelectOption]) -> Option<String> {
     value.and_then(|value| {
         options
             .iter()
             .find(|option| option.value == value)
-            .map(|option| option.label.clone())
+            .map(|option| option.label.to_string())
     })
 }
 
@@ -88,13 +88,13 @@ pub(crate) fn render_input_component(
     node: InputComponentNode,
     context: &mut ElementRenderContext<'_, '_>,
 ) -> gpui::AnyElement {
-    use crate::{push_event, EventValue, InputKind, NativeEvent};
+    use crate::{push_event, push_event_sequenced, EventValue, InputKind, NativeEvent};
     use gpui::{
         AppContext, Focusable, InteractiveElement, IntoElement, ParentElement,
         StatefulInteractiveElement, Styled,
     };
     use gpui_component::{
-        input::{Input, InputEvent, InputState},
+        input::{Enter, Input, InputEvent, InputState},
         Sizable,
     };
 
@@ -102,7 +102,9 @@ pub(crate) fn render_input_component(
     let lines = node.multiline.then(|| InputLines {
         min: node.min_lines as usize,
         max: node.max_lines.max(node.min_lines) as usize,
-        submit_on_enter: node.submit_policy.as_deref() != Some("newline"),
+        // A field that takes no line break submits on Enter whatever its policy.
+        submit_on_enter: !node.newlines || node.submit_policy.as_deref() != Some("newline"),
+        newlines: node.newlines,
     });
     let accessibility = input_accessibility(
         node.label.clone(),
@@ -113,17 +115,26 @@ pub(crate) fn render_input_component(
     );
 
     // An input's line mode is fixed when its state is made: a change makes it anew (and
-    // its focus observers with it).
-    let remade = context
+    // its focus observers with it), keeping its focus without telling the view.
+    let previous = context
         .components
         .input_mut(&node.id)
-        .is_some_and(|input| input.lines != lines);
+        .filter(|input| input.lines != lines)
+        .map(|input| {
+            let focused = input
+                .state
+                .focus_handle(context.cx)
+                .is_focused(context.window);
+            (input.focus_request, focused)
+        });
+    let remade = previous.is_some();
     if remade {
         if let Ok(mut observers) = context.runtime.focus_observers.lock() {
             observers.remove(&(context.window_id, node.id.clone()));
         }
     }
-    if remade || context.components.input_mut(&node.id).is_none() {
+    let created = context.components.input_mut(&node.id).is_none();
+    if remade || created {
         let state = context.cx.new(|cx| {
             let mut state = InputState::new(context.window, cx);
             if let Some(lines) = lines {
@@ -149,35 +160,49 @@ pub(crate) fn render_input_component(
         let window_id = context.window_id;
         let event_binding = binding.clone();
         let event_submit = submit_event.clone();
+        let field_id = node.id.clone();
         let subscription = context.cx.subscribe_in(
             &state,
             context.window,
-            move |_root, state, event: &InputEvent, _window, cx| {
+            move |_root, state, event: &InputEvent, window, cx| {
                 let value = state.read(cx).value().to_string();
 
                 match event {
                     InputEvent::Change => {
-                        let event = event_binding.lock().ok().and_then(|mut binding| {
-                            binding.event.clone().inspect(|_event| {
-                                binding.push_pending(value.clone());
-                            })
-                        });
-
-                        if let Some(event) = event {
-                            let result = push_event(
-                                &runtime_for_subscription,
-                                NativeEvent::Input {
-                                    kind: InputKind::Change,
-                                    window_id,
-                                    event,
-                                    value: Some(EventValue::String(value)),
-                                },
-                            );
-                            if result.is_err() {
-                                if let Ok(mut binding) = event_binding.lock() {
-                                    binding.pop_pending();
-                                }
-                            }
+                        publish_input_value(
+                            &runtime_for_subscription,
+                            window_id,
+                            &field_id,
+                            &value,
+                        );
+                        // The view's own value, set by a render, is no edit to report.
+                        let event = event_binding
+                            .lock()
+                            .ok()
+                            .filter(|binding| !binding.is_confirmed(&value))
+                            .and_then(|binding| binding.event.clone());
+                        let Some(event) = event else {
+                            return;
+                        };
+                        // Pasted or dropped line breaks in a field that takes none: the
+                        // edit with spaces instead follows as its own change.
+                        if let Some(flat) = InputLines::flattened(lines, &value) {
+                            state.update(cx, |state, cx| {
+                                replace_input_value(state, &flat, window, cx)
+                            });
+                            return;
+                        }
+                        let sequence = push_event_sequenced(
+                            &runtime_for_subscription,
+                            NativeEvent::Input {
+                                kind: InputKind::Change,
+                                window_id,
+                                event,
+                                value: Some(EventValue::String(value.clone())),
+                            },
+                        );
+                        if let (Ok(sequence), Ok(mut binding)) = (sequence, event_binding.lock()) {
+                            binding.push_pending(value, sequence);
                         }
                     }
                     // A multi-line input's Enter that inserted a newline submits nothing.
@@ -213,6 +238,13 @@ pub(crate) fn render_input_component(
             .lock()
             .map(|mut observers| observers.insert((window_id, input_id.clone())))
             .unwrap_or(false);
+        if previous.is_some_and(|(_request, focused)| focused) {
+            if let Ok(mut refocusing) = runtime_for_focus.refocusing.lock() {
+                refocusing.insert((window_id, input_id.clone()));
+            }
+            // In this frame, before its predecessor's focus is found lost.
+            context.window.focus(&focus_handle, context.cx);
+        }
         if install_focus {
             crate::element::install_focus_observers(
                 focus_handle,
@@ -230,7 +262,7 @@ pub(crate) fn render_input_component(
                 state,
                 binding,
                 submit_event,
-                focus_request: 0,
+                focus_request: previous.map_or(0, |(request, _focused)| request),
                 placeholder: node.placeholder.clone().unwrap_or_default(),
                 masked: node.masked,
                 loading: false,
@@ -248,7 +280,7 @@ pub(crate) fn render_input_component(
         .lock()
         .map(|mut binding| {
             binding.event = node.change.clone();
-            binding.reconcile(&node.value)
+            binding.reconcile(&node.value, context.acknowledged_events)
         })
         .unwrap_or(true);
     if let Ok(mut submit_event) = input.submit_event.lock() {
@@ -262,11 +294,38 @@ pub(crate) fn render_input_component(
     }
     let request_focus = input.focus_request != node.focus_request;
     input.focus_request = node.focus_request;
+    // What the field shows, for the inspector and the recorder (`text_fields`).
+    let value_key = input_value_key(context.window_id, &context.id_namespace, &node.id);
+    context.active_input_ids.insert(value_key.clone());
+    if let Ok(mut fields) = context.runtime.text_fields.lock() {
+        fields.insert((context.window_id, node.id.clone()), value_key);
+    }
     let current_value = input.state.read(context.cx).value();
+    if remade || created {
+        publish_input_value(
+            &context.runtime,
+            context.window_id,
+            &node.id,
+            &current_value,
+        );
+    }
     if apply_value && current_value.as_ref() != node.value {
+        // While typing, only what the view changed is replaced: the caret and the undo
+        // history stay. Otherwise the value is set anew, scrolled to its start.
+        let focused = input
+            .state
+            .focus_handle(context.cx)
+            .is_focused(context.window);
         input.state.update(context.cx, |state, cx| {
-            state.set_value(node.value.clone(), context.window, cx)
+            if focused {
+                replace_input_value(state, &node.value, context.window, cx)
+            } else {
+                state.set_value(node.value.clone(), context.window, cx)
+            }
         });
+        // `set_value` reports no change: note what the field shows now.
+        let shown = input.state.read(context.cx).value();
+        publish_input_value(&context.runtime, context.window_id, &node.id, &shown);
     }
 
     let placeholder = node.placeholder.unwrap_or_default();
@@ -331,6 +390,23 @@ pub(crate) fn render_input_component(
         })
         .flex()
         .w_full();
+    // A field that takes no line breaks submits on Shift+Enter too, before the input
+    // would insert one.
+    if InputLines::shift_enter_submits(lines) {
+        let state = input.state.clone();
+        accessible_element =
+            accessible_element.capture_action(move |action: &Enter, _window, cx| {
+                if action.shift {
+                    cx.stop_propagation();
+                    state.update(cx, |_state, cx| {
+                        cx.emit(InputEvent::PressEnter {
+                            secondary: action.secondary,
+                            shift: true,
+                        })
+                    });
+                }
+            });
+    }
     // A multi-line input is as tall as its lines; a single-line one as its size.
     if lines.is_none() {
         accessible_element = accessible_element.h(gpui::px(component_height));
@@ -347,30 +423,81 @@ pub(crate) fn render_input_component(
         .into_any_element()
 }
 
+/// The `input_values` key of a `UI.input`'s text, rendered in `namespace`.
+#[cfg(feature = "components")]
+pub(crate) fn input_value_key(window_id: u64, namespace: &str, id: &str) -> String {
+    format!("gpui-elixir-input-{window_id}-{namespace}-ui-{id}")
+}
+
+/// Notes `value` as what the `UI.input` `id` shows now.
+#[cfg(feature = "components")]
+fn publish_input_value(runtime: &crate::SharedRuntime, window_id: u64, id: &str, value: &str) {
+    let key = runtime
+        .text_fields
+        .lock()
+        .ok()
+        .and_then(|fields| fields.get(&(window_id, id.to_string())).cloned());
+    if let (Some(key), Ok(mut values)) = (key, runtime.input_values.lock()) {
+        values.insert(key, value.to_string());
+    }
+}
+
+/// Turns the input's text into `value` by replacing only what differs, so the caret
+/// (moved with the text around it) and the undo history stay.
+#[cfg(feature = "components")]
+fn replace_input_value(
+    state: &mut gpui_component::input::InputState,
+    value: &str,
+    window: &mut gpui::Window,
+    cx: &mut gpui::Context<gpui_component::input::InputState>,
+) {
+    use gpui::EntityInputHandler;
+
+    // Text being composed is kept as typed: the replacement covers it like any other.
+    state.unmark_text(window, cx);
+    let current = state.value();
+    let (replaced, replacement, selection) =
+        gpui_components::controlled::text_edit(&current, value, state.selected_range());
+    state.set_selected_range(replaced, cx);
+    state.replace(replacement.to_string(), window, cx);
+    state.set_selected_range(selection, cx);
+}
+
 #[cfg(feature = "components")]
 pub(crate) fn render_select_component(
+    element_id: usize,
     node: SelectComponentNode,
     context: &mut ElementRenderContext<'_, '_>,
 ) -> gpui::AnyElement {
-    use crate::{push_event, EventValue, InputKind, NativeEvent};
+    use crate::{push_event_sequenced, EventValue, InputKind, NativeEvent};
     use gpui::{
         AppContext, Focusable, InteractiveElement, IntoElement, ParentElement,
         StatefulInteractiveElement, Styled,
     };
-
-    let component_height = component_input_height(node.size.as_deref(), node.style.height);
-    let mut accessibility = choice_accessibility(
-        node.label.clone(),
-        node.value.as_deref(),
-        node.placeholder.clone(),
-        &node.options,
-    );
     use gpui_component::{
         select::{Select, SelectEvent, SelectState},
         IndexPath, Sizable,
     };
 
-    let options = native_select_options(&node.options);
+    let component_height = component_input_height(node.size.as_deref(), node.style.height);
+    let recorder = context
+        .components
+        .select_mut(&node.id)
+        .map(|select| select.recorder.clone())
+        .unwrap_or_else(|| {
+            Arc::new(OptionRecorder::new(
+                context.runtime.clone(),
+                context.window_id,
+            ))
+        });
+    recorder.place(element_id);
+    let options = native_choice_options(&node.options, &recorder);
+    let mut accessibility = choice_accessibility(
+        node.label.clone(),
+        node.value.as_deref(),
+        node.placeholder.clone(),
+        &options,
+    );
 
     if context.components.select_mut(&node.id).is_none() {
         let selected_index = node.value.as_ref().and_then(|value| {
@@ -395,18 +522,17 @@ pub(crate) fn render_select_component(
             move |_root, _state, event: &SelectEvent<Vec<NativeSelectOption>>, _window, _cx| {
                 let SelectEvent::Confirm(value) = event;
                 let value = value.as_ref().map(ToString::to_string);
-                let event = event_binding.lock().ok().and_then(|mut binding| {
-                    binding.event.clone().inspect(|_event| {
-                        binding.push_pending(value.clone());
-                    })
-                });
+                let event = event_binding
+                    .lock()
+                    .ok()
+                    .and_then(|binding| binding.event.clone());
 
                 if let Some(event) = event {
                     let event_value = value
                         .clone()
                         .map(EventValue::String)
                         .unwrap_or(EventValue::Nil);
-                    let result = push_event(
+                    let sequence = push_event_sequenced(
                         &runtime,
                         NativeEvent::Input {
                             kind: InputKind::Change,
@@ -415,10 +541,8 @@ pub(crate) fn render_select_component(
                             value: Some(event_value),
                         },
                     );
-                    if result.is_err() {
-                        if let Ok(mut binding) = event_binding.lock() {
-                            binding.pop_pending();
-                        }
+                    if let (Ok(sequence), Ok(mut binding)) = (sequence, event_binding.lock()) {
+                        binding.push_pending(value, sequence);
                     }
                 }
             },
@@ -430,6 +554,7 @@ pub(crate) fn render_select_component(
                 state,
                 binding,
                 options: options.clone(),
+                recorder,
                 _subscription: subscription,
             },
         );
@@ -452,7 +577,7 @@ pub(crate) fn render_select_component(
         .lock()
         .map(|mut binding| {
             binding.event = node.change.clone();
-            binding.reconcile(&node.value)
+            binding.reconcile(&node.value, context.acknowledged_events)
         })
         .unwrap_or(true)
         || options_changed;
@@ -475,8 +600,12 @@ pub(crate) fn render_select_component(
         .selected_value()
         .map(ToString::to_string);
     accessibility.value =
-        selected_choice_label(current_accessibility_value.as_deref(), &node.options);
+        selected_choice_label(current_accessibility_value.as_deref(), &select.options);
     let focus_handle = select.state.focus_handle(context.cx);
+    // Registered under its id, so the inspector can focus it and report whether it is.
+    if let Ok(mut handles) = context.runtime.focus_handles.lock() {
+        handles.insert((context.window_id, node.id.clone()), focus_handle.clone());
+    }
     let mut element = Select::new(&select.state)
         .disabled(node.disabled)
         .cleanable(node.cleanable);
@@ -522,25 +651,25 @@ pub(crate) fn render_combobox_component(
     node: ComboboxComponentNode,
     context: &mut ElementRenderContext<'_, '_>,
 ) -> gpui::AnyElement {
-    use crate::{push_event, EventValue, InputKind, NativeEvent};
+    use crate::{push_event_sequenced, EventValue, InputKind, NativeEvent};
     use gpui::{
         AppContext, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement,
         Styled,
     };
 
-    let component_height = component_input_height(node.size.as_deref(), node.style.height);
-    let mut accessibility = choice_accessibility(
-        node.label.clone(),
-        node.value.as_deref(),
-        node.placeholder.clone(),
-        &node.options,
-    );
     use gpui_component::{
         combobox::{Combobox, ComboboxEvent, ComboboxState},
         IndexPath, Sizable,
     };
 
+    let component_height = component_input_height(node.size.as_deref(), node.style.height);
     let options = native_select_options(&node.options);
+    let mut accessibility = choice_accessibility(
+        node.label.clone(),
+        node.value.as_deref(),
+        node.placeholder.clone(),
+        &options,
+    );
 
     if context.components.combobox_mut(&node.id).is_none() {
         let selected_indices = node
@@ -581,18 +710,17 @@ pub(crate) fn render_combobox_component(
                     return;
                 };
                 let value = values.first().map(ToString::to_string);
-                let event = event_binding.lock().ok().and_then(|mut binding| {
-                    binding.event.clone().inspect(|_event| {
-                        binding.push_pending(value.clone());
-                    })
-                });
+                let event = event_binding
+                    .lock()
+                    .ok()
+                    .and_then(|binding| binding.event.clone());
 
                 if let Some(event) = event {
                     let event_value = value
                         .clone()
                         .map(EventValue::String)
                         .unwrap_or(EventValue::Nil);
-                    let result = push_event(
+                    let sequence = push_event_sequenced(
                         &runtime,
                         NativeEvent::Input {
                             kind: InputKind::Change,
@@ -601,10 +729,8 @@ pub(crate) fn render_combobox_component(
                             value: Some(event_value),
                         },
                     );
-                    if result.is_err() {
-                        if let Ok(mut binding) = event_binding.lock() {
-                            binding.pop_pending();
-                        }
+                    if let (Ok(sequence), Ok(mut binding)) = (sequence, event_binding.lock()) {
+                        binding.push_pending(value, sequence);
                     }
                 }
             },
@@ -651,7 +777,7 @@ pub(crate) fn render_combobox_component(
         .lock()
         .map(|mut binding| {
             binding.event = node.change.clone();
-            binding.reconcile(&node.value)
+            binding.reconcile(&node.value, context.acknowledged_events)
         })
         .unwrap_or(true)
         || options_changed;
@@ -689,7 +815,7 @@ pub(crate) fn render_combobox_component(
         .selected_value()
         .map(|value| value.to_string());
     accessibility.value =
-        selected_choice_label(current_accessibility_value.as_deref(), &node.options);
+        selected_choice_label(current_accessibility_value.as_deref(), &combobox.options);
     let mut element = Combobox::new(&combobox.state)
         .disabled(node.disabled || node.loading)
         .cleanable(node.cleanable)
@@ -786,9 +912,33 @@ pub(crate) fn render_input_component(
 #[cfg(all(test, feature = "components"))]
 mod tests {
     use super::{
-        choice_accessibility, input_accessibility, ChoiceAccessibility, InputAccessibility,
+        choice_accessibility, input_accessibility, native_select_options, ChoiceAccessibility,
+        InputAccessibility,
     };
-    use crate::SelectOptionNode;
+    use crate::{gpui, SelectOptionNode};
+
+    #[gpui::test]
+    fn a_controlled_update_while_composing_replaces_the_whole_edit(cx: &mut gpui::TestAppContext) {
+        use gpui::EntityInputHandler;
+        use gpui_component::input::InputState;
+
+        cx.update(gpui_component::init);
+        let (state, cx) = cx.add_window_view(InputState::new);
+        cx.update(|window, cx| {
+            state.update(cx, |state, cx| {
+                state.set_value("ab", window, cx);
+                state.set_selected_range(2..2, cx);
+                // An input method composing "c" after "ab".
+                state.replace_and_mark_text_in_range(None, "c", None, window, cx);
+                assert_eq!(state.value().as_ref(), "abc");
+                assert!(state.marked_text_range(window, cx).is_some());
+
+                super::replace_input_value(state, "AB", window, cx);
+                assert_eq!(state.value().as_ref(), "AB");
+                assert_eq!(state.selected_range(), 2..2);
+            })
+        });
+    }
 
     #[test]
     fn input_accessibility_hides_masked_values() {
@@ -837,10 +987,10 @@ mod tests {
 
     #[test]
     fn choice_accessibility_uses_the_selected_visible_label() {
-        let options = vec![SelectOptionNode {
+        let options = native_select_options(&[SelectOptionNode {
             label: "Elixir".to_string(),
             value: "ex".to_string(),
-        }];
+        }]);
 
         assert_eq!(
             choice_accessibility(
@@ -865,6 +1015,26 @@ fn native_select_options(options: &[SelectOptionNode]) -> Vec<NativeSelectOption
         .map(|option| NativeSelectOption {
             label: option.label.clone().into(),
             value: option.value.clone().into(),
+            disabled: false,
+            recorder: None,
+        })
+        .collect()
+}
+
+/// A select's options, each recording itself through `recorder` while its list is open.
+#[cfg(feature = "components")]
+fn native_choice_options(
+    options: &[RadioOptionNode],
+    recorder: &Arc<OptionRecorder>,
+) -> Vec<NativeSelectOption> {
+    options
+        .iter()
+        .enumerate()
+        .map(|(row, option)| NativeSelectOption {
+            label: option.label.clone().into(),
+            value: option.value.clone().into(),
+            disabled: option.disabled,
+            recorder: Some((row, recorder.clone())),
         })
         .collect()
 }

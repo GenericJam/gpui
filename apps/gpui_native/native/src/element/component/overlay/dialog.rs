@@ -126,9 +126,9 @@ pub(crate) fn render_dialog(
         .components
         .dialog_mut(&node.id)
         .expect("component dialog should exist");
-    if let Ok(mut tree) = dialog.content_state.tree.lock() {
-        *tree = content_tree;
-    }
+    dialog
+        .content_state
+        .set_tree(content_tree, context.acknowledged_events);
     if let Ok(mut keyboard) = dialog.keyboard.lock() {
         *keyboard = node.keyboard;
     }
@@ -152,7 +152,7 @@ pub(crate) fn render_dialog(
         .lock()
         .map(|mut binding| {
             binding.event = node.change.clone();
-            binding.reconcile(&node.open)
+            binding.reconcile(&node.open, context.acknowledged_events)
         })
         .unwrap_or(true);
     if force_open {

@@ -51,9 +51,20 @@ defmodule Mix.Tasks.Gpui.Server do
         keep_running(sup)
 
       {:error, reason} ->
-        Mix.raise("GPUI dev server didn't start: #{inspect(reason)}")
+        Mix.raise(failure(reason))
     end
   end
+
+  defp failure(:bandit_missing) do
+    """
+    mix gpui.server needs Bandit, its HTTP server, which gpui_dev leaves to the app.
+    Add it to your mix.exs deps and run mix deps.get:
+
+        {:bandit, "~> 1.5", only: :dev}
+    """
+  end
+
+  defp failure(reason), do: "GPUI dev server didn't start: #{inspect(reason)}"
 
   defp keep_running(sup) do
     if IEx.started?() do

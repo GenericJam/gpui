@@ -414,8 +414,9 @@ fn handle_non_stop_command(session: &mut TestSession, command: TestCommand) {
     match command {
         TestCommand::Render { tree, reply } => {
             let view = session.view.clone();
+            let acknowledged_events = session.runtime.delivered_events();
             view.update(&mut session.context.cx, |root, cx| {
-                *root.window_state.tree.lock().expect("native test tree") = *tree;
+                root.window_state.set_tree(*tree, acknowledged_events);
                 cx.notify();
             });
             session.context.run_until_parked();
@@ -564,16 +565,23 @@ fn handle_non_stop_command(session: &mut TestSession, command: TestCommand) {
             let _ = reply.send(Ok(()));
         }
         TestCommand::Key { key, reply } => {
-            session.context.simulate_keystrokes(&key);
+            // Each keystroke is pressed and released, as a keyboard does: a focused
+            // button activates on the release of Enter or Space.
+            for stroke in key.split(' ') {
+                session.context.simulate_keystrokes(stroke);
+                if let Ok(keystroke) = gpui::Keystroke::parse(stroke) {
+                    session
+                        .context
+                        .simulate_event(gpui::KeyUpEvent { keystroke });
+                }
+            }
             let _ = reply.send(Ok(()));
         }
         TestCommand::Events { reply } => {
             let result = session
                 .runtime
-                .events
-                .lock()
-                .map_err(|_| "native_test_lock_failed".to_string())
-                .map(|mut events| std::mem::take(&mut *events));
+                .take_events()
+                .ok_or_else(|| "native_test_lock_failed".to_string());
             let _ = reply.send(result);
         }
         TestCommand::A11y { reply } => {

@@ -127,6 +127,12 @@ defmodule GPUI.Native.NIF do
         rustler_opts
       end
 
+    # Without them Rustler fails with `cargo` :enoent or a linker error, naming nothing
+    # to install.
+    if force_build? do
+      if missing = GPUI.Native.Target.missing_build_tools(), do: Mix.raise(missing)
+    end
+
     use RustlerPrecompiled, rustler_opts
 
     if force_build? do

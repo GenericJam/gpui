@@ -11,6 +11,8 @@ pub(crate) mod item_drag;
 #[cfg(feature = "real-gpui")]
 pub(crate) mod pointer;
 #[cfg(feature = "real-gpui")]
+pub(crate) mod radio_group;
+#[cfg(feature = "real-gpui")]
 pub(crate) mod tooltip;
 
 use event::{apply_click_event, apply_input_events};
@@ -19,6 +21,10 @@ use event::{apply_click_event, apply_input_events};
 pub(crate) struct ElementRenderContext<'a, 'cx> {
     pub(crate) runtime: SharedRuntime,
     pub(crate) window_id: u64,
+    /// The sequence of the last event the view had handled when it rendered this tree
+    /// (`ControlledBinding::reconcile`). Only the components read it.
+    #[cfg_attr(not(feature = "components"), allow(dead_code))]
+    pub(crate) acknowledged_events: u64,
     pub(crate) next_element_id: usize,
     pub(crate) id_namespace: String,
     pub(crate) active_input_ids: &'a mut HashSet<String>,
@@ -27,6 +33,8 @@ pub(crate) struct ElementRenderContext<'a, 'cx> {
     pub(crate) components: &'a mut component_registry::ComponentRegistry,
     pub(crate) window: &'a mut gpui::Window,
     pub(crate) cx: &'a mut gpui::Context<'cx, ElixirRoot>,
+    /// The radios of the group element being rendered, if any (`radio_group`).
+    pub(crate) radio_group: Option<std::rc::Rc<radio_group::RadioGroup>>,
 }
 
 #[cfg(feature = "real-gpui")]
@@ -208,6 +216,14 @@ pub(crate) fn install_focus_observers(
     let id_for_focus = id.clone();
     window
         .on_focus_in(&focus_handle, cx, move |_window, _cx| {
+            // The control was made anew and took over its predecessor's focus.
+            let refocused = runtime_for_focus
+                .refocusing
+                .lock()
+                .is_ok_and(|mut refocusing| refocusing.remove(&(window_id, id_for_focus.clone())));
+            if refocused {
+                return;
+            }
             let event = runtime_for_focus
                 .focus_bindings
                 .lock()
@@ -230,7 +246,17 @@ pub(crate) fn install_focus_observers(
     let runtime_for_blur = runtime.clone();
     let id_for_blur = id;
     window
-        .on_focus_out(&focus_handle, cx, move |_event, _window, _cx| {
+        .on_focus_out(&focus_handle, cx, move |event, window, _cx| {
+            // The control was made anew (`refocusing`): its focus went to its new self.
+            let handed_over = runtime_for_blur
+                .focus_handles
+                .lock()
+                .ok()
+                .and_then(|handles| handles.get(&(window_id, id_for_blur.clone())).cloned())
+                .is_some_and(|current| current != event.blurred && current.is_focused(window));
+            if handed_over {
+                return;
+            }
             let event = runtime_for_blur
                 .focus_bindings
                 .lock()
@@ -415,7 +441,7 @@ pub(crate) fn render_image_primitive(
     // ancestors from starting item drags.)
     let (width, height) = (style.width, style.height);
     let ui_scale = runtime.ui_scale();
-    let fit = move |image: gpui::Img, size: gpui::Size<gpui::DevicePixels>| match (
+    let fit_sized = move |image: gpui::Img, size: gpui::Size<gpui::DevicePixels>| match (
         points(width),
         points(height),
     ) {
@@ -431,6 +457,15 @@ pub(crate) fn render_image_primitive(
             .w(gpui::px(size.width.0 as f32 * ui_scale))
             .h(gpui::px(size.height.0 as f32 * ui_scale)),
         _ => image,
+    };
+    // `rounded-*` rounds the picture itself, also when it's letterboxed inside the element.
+    let radius = style.border_radius;
+    let fit = move |image: gpui::Img, size: gpui::Size<gpui::DevicePixels>| {
+        let image = match radius {
+            Some(radius) => image.rounded(gpui::px(radius)),
+            None => image,
+        };
+        fit_sized(image, size)
     };
 
     let image = match image {
@@ -538,6 +573,12 @@ pub(crate) fn apply_accessibility_semantics(
 
     if let Some(role) = accessibility.role {
         element = element.role(role.gpui_role());
+    }
+    // A live region is announced by its name on Windows and Linux and by its value on
+    // macOS (AccessKit's NSAccessibility adapter): without a value of its own, its name is.
+    let mut accessibility = accessibility;
+    if accessibility.live.is_some() && accessibility.value.is_none() {
+        accessibility.value = accessibility.label.clone();
     }
     if let Some(label) = accessibility.label {
         element = element.aria_label(label);
@@ -672,6 +713,9 @@ pub(crate) fn render_input_primitive(
     if let Ok(mut handles) = runtime.focus_handles.lock() {
         handles.insert((window_id, public_id.clone()), focus_handle.clone());
     }
+    if let Ok(mut fields) = runtime.text_fields.lock() {
+        fields.insert((window_id, public_id.clone()), input_id.clone());
+    }
     let observer = runtime.inspector.enabled().then(|| {
         crate::inspect::element_observer(
             crate::inspect::InspectMeta {
@@ -684,6 +728,8 @@ pub(crate) fn render_input_primitive(
                 text: None,
                 focus: Some(focus_handle.clone()),
                 value_key: Some(input_id.clone()),
+                value: None,
+                owner: None,
                 background: None,
                 drawn: None,
             },
@@ -1094,7 +1140,9 @@ pub(crate) fn render_container_primitive(
     };
 
     let mut accessibility = accessibility;
-    if tag == GeneratedElementTag::Button {
+    // A `<button>` is a button unless the template gives it another role (a radio of a
+    // segmented control).
+    if tag == GeneratedElementTag::Button && accessibility.role.is_none() {
         accessibility.role = Some(AccessibilityRole::Button);
     }
     // A button, link, heading… without a label is named by the text inside it, as screen
@@ -1210,6 +1258,8 @@ pub(crate) fn render_container_primitive(
                 text: None,
                 focus: None,
                 value_key: None,
+                value: None,
+                owner: None,
                 background,
                 drawn: None,
             },
@@ -1218,14 +1268,40 @@ pub(crate) fn render_container_primitive(
         ));
     }
 
+    // A group's radios are one radio group: render them knowing it.
+    let outer_radio_group =
+        matches!(accessibility.role, Some(AccessibilityRole::Group)).then(|| {
+            let group = radio_group::RadioGroup::of(&children);
+            if let Some(group) = &group {
+                let key = stable_id
+                    .clone()
+                    .unwrap_or_else(|| format!("{}-{element_id}", context.id_namespace));
+                group.follow_check(key, context);
+            }
+            std::mem::replace(&mut context.radio_group, group)
+        });
+    let radio = match (&context.radio_group, &stable_id) {
+        (Some(group), Some(id)) if matches!(accessibility.role, Some(AccessibilityRole::Radio)) => {
+            group.member(id)
+        }
+        _ => None,
+    };
     let mut component_metas = Vec::new();
     for (position, child) in children.into_iter().enumerate() {
         if inspecting {
-            if let Some(meta) = crate::inspect::component_meta(&child, context.next_element_id) {
+            if let Some(meta) = crate::inspect::component_meta(
+                &child,
+                context.next_element_id,
+                context.window_id,
+                &context.id_namespace,
+            ) {
                 component_metas.push((synthetic_children + position, meta));
             }
         }
         element = element.child(child.render(context));
+    }
+    if let Some(outer) = outer_radio_group {
+        context.radio_group = outer;
     }
     if !component_metas.is_empty() {
         element = element.on_children_prepainted(crate::inspect::children_recorder(
@@ -1296,7 +1372,12 @@ pub(crate) fn render_container_primitive(
         let id = stable_id
             .clone()
             .expect("focus-enabled containers require stable IDs");
-        element = apply_focus_contract(element, id, focus_request, focus, blur, true, context);
+        // A radio of a group is a Tab stop only if it is the group's stop.
+        let tab_stop = radio.as_ref().is_none_or(|radio| radio.tab_stop());
+        element = apply_focus_contract(element, id, focus_request, focus, blur, tab_stop, context);
+        if let Some(radio) = radio.filter(|_| keyboard_control) {
+            element = radio.arrow_keys(element, runtime.clone(), window_id);
+        }
     }
 
     // Last, over the children: the pointer watcher and the tooltip it shows.

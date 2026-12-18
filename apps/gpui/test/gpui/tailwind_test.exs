@@ -183,6 +183,16 @@ defmodule GPUI.TailwindTest do
              )
   end
 
+  test "normalizes column and row gaps on their own" do
+    assert %{style: [gap_x: {:px, 10.0}, gap_y: {:px, 6.0}], unknown: []} =
+             GPUI.Tailwind.normalize("gap-x-[10px] gap-y-1.5")
+
+    assert %{style: [gap: {:px, 16.0}, gap_x: {:px, 8.0}], unknown: []} =
+             GPUI.Tailwind.normalize("gap-4 gap-x-2")
+
+    assert %{style: [], unknown: ["gap-x-wide"]} = GPUI.Tailwind.normalize("gap-x-wide")
+  end
+
   test "normalizes the complete pinned Tailwind palette" do
     assert GPUI.Tailwind.Palette.tailwind_version() == "3.4.17"
     assert map_size(GPUI.Tailwind.Palette.colors()) == 245

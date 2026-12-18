@@ -1,5 +1,5 @@
 defmodule GPUI.Codegen.Native.Slider do
-  @moduledoc "Generates slider event tracking, emission, and failed-delivery rollback."
+  @moduledoc "Generates slider event emission and the tracking of values sent to the view."
 
   use RustQ.Meta,
     rust_sources: [
@@ -9,44 +9,28 @@ defmodule GPUI.Codegen.Native.Slider do
 
   alias RustQ.Type, as: R
 
-  @spec change_value(R.ref(SharedBinding.t(R.f64())), R.f64()) :: R.option(String.t())
-  defrust change_value(binding, value) do
+  @spec change_event(R.ref(SharedBinding.t(R.f64()))) :: {R.option(String.t()), boolean()}
+  defrust change_event(binding) do
     case binding.lock() do
-      {:ok, guard} ->
-        event = guard.event.clone()
-
-        if event.is_some() do
-          guard.push_pending(value)
-        end
-
-        event
-
-      {:error, _} ->
-        none()
+      {:ok, guard} -> {guard.event.clone(), true}
+      {:error, _} -> {none(), false}
     end
   end
 
-  @spec release_value(R.ref(SharedBinding.t(R.f64())), R.ref(SharedEvent.t()), R.f64()) ::
+  @spec release_event(R.ref(SharedBinding.t(R.f64())), R.ref(SharedEvent.t())) ::
           {R.option(String.t()), boolean()}
-  defrust release_value(binding, release, value) do
+  defrust release_event(binding, release) do
     event =
       case release.lock() do
         {:ok, guard} -> guard.clone()
         {:error, _} -> none()
       end
 
+    # Without a change event the release carries the value the view answers.
     track =
       case binding.lock() do
-        {:ok, guard} ->
-          if guard.event.is_none() and event.is_some() do
-            guard.push_pending(value)
-            true
-          else
-            false
-          end
-
-        {:error, _} ->
-          false
+        {:ok, guard} -> guard.event.is_none() and event.is_some()
+        {:error, _} -> false
       end
 
     {event, track}
@@ -64,11 +48,12 @@ defmodule GPUI.Codegen.Native.Slider do
       case event do
         enum_variant(SliderEvent, :change, value) ->
           value = number(deref(value))
-          {true, change_value(binding, value), value, true}
+          {name, track} = change_event(binding)
+          {true, name, value, track}
 
         enum_variant(SliderEvent, :release, value) ->
           value = number(deref(value))
-          {name, track} = release_value(binding, release, value)
+          {name, track} = release_event(binding, release)
           {false, name, value, track}
       end
 
@@ -89,14 +74,17 @@ defmodule GPUI.Codegen.Native.Slider do
             end
           )
 
-        if result.is_err() and track do
-          case binding.lock() do
-            {:ok, guard} ->
-              guard.pop_pending()
+        case result do
+          {:ok, sequence} ->
+            if track do
+              case binding.lock() do
+                {:ok, guard} -> guard.push_pending(value, sequence)
+                {:error, _} -> :ok
+              end
+            end
 
-            {:error, _} ->
-              :ok
-          end
+          {:error, _} ->
+            :ok
         end
 
       :none ->

@@ -8,7 +8,7 @@ use crate::{
     tooltip::{ManagedTooltipExt as _, Tooltip},
 };
 use gpui::{
-    AnyElement, App, Background, ClickEvent, Corners, Div, Edges, ElementId, Hsla,
+    AnyElement, App, Background, ClickEvent, Corners, Div, Edges, ElementId, FocusHandle, Hsla,
     InteractiveElement, Interactivity, IntoElement, MouseButton, ParentElement, Pixels, RenderOnce,
     Role, SharedString, Stateful, StatefulInteractiveElement as _, StyleRefinement, Styled, Window,
     div, prelude::FluentBuilder as _, px, relative, transparent_white,
@@ -210,6 +210,8 @@ pub struct Button {
 
     tab_index: isize,
     tab_stop: bool,
+    // GPUI-ELIXIR PATCH: a focus handle the app keeps (`Button::focus_handle`).
+    focus_handle: Option<FocusHandle>,
 }
 
 impl From<Button> for AnyElement {
@@ -254,7 +256,21 @@ impl Button {
             dropdown_caret: false,
             tab_index: 0,
             tab_stop: true,
+            focus_handle: None,
         }
+    }
+
+    // GPUI-ELIXIR PATCH: track `focus_handle` instead of a handle of the button's own, so
+    // the app can find, move and report the button's focus.
+    pub fn focus_handle(mut self, focus_handle: FocusHandle) -> Self {
+        self.focus_handle = Some(focus_handle);
+        self
+    }
+
+    // GPUI-ELIXIR PATCH: the button's accessibility id (AXIdentifier, AutomationId).
+    pub fn accessibility_id(mut self, id: impl Into<SharedString>) -> Self {
+        self.base = self.base.accessibility_id(id);
+        self
     }
 
     /// Set the outline style of the Button.
@@ -446,10 +462,13 @@ impl RenderOnce for Button {
             _ => self.size,
         };
 
-        let focus_handle = window
-            .use_keyed_state(self.id.clone(), cx, |_, cx| cx.focus_handle())
-            .read(cx)
-            .clone();
+        let focus_handle = match self.focus_handle.clone() {
+            Some(focus_handle) => focus_handle,
+            None => window
+                .use_keyed_state(self.id.clone(), cx, |_, cx| cx.focus_handle())
+                .read(cx)
+                .clone(),
+        };
         let is_focused = focus_handle.is_focused(window);
 
         let rounding = match self.rounded {

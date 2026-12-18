@@ -60,7 +60,8 @@ defmodule GPUI.Display do
 
   @doc """
   A window's `platform`, screen bounds (`x`, `y`, `width`, `height` in points), `scale` and
-  `focused`, for `GPUI.Inspector`.
+  `focused`, for `GPUI.Inspector`; `content_width` and `content_height` (window points),
+  when given, are the size of its content now.
   """
   @callback inspect_window(GenServer.server(), pos_integer()) :: {:ok, map()} | {:error, term()}
 
@@ -73,6 +74,14 @@ defmodule GPUI.Display do
   @callback capture_window(GenServer.server(), pos_integer(), keyword()) ::
               {:ok, %{png: binary(), width: pos_integer(), height: pos_integer(), scale: float()}}
               | {:error, term()}
+
+  @doc """
+  Whether `c:capture_window/3` can work here, for `GPUI.Inspector`'s `capabilities`: `:ok`,
+  or `{:error, reason}` saying why not (a build without capture, a platform whose windows
+  don't render). A display without it is taken to capture whenever it has
+  `c:capture_window/3`.
+  """
+  @callback capture_support(GenServer.server()) :: :ok | {:error, String.t()}
 
   @doc """
   The application's native UI while inspection is on, for `GPUI.Inspector`
@@ -150,8 +159,9 @@ defmodule GPUI.Display do
   `window_id`, `kind` (`"down"`, `"up"`, `"scroll"`, `"key"`, `"file_enter"`,
   `"file_drop"`, `"file_exit"`), window point `x`/`y`, `button`, `clicks`, `modifiers`
   (`"ctrl"`, `"alt"`, `"shift"`, `"cmd"`, `"fn"`), `key` and the `text` it types, scroll
-  distance `dx`/`dy` (positive moves the content down), `paths` and the layout `frame`
-  the window showed. Simulated input (`inject_input/3`) is not observed.
+  distance `dx`/`dy` (positive moves the content down), `paths`, the layout `frame`
+  the window showed and `value`, the text of the focused text field before the input
+  was handled (nil: none, or unknown). Simulated input (`inject_input/3`) is not observed.
   """
   @callback observe_input(GenServer.server(), :start | :drain | :stop) ::
               {:ok, [map()]} | {:error, term()}
@@ -166,6 +176,14 @@ defmodule GPUI.Display do
   @callback open_stream(GenServer.server(), String.t(), keyword()) ::
               {:ok, GPUI.Stream.t()} | {:error, term()}
 
+  @doc """
+  Has screen readers announce `text` once in window `window_id`, with `politeness`
+  `:polite` (after what they are saying) or `:assertive` (interrupting it)
+  (`GPUI.Runtime.announce/4`).
+  """
+  @callback announce(GenServer.server(), pos_integer(), String.t(), :polite | :assertive) ::
+              :ok | {:error, term()}
+
   @optional_callbacks await_frame: 3,
                       frame_token: 2,
                       await_frame_after: 4,
@@ -174,10 +192,12 @@ defmodule GPUI.Display do
                       inject_input: 3,
                       inspect_window: 2,
                       capture_window: 3,
+                      capture_support: 1,
                       native_ui: 2,
                       clock: 2,
                       environment: 2,
                       frame_times: 3,
                       observe_input: 2,
-                      open_stream: 3
+                      open_stream: 3,
+                      announce: 4
 end

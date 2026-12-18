@@ -231,6 +231,7 @@ defmodule GPUI.MixProject do
       GPUI.Event,
       GPUI.Raster,
       GPUI.ResourceRef,
+      GPUI.Stream,
       GPUI.Tailwind,
       GPUI.Template,
       GPUI.WindowSpec,
@@ -251,6 +252,10 @@ defmodule GPUI.MixProject do
       GPUI.Inspector.Screenshot,
       GPUI.Inspector.PNG,
       GPUI.Inspector.Perf,
+      GPUI.Inspector.A11y,
+      GPUI.Inspector.Announcements,
+      GPUI.Inspector.Recorder,
+      GPUI.Inspector.Recording,
       Mix.Tasks.Gpui.Inspect,
       Mix.Tasks.Gpui.Release.Check
     ]

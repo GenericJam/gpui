@@ -355,7 +355,9 @@ defmodule GPUI.Components.Schema.Declarations do
         min_lines: {:default, :positive_integer, 1},
         max_lines: {:default, :positive_integer, 4},
         # Multi-line Enter: "submit" (Shift+Enter inserts a newline) or "newline".
-        submit_policy: {:default, {:enum, ["submit", "newline"]}, "submit"}
+        submit_policy: {:default, {:enum, ["submit", "newline"]}, "submit"},
+        # false: a multi-line field that wraps but never takes a line break.
+        newlines: {:default, :boolean, true}
       ],
       children: false,
       events: [
@@ -379,7 +381,8 @@ defmodule GPUI.Components.Schema.Declarations do
         id: :string,
         label: :required_string,
         value: :string,
-        options: :select_options,
+        # Options may be disabled (`disabled: true`), as a radio group's.
+        options: :radio_options,
         placeholder: :string,
         size: {:enum, ["xs", "sm", "md", "lg"]},
         disabled: :boolean,

@@ -20,7 +20,9 @@ defmodule GPUI.Inspector.A11y do
       interactive role, has an accessible name;
     * `label` (1.3.1, error; a warning when named only by its placeholder) - a text
       input, select or slider has a label;
-    * `alt` (1.1.1, error) - an image has a text alternative (`accessibility_label`);
+    * `alt` (1.1.1, error) - an image has a text alternative (`alt` or `label`), unless
+      it is decorative (`alt=""`) or inside a named control, whose name says what it
+      does;
     * `role` (4.1.2, error) - an element that handles clicks has an interactive role, so
       screen readers present it and Tab reaches it;
     * `state` (4.1.2, error) - a checkbox, switch or radio carries its checked state, a
@@ -112,7 +114,7 @@ defmodule GPUI.Inspector.A11y do
   ## The audit
 
   @doc """
-  Runs `rules` over `model` (`GPUI.Inspector.Model.build/2`). Options:
+  Runs `rules` over `model`, the inspector's element model. Options:
 
     * `:within` - the element (from `model`) to limit findings to;
     * `:tab_order` - a `tab_report/3` for the keyboard rules (skipped without one);
@@ -130,7 +132,7 @@ defmodule GPUI.Inspector.A11y do
 
     findings =
       [
-        element_findings(scope, rules),
+        element_findings(model, scope, rules),
         duplicate_findings(model, opts[:within], rules),
         keyboard_findings(model, scope, opts[:tab_order], rules),
         contrast
@@ -152,11 +154,18 @@ defmodule GPUI.Inspector.A11y do
   defp scoped(model, nil), do: model.elements
   defp scoped(model, root), do: Enum.filter(model.elements, &Model.inside?(&1, root))
 
-  defp element_findings(elements, rules) do
+  defp element_findings(model, elements, rules) do
+    named_controls =
+      for element <- model.elements,
+          element.role in @interactive_roles,
+          not blank?(element.name),
+          into: MapSet.new(),
+          do: element.index
+
     checks = [
       {"name", &name_finding/1},
       {"label", &label_finding/1},
-      {"alt", &alt_finding/1},
+      {"alt", &alt_finding(&1, named_controls)},
       {"role", &role_finding/1},
       {"state", &state_finding/1}
     ]
@@ -221,10 +230,13 @@ defmodule GPUI.Inspector.A11y do
 
   defp label_finding(_element), do: nil
 
-  defp alt_finding(element) do
-    if (element.role in ~w(img image) or element.tag == "img") and blank?(element.name) do
+  # A decorative image (`alt=""`) has no role. An icon inside a named button or other
+  # control is part of it: the control's name is the text alternative.
+  defp alt_finding(element, named_controls) do
+    if element.role in ~w(img image) and blank?(element.name) and
+         not Enum.any?(element.ancestors, &MapSet.member?(named_controls, &1)) do
       finding("alt", element, "#{what(element)} has no text alternative",
-        fix: "give the image an accessibility_label (or label) saying what it shows"
+        fix: ~s(give the image alt="..." saying what it shows, or alt="" if it is decorative)
       )
     end
   end

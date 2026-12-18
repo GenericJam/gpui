@@ -41,7 +41,6 @@ jobs:
     env:
       MIX_ENV: release
       GPUI_SKIP_NATIVE: "1"
-      CARGO_BUILD_RUSTC_WRAPPER: ""
     steps:
       - uses: actions/checkout@v4
       - name: Download untagged host archives

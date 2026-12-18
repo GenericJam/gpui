@@ -33,7 +33,9 @@ defmodule GPUI.Native.ScreenshotCompareE2ETest do
   test "a window's screenshot is kept as a baseline and later runs are compared with it",
        %{wire: wire, tmp: tmp, baselines: baselines} do
     request!(wire, "settle")
-    baseline = Path.join(baselines, "form-#{Screenshot.platform()}.png")
+    # One baseline per display scale: `form-<platform>@2x.png` on a 2× display.
+    [%{"scale" => scale}] = request!(wire, "windows")
+    baseline = Screenshot.baseline_path("form", baselines, scale)
 
     # First run: no baseline, so the capture becomes it and the assertion fails.
     assert {:error, error} = Client.request(wire, "expect", %{"screenshot" => "form"})
@@ -44,7 +46,6 @@ defmodule GPUI.Native.ScreenshotCompareE2ETest do
     png = File.read!(baseline)
     assert %{width: width, height: height, pixels: pixels} = PNG.decode!(png)
     assert {:ok, ^width, ^height, ^pixels} = GPUI.Native.Backend.decode_image(png)
-    [%{"scale" => scale}] = request!(wire, "windows")
     assert {width, height} == {round(420 * scale), round(360 * scale)}
 
     # Unchanged: it passes, and so does an element's own screenshot from its second run.

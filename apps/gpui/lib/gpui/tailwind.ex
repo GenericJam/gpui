@@ -213,6 +213,8 @@ defmodule GPUI.Tailwind do
   defp normalize_class("right-" <> value, acc), do: position_length(acc, :right, value)
   defp normalize_class("bottom-" <> value, acc), do: position_length(acc, :bottom, value)
   defp normalize_class("left-" <> value, acc), do: position_length(acc, :left, value)
+  defp normalize_class("gap-x-" <> value, acc), do: spacing(acc, :gap_x, value)
+  defp normalize_class("gap-y-" <> value, acc), do: spacing(acc, :gap_y, value)
   defp normalize_class("gap-" <> value, acc), do: spacing(acc, :gap, value)
   defp normalize_class("p-" <> value, acc), do: spacing(acc, :padding, value)
   defp normalize_class("px-" <> value, acc), do: spacing(acc, :padding_x, value)
@@ -401,6 +403,8 @@ defmodule GPUI.Tailwind do
         bottom: "bottom",
         left: "left",
         gap: "gap",
+        gap_x: "gap-x",
+        gap_y: "gap-y",
         padding: "p",
         padding_x: "px",
         padding_y: "py",

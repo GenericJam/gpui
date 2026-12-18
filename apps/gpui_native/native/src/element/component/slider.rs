@@ -41,7 +41,13 @@ pub(crate) fn render(
         .components
         .slider_mut(&owner.id)
         .expect("component slider should exist");
-    let element = gpui_components::slider::render(&owner, slider, context.window, context.cx);
+    let element = gpui_components::slider::render(
+        &owner,
+        slider,
+        context.acknowledged_events,
+        context.window,
+        context.cx,
+    );
     gpui::div()
         .id(format!("slider-accessibility-{accessibility_id}"))
         .debug_selector(|| accessibility_id)

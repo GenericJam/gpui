@@ -18,7 +18,8 @@ impl ComponentHost {
     pub fn new(events: Arc<dyn ComponentEventSink>) -> Self {
         Self { events }
     }
-    pub fn emit(&self, event: ComponentEvent) -> Result<(), ComponentEventError> {
+    /// Sends `event` to the view; returns its sequence number (`ControlledBinding`).
+    pub fn emit(&self, event: ComponentEvent) -> Result<u64, ComponentEventError> {
         self.events.emit(event)
     }
 }

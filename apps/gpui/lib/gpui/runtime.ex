@@ -303,6 +303,30 @@ defmodule GPUI.Runtime do
   def blur(runtime, window) when is_binary(window) or (is_integer(window) and window > 0),
     do: GenServer.cast(runtime, {:blur, window})
 
+  @doc """
+  Has screen readers announce `text` once in `window` (its key or id), without a live
+  region in the template: for a message that appears and goes (an error box rendered
+  only while there is a problem), which a live region doesn't announce as it appears.
+  `politeness` is `:polite` (default: after what the screen reader is saying) or
+  `:assertive` (interrupting it). Announcing the same text again announces it again.
+
+  The window's display presents it (the native display as a live region of its own
+  that the platform's screen reader bridge announces as it appears: VoiceOver,
+  Narrator/NVDA, Orca); subscribers get it in the next update's `announcements`
+  (`GPUI.Runtime.Update`), and the inspector's `announcements` record it. Asynchronous,
+  so a view's callbacks can call it too; does nothing for an unknown window.
+  """
+  @spec announce(
+          GenServer.server(),
+          GPUI.WindowSpec.key() | pos_integer(),
+          String.t(),
+          :polite | :assertive
+        ) :: :ok
+  def announce(runtime, window, text, politeness \\ :polite)
+      when (is_binary(window) or (is_integer(window) and window > 0)) and is_binary(text) and
+             text != "" and politeness in [:polite, :assertive],
+      do: GenServer.cast(runtime, {:announce, window, text, politeness})
+
   @impl GenServer
   def init(opts) do
     app = Keyword.fetch!(opts, :app)
@@ -565,6 +589,28 @@ defmodule GPUI.Runtime do
     end
 
     {:noreply, state}
+  end
+
+  def handle_cast({:announce, window, text, politeness}, state) do
+    with %{id: window_id} <-
+           state.session
+           |> GPUI.Session.windows()
+           |> Enum.find(&(&1.id == window or &1.key == window)),
+         {:ok, snapshot} <- GPUI.Session.snapshot(state.session) do
+      if function_exported?(state.display_module, :announce, 4) do
+        {display_module, display} = {state.display_module, state.display}
+
+        {:ok, _pid} =
+          Task.start(fn -> display_module.announce(display, window_id, text, politeness) end)
+      end
+
+      announcement = %{window: window_id, text: text, politeness: politeness}
+
+      {:noreply,
+       GPUI.Runtime.Subscriptions.publish_update(state, self(), [], snapshot, [announcement])}
+    else
+      _unknown -> {:noreply, state}
+    end
   end
 
   @impl GenServer

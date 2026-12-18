@@ -72,10 +72,22 @@ defmodule GPUI.TestSupport.Desktop.Linux do
         {String.downcase(key), String.to_integer(value)}
       end)
 
+    [display_width, display_height] =
+      command!(["getdisplaygeometry"]) |> String.split() |> Enum.map(&String.to_integer/1)
+
     %{
       id: window_id,
-      frame: %{x: values["x"], y: values["y"], width: values["width"], height: values["height"]}
+      frame: %{x: values["x"], y: values["y"], width: values["width"], height: values["height"]},
+      display: %{frame: %{x: 0, y: 0, width: display_width, height: display_height}}
     }
+  end
+
+  # The minimum size the window asks the window manager for (WM_NORMAL_HINTS), in pixels.
+  def minimum_size!(window_id) do
+    case "minimum-size" |> driver_output!([window_id]) |> String.split() do
+      [width, height] -> %{width: String.to_integer(width), height: String.to_integer(height)}
+      [] -> nil
+    end
   end
 
   def repeat_click!(window_id, x, y, count) do
@@ -147,6 +159,16 @@ defmodule GPUI.TestSupport.Desktop.Linux do
 
     case System.cmd("cargo", args, stderr_to_stdout: true) do
       {_output, 0} -> :ok
+      {output, status} -> flunk("#{command} failed (#{status}): #{output}")
+    end
+  end
+
+  # What the driver prints; its errors (and cargo's) go to the test's output.
+  defp driver_output!(command, arguments) do
+    args = ["run", "--quiet", "--manifest-path", @driver_manifest, "--", command | arguments]
+
+    case System.cmd("cargo", args) do
+      {output, 0} -> output
       {output, status} -> flunk("#{command} failed (#{status}): #{output}")
     end
   end

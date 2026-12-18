@@ -38,6 +38,9 @@ pub(crate) struct ObservedInput {
     pub(crate) paths: Vec<String>,
     /// The inspector's layout frame of the window when the input arrived.
     pub(crate) frame: u64,
+    /// The text of the focused text field before the input was handled (none: no text
+    /// field has the focus): what a person typed up to a key or click that ends it.
+    pub(crate) value: Option<String>,
 }
 
 /// A runtime's observation: on or off, and what was observed since the last drain.
@@ -142,8 +145,32 @@ fn observe(event: &gpui::PlatformInput, window: &gpui::Window) {
     if let Some(mut input) = observed(event, origin, window.line_height()) {
         input.window_id = window_id;
         input.frame = runtime.inspector.frame(window_id);
+        input.value = focused_text(&runtime, window_id, window);
         runtime.recorder.push(input);
     }
+}
+
+/// The text of `window_id`'s focused text field, as it is before the input arriving
+/// now is handled.
+fn focused_text(
+    runtime: &crate::runtime::RuntimeState,
+    window_id: u64,
+    window: &gpui::Window,
+) -> Option<String> {
+    let focused = runtime
+        .focus_handles
+        .lock()
+        .ok()?
+        .iter()
+        .find(|((owner, _id), handle)| *owner == window_id && handle.is_focused(window))
+        .map(|((_owner, id), _handle)| id.clone())?;
+    let key = runtime
+        .text_fields
+        .lock()
+        .ok()?
+        .get(&(window_id, focused))?
+        .clone();
+    runtime.input_values.lock().ok()?.get(&key).cloned()
 }
 
 fn button_name(button: gpui::MouseButton) -> &'static str {
@@ -184,6 +211,7 @@ fn input(kind: &str, position: gpui::Point<gpui::Pixels>) -> ObservedInput {
         dy: 0.0,
         paths: Vec::new(),
         frame: 0,
+        value: None,
     }
 }
 

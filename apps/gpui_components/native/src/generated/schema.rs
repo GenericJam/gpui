@@ -791,11 +791,15 @@ pub(crate) fn decode_image_node<'a>(
 ) -> NifResult<ElementNode> {
     let attrs = decode_element_attrs(term)?;
     let image = decode_image_data(attrs.map_get(atoms::raster())?)?;
+    let label = match non_empty_string_attr(term, atoms::label()) {
+        Some(label) => Some(label),
+        None => non_empty_string_attr(term, atoms::alt()),
+    };
     Ok(
         ElementNode::Image(ImageNode {
             image,
             style: decode_style(term)?,
-            label: non_empty_string_attr(term, atoms::label()),
+            label,
         }),
     )
 }
@@ -1039,6 +1043,8 @@ pub(crate) struct StyleAttrs {
     pub(crate) line_height: Option<f32>,
     pub(crate) opacity: Option<f32>,
     pub(crate) gap: Option<f32>,
+    pub(crate) gap_x: Option<f32>,
+    pub(crate) gap_y: Option<f32>,
     pub(crate) padding: Option<f32>,
     pub(crate) padding_x: Option<f32>,
     pub(crate) padding_y: Option<f32>,
@@ -1268,6 +1274,18 @@ pub(crate) fn apply_generated_style_attr<'a>(
             let value = px_value(term);
             let valid = value.is_some();
             attrs.gap = value;
+            valid
+        }
+        value if value == atoms::gap_x() => {
+            let value = px_value(term);
+            let valid = value.is_some();
+            attrs.gap_x = value;
+            valid
+        }
+        value if value == atoms::gap_y() => {
+            let value = px_value(term);
+            let valid = value.is_some();
+            attrs.gap_y = value;
             valid
         }
         value if value == atoms::padding() => {
@@ -1700,6 +1718,18 @@ pub(crate) fn apply_generated_render_styles(
     match style.gap {
         Some(value) => {
             element = element.gap(gpui::px(value));
+        }
+        _ => {}
+    };
+    match style.gap_x {
+        Some(value) => {
+            element = element.gap_x(gpui::px(value));
+        }
+        _ => {}
+    };
+    match style.gap_y {
+        Some(value) => {
+            element = element.gap_y(gpui::px(value));
         }
         _ => {}
     };
@@ -2840,6 +2870,7 @@ pub(crate) struct InputComponentNode {
     pub(crate) min_lines: u64,
     pub(crate) max_lines: u64,
     pub(crate) submit_policy: Option<String>,
+    pub(crate) newlines: bool,
     pub(crate) change: Option<String>,
     pub(crate) submit: Option<String>,
     pub(crate) focus: Option<String>,
@@ -2877,6 +2908,7 @@ pub(crate) fn decode_generated_input_component<'a>(
             Some(value) => Some(value),
             None => Some("submit".to_string()),
         },
+        newlines: component_bool_attr(term, atoms::newlines())?.unwrap_or(true),
         change: component_string_attr(term, atoms::phx_change())?,
         submit: component_string_attr(term, atoms::phx_submit())?,
         focus: component_string_attr(term, atoms::phx_focus())?,
@@ -2891,7 +2923,7 @@ pub(crate) struct SelectComponentNode {
     pub(crate) id: String,
     pub(crate) label: String,
     pub(crate) value: Option<String>,
-    pub(crate) options: Vec<SelectOptionNode>,
+    pub(crate) options: Vec<RadioOptionNode>,
     pub(crate) placeholder: Option<String>,
     pub(crate) size: Option<String>,
     pub(crate) disabled: bool,
@@ -2910,7 +2942,7 @@ pub(crate) fn decode_generated_select_component<'a>(
         id: component_id(term)?,
         label: component_required_string_attr(term, atoms::label())?,
         value: component_string_attr(term, atoms::value())?,
-        options: decode_select_options(term)?,
+        options: decode_radio_options(term)?,
         placeholder: component_string_attr(term, atoms::placeholder())?,
         size: component_enum_attr(term, atoms::size(), &vec!["xs", "sm", "md", "lg"])?,
         disabled: component_bool_attr(term, atoms::disabled())?.unwrap_or(false),
@@ -4480,7 +4512,7 @@ pub(crate) fn render_generated_component_node(
             element::component::form::render_input_component(element_id, node, context)
         }
         ElementNode::SelectComponent(node) => {
-            element::component::form::render_select_component(node, context)
+            element::component::form::render_select_component(element_id, node, context)
         }
         ElementNode::ComboboxComponent(node) => {
             element::component::form::render_combobox_component(node, context)

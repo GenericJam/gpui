@@ -166,6 +166,17 @@ defmodule GPUI.Codegen.Native.Window do
   end
 
   @nif schedule: :dirty_io
+  @spec announce(
+          R.resource(RuntimeResource.t()),
+          R.u64(),
+          String.t(),
+          String.t()
+        ) :: R.nif_result(term())
+  defnif announce(runtime, window_id, text, politeness) do
+    announce_impl(nif_env(), runtime, window_id, text, politeness)
+  end
+
+  @nif schedule: :dirty_io
   @spec prompt_path(
           R.resource(RuntimeResource.t()),
           R.u64(),
@@ -253,6 +264,13 @@ defmodule GPUI.Codegen.Native.Window do
   @spec text_scale(String.t(), R.f64()) :: R.nif_result(term())
   defnif text_scale(action, scale) do
     text_scale_impl(nif_env(), action, scale)
+  end
+
+  # Whether windows can be captured here (`capture_window`): `{:ok, nil}`, or
+  # `{:error, reason}` when this build or this platform can't.
+  @spec capture_support() :: R.nif_result(term())
+  defnif capture_support() do
+    capture_support_impl(nif_env())
   end
 
   # The light or dark appearance the app's windows report: `mode` "" reads it, "light" or

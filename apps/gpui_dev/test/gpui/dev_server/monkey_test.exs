@@ -62,19 +62,123 @@ defmodule GPUI.DevServer.MonkeyTest do
     end
   end
 
-  test "Enter and Space never act on an excluded element that has keyboard focus" do
+  test "no key without a target reaches an excluded element that has keyboard focus" do
     nodes = [
-      %{"role" => "button", "name" => "Delete account", "id" => "delete", "focused" => true}
+      %{"role" => "slider", "name" => "Delete after (days)", "id" => "delete", "focused" => true}
     ]
 
-    for step <- Monkey.plan(9, nodes, 400, exclude: ["delete"]),
-        step["cmd"] == "press",
-        do:
-          refute(
-            step["args"]["key"] in ~w(enter space) and not Map.has_key?(step["args"], "target")
-          )
+    untargeted = fn plan ->
+      for %{"cmd" => "press", "args" => args} <- plan,
+          not Map.has_key?(args, "target"),
+          do: args["key"]
+    end
 
-    assert Enum.any?(Monkey.plan(9, nodes, 400), &(&1["args"]["key"] in ~w(enter space)))
+    keys = Enum.uniq(untargeted.(Monkey.plan(9, nodes, 400, exclude: ["delete"])))
+    assert keys -- ~w(tab shift-tab escape) == []
+    assert "tab" in keys
+    assert "enter" in untargeted.(Monkey.plan(9, nodes, 400))
+    assert "up" in untargeted.(Monkey.plan(9, nodes, 400))
+  end
+
+  # A select as `aria_snapshot` (format "tree") describes it: its options while closed.
+  @source %{
+    "role" => "combobox",
+    "name" => "Source",
+    "id" => "source",
+    "value" => "file",
+    "options" => [
+      %{"label" => "File", "value" => "file"},
+      %{"label" => "Webcam", "value" => "webcam"},
+      %{"label" => "Screen", "value" => "screen"},
+      %{"label" => "Archive", "value" => "archive", "disabled" => true}
+    ]
+  }
+
+  test "an excluded option is never chosen, and nothing is typed or keyed into its select" do
+    for exclude <- [["webcam"], ["/^Web/"]] do
+      plan = Monkey.plan(11, [@source], 400, exclude: exclude)
+
+      refute Enum.any?(
+               plan,
+               &(&1["cmd"] in ~w(fill type press) and
+                   Map.take(&1["args"], ~w(target into)) != %{})
+             )
+
+      chosen = for %{"cmd" => "select_option", "args" => args} <- plan, do: args["option"]
+      assert Enum.sort(Enum.uniq(chosen)) == ["file", "screen"]
+    end
+
+    # Without the exclusion every enabled option is chosen, and the select gets typing.
+    plan = Monkey.plan(11, [@source], 400)
+    chosen = for %{"cmd" => "select_option", "args" => args} <- plan, do: args["option"]
+    assert Enum.sort(Enum.uniq(chosen)) == ["file", "screen", "webcam"]
+    assert Enum.any?(plan, &(&1["cmd"] in ~w(fill type)))
+  end
+
+  test "options sharing a label are chosen by value, so an excluded one isn't reached by its label" do
+    select =
+      Map.put(@source, "options", [
+        %{"label" => "Camera", "value" => "webcam"},
+        %{"label" => "Camera", "value" => "fake"}
+      ])
+
+    chosen =
+      for %{"cmd" => "select_option", "args" => args} <-
+            Monkey.plan(17, [select], 300, exclude: ["webcam"]),
+          uniq: true,
+          do: args["option"]
+
+    assert chosen == ["fake"]
+  end
+
+  test "the rows of an open list of a select with an excluded option are no targets" do
+    rows = [
+      %{"role" => "option", "name" => "Camera"},
+      %{"role" => "option", "name" => "File"}
+    ]
+
+    nodes = [Map.put(@source, "children", rows), %{"role" => "button", "name" => "Other"}]
+    targets = Enum.map(Monkey.candidates(nodes, exclude: ["webcam"]), & &1.target)
+
+    assert targets == ["source", %{"role" => "button", "name" => "Other", "exact" => true}]
+
+    # Without the exclusion its rows are targets like any option.
+    assert length(Monkey.candidates(nodes)) == 4
+  end
+
+  test "a key without a target closes the list of a focused select with an excluded option" do
+    nodes = [Map.put(@source, "focused", true)]
+
+    keys =
+      for %{"cmd" => "press", "args" => args} <- Monkey.plan(13, nodes, 400, exclude: ["webcam"]),
+          not Map.has_key?(args, "target"),
+          uniq: true,
+          do: args["key"]
+
+    assert keys -- ~w(tab shift-tab escape) == []
+    assert "escape" in keys
+  end
+
+  test "the reproduce commands launch the app and choose actions as the run did" do
+    opts = [
+      exclude: "Webcam",
+      command: "mix run --no-halt",
+      env: "CAMERA=fake",
+      env: "DATA_DIR=/tmp/scratch data",
+      window: 2,
+      duration: "2m"
+    ]
+
+    assert Monkey.reproduce(opts, "/apps/cam", 42, "/out/flow.json") == [
+             "mix gpui.smoke /out/flow.json --headless --cwd /apps/cam " <>
+               "--command 'mix run --no-halt' --env CAMERA=fake --env 'DATA_DIR=/tmp/scratch data'",
+             "mix gpui.monkey /apps/cam --seed 42 --exclude Webcam --window 2 " <>
+               "--command 'mix run --no-halt' --env CAMERA=fake --env 'DATA_DIR=/tmp/scratch data'"
+           ]
+
+    assert Monkey.reproduce([exclude: "it's"], "/a", 1, nil) == [
+             ~S(mix gpui.monkey /a --seed 1 --exclude 'it'\''s')
+           ]
   end
 
   test "actions fit the element: text goes into text boxes, every step names the window" do

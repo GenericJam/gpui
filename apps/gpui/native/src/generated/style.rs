@@ -39,6 +39,8 @@ pub struct Style {
     pub line_height: Option<f32>,
     pub opacity: Option<f32>,
     pub gap: Option<f32>,
+    pub gap_x: Option<f32>,
+    pub gap_y: Option<f32>,
     pub padding: Option<f32>,
     pub padding_x: Option<f32>,
     pub padding_y: Option<f32>,
