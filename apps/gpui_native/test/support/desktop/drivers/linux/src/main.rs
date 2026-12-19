@@ -87,7 +87,7 @@ fn keys(keys: &[String]) -> Result<(), Box<dyn Error>> {
     let per_keycode = usize::from(mapping.keysyms_per_keycode);
     let invalid = |message: String| io::Error::new(io::ErrorKind::InvalidInput, message);
 
-    if keys.len() % 2 != 0 {
+    if !keys.len().is_multiple_of(2) {
         return Err(invalid("keys: (down|up KEY)...".into()).into());
     }
     for pair in keys.chunks(2) {
