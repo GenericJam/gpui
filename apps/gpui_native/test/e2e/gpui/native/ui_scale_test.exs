@@ -195,6 +195,63 @@ defmodule GPUI.Native.UIScaleE2ETest do
     assert grown.frame.width >= width and grown.frame.height >= height
   end
 
+  # Xvfb has no window manager: nothing decorates the window, the work area is the whole
+  # screen, and X puts the window's content where GPUI asks.
+  @tag skip: not match?({:unix, :linux}, :os.type()) && "a bare X server's placement"
+  test "a window larger than the screen opens centered, leaving room for a title bar, and grows no larger",
+       %{desktop: desktop} do
+    title = "GPUI UI Scale Room E2E #{System.unique_integer([:positive])}"
+    # 3000 x 2100 window points at 1.5, its minimum 2100 x 1350: larger than the screen.
+    args = %{title: title, size: {2000, 1400}, min_size: {1400, 900}}
+    runtime = start_runtime!(desktop, TitledApp, args: args, display_opts: [ui_scale: 1.5])
+    Inspector.settle(runtime)
+    window = Desktop.window!(desktop, title)
+    %{frame: opened, display: %{frame: screen}} = Desktop.window_info!(desktop, window)
+
+    # The screen less an 8-pixel margin all round and 40 pixels for a title bar, with as
+    # much room below the window as above it.
+    assert {opened.width, opened.height} == {screen.width - 16, screen.height - 56}
+    assert opened.y - screen.y == 28
+    assert screen.y + screen.height - (opened.y + opened.height) == 28
+    assert_inspected_at!(runtime, opened)
+
+    # At 2 its minimum, 2800 x 1800, is still more than the screen holds: it stays the
+    # size it opened at, where it is, rather than filling the screen.
+    assert %{ui_scale: 2.0} = Inspector.ui_scale(runtime, 2)
+    Inspector.settle(runtime)
+    assert %{frame: ^opened} = Desktop.window_info!(desktop, window)
+    assert Desktop.minimum_size!(desktop, window) == %{width: opened.width, height: opened.height}
+    assert_inspected_at!(runtime, opened)
+  end
+
+  @tag skip: not match?({:unix, :linux}, :os.type()) && "a bare X server's placement"
+  test "a window that grows past the screen's edges moves back inside them, and the inspector follows",
+       %{desktop: desktop} do
+    title = "GPUI UI Scale Move E2E #{System.unique_integer([:positive])}"
+    args = %{title: title, size: {400, 300}, min_size: {400, 300}}
+    runtime = start_runtime!(desktop, TitledApp, args: args)
+    Inspector.settle(runtime)
+    window = Desktop.window!(desktop, title)
+    %{frame: opened, display: %{frame: screen}} = Desktop.window_info!(desktop, window)
+    assert opened.y - screen.y == screen.y + screen.height - (opened.y + opened.height)
+    assert_inspected_at!(runtime, opened)
+
+    # At 8 its minimum, 3200 x 2400, is more than the screen holds: it grows to the room a
+    # window opening there gets, moving to 8 pixels in from the edges it would cross.
+    assert %{ui_scale: 8.0} = Inspector.ui_scale(runtime, 8)
+    Inspector.settle(runtime)
+    %{frame: grown} = Desktop.window_info!(desktop, window)
+
+    assert grown == %{
+             x: screen.x + 8,
+             y: screen.y + 48,
+             width: screen.width - 16,
+             height: screen.height - 56
+           }
+
+    assert_inspected_at!(runtime, grown)
+  end
+
   @tag skip: not match?({:unix, :linux}, :os.type()) && "X11's WM_NORMAL_HINTS"
   test "the minimum size the window manager enforces follows the UI scale",
        %{desktop: desktop} do
@@ -262,6 +319,13 @@ defmodule GPUI.Native.UIScaleE2ETest do
     assert frame.x + frame.width <= screen.x + screen.width and
              frame.y + frame.height <= screen.y + screen.height,
            "window #{inspect(frame)} ends outside the screen #{inspect(screen)}"
+  end
+
+  # The inspector's `windows` gives the window's place as X has it (`xwininfo`'s absolute
+  # upper-left corner of its content), in window points.
+  defp assert_inspected_at!(runtime, frame) do
+    [%{screen: screen, scale: scale}] = Inspector.windows(runtime)
+    assert {round(screen.x * scale), round(screen.y * scale)} == {frame.x, frame.y}
   end
 
   defp bounds(runtime, id) do

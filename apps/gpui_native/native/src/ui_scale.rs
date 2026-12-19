@@ -3,6 +3,7 @@
 //! read, so text and the boxes around it grow together. Layout, hit testing and the
 //! inspector stay in window points; only what the template asks for is bigger.
 
+use crate::window::{Allowance, TitleBarPlacement};
 use std::cell::Cell;
 
 /// The scale a display starts with: lengths as the template wrote them.
@@ -62,8 +63,9 @@ struct Screen {
 
 /// After the display's scale changed: makes `width` × `height` window points the
 /// window's minimum size and grows the window to it if it is smaller. Both are kept to
-/// what fits in the work area of the window's screen with its decorations, and a window
-/// that grows moves, if it has to, so that all of it stays in the work area.
+/// what fits in the work area of the window's screen with its decorations, leaving it
+/// `allowance` as a window opening there does, and a window that grows moves, if it has
+/// to, so that all of it stays in the work area.
 ///
 /// The minimum the system enforces while the user resizes the window follows on macOS,
 /// Windows and X11; on Wayland it stays the one the window opened with. Wayland
@@ -73,22 +75,33 @@ pub(crate) fn fit_minimum_size(
     cx: &mut crate::gpui::App,
     width: f32,
     height: f32,
+    allowance: Allowance,
 ) {
     let viewport = window.viewport_size();
     let screen = native::screen(window).or_else(|| display_screen(window, cx));
     let Some(Screen { frame, work, scale }) = screen else {
         return;
     };
+    let allowance = allowance.scaled(scale);
     let content = (
         f32::from(viewport.width) * scale,
         f32::from(viewport.height) * scale,
     );
-    let (min_width, min_height) =
-        fitting_minimum(frame, content, (width * scale, height * scale), work);
+    let (min_width, min_height) = fitting_minimum(
+        frame,
+        content,
+        (width * scale, height * scale),
+        work,
+        allowance,
+    );
     native::set_minimum_size(window, min_width / scale, min_height / scale);
-    if let Some((frame, (content_width, content_height))) =
-        grown(frame, content, (min_width, min_height), work)
-    {
+    if let Some((frame, (content_width, content_height))) = grown(
+        frame,
+        content,
+        (min_width, min_height),
+        work,
+        allowance.margin,
+    ) {
         native::place(
             window,
             cx,
@@ -120,28 +133,37 @@ fn display_screen(window: &crate::gpui::Window, cx: &crate::gpui::App) -> Option
     })
 }
 
-/// `minimum` content, kept to what fits in `work` with the decorations `frame` has
-/// around `content`.
+/// `minimum` content, kept to what fits in `work` less `allowance`: a margin at every
+/// edge, and above the content the decorations `frame` has around it or, when they are
+/// smaller (a window manager yet to decorate the window, or none), the title bar the
+/// allowance leaves room for. A window never grows larger than it would open.
 fn fitting_minimum(
     frame: Rect,
     content: (f32, f32),
     minimum: (f32, f32),
     work: Rect,
+    allowance: Allowance,
 ) -> (f32, f32) {
-    let room_width = (work.width - (frame.width - content.0).max(0.0)).max(1.0);
-    let room_height = (work.height - (frame.height - content.1).max(0.0)).max(1.0);
+    let decorations = (
+        (frame.width - content.0).max(0.0),
+        (frame.height - content.1).max(allowance.title_bar),
+    );
+    let room_width = (work.width - 2.0 * allowance.margin - decorations.0).max(1.0);
+    let room_height = (work.height - 2.0 * allowance.margin - decorations.1).max(1.0);
     (minimum.0.min(room_width), minimum.1.min(room_height))
 }
 
 /// Where a window with outer frame `frame` around `content` goes when its content must be
 /// at least `minimum` (already `fitting_minimum`): the new frame and content, or `None`
 /// when the content is large enough. The frame keeps its top-left corner unless part of
-/// it would leave `work`; then it moves the least that brings it back.
+/// it would leave `work`; then it moves the least that brings it back `margin` in from
+/// the work area's edges (as far as there is room).
 fn grown(
     frame: Rect,
     content: (f32, f32),
     minimum: (f32, f32),
     work: Rect,
+    margin: f32,
 ) -> Option<(Rect, (f32, f32))> {
     let target = (content.0.max(minimum.0), content.1.max(minimum.1));
     if target == content {
@@ -149,12 +171,10 @@ fn grown(
     }
     let width = frame.width + target.0 - content.0;
     let height = frame.height + target.1 - content.1;
-    let x = frame.x.min(work.x + work.width - width).max(work.x);
-    let y = frame.y.min(work.y + work.height - height).max(work.y);
     Some((
         Rect {
-            x,
-            y,
+            x: kept_in(frame.x, width, work.x, work.width, margin),
+            y: kept_in(frame.y, height, work.y, work.height, margin),
             width,
             height,
         },
@@ -162,15 +182,50 @@ fn grown(
     ))
 }
 
-/// The work area of the screen windows open on, in window points: the primary display's
-/// visible bounds; on X11 the window manager's `_NET_WORKAREA`, which GPUI doesn't read.
-pub(crate) fn work_area(cx: &crate::gpui::App) -> Option<crate::gpui::Bounds<crate::gpui::Pixels>> {
-    let display = cx.primary_display()?;
-    #[cfg(target_os = "linux")]
-    if let Some(work) = native::x11_work_area(f32::from(display.bounds().size.width)) {
-        return Some(work);
+/// Where `length` starting at `start` goes along one axis of a work area `extent` long
+/// from `origin`: where it is if it fits there, else `margin` in from the edge it crossed.
+fn kept_in(start: f32, length: f32, origin: f32, extent: f32, margin: f32) -> f32 {
+    if start >= origin && start + length <= origin + extent {
+        return start;
     }
-    Some(display.visible_bounds())
+    let margin = margin.min(((extent - length) / 2.0).max(0.0));
+    start
+        .min(origin + extent - margin - length)
+        .max(origin + margin)
+}
+
+/// Where windows open: the work area of the screen they open on, in window points (the
+/// primary display's visible bounds; on X11 the window manager's `_NET_WORKAREA`, which
+/// GPUI doesn't read), as `[x, y, width, height]`, and where a system title bar of
+/// `title_bar` points goes around the origin a window opens at there.
+pub(crate) fn opening_area(
+    cx: &crate::gpui::App,
+    title_bar: f32,
+) -> Option<([f32; 4], TitleBarPlacement)> {
+    let display = cx.primary_display()?;
+    let area = |work: crate::gpui::Bounds<crate::gpui::Pixels>| {
+        [
+            f32::from(work.origin.x),
+            f32::from(work.origin.y),
+            f32::from(work.size.width),
+            f32::from(work.size.height),
+        ]
+    };
+    #[cfg(target_os = "linux")]
+    if let Some((work, title_bar)) =
+        native::x11_opening_area(f32::from(display.bounds().size.width), title_bar)
+    {
+        return Some((area(work), title_bar));
+    }
+    Some((area(display.visible_bounds()), native::title_bar(title_bar)))
+}
+
+/// Where the window's content is on screen now, in window points, where GPUI's own bounds
+/// can be behind: on X11 GPUI keeps the place a window opened at when the window moves
+/// as it is resized (growing to a new minimum does both). `None` elsewhere: GPUI's bounds
+/// follow the window there.
+pub(crate) fn content_origin(window: &crate::gpui::Window) -> Option<(f32, f32)> {
+    native::content_origin(window)
 }
 
 /// Whether `id` is still one of the app's windows: work deferred past a window update
@@ -184,7 +239,7 @@ fn is_open(cx: &crate::gpui::AsyncApp, id: crate::gpui::WindowId) -> bool {
 /// grows upwards: negating it (in one global space for both) makes it grow downwards.
 #[cfg(target_os = "macos")]
 mod native {
-    use super::{Rect, Screen};
+    use super::{Rect, Screen, TitleBarPlacement};
     use objc::{
         class, msg_send,
         runtime::{Object, YES},
@@ -231,6 +286,20 @@ mod native {
             width: rect.size.width as f32,
             height: rect.size.height as f32,
         }
+    }
+
+    /// GPUI puts the frame's top-left corner where the window opens
+    /// (`setFrameTopLeftPoint`): the title bar is below the origin.
+    pub(super) fn title_bar(height: f32) -> TitleBarPlacement {
+        TitleBarPlacement {
+            height,
+            above_origin: 0.0,
+        }
+    }
+
+    /// GPUI reads the window's place from its `NSWindow` each time.
+    pub(super) fn content_origin(_window: &crate::gpui::Window) -> Option<(f32, f32)> {
+        None
     }
 
     pub(super) fn screen(window: &crate::gpui::Window) -> Option<Screen> {
@@ -297,7 +366,7 @@ mod native {
 /// Windows: the window rectangle and its monitor's work area, in device pixels.
 #[cfg(target_os = "windows")]
 mod native {
-    use super::{Rect, Screen};
+    use super::{Rect, Screen, TitleBarPlacement};
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use std::sync::Mutex;
     use windows::Win32::{
@@ -326,6 +395,20 @@ mod native {
             width: (rect.right - rect.left) as f32,
             height: (rect.bottom - rect.top) as f32,
         }
+    }
+
+    /// GPUI spreads the frame (title bar and borders) evenly around the bounds a window
+    /// opens with (`calculate_window_rect`): half of it goes above the origin.
+    pub(super) fn title_bar(height: f32) -> TitleBarPlacement {
+        TitleBarPlacement {
+            height,
+            above_origin: height / 2.0,
+        }
+    }
+
+    /// GPUI follows the window's place from its `WM_MOVE` messages.
+    pub(super) fn content_origin(_window: &crate::gpui::Window) -> Option<(f32, f32)> {
+        None
     }
 
     pub(super) fn screen(window: &crate::gpui::Window) -> Option<Screen> {
@@ -472,7 +555,7 @@ mod native {
 /// display) there is no native screen: GPUI's display stands in.
 #[cfg(target_os = "linux")]
 mod native {
-    use super::{Rect, Screen};
+    use super::{Rect, Screen, TitleBarPlacement};
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use x11rb::{
         connection::Connection,
@@ -496,16 +579,43 @@ mod native {
         name: &[u8],
         length: u32,
     ) -> Option<Vec<u32>> {
+        values32(connection, window, name, xproto::AtomEnum::CARDINAL, length)
+    }
+
+    fn values32(
+        connection: &RustConnection,
+        window: xproto::Window,
+        name: &[u8],
+        kind: xproto::AtomEnum,
+        length: u32,
+    ) -> Option<Vec<u32>> {
         let atom = connection.intern_atom(true, name).ok()?.reply().ok()?.atom;
         if atom == x11rb::NONE {
             return None;
         }
         let reply = connection
-            .get_property(false, window, atom, xproto::AtomEnum::CARDINAL, 0, length)
+            .get_property(false, window, atom, kind, 0, length)
             .ok()?
             .reply()
             .ok()?;
         reply.value32().map(Iterator::collect)
+    }
+
+    /// Whether a window manager runs: the window the root's `_NET_SUPPORTING_WM_CHECK`
+    /// names exists and names itself (EWMH), so it isn't one a window manager that has
+    /// quit left behind.
+    fn window_manager(connection: &RustConnection, root: xproto::Window) -> bool {
+        let check = |window| {
+            values32(
+                connection,
+                window,
+                b"_NET_SUPPORTING_WM_CHECK",
+                xproto::AtomEnum::WINDOW,
+                1,
+            )
+            .and_then(|windows| windows.first().copied())
+        };
+        check(root).is_some_and(|child| check(child) == Some(child))
     }
 
     /// The current desktop's `_NET_WORKAREA`, else the whole root window.
@@ -530,12 +640,16 @@ mod native {
         }
     }
 
-    /// The X server's work area in window points, when GPUI runs on X11: `display_width`
-    /// (the primary display's width in points) over the root window's in pixels is GPUI's
-    /// scale.
-    pub(super) fn x11_work_area(
+    /// Where windows open when GPUI runs on X11: the X server's work area in window
+    /// points (`display_width`, the primary display's width in points, over the root
+    /// window's in pixels is GPUI's scale) and where a title bar of `title_bar` points
+    /// goes. A window manager puts a window's frame where the window asks to be (its
+    /// gravity being north-west), the title bar below that; without one (a bare Xvfb)
+    /// there is no title bar and the window's content is what opens there.
+    pub(super) fn x11_opening_area(
         display_width: f32,
-    ) -> Option<crate::gpui::Bounds<crate::gpui::Pixels>> {
+        title_bar: f32,
+    ) -> Option<(crate::gpui::Bounds<crate::gpui::Pixels>, TitleBarPlacement)> {
         use crate::gpui::{point, px, size, Bounds};
 
         if crate::gpui::guess_compositor() != "X11" || display_width <= 0.0 {
@@ -545,10 +659,45 @@ mod native {
         let root = connection.setup().roots.get(screen)?;
         let scale = f32::from(root.width_in_pixels) / display_width;
         let work = work(&connection, root);
-        Some(Bounds {
-            origin: point(px(work.x / scale), px(work.y / scale)),
-            size: size(px(work.width / scale), px(work.height / scale)),
-        })
+        let height = if window_manager(&connection, root.root) {
+            title_bar
+        } else {
+            0.0
+        };
+        Some((
+            Bounds {
+                origin: point(px(work.x / scale), px(work.y / scale)),
+                size: size(px(work.width / scale), px(work.height / scale)),
+            },
+            TitleBarPlacement {
+                height,
+                above_origin: 0.0,
+            },
+        ))
+    }
+
+    /// Elsewhere on Linux (Wayland), where the compositor places windows itself.
+    pub(super) fn title_bar(height: f32) -> TitleBarPlacement {
+        TitleBarPlacement {
+            height,
+            above_origin: 0.0,
+        }
+    }
+
+    /// The window's content on the root window, as `xwininfo` gives it: GPUI's bounds
+    /// keep the place the window opened at, and GPUI itself opens it 2 pixels to the
+    /// right of that.
+    pub(super) fn content_origin(window: &crate::gpui::Window) -> Option<(f32, f32)> {
+        let id = x11_window(window)?;
+        let (connection, screen) = x11rb::connect(None).ok()?;
+        let root = connection.setup().roots.get(screen)?;
+        let at = connection
+            .translate_coordinates(id, root.root, 0, 0)
+            .ok()?
+            .reply()
+            .ok()?;
+        let scale = window.scale_factor();
+        Some((f32::from(at.dst_x) / scale, f32::from(at.dst_y) / scale))
     }
 
     pub(super) fn screen(window: &crate::gpui::Window) -> Option<Screen> {
@@ -634,7 +783,18 @@ mod native {
 /// Anywhere else: GPUI's display and resize.
 #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
 mod native {
-    use super::{Rect, Screen};
+    use super::{Rect, Screen, TitleBarPlacement};
+
+    pub(super) fn title_bar(height: f32) -> TitleBarPlacement {
+        TitleBarPlacement {
+            height,
+            above_origin: 0.0,
+        }
+    }
+
+    pub(super) fn content_origin(_window: &crate::gpui::Window) -> Option<(f32, f32)> {
+        None
+    }
 
     pub(super) fn screen(_window: &crate::gpui::Window) -> Option<Screen> {
         None
@@ -658,6 +818,13 @@ mod native {
 #[cfg(test)]
 mod tests {
     use super::{decoding, fitting_minimum, grown, points, valid, Rect};
+    use crate::window::Allowance;
+
+    /// An 8-point margin and a 40-point title bar, at a scale of 1.
+    const ALLOWANCE: Allowance = Allowance {
+        margin: 8.0,
+        title_bar: 40.0,
+    };
 
     #[test]
     fn lengths_are_template_points_outside_a_decode() {
@@ -690,21 +857,49 @@ mod tests {
     }
 
     #[test]
-    fn a_minimum_is_kept_to_the_work_area_less_the_decorations() {
-        // A 30-point title bar over 1000 x 700 of content, on a 1600 x 1000 work area.
+    fn a_minimum_is_kept_to_the_work_area_less_the_allowance() {
+        assert_eq!(Allowance::new(false), ALLOWANCE);
+        // A 30-point title bar over 1000 x 700 of content, on a 1600 x 1000 work area:
+        // room for the allowance's 40-point title bar, the larger, and its margins.
         let frame = rect(100.0, 50.0, 1000.0, 730.0);
         let work = rect(0.0, 0.0, 1600.0, 1000.0);
         assert_eq!(
-            fitting_minimum(frame, (1000.0, 700.0), (900.0, 600.0), work),
+            fitting_minimum(frame, (1000.0, 700.0), (900.0, 600.0), work, ALLOWANCE),
             (900.0, 600.0)
         );
         assert_eq!(
-            fitting_minimum(frame, (1000.0, 700.0), (1575.0, 1050.0), work),
-            (1575.0, 970.0)
+            fitting_minimum(frame, (1000.0, 700.0), (1575.0, 1050.0), work, ALLOWANCE),
+            (1575.0, 944.0)
         );
         assert_eq!(
-            fitting_minimum(frame, (1000.0, 700.0), (2000.0, 1200.0), work),
-            (1600.0, 970.0)
+            fitting_minimum(frame, (1000.0, 700.0), (2000.0, 1200.0), work, ALLOWANCE),
+            (1584.0, 944.0)
+        );
+
+        // A taller title bar than the allowance's takes its own room.
+        let tall = rect(100.0, 50.0, 1000.0, 745.0);
+        assert_eq!(
+            fitting_minimum(tall, (1000.0, 700.0), (2000.0, 1200.0), work, ALLOWANCE),
+            (1584.0, 939.0)
+        );
+
+        // No decorations at all (no window manager): the room a window opening there
+        // leaves, not the whole work area.
+        let bare = rect(8.0, 28.0, 1000.0, 700.0);
+        assert_eq!(
+            fitting_minimum(bare, (1000.0, 700.0), (2000.0, 1200.0), work, ALLOWANCE),
+            (1584.0, 944.0)
+        );
+        // A window drawing its own chrome leaves only the margins.
+        assert_eq!(
+            fitting_minimum(
+                bare,
+                (1000.0, 700.0),
+                (2000.0, 1200.0),
+                work,
+                Allowance::new(true)
+            ),
+            (1584.0, 984.0)
         );
     }
 
@@ -713,21 +908,51 @@ mod tests {
         let work = rect(0.0, 30.0, 1600.0, 970.0);
         // Large enough already: it stays as it is.
         let frame = rect(160.0, 100.0, 1280.0, 830.0);
-        assert_eq!(grown(frame, (1280.0, 800.0), (900.0, 600.0), work), None);
-
-        // 1.75 times 900 x 600, kept to the work area (970 high less the 30-point title
-        // bar): its top-left corner moves just enough to keep all of it on screen.
-        let minimum = fitting_minimum(frame, (1280.0, 800.0), (1575.0, 1050.0), work);
         assert_eq!(
-            grown(frame, (1280.0, 800.0), minimum, work),
-            Some((rect(25.0, 30.0, 1575.0, 970.0), (1575.0, 940.0)))
+            grown(frame, (1280.0, 800.0), (900.0, 600.0), work, 8.0),
+            None
         );
 
-        // Room to grow where it is: it keeps its place.
+        // 1.75 times 900 x 600, kept to the work area (970 high less the 40-point title
+        // bar and the margins): its top-left corner moves just enough to keep all of it 8
+        // points in from the work area's edges.
+        let minimum = fitting_minimum(frame, (1280.0, 800.0), (1575.0, 1050.0), work, ALLOWANCE);
+        assert_eq!(
+            grown(frame, (1280.0, 800.0), minimum, work, 8.0),
+            Some((rect(17.0, 48.0, 1575.0, 944.0), (1575.0, 914.0)))
+        );
+
+        // Room to grow where it is: it keeps its place, even at the work area's edge.
         let small = rect(10.0, 40.0, 400.0, 330.0);
         assert_eq!(
-            grown(small, (400.0, 300.0), (500.0, 400.0), work),
+            grown(small, (400.0, 300.0), (500.0, 400.0), work, 8.0),
             Some((rect(10.0, 40.0, 500.0, 430.0), (500.0, 400.0)))
+        );
+        let edge = rect(0.0, 30.0, 400.0, 330.0);
+        assert_eq!(
+            grown(edge, (400.0, 300.0), (500.0, 400.0), work, 8.0),
+            Some((rect(0.0, 30.0, 500.0, 430.0), (500.0, 400.0)))
+        );
+    }
+
+    #[test]
+    fn growing_on_a_bare_x_server_leaves_the_room_opening_does() {
+        // Xvfb, 1280 x 800 and no window manager: a window opened at 1.5 is 1264 x 744 at
+        // (8, 28). At 2.0 its 1800 x 1200 minimum is kept to that room: it doesn't grow
+        // to fill the screen.
+        let work = rect(0.0, 0.0, 1280.0, 800.0);
+        let frame = rect(8.0, 28.0, 1264.0, 744.0);
+        let minimum = fitting_minimum(frame, (1264.0, 744.0), (1800.0, 1200.0), work, ALLOWANCE);
+        assert_eq!(minimum, (1264.0, 744.0));
+        assert_eq!(grown(frame, (1264.0, 744.0), minimum, work, 8.0), None);
+
+        // A smaller window centered there grows to the same room, 8 pixels in from the
+        // screen's edges it would have crossed.
+        let small = rect(440.0, 250.0, 400.0, 300.0);
+        let minimum = fitting_minimum(small, (400.0, 300.0), (1800.0, 1200.0), work, ALLOWANCE);
+        assert_eq!(
+            grown(small, (400.0, 300.0), minimum, work, 8.0),
+            Some((rect(8.0, 48.0, 1264.0, 744.0), (1264.0, 744.0)))
         );
     }
 

@@ -1276,6 +1276,8 @@ struct ManagedWindow {
     runtime: SharedRuntime,
     /// The minimum size the template gave, in template points.
     min_size: Option<(f32, f32)>,
+    /// What the window leaves free of the work area, opening and growing alike.
+    allowance: Allowance,
 }
 
 #[cfg(feature = "real-gpui")]
@@ -1440,6 +1442,7 @@ fn handle_window_command(
                         state: window_state,
                         runtime,
                         min_size,
+                        allowance: Allowance::new(content_chrome),
                     },
                 );
             });
@@ -1725,6 +1728,7 @@ fn handle_window_command(
                                 cx,
                                 width * scale,
                                 height * scale,
+                                window.allowance,
                             )
                         })
                         .map_err(|error| error.to_string())
@@ -2444,30 +2448,20 @@ fn open_gpui_window(
         icon,
     } = config;
     // Fit the requested size into the primary display's work area (minus the taskbar,
-    // dock or panels, and room for a title bar the system draws) and center it there, so
-    // all of a 1440x900 window, or a 1280x800 one at a UI scale of 1.5, can be reached on
-    // a 1280x800 screen.
-    let title_bar = if content_chrome {
-        0.0
-    } else {
-        SYSTEM_TITLE_BAR
-    };
-    let work = crate::ui_scale::work_area(cx).map(|work| {
-        [
-            f32::from(work.origin.x),
-            f32::from(work.origin.y),
-            f32::from(work.size.width),
-            f32::from(work.size.height),
-        ]
-    });
+    // dock or panels, a margin, and room for a title bar the system draws) and center its
+    // frame there, so all of a 1440x900 window, or a 1280x800 one at a UI scale of 1.5,
+    // can be reached on a 1280x800 screen.
+    let allowance = Allowance::new(content_chrome);
+    let opening = crate::ui_scale::opening_area(cx, allowance.title_bar);
     let (width, height, min_size) = fit_to_work_area(
         width,
         height,
         min_size,
-        work.map(|[_x, _y, work_width, work_height]| (work_width, work_height - title_bar)),
+        opening.map(|([_x, _y, work_width, work_height], _title_bar)| (work_width, work_height)),
+        allowance,
     );
-    let bounds = match work {
-        Some(work) => {
+    let bounds = match opening {
+        Some((work, title_bar)) => {
             let (x, y) = centered_in_work_area(work, (width, height), title_bar);
             Bounds::new(gpui::point(px(x), px(y)), size(px(width), px(height)))
         }
@@ -2557,37 +2551,80 @@ fn native_window_root(
 }
 
 /// Room left above a window's content for a title bar the system draws (macOS 28 points,
-/// Windows about 31, X11 window managers' frames 30 to 45) when the window opens: its
-/// real height is known only once it is on screen.
+/// Windows about 31, X11 window managers' frames 30 to 45): its real height is known only
+/// once the window is on screen.
 const SYSTEM_TITLE_BAR: f32 = 40.0;
 
-/// Where a window of `size` (its content, with `title_bar` above it) opens: its frame
-/// centered in `work` (`[x, y, width, height]`), its top-left corner inside it.
+/// What a window leaves free of its screen's work area, whether it opens or grows to its
+/// minimum at a new UI scale: a `margin` at every edge and room for a `title_bar` the
+/// system draws above its content (none when the window draws its own chrome), in window
+/// points, so a window never grows larger than it would open.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Allowance {
+    pub(crate) margin: f32,
+    pub(crate) title_bar: f32,
+}
+
+impl Allowance {
+    pub(crate) fn new(content_chrome: bool) -> Self {
+        Self {
+            margin: 8.0,
+            title_bar: if content_chrome {
+                0.0
+            } else {
+                SYSTEM_TITLE_BAR
+            },
+        }
+    }
+
+    /// The allowance in units `scale` of which make a window point.
+    pub(crate) fn scaled(self, scale: f32) -> Self {
+        Self {
+            margin: self.margin * scale,
+            title_bar: self.title_bar * scale,
+        }
+    }
+}
+
+/// The title bar a window opens with and where the platform puts it: `height` above the
+/// content, of which `above_origin` lies above the origin the window opens at (none where
+/// the frame's top-left corner goes to the origin, half on Windows, where GPUI spreads the
+/// frame evenly around the bounds it opens with).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct TitleBarPlacement {
+    pub(crate) height: f32,
+    pub(crate) above_origin: f32,
+}
+
+/// Where a window of `size` (its content, with `title_bar` above it) opens: the origin
+/// that centers its frame in `work` (`[x, y, width, height]`), the frame's top-left
+/// corner inside it.
 pub(crate) fn centered_in_work_area(
     work: [f32; 4],
     size: (f32, f32),
-    title_bar: f32,
+    title_bar: TitleBarPlacement,
 ) -> (f32, f32) {
     let [x, y, width, height] = work;
     (
         (x + (width - size.0) / 2.0).max(x),
-        (y + (height - size.1 - title_bar) / 2.0).max(y),
+        (y + (height - size.1 - title_bar.height) / 2.0).max(y) + title_bar.above_origin,
     )
 }
 
-/// Shrinks a requested window size (and minimum size) to fit a work area of
-/// `work` logical pixels, leaving a small margin. Without a known work area the
-/// request is kept.
+/// Shrinks a requested window size (and minimum size) to fit a work area of `work`
+/// logical pixels, less `allowance`. Without a known work area the request is kept.
 pub(crate) fn fit_to_work_area(
     width: f32,
     height: f32,
     min_size: Option<(f32, f32)>,
     work: Option<(f32, f32)>,
+    allowance: Allowance,
 ) -> (f32, f32, Option<(f32, f32)>) {
     match work {
         Some((work_width, work_height)) if work_width > 0.0 && work_height > 0.0 => {
-            let max_width = (work_width - 16.0).max(320.0);
-            let max_height = (work_height - 16.0).max(240.0);
+            let max_width = (work_width - 2.0 * allowance.margin).max(320.0);
+            let max_height =
+                (work_height - 2.0 * allowance.margin - allowance.title_bar).max(240.0);
             let min_size = min_size.map(|(w, h)| (w.min(max_width), h.min(max_height)));
             (width.min(max_width), height.min(max_height), min_size)
         }
@@ -2666,43 +2703,97 @@ mod decoration_fit_tests {
 
 #[cfg(test)]
 mod fit_tests {
-    use super::{centered_in_work_area, fit_to_work_area};
+    use super::{centered_in_work_area, fit_to_work_area, Allowance, TitleBarPlacement};
+
+    const TITLE_BAR_AT_ORIGIN: TitleBarPlacement = TitleBarPlacement {
+        height: 40.0,
+        above_origin: 0.0,
+    };
 
     #[test]
     fn a_window_opens_centered_in_the_work_area_with_its_title_bar() {
         // A 1280x800 screen with a 32-point panel at the top: a 1264x712 window and its
-        // 40-point title bar sit 8 points in from the work area's edges.
+        // 40-point title bar, which goes where the window opens, sit 8 points in from the
+        // work area's edges.
         assert_eq!(
-            centered_in_work_area([0.0, 32.0, 1280.0, 768.0], (1264.0, 712.0), 40.0),
+            centered_in_work_area(
+                [0.0, 32.0, 1280.0, 768.0],
+                (1264.0, 712.0),
+                TITLE_BAR_AT_ORIGIN
+            ),
             (8.0, 40.0)
+        );
+        // Windows spreads the frame around the bounds: half the title bar goes above the
+        // origin, which moves down by it.
+        assert_eq!(
+            centered_in_work_area(
+                [0.0, 32.0, 1280.0, 768.0],
+                (1264.0, 712.0),
+                TitleBarPlacement {
+                    height: 40.0,
+                    above_origin: 20.0
+                }
+            ),
+            (8.0, 60.0)
+        );
+        // No title bar (X11 without a window manager, or the app's own chrome): the
+        // content itself is centered, as far from the bottom as from the top.
+        let none = TitleBarPlacement {
+            height: 0.0,
+            above_origin: 0.0,
+        };
+        assert_eq!(
+            centered_in_work_area([0.0, 0.0, 1280.0, 800.0], (1264.0, 744.0), none),
+            (8.0, 28.0)
         );
         // Larger than the work area (a minimum it can't shrink below): its top-left
         // corner stays in it.
         assert_eq!(
-            centered_in_work_area([0.0, 32.0, 1280.0, 768.0], (1400.0, 900.0), 0.0),
+            centered_in_work_area([0.0, 32.0, 1280.0, 768.0], (1400.0, 900.0), none),
             (0.0, 32.0)
         );
     }
 
     #[test]
-    fn large_windows_shrink_to_the_work_area() {
-        let (w, h, min) =
-            fit_to_work_area(1440.0, 900.0, Some((900.0, 600.0)), Some((1024.0, 728.0)));
+    fn large_windows_shrink_to_the_work_area_less_the_allowance() {
+        let allowance = Allowance::new(false);
+        let (w, h, min) = fit_to_work_area(
+            1440.0,
+            900.0,
+            Some((900.0, 600.0)),
+            Some((1024.0, 768.0)),
+            allowance,
+        );
         assert_eq!((w, h), (1008.0, 712.0));
         assert_eq!(min, Some((900.0, 600.0)));
+
+        // A window drawing its own title bar needs no room for the system's.
+        let (w, h, _min) = fit_to_work_area(
+            1440.0,
+            900.0,
+            None,
+            Some((1024.0, 768.0)),
+            Allowance::new(true),
+        );
+        assert_eq!((w, h), (1008.0, 752.0));
     }
 
     #[test]
     fn minimum_size_never_exceeds_the_work_area() {
-        let (_, _, min) =
-            fit_to_work_area(800.0, 600.0, Some((900.0, 700.0)), Some((800.0, 600.0)));
+        let (_, _, min) = fit_to_work_area(
+            800.0,
+            600.0,
+            Some((900.0, 700.0)),
+            Some((800.0, 640.0)),
+            Allowance::new(false),
+        );
         assert_eq!(min, Some((784.0, 584.0)));
     }
 
     #[test]
     fn unknown_work_area_keeps_the_request() {
         assert_eq!(
-            fit_to_work_area(1440.0, 900.0, None, None),
+            fit_to_work_area(1440.0, 900.0, None, None, Allowance::new(false)),
             (1440.0, 900.0, None)
         );
     }
