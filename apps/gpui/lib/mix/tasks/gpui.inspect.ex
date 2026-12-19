@@ -9,6 +9,20 @@ defmodule Mix.Tasks.Gpui.Inspect do
 
   Start the application with `GPUI_INSPECT=1`, e.g. `GPUI_INSPECT=1 mix run --no-halt`.
 
+  In an application project Mix compiles changed dependencies before it runs this task,
+  a GPUI path dependency's native library included (minutes, with the build's output on
+  stdout). This alias in the app's `mix.exs` runs the GPUI the app was last built with
+  and compiles nothing (it builds the dependencies only where they never were built; see
+  "From a terminal" in the inspector guide):
+
+      aliases: ["gpui.inspect": &gpui_inspect/1]
+
+      defp gpui_inspect(args) do
+        Mix.Task.run("deps.loadpaths", ["--no-deps-check"])
+        if !Code.ensure_loaded?(Mix.Tasks.Gpui.Inspect), do: Mix.Task.rerun("deps.loadpaths")
+        Mix.Task.run("gpui.inspect", args)
+      end
+
   Looking:
 
       mix gpui.inspect list                      # running inspectable apps
@@ -90,7 +104,9 @@ defmodule Mix.Tasks.Gpui.Inspect do
       mix gpui.inspect logs [--since N] [--level LEVEL]
       mix gpui.inspect health | attest | capabilities | specs
       mix gpui.inspect reload                    # recompile edited code into the running app
-      mix gpui.inspect eval 'CODE'               # Elixir in the app; `runtime` is bound
+      mix gpui.inspect eval 'CODE' [--timeout MS]
+                                                 # Elixir in the app; `runtime` is bound;
+                                                 # stopped after MS (no limit without it)
 
   The app's environment (each without an argument reads it):
 
@@ -118,6 +134,7 @@ defmodule Mix.Tasks.Gpui.Inspect do
       mix gpui.inspect record_stop               # flow, written as it grows (needs a
                                                  # visible window; or `mix gpui.record`)
       mix gpui.inspect run_flow FLOW.json [--trace DIR] [--no-health] [--update-screenshots]
+         [--step-timeout MS]                     # a step still running after MS fails it
 
   Every command between `trace_start` and `trace_stop` is a step of the trace; open its
   `index.html` to see them with screenshots, and keep its `flow.json` as a smoke test
@@ -177,6 +194,7 @@ defmodule Mix.Tasks.Gpui.Inspect do
     exact: :boolean,
     force: :boolean,
     timeout: :integer,
+    step_timeout: :integer,
     since: :integer,
     level: :string,
     name: :string,
@@ -429,7 +447,8 @@ defmodule Mix.Tasks.Gpui.Inspect do
       path: Path.expand(path),
       trace: opts[:trace] && Path.expand(opts[:trace]),
       health: opts[:health],
-      update_screenshots: opts[:update_screenshots]
+      update_screenshots: opts[:update_screenshots],
+      step_timeout: opts[:step_timeout]
     }
 
   defp command_args(cmd, [], _opts)

@@ -151,6 +151,38 @@ defmodule GPUI.DevServer.SmokeE2ETest do
     assert File.exists?(Path.join(trace, "index.html"))
   end
 
+  test "a step that never finishes is stopped at the step timeout and fails its flow, named",
+       %{tmp: tmp} do
+    stuck = Path.join(tmp, "stuck.json")
+    File.mkdir_p!(tmp)
+
+    File.write!(
+      stuck,
+      JSON.encode!(%{
+        "name" => "stuck",
+        "steps" => [
+          %{"cmd" => "settle", "args" => %{}},
+          %{"cmd" => "eval", "args" => %{"code" => "Process.sleep(:infinity)"}},
+          %{"cmd" => "settle", "args" => %{}}
+        ]
+      })
+    )
+
+    error =
+      assert_raise Mix.Error, fn ->
+        smoke([stuck, "--headless", "--step-timeout", "2000"], tmp)
+      end
+
+    assert error.message =~ ~s[stuck: step 2 (eval {"code":"Process.sleep(:infinity)"}) failed: ]
+    assert error.message =~ "didn't finish within 2000 ms"
+    assert receive_output() =~ "✗ stuck"
+
+    # The failed flow's trace keeps the step that ran out of time, as failed.
+    trace = Smoke.trace_dir(Path.join(tmp, "artifacts"), stuck, "stuck", 1)
+    assert {:ok, %{steps: [%{"cmd" => "settle"}, timed_out]}} = GPUI.Inspector.Trace.read(trace)
+    assert %{"cmd" => "eval", "ok" => false, "error" => "the step didn't finish" <> _} = timed_out
+  end
+
   defp receive_output do
     Stream.repeatedly(fn ->
       receive do

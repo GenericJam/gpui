@@ -85,4 +85,38 @@ defmodule GPUI.DevServer.MonkeyE2ETest do
                    ])
                  end
   end
+
+  test "setup flows run before the first random step and begin the flow written; a failing one stops the run",
+       %{tmp: tmp} do
+    File.mkdir_p!(tmp)
+    seed = Path.join(tmp, "seed.json")
+
+    setup_steps = [
+      %{"cmd" => "click", "args" => %{"target" => "count"}},
+      %{"cmd" => "expect", "args" => %{"target" => %{"text" => "Count 1"}, "visible" => true}}
+    ]
+
+    File.write!(seed, JSON.encode!(%{"name" => "seed", "steps" => setup_steps}))
+    out = Path.join(tmp, "set-up")
+    only_note = ["--exclude", "count", "--exclude", "break"]
+    monkey(@fixture, out, ["--setup", seed, "--seed", "5", "--max-steps", "3"] ++ only_note)
+
+    assert output() =~ "No problem found in 3 steps."
+    {:ok, %{steps: steps}} = GPUI.Inspector.Flow.load(Path.join(out, "flow.json"))
+    assert Enum.take(Enum.map(steps, &%{"cmd" => &1.cmd, "args" => &1.args}), 2) == setup_steps
+
+    unmet = Path.join(tmp, "unmet.json")
+    expect = %{"target" => %{"text" => "Count 99"}, "visible" => true, "timeout" => 500}
+    File.write!(unmet, JSON.encode!(%{"steps" => [%{"cmd" => "expect", "args" => expect}]}))
+
+    error =
+      assert_raise Mix.Error, fn ->
+        monkey(@fixture, Path.join(tmp, "unmet"), ["--setup", unmet, "--seed", "5"] ++ only_note)
+      end
+
+    assert error.message =~ "gpui.monkey found a problem (seed 5): setup #{unmet} failed"
+    assert error.message =~ "step 1 (expect {"
+    assert error.message =~ "--setup #{unmet}"
+    assert output() =~ "0 steps (seed 5)"
+  end
 end

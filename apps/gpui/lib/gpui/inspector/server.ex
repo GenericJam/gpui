@@ -1235,8 +1235,17 @@ defmodule GPUI.Inspector.Server do
     },
     %{
       name: "eval",
-      description: "Evaluate Elixir in the app with `runtime` bound; returns the value.",
-      args: %{"code" => %{"type" => "string"}},
+      description:
+        "Evaluate Elixir in the app with `runtime` bound; returns the value. With timeout, " <>
+          "code that hasn't returned in that many ms is stopped and the command fails " <>
+          "saying so; without one it may run as long as it takes.",
+      args: %{
+        "code" => %{"type" => "string"},
+        "timeout" => %{
+          "type" => "integer",
+          "description" => "Milliseconds to let the code run before stopping it (no limit)."
+        }
+      },
       required: ["code"]
     },
     %{
@@ -1363,6 +1372,13 @@ defmodule GPUI.Inspector.Server do
           "type" => "boolean",
           "description" =>
             "Write screenshot expectations' captures as their baselines where they don't match."
+        },
+        "step_timeout" => %{
+          "type" => "integer",
+          "description" =>
+            "Milliseconds a step may take (no limit); a step with a longer timeout of its " <>
+              "own gets that plus 5000. A step still running then is stopped and the flow " <>
+              "fails at it."
         }
       }
     }
@@ -1396,8 +1412,10 @@ defmodule GPUI.Inspector.Server do
 
   @doc false
   # `context` is options from the caller rather than the request: where a trace keeps a
-  # failed screenshot comparison's images (`results_dir`) and a flow's update mode
-  # (`update_screenshots`).
+  # failed screenshot comparison's images (`results_dir`), a flow's update mode
+  # (`update_screenshots`) and how long a flow's step may take (`step_timeout`, ms): the
+  # command then runs in a process of its own, killed when the time is up, and this
+  # raises saying so. A trace records that as the step's failure.
   def run(runtime, cmd, args, context \\ []) do
     if cmd not in @commands,
       do:
@@ -1406,7 +1424,17 @@ defmodule GPUI.Inspector.Server do
           "unknown command #{inspect(cmd)} (commands: #{Enum.join(@commands, ", ")})"
         )
 
-    command(runtime, cmd, args, opts(args) ++ context)
+    {limit, context} = Keyword.pop(context, :step_timeout)
+    within_step(limit, fn -> command(runtime, cmd, args, opts(args) ++ context) end)
+  end
+
+  defp within_step(nil, run), do: run.()
+
+  defp within_step(limit, run) do
+    case Diagnostics.within(limit, run) do
+      {:ok, result} -> result
+      :timeout -> raise "the step didn't finish within #{limit} ms (step timeout); it was stopped"
+    end
   end
 
   defp environment_scale(nil), do: nil
@@ -1617,7 +1645,10 @@ defmodule GPUI.Inspector.Server do
   defp command(runtime, "health", _args, _opts), do: Diagnostics.health(runtime)
   defp command(_runtime, "attest", _args, _opts), do: Diagnostics.attest()
   defp command(runtime, "reload", _args, _opts), do: Diagnostics.reload(runtime)
-  defp command(runtime, "eval", args, _opts), do: Diagnostics.eval(runtime, fetch!(args, "code"))
+
+  defp command(runtime, "eval", args, opts),
+    do: Diagnostics.eval(runtime, fetch!(args, "code"), Keyword.get(opts, :timeout, :infinity))
+
   defp command(runtime, "capabilities", _args, _opts), do: Diagnostics.capabilities(runtime)
 
   defp command(_runtime, cmd, _args, _opts) when cmd in ~w(trace_start trace_stop),
@@ -1648,7 +1679,8 @@ defmodule GPUI.Inspector.Server do
           health: args["health"] != false,
           trace: args["trace"],
           screenshots: args["screenshots"] != false,
-          update_screenshots: args["update_screenshots"] == true
+          update_screenshots: args["update_screenshots"] == true,
+          step_timeout: args["step_timeout"]
         )
 
       {:error, message} ->

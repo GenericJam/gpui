@@ -346,13 +346,37 @@ command, as the endpoint replies: `find` is an array of elements, `wait_for`
 `{"query", "found": [...]}` (or `"gone": true`), `assigns` the assigns map itself.
 `mix help gpui.inspect` lists every command.
 
-`mix gpui.inspect` loads the project's dependencies like any Mix task, compiling stale
-ones first. While you are editing GPUI itself that rebuilds the native library under the
-running app, which crashes it; skip the check instead:
+Before Mix can find a dependency's task it compiles the dependencies that changed. With
+GPUI a path dependency that you (or another agent) are editing, the next
+`mix gpui.inspect` in the app first rebuilds GPUI, its native library included: minutes
+before the command runs, the compiler's output on stdout ahead of the JSON (piped into a
+command that stops reading early, such as `head`, the build itself fails), and a
+rebuilt native library under the running app crashes it. The command only talks to the
+running app, so give the app's `mix.exs` this alias and it runs the GPUI the app was
+last built with, compiling nothing:
 
-```sh
-mix do deps.loadpaths --no-deps-check + gpui.inspect layout
+```elixir
+def project do
+  [
+    # ...
+    aliases: ["gpui.inspect": &gpui_inspect/1]
+  ]
+end
+
+# mix gpui.inspect only talks to the running app: run the GPUI it was built with,
+# without compiling changed dependencies first (they are built if they never were).
+defp gpui_inspect(args) do
+  Mix.Task.run("deps.loadpaths", ["--no-deps-check"])
+  if !Code.ensure_loaded?(Mix.Tasks.Gpui.Inspect), do: Mix.Task.rerun("deps.loadpaths")
+  Mix.Task.run("gpui.inspect", args)
+end
 ```
+
+The app was built when it started (and by `reload`), so that is the client that matches
+it. In a project where GPUI was never built (a fresh checkout) the alias builds the
+dependencies first, as Mix would without it. For one command without the alias,
+`mix do deps.loadpaths --no-deps-check + gpui.inspect layout` skips the compile, but
+only once GPUI has been built: before that it says the task could not be found.
 
 With several apps running, `--app NAME`, `--pid OS_PID` or `--file ENDPOINT_FILE` picks
 one; the most recently started one is driven otherwise. An app that allows one instance
@@ -517,7 +541,9 @@ went (`focused`).
   into a running app: when a NIF's Rust sources or library changed, `reload` compiles
   nothing and answers `restart_required: true` with the changed files; restart the app.
 - `eval CODE`: evaluates Elixir in the app with `runtime` bound — also the way to put
-  test data in place (call the app's own functions) before driving the UI over it.
+  test data in place (call the app's own functions) before driving the UI over it. It
+  runs as long as the code does; with `--timeout MS` code still running then is stopped
+  and the command fails saying so.
 - `dialogs`: open dialogs with their titles and buttons.
 - `capabilities`: the commands, the platform, and whether screenshots, input, the
   animation clock and frame timing (`frame_times`) work.
@@ -908,7 +934,9 @@ changes and `perf` marks. Looking
 out. Edit it freely; to put test data in place first, add an `eval` step by hand.
 
 `run_flow` replays one (`--trace DIR` records the replay, `--no-health` skips the health
-check, `--update-screenshots` rewrites screenshot baselines that don't match):
+check, `--update-screenshots` rewrites screenshot baselines that don't match,
+`--step-timeout MS` stops a step still running after that long and fails the flow at
+it; a step whose own `timeout` is longer gets that plus 5 s):
 
 ```sh
 mix gpui.inspect run_flow smoke/save_profile.json
@@ -923,7 +951,20 @@ warnings are reported. `passed` is the verdict.
 `mix gpui.smoke` (in `gpui_dev`) is the regression runner: it launches the app with
 inspection on, replays every flow in `smoke/` (or the files and directories given),
 stops the app and exits non-zero when a flow failed, with JUnit output, retries and a
-trace of each failing flow. See `mix help gpui.smoke`.
+trace of each failing flow. A step still running after `--step-timeout` (default 60 s)
+is stopped and fails its flow, named like any failing step. See `mix help gpui.smoke`.
+
+`gpui_dev`'s tasks (`gpui.smoke`, `gpui.monkey`, `gpui.record`, `gpui.server`) run in
+the application's directory once the app depends on it, for development only; from a
+GPUI checkout:
+
+```elixir
+{:gpui_dev, path: "../gpui/apps/gpui_dev", only: :dev, runtime: false}
+```
+
+(`{:gpui_dev, "== <version>", only: :dev, runtime: false}` from Hex). Without it they
+run from the GPUI checkout's root, pointed at the app: `mix gpui.smoke APP/smoke --cwd
+APP`, `mix gpui.monkey APP`.
 
 ## Recording a person's session
 
@@ -979,10 +1020,13 @@ headless and does random things to it, from its accessibility tree, until the ti
 up or something breaks: an error logged, the app exiting, a dead runtime process or a
 command that never returns. It writes a trace and a `flow.json` of the steps that did
 something up to the failing one, and prints the seed and the failing step; the same
-seed picks the same actions. `--exclude` keeps it away from destructive buttons and
-from select options (it then never types or presses keys into that select), `--window`
-to one window, `--jobs N` runs N instances. `mix gpui.smoke --jobs N` replays
-flows on N headless instances at once, each with its own data directories.
+seed picks the same actions. `--setup FLOW.json` (repeatable) replays flows on each
+instance before the first random step, to put test data in place (`eval` steps calling
+the app's own functions) or start from a screen; the run stops naming one that fails,
+and the `flow.json` begins with their steps. `--exclude` keeps it away from destructive
+buttons and from select options (it then never types or presses keys into that select),
+`--window` to one window, `--jobs N` runs N instances. `mix gpui.smoke --jobs N`
+replays flows on N headless instances at once, each with its own data directories.
 
 ## From Elixir
 

@@ -4,6 +4,11 @@
 
 ### Changed
 
+- Behaviour change: `mix gpui.smoke` stops a step still running after `--step-timeout`
+  (default 60000 ms; a step whose own `timeout` is longer gets that plus 5 s) and fails
+  its flow, naming the step. A step that never returned (an `eval` waiting forever)
+  used to hang the run without output for up to ten minutes; a step that legitimately
+  takes longer than a minute now needs `--step-timeout`. (#65)
 - `mix gpui.monkey --jobs N` launches the first instance alone and the rest once it is
   up (as `mix gpui.smoke --jobs` does), so instances of a stale build no longer all
   consolidate protocols at once and fail with "could not write consolidated/*.beam".
@@ -34,6 +39,14 @@
 
 ### Added
 
+- `mix gpui.monkey --setup FLOW.json` (repeatable) replays flows on each instance once
+  it is up, before the first random step, to put test data in place (`eval` steps) or
+  start from a screen. A setup flow that fails stops the run, naming its failing step;
+  the written `flow.json` begins with the setup steps and the reproduce command carries
+  `--setup`. (#72)
+- The README and the inspector guide say how to run `mix gpui.smoke`, `gpui.monkey`,
+  `gpui.record` and `gpui.server` from an application's directory (`gpui_dev` as a
+  development dependency, `path:` for a GPUI checkout) or from the checkout. (#72)
 - A launched app that exits cleanly before it opens its endpoint while another copy runs
   in the same directory (an app that allows one instance hands off to its running copy
   and exits) says so: `launch` fails with `the launched process … exited; endpoint …

@@ -31,6 +31,9 @@ defmodule Mix.Tasks.Gpui.Smoke do
       shell would; `--cwd DIR` where (default: here); `--env K=V` (repeatable)
     * `--headless` — start it with `GPUI_HEADLESS=1`
     * `--timeout MS` — how long to wait for the app to be drivable (default 120000)
+    * `--step-timeout MS` — how long one step may take (default 60000; a step whose own
+      `timeout` is longer gets that plus 5000). A step still running then is stopped
+      and fails its flow, named as any failing step is
     * `--endpoint FILE` / `--app NAME` — drive an app that is already running (started
       with `GPUI_INSPECT=1`) instead of launching one; it is left running
     * `--jobs N` — run the flows on N headless instances of the app at once, each with
@@ -68,6 +71,7 @@ defmodule Mix.Tasks.Gpui.Smoke do
     env: :keep,
     headless: :boolean,
     timeout: :integer,
+    step_timeout: :integer,
     endpoint: :string,
     app: :string,
     jobs: :integer,
@@ -82,6 +86,7 @@ defmodule Mix.Tasks.Gpui.Smoke do
   @handle "smoke"
   @default_artifacts "_build/gpui_smoke"
   @flow_timeout 600_000
+  @step_timeout 60_000
 
   @impl Mix.Task
   def run(args) do
@@ -119,6 +124,7 @@ defmodule Mix.Tasks.Gpui.Smoke do
       do: Mix.raise("unknown option(s): #{Enum.map_join(invalid, ", ", &elem(&1, 0))}")
 
     if Keyword.get(opts, :retries, 0) < 0, do: Mix.raise("--retries must be 0 or more")
+    if Keyword.get(opts, :step_timeout, 1) < 1, do: Mix.raise("--step-timeout must be 1 or more")
     if Keyword.get(opts, :jobs, 1) < 1, do: Mix.raise("--jobs must be 1 or more")
 
     if Keyword.get(opts, :jobs, 1) > 1 and (opts[:endpoint] || opts[:app]),
@@ -271,7 +277,8 @@ defmodule Mix.Tasks.Gpui.Smoke do
       "steps" => Enum.map(flow.steps, &%{"cmd" => &1.cmd, "args" => &1.args}),
       "trace" => trace,
       "health" => Keyword.get(ctx.opts, :health, true),
-      "update_screenshots" => ctx.opts[:update_screenshots] == true
+      "update_screenshots" => ctx.opts[:update_screenshots] == true,
+      "step_timeout" => Keyword.get(ctx.opts, :step_timeout, @step_timeout)
     }
 
     result =
