@@ -68,8 +68,11 @@ defmodule GPUI.DevServer.CoverageE2ETest do
     assert %{"file" => file, "line" => line} =
              Enum.find(view["never_handled"], &(&1["event"] == "notifications_changed"))
 
-    assert String.ends_with?(file, "getting_started/04_controlled_form.exs")
-    assert is_integer(line)
+    assert file == "apps/gpui/examples/getting_started/support/controlled_form.exs"
+
+    assert @root |> Path.join(file) |> File.read!() |> String.split("\n") |> Enum.at(line - 1) =~
+             ~s(phx-change="notifications_changed")
+
     refute Enum.any?(view["never_handled"], &(&1["event"] == "name_changed"))
 
     targets = for element <- view["never_acted"], do: element["target"]
