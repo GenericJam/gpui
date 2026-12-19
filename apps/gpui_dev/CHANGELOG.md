@@ -25,6 +25,12 @@
 - `mix compile` in `apps/gpui_dev` (and the other apps) of a fresh checkout compiles:
   the sibling's `hex:` option, needed only by `mix hex.build`, made Mix leave out
   `gpui`'s own dependencies (SafeRPC, Phoenix LiveView) there.
+- Killing a launched app that didn't stop when asked signals its processes by pid with
+  the operand after `--`, and never the server itself, pid 1 or anything that isn't a
+  pid (the endpoint file names the app's pid). Without `--`, Ubuntu 24.04's procps
+  `kill` reads `-TERM -1443247` as `kill(-1)`, every process the user owns: the test app
+  that signals its own process group did exactly that, which stopped CI's runner
+  mid-run; it now runs `kill -s TERM -- -PGID`, and only for the group it leads. (#83)
 
 ### Added
 

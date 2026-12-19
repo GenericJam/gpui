@@ -7,7 +7,7 @@ defmodule GPUI.DevServer.Launcher.App do
 
   use GenServer, restart: :temporary
 
-  alias GPUI.DevServer.Launcher.Crash
+  alias GPUI.DevServer.Launcher.{Crash, Signal}
   alias GPUI.Inspector.Client
 
   @max_lines 10_000
@@ -418,23 +418,9 @@ defmodule GPUI.DevServer.Launcher.App do
   end
 
   # Kills what the port started and the application process its endpoint names (they
-  # differ when a wrapper script didn't exec). Only reached when asking it to stop failed.
-  defp kill(state) do
-    pids =
-      Enum.uniq(
-        Enum.reject([state.os_pid, state.endpoint && state.endpoint["os_pid"]], &is_nil/1)
-      )
-
-    for pid <- pids do
-      case :os.type() do
-        {:win32, _} ->
-          System.cmd("taskkill", ["/F", "/T", "/PID", to_string(pid)], stderr_to_stdout: true)
-
-        _unix ->
-          System.cmd("kill", ["-KILL", to_string(pid)], stderr_to_stdout: true)
-      end
-    end
-  end
+  # differ when a wrapper script didn't exec), each by its pid
+  # (`GPUI.DevServer.Launcher.Signal`). Only reached when asking it to stop failed.
+  defp kill(state), do: Signal.kill(app_pids(state))
 
   defp append(state, text) do
     seq = state.seq + 1
