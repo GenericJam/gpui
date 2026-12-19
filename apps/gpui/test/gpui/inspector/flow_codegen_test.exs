@@ -251,6 +251,19 @@ defmodule GPUI.Inspector.Flow.CodegenTest do
     end
   end
 
+  test "an assertion, limit or caret the inspector doesn't know fails naming its step" do
+    for {step, message} <- [
+          {{"expect", %{"target" => "x", "shown" => true}}, ~s(unknown assertion "shown")},
+          {{"expect", %{"perf" => %{"max_ms" => 5}}}, ~s(unknown perf option "max_ms")},
+          {{"clock", %{"pause" => true, "caret" => "blink"}}, ~s(unknown clock caret "blink")},
+          {{"fill", %{"target" => "name"}}, "text is required"}
+        ] do
+      assert_raise ArgumentError, "save: step 2: " <> message, fn ->
+        Codegen.to_exunit(flow([{"settle", %{}}, step], "save"), app: MyApp.App)
+      end
+    end
+  end
+
   test "the app's mount args, the module and the header" do
     source =
       generate([{"settle", %{}}],

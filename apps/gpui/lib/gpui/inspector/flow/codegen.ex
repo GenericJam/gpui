@@ -35,6 +35,37 @@ defmodule GPUI.Inspector.Flow.Codegen do
   @assertion_order ~w(text value visible hidden enabled disabled checked focused interaction
                       count assigns equals tab_order a11y announced perf screenshot)
 
+  # The atoms a step's strings become, each from a known set: an unknown one fails the
+  # conversion (as it fails the step) instead of making an atom from the flow's input.
+  @functions Map.new(
+               ~w(dblclick hover clear check uncheck focus scroll_to move down up blur activate
+                  close settle ui_scale text_scale)a,
+               &{Atom.to_string(&1), &1}
+             )
+  @options Map.new(
+             ~w(button click_count modifiers exact force timeout window option steps cancel
+                hold repeat held release since clear mark slow_ms gc)a,
+             &{Atom.to_string(&1), &1}
+           )
+  @assertions Map.new(
+                ~w(text value visible hidden enabled disabled checked focused interaction count
+                   assigns equals tab_order a11y announced perf screenshot max_diff_pixels
+                   max_diff_pixel_ratio threshold mask animations caret update dir exact since)a,
+                &{Atom.to_string(&1), &1}
+              )
+  @limits %{
+    "perf" =>
+      Map.new(
+        ~w(max_frame_ms p95_frame_ms avg_frame_ms slow_frames min_frames memory_growth_mb
+           beam_growth_mb since slow_ms)a,
+        &{Atom.to_string(&1), &1}
+      ),
+    "a11y" => Map.new(~w(max rules exclude severity within pixels)a, &{Atom.to_string(&1), &1})
+  }
+  @modes %{"light" => :light, "dark" => :dark, "system" => :system}
+  @carets %{"hide" => :hide, "initial" => :initial}
+  @clock_actions %{"pause" => :pause, "resume" => :resume, "finish" => :finish}
+
   @typedoc """
   Options: `:app` (required), the `GPUI.Application` module the test starts; `:args`,
   Elixir source for its mount argument (`"%{title: \\"Test\\"}"`), none by default;
@@ -49,8 +80,10 @@ defmodule GPUI.Inspector.Flow.Codegen do
 
   @doc """
   The formatted source of an ExUnit test module replaying `flow` (from `Flow.load/1` or
-  `Flow.parse/2`); see the module documentation. Raises `ArgumentError` for an `eval`
-  step whose code isn't Elixir, or `:args` that aren't.
+  `Flow.parse/2`); see the module documentation. Raises `ArgumentError` naming the step
+  for an `eval` step whose code isn't Elixir, a step missing a required argument or with
+  an assertion, `perf`/`a11y` limit or clock caret the inspector doesn't know, and for
+  `:args` that aren't Elixir.
   """
   @spec to_exunit(Flow.t(), [option()]) :: String.t()
   def to_exunit(%{name: name, steps: steps}, opts) do
@@ -150,21 +183,26 @@ defmodule GPUI.Inspector.Flow.Codegen do
     end
   end
 
-  defp step(%{cmd: cmd, args: args}, _index, _name) do
+  defp step(%{cmd: cmd, args: args}, index, name) do
     case call(cmd, args) do
       {:looking, cmd} -> "# #{cmd} #{JSON.encode!(args)} only looks at the app; not replayed"
       quoted -> Macro.to_string(quoted)
     end
+  rescue
+    error in ArgumentError ->
+      reraise ArgumentError,
+              "#{name}: step #{index}: #{Exception.message(error)}",
+              __STACKTRACE__
   end
 
   defp call("click", args),
     do: inspector(:click, [target(fetch(args, "target"))], given(args, ~w(option)) ++ opts(args))
 
   defp call(cmd, args) when cmd in @target_only,
-    do: inspector(String.to_atom(cmd), [target(fetch(args, "target"))], opts(args))
+    do: inspector(Map.fetch!(@functions, cmd), [target(fetch(args, "target"))], opts(args))
 
   defp call(cmd, args) when cmd in @no_target,
-    do: inspector(String.to_atom(cmd), [], opts(args))
+    do: inspector(Map.fetch!(@functions, cmd), [], opts(args))
 
   defp call("fill", args),
     do: inspector(:fill, [target(fetch(args, "target")), fetch(args, "text")], opts(args))
@@ -237,10 +275,10 @@ defmodule GPUI.Inspector.Flow.Codegen do
   end
 
   defp call(cmd, %{"scale" => scale}) when cmd in ~w(ui_scale text_scale) and scale != nil,
-    do: inspector(String.to_atom(cmd), [scale(scale)], [])
+    do: inspector(Map.fetch!(@functions, cmd), [scale(scale)], [])
 
-  defp call("appearance", %{"mode" => mode}) when mode in ~w(light dark system),
-    do: inspector(:appearance, [String.to_atom(mode)], [])
+  defp call("appearance", %{"mode" => mode}) when is_map_key(@modes, mode),
+    do: inspector(:appearance, [Map.fetch!(@modes, mode)], [])
 
   defp call("clipboard", args) do
     cond do
@@ -252,7 +290,7 @@ defmodule GPUI.Inspector.Flow.Codegen do
 
   # A display without an animation clock answers `{:error, :unsupported}`: the match fails.
   defp call("clock", args) do
-    caret = if c = args["caret"], do: [caret: String.to_atom(c)], else: []
+    caret = if c = args["caret"], do: [caret: known(@carets, c, "clock caret")], else: []
 
     case clock_action(args) do
       :status -> {:looking, "clock"}
@@ -278,7 +316,9 @@ defmodule GPUI.Inspector.Flow.Codegen do
       args
       |> Map.drop(["target" | @expect_option_keys])
       |> Enum.sort_by(&assertion_rank/1)
-      |> Enum.map(fn {key, value} -> {String.to_atom(key), assertion_value(key, value)} end)
+      |> Enum.map(fn {key, value} ->
+        {known(@assertions, key, "assertion"), assertion_value(key, value)}
+      end)
 
     target = if t = args["target"], do: target(t)
 
@@ -300,7 +340,7 @@ defmodule GPUI.Inspector.Flow.Codegen do
     case Enum.filter(~w(pause resume finish advance), &(args[&1] not in [nil, false])) do
       [] -> :status
       ["advance"] -> {:advance, args["advance"]}
-      [action] -> String.to_atom(action)
+      [action] -> Map.fetch!(@clock_actions, action)
       actions -> raise ArgumentError, "clock takes one action, got: #{Enum.join(actions, ", ")}"
     end
   end
@@ -322,7 +362,14 @@ defmodule GPUI.Inspector.Flow.Codegen do
   defp opts(args),
     do: for(key <- @option_keys, args[key] not in [nil, false], do: option(key, args[key]))
 
-  defp option(key, value), do: {String.to_atom(key), literal(value)}
+  defp option(key, value), do: {Map.fetch!(@options, key), literal(value)}
+
+  defp known(atoms, key, what) do
+    case Map.fetch(atoms, key) do
+      {:ok, atom} -> atom
+      :error -> raise ArgumentError, "unknown #{what} #{inspect(key)}"
+    end
+  end
 
   ## Values
 
@@ -367,7 +414,11 @@ defmodule GPUI.Inspector.Flow.Codegen do
 
   # Limits read as options: atom keys. Masks are targets.
   defp assertion_value(key, %{} = limits) when key in ~w(perf a11y),
-    do: {:%{}, [], Enum.map(limits, fn {k, v} -> {String.to_atom(k), literal(v)} end)}
+    do:
+      {:%{}, [],
+       Enum.map(limits, fn {k, v} ->
+         {known(@limits[key], k, "#{key} option"), literal(v)}
+       end)}
 
   defp assertion_value("mask", targets) when is_list(targets), do: Enum.map(targets, &target/1)
   defp assertion_value(_key, value), do: literal(value)
