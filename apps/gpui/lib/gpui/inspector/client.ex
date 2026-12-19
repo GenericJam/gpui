@@ -166,18 +166,31 @@ defmodule GPUI.Inspector.Client do
 
   # Long enough for a refused connection to be reported as one on Windows (about 2 s; it
   # retries), so a dead application's endpoint file is removed rather than kept.
-  defp alive?(%{"port" => port}, path) do
+  defp alive?(%{"port" => port} = endpoint, path) do
     case :gen_tcp.connect(~c"127.0.0.1", port, [:binary], 5_000) do
       {:ok, socket} ->
         :gen_tcp.close(socket)
         true
 
       {:error, :econnrefused} ->
-        File.rm(path)
+        forget(endpoint, path)
         false
 
       {:error, _other} ->
         false
+    end
+  end
+
+  # Removes a dead application's endpoint file unless an application started since (with
+  # the same GPUI_INSPECT_FILE) has written its own endpoint there.
+  defp forget(endpoint, path) do
+    case read(path) do
+      {:ok, current} ->
+        if Map.take(current, ["port", "token"]) == Map.take(endpoint, ["port", "token"]),
+          do: File.rm(path)
+
+      {:error, _gone} ->
+        :ok
     end
   end
 end

@@ -87,7 +87,7 @@ defmodule GPUI.DevServer.Launcher.WindowsElixir do
   defp options(["+iex" | rest], erl, switches, _iex?), do: options(rest, erl, switches, true)
 
   defp options(["--erl", more | rest], erl, switches, iex?),
-    do: options(rest, erl, switches ++ OptionParser.split(more), iex?)
+    do: options(rest, erl, switches ++ split(more), iex?)
 
   defp options([option | rest], erl, switches, iex?) when is_map_key(@erl_options, option) do
     {flag, count} = @erl_options[option]
@@ -106,6 +106,53 @@ defmodule GPUI.DevServer.Launcher.WindowsElixir do
       :error -> System.get_env("ELIXIR_ERL_OPTIONS")
     end
     |> Kernel.||("")
-    |> OptionParser.split()
+    |> split()
   end
+
+  @doc """
+  Splits `text` into arguments as erl.exe reads the command line elixir.bat pastes it
+  into (the Microsoft C runtime's rules): blanks separate, `"` quotes (`""` inside quotes
+  is a `"`), and `\\` escapes only before `"`. `'` is an ordinary character.
+  """
+  @spec split(String.t()) :: [String.t()]
+  def split(text), do: split(text, [], nil, false)
+
+  # `current` is the argument being read, nil before one starts.
+  defp split(<<blank, rest::binary>>, args, current, false) when blank in [?\s, ?\t],
+    do: split(rest, push(args, current), nil, false)
+
+  defp split(<<?\\, _::binary>> = text, args, current, quoted?) do
+    {count, rest} = backslashes(text, 0)
+    current = current || ""
+
+    case rest do
+      # 2n+1 backslashes and a quote: n backslashes and a literal quote.
+      <<?", rest::binary>> when rem(count, 2) == 1 ->
+        split(rest, args, current <> String.duplicate("\\", div(count, 2)) <> "\"", quoted?)
+
+      # 2n backslashes and a quote: n backslashes; the quote quotes.
+      <<?", _::binary>> ->
+        split(rest, args, current <> String.duplicate("\\", div(count, 2)), quoted?)
+
+      _no_quote ->
+        split(rest, args, current <> String.duplicate("\\", count), quoted?)
+    end
+  end
+
+  defp split(<<?", ?", rest::binary>>, args, current, true),
+    do: split(rest, args, current <> "\"", true)
+
+  defp split(<<?", rest::binary>>, args, current, quoted?),
+    do: split(rest, args, current || "", not quoted?)
+
+  defp split(<<byte, rest::binary>>, args, current, quoted?),
+    do: split(rest, args, (current || "") <> <<byte>>, quoted?)
+
+  defp split("", args, current, _quoted?), do: Enum.reverse(push(args, current))
+
+  defp push(args, nil), do: args
+  defp push(args, current), do: [current | args]
+
+  defp backslashes(<<?\\, rest::binary>>, count), do: backslashes(rest, count + 1)
+  defp backslashes(rest, count), do: {count, rest}
 end

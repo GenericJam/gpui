@@ -48,6 +48,35 @@ defmodule GPUI.DevServer.WindowsElixirTest do
              })
   end
 
+  test "ELIXIR_ERL_OPTIONS and --erl split as erl.exe reads them: only double quotes quote" do
+    options = ~S(-config "C:\Users\O'Neil\app" -env HOME C:\Users\O'Neil\ +S 2)
+
+    assert {_erl, args} =
+             WindowsElixir.command(Path.join(@bin, "elixir.bat"), ["--erl", options], %{
+               "ELIXIR_ERL_OPTIONS" => options
+             })
+
+    split = [
+      "-config",
+      "C:\\Users\\O'Neil\\app",
+      "-env",
+      "HOME",
+      "C:\\Users\\O'Neil\\",
+      "+S",
+      "2"
+    ]
+
+    assert args ==
+             split ++
+               ["-noshell", "-elixir_root", @lib, "-pa", @ebin, "-s", "elixir", "start_cli"] ++
+               split ++ ["-extra", "--erl", options]
+  end
+
+  test "backslashes escape only quotes; doubled quotes inside quotes are one" do
+    assert WindowsElixir.split(~S(a\\b "c d" e\"f "g\\" "" "h""i" 'j k')) ==
+             ["a\\\\b", "c d", "e\"f", "g\\", "", "h\"i", "'j", "k'"]
+  end
+
   test "other programs and batch files aren't Elixir's" do
     assert WindowsElixir.command(Path.join(@bin, "build.bat"), [], %{}) == nil
     assert WindowsElixir.command("C:/no/elixir/bin/elixir.bat", [], %{}) == nil
