@@ -1732,7 +1732,12 @@ fn handle_window_command(
                     let handle: gpui::AnyWindowHandle = window.handle.into();
                     handle
                         .update(cx, |_root, native_window, cx| {
-                            crate::inspect::window_info(native_window, cx)
+                            crate::inspect::window_info(
+                                native_window,
+                                cx,
+                                identity.as_ref().map(|(id, _name)| id.as_str()),
+                                app_icon,
+                            )
                         })
                         .map_err(|error| error.to_string())
                 });

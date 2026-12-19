@@ -34,6 +34,10 @@ defmodule GPUI.Native.Generated do
         :erlang.nif_error(:nif_not_loaded)
       end
 
+      def native_build do
+        :erlang.nif_error(:nif_not_loaded)
+      end
+
       def set_app_identity(_identifier, _name) do
         :erlang.nif_error(:nif_not_loaded)
       end
@@ -43,6 +47,10 @@ defmodule GPUI.Native.Generated do
       end
 
       def check_app_icon(_path) do
+        :erlang.nif_error(:nif_not_loaded)
+      end
+
+      def package_app_icon(_path) do
         :erlang.nif_error(:nif_not_loaded)
       end
 

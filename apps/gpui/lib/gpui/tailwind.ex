@@ -105,10 +105,31 @@ defmodule GPUI.Tailwind do
     end
   end
 
+  # A table goes when the process that created it exits, and the first caller is often a
+  # short-lived one (a test, a runtime that stops): another process could look it up
+  # just as it went (`:ets.lookup` badarg mid-render). The table gets a process of its own
+  # that lives as long as the VM; hibernated, nothing of this module stays on its stack,
+  # so reloading the module doesn't kill it.
   defp new_cache do
-    :ets.new(@cache_table, [:named_table, :set, :public, read_concurrency: true])
-  rescue
-    ArgumentError -> :ets.whereis(@cache_table)
+    caller = self()
+    ref = make_ref()
+
+    spawn(fn ->
+      created =
+        try do
+          :ets.new(@cache_table, [:named_table, :set, :public, read_concurrency: true])
+        rescue
+          # Another caller's owner made it first.
+          ArgumentError -> nil
+        end
+
+      send(caller, {ref, :ready})
+      if created, do: Process.hibernate(Process, :sleep, [:infinity])
+    end)
+
+    receive do
+      {^ref, :ready} -> :ets.whereis(@cache_table)
+    end
   end
 
   defp normalize_class("relative", acc), do: put_style(acc, :position, :relative)

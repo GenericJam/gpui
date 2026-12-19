@@ -84,6 +84,17 @@
   `held: true` (`--held`) goes on holding it, with other steps between (`held: true`
   alone releases it). Displays get `"key_down"`, `"key_repeat"` and `"key_up"` from
   `c:GPUI.Display.inject_input/3`. (#38)
+- The inspector's `health` reports the native library the app loaded (`native`: build
+  variant, cargo features, profile, the source checkout and its commit, the file's path
+  and build time), and `windows` what the operating system knows each window by: its
+  native `handle`, the process's `pid`, `dpi`, `icon` (whether it shows the application
+  icon, and the sizes) and `app_id` (Windows AppUserModelID, Linux `WM_CLASS` / Wayland
+  `app_id`, macOS bundle id).
+- `mix gpui.inspect` (`GPUI.Inspector.Client.endpoint/1`) says when the `--pid`, or the
+  app that wrote the `--file`, has exited, naming the running copies of the app
+  (`endpoint … belongs to pid …, which is running`) instead of driving one of them, and
+  notes on stderr when it drives an older endpoint than one an app that exited left: an
+  app that allows one instance hands off to its running copy and exits.
 - `GPUI.Runtime.announce(runtime, window, text, politeness \\ :polite)`: one-off screen
   reader announcements without a hidden live region in the template (the
   `c:GPUI.Display.announce/4` callback); subscribers get them in

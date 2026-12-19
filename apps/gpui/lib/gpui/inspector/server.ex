@@ -422,7 +422,10 @@ defmodule GPUI.Inspector.Server do
       name: "windows",
       description:
         "The app's windows: id, title, size (its content now, window points), platform, screen " <>
-          "bounds (points), scale and whether focused.",
+          "bounds (points), scale and whether focused; the native handle, the process's pid, " <>
+          "dpi, icon ({set, sizes}: whether it shows the application icon and its pixel " <>
+          "sizes) and app_id (Windows AppUserModelID, Linux WM_CLASS / Wayland app_id, macOS " <>
+          "bundle id).",
       args: %{}
     },
     %{
@@ -1141,7 +1144,8 @@ defmodule GPUI.Inspector.Server do
       name: "health",
       description:
         "Whether runtime, session and display are alive, their queues and memory, logged errors and " <>
-          "warnings, and whether the display is in step.",
+          "warnings, and whether the display is in step; native: the native library loaded " <>
+          "(variant, features, profile, source checkout, commit, path, built_at).",
       args: %{}
     },
     %{

@@ -292,4 +292,22 @@ defmodule GPUI.TailwindTest do
              unknown: ["hover:bg-blue-500", "w-[calc(100%-1rem)]", "mx-auto"]
            } = GPUI.Tailwind.normalize("flex hover:bg-blue-500 w-[calc(100%-1rem)] mx-auto")
   end
+
+  test "the class cache outlives the process that first used it" do
+    # Starts from no cache (nothing else runs during a synchronous test), so the
+    # short-lived process below is the one that needs it made. Stopping the table's owner
+    # takes the table with it.
+    with owner when is_pid(owner) <- :ets.info(GPUI.Tailwind.Cache, :owner) do
+      ref = Process.monitor(owner)
+      Process.exit(owner, :kill)
+      assert_receive {:DOWN, ^ref, :process, ^owner, :killed}
+    end
+
+    classes = "flex cache-owner-#{System.unique_integer([:positive])}"
+    {pid, ref} = spawn_monitor(fn -> GPUI.Tailwind.normalize(classes) end)
+    assert_receive {:DOWN, ^ref, :process, ^pid, :normal}
+
+    assert [{^classes, %{style: [display: :flex]}}] =
+             :ets.lookup(GPUI.Tailwind.Cache, classes)
+  end
 end

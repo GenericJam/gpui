@@ -44,6 +44,9 @@ defmodule GPUI.DevServer.Apps do
       {:ok, %{status: :running, endpoint_file: file}} ->
         Client.endpoint(file: file)
 
+      {:ok, %{status: status, handoff: %{message: handoff}}} ->
+        {:error, "#{app} is #{status}: #{handoff}"}
+
       {:ok, %{status: status}} ->
         {:error, "#{app} is #{status}; see the output tool, or launch/restart it"}
 

@@ -54,6 +54,26 @@ defmodule GPUI.Application do
     end
   end
 
+  @doc false
+  # The modules of the OTP application `otp_app` that use `GPUI.Application`, or
+  # `:not_compiled` when it can't be loaded. `mix gpui.doctor` and `mix gpui.icon` find a
+  # project's application with it.
+  @spec modules(atom()) :: {:ok, [module()]} | :not_compiled
+  def modules(otp_app) when is_atom(otp_app) do
+    loaded = Application.load(otp_app)
+
+    if loaded == :ok or loaded == {:error, {:already_loaded, otp_app}} do
+      {:ok, Enum.filter(Application.spec(otp_app, :modules), &application?/1)}
+    else
+      :not_compiled
+    end
+  end
+
+  defp application?(module) do
+    Code.ensure_loaded?(module) and
+      __MODULE__ in List.flatten(Keyword.get_values(module.module_info(:attributes), :behaviour))
+  end
+
   @doc "Builds a keyed window specification from a DSL block."
   defmacro window(key, title, do: block) do
     window_ast(key, title, block)

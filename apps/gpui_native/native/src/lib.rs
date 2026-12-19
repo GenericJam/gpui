@@ -16,6 +16,8 @@ use zed_gpui as gpui;
 
 #[cfg(feature = "real-gpui")]
 mod app_icon;
+#[cfg(feature = "real-gpui")]
+mod app_identity;
 #[cfg(feature = "components")]
 mod component_host;
 #[cfg(feature = "components")]
@@ -47,6 +49,8 @@ use inspect::{
     capture_support_impl, capture_window_impl, inject_input_impl, inspect_layout_impl,
     inspect_window_impl,
 };
+mod native_build;
+use native_build::native_build_impl;
 mod native_test;
 #[cfg(feature = "real-gpui")]
 mod perf;
@@ -151,6 +155,7 @@ use window_codec::*;
 
 fn load(env: Env, _load_info: Term) -> bool {
     crash::install();
+    native_build::record_loaded_file();
     runtime::stop_gpui_on_halt(env);
     true
 }

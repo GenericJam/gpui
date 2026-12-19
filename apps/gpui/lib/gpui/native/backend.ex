@@ -65,6 +65,9 @@ defmodule GPUI.Native.Backend do
   @doc "Returns the loaded native host identity."
   def host_info, do: call(:host_info, [])
 
+  @doc "Describes the loaded native library: build variant, features, source, commit, path."
+  def native_build, do: call(:native_build, [])
+
   @doc "Sets the process-global native application identity."
   def set_app_identity(identifier, name), do: call(:set_app_identity, [identifier, name])
 
@@ -73,6 +76,9 @@ defmodule GPUI.Native.Backend do
 
   @doc "The size of an icon PNG as the native library decodes it, or why it can't."
   def check_app_icon(path), do: call(:check_app_icon, [path])
+
+  @doc "The packaging icons (`.ico`, `.icns`, hicolor PNGs) made from a master icon PNG."
+  def package_app_icon(path), do: call(:package_app_icon, [path])
 
   @doc "Starts one native runtime namespace."
   def start_runtime, do: call(:start_runtime, [])

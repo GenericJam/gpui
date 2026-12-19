@@ -7,7 +7,8 @@ defmodule GPUI.Application.Identity do
   it `nil` to use the conventional `priv/branding/icon.png` when the application has
   one (`mix gpui.icon` installs it). Packaged builds still need the platform's own
   resources (macOS bundles, Windows executable resources, Linux desktop entries) from
-  their release tooling.
+  their release tooling; `mix gpui.icon --platforms` makes the icons they carry, the
+  Linux ones named after `id`.
   """
 
   @enforce_keys [:id, :name]

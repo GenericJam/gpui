@@ -5,6 +5,11 @@
 fn host_info<'a>(env: Env<'a>) -> NifResult<Term<'a>> {
     host_info_impl(env)
 }
+#[rustler::nif(schedule = "DirtyIo")]
+#[allow(unused_variables)]
+fn native_build<'a>(env: Env<'a>) -> NifResult<Term<'a>> {
+    native_build_impl(env)
+}
 #[rustler::nif]
 #[allow(unused_variables)]
 fn set_app_identity<'a>(
@@ -23,6 +28,11 @@ fn set_app_icon<'a>(env: Env<'a>, paths: Vec<String>) -> NifResult<Term<'a>> {
 #[allow(unused_variables)]
 fn check_app_icon<'a>(env: Env<'a>, path: String) -> NifResult<Term<'a>> {
     check_app_icon_impl(env, path)
+}
+#[rustler::nif(schedule = "DirtyCpu")]
+#[allow(unused_variables)]
+fn package_app_icon<'a>(env: Env<'a>, path: String) -> NifResult<Term<'a>> {
+    package_app_icon_impl(env, path)
 }
 #[rustler::nif(schedule = "DirtyIo")]
 #[allow(unused_variables)]

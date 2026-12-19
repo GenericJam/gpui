@@ -110,7 +110,13 @@ defmodule GPUI.Inspector do
   `size`) and, from the display, `platform`, its `screen` bounds (points, the frame
   around the content included where the platform reports it; where the window is now,
   also after GPUI moved it, on X11 its content's top-left corner as `xwininfo` gives
-  it), `scale` and whether it is `focused`.
+  it), `scale` and whether it is `focused`; and what the operating system knows it by:
+  `handle` (the native window handle in hex: `HWND`, X11 window, Wayland surface,
+  `NSView`), the process's `pid`, `dpi` (Windows: the window's; elsewhere 96 × `scale`),
+  `icon` (`set`: whether it shows the application icon, the Dock on macOS; `sizes`: the
+  pixel sizes of the images showing one) and `app_id` (Windows: the process's
+  AppUserModelID as Windows reports it; Linux: the X11 `WM_CLASS` / Wayland `app_id` its
+  identity gave it; macOS: the bundle identifier, `nil` for an unbundled app).
   """
   @spec windows(GenServer.server()) :: [map()]
   def windows(runtime) do
@@ -119,7 +125,9 @@ defmodule GPUI.Inspector do
 
       case Runtime.inspect_window(runtime, window.id) do
         {:ok, info} ->
-          Map.merge(base, %{
+          base
+          |> Map.merge(Map.take(info, [:handle, :pid, :dpi, :icon, :app_id]))
+          |> Map.merge(%{
             size: content_size(info) || base.size,
             platform: info.platform,
             screen: Map.take(info, [:x, :y, :width, :height]),

@@ -29,6 +29,9 @@ with:
 RUST_FONTCONFIG_DLOPEN=1 mix compile
 ```
 
+`mix gpui.doctor` checks these prerequisites, the built NIF and the application's
+identity and icon, and prints a fix for each problem it finds.
+
 ## Run the examples
 
 The getting-started examples form a short progression:
@@ -160,9 +163,33 @@ GPUI.Application.Identity.new!(
 ```
 
 An icon that is missing or can't be decoded is logged as a warning and the platform's
-default stays. Packaged builds still need the icon in the platform's own form (an
-executable resource, an `.icns` in the app bundle, a desktop entry's theme icon); GPUI
-doesn't produce those yet.
+default stays.
+
+### Packaging icons
+
+Packaged builds carry the icon in each platform's own form: an icon resource in the
+Windows executable, an `.icns` in the macOS app bundle, theme icons for the Linux
+desktop entry. `--platforms` makes them from the master, as mob's `mix mob.icon` makes
+every platform's sizes from `icon_source.png`:
+
+```sh
+mix gpui.icon --platforms                       # from the installed icon
+mix gpui.icon --source artwork/icon-1024.png --platforms
+mix gpui.icon --platforms --out dist/icons --name com.example.my-app
+```
+
+It writes `priv/branding/generated/` (or the `--out` directory):
+
+- `icon.ico`: 16, 24, 32, 48, 64 and 256 px;
+- `icon.icns`: PNG entries from 16 to 1024 px, Retina variants included;
+- `hicolor/<N>x<N>/apps/<id>.png`: 16, 32, 48, 64, 128, 256 and 512 px, named after the
+  identity's id (`--name` names them in a project without one).
+
+The images are scaled from the master by the native library, as the running app scales
+it, and nothing is written when the master is refused. Run it again after changing the
+icon and commit the results with it; see
+[Native builds and deployment](../deployment/native-builds.md#application-icons) for
+how release tooling uses them.
 
 ## Controlled events
 

@@ -16,6 +16,12 @@ mix ci
 - For Phoenix/web apps, keep Phoenix's generated guidance, but treat this VibeKit section as the final quality gate.
 - For non-web Elixir projects, VibeKit is the default project baseline.
 - Keep changes small, tested, and formatted.
+- Design reference: the owner also maintains mob (`mob`, `mob_dev`). For design and
+  type-system choices (conventions, asset locations, Mix task shape and flags, options,
+  structs, output), follow what mob does and say so in the change, noting any
+  deliberate difference. Example: `priv/branding/icon.png` and `mix gpui.icon --source`
+  mirror mob's `icon_source.png` and `mix mob.icon --source`; `mix gpui.doctor` follows
+  `mix mob.doctor`.
 
 ## Test structure
 
@@ -160,6 +166,24 @@ mix ci
   (System Settings › Privacy & Security). The suite says which one is missing.
 - The Linux desktop suite runs under Xvfb with Lavapipe (see Test structure); a
   container with the CI packages works on macOS hosts.
+- `mix gpui.doctor` checks the Rust and platform build tools, line endings, the NIF
+  built in `_build` and an app's identity and icon, printing a fix for each problem.
+  Run it first when a build or an app fails.
+
+## Windows
+
+- From Git Bash, run Mix as `mix.bat`: plain `mix` runs the Unix script and fails with
+  `syntax error: unexpected end of file`. mise is optional; with it, `mise exec --
+  mix.bat …`.
+- Quote `#ids` in shell arguments (`'#save'`): an unquoted `#` starts a comment.
+- `.gitattributes` keeps files LF in the working tree. A checkout made with
+  `core.autocrlf=true` before it existed keeps CRLF files, which `mix format
+  --check-formatted` and `mix rustq.check` report as changed. Check the files out
+  again once, after committing or stashing changes:
+  `git rm --cached -r . -q && git reset --hard`.
+- Building the NIF needs Rust's MSVC toolchain and Visual Studio 2022 Build Tools with
+  the "Desktop development with C++" workload (`apps/gpui/guides/deployment/native-builds.md`).
+  `mix gpui.doctor` says what's missing.
 
 ## Precompiled release invariants
 

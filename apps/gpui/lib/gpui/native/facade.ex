@@ -38,6 +38,10 @@ defmodule GPUI.Native.Facade do
         apply(GPUI.Native.Backend.module(), :host_info, [])
       end
 
+      def native_build() do
+        apply(GPUI.Native.Backend.module(), :native_build, [])
+      end
+
       def set_app_identity(_identifier, _name) do
         apply(GPUI.Native.Backend.module(), :set_app_identity, [_identifier, _name])
       end
@@ -48,6 +52,10 @@ defmodule GPUI.Native.Facade do
 
       def check_app_icon(_path) do
         apply(GPUI.Native.Backend.module(), :check_app_icon, [_path])
+      end
+
+      def package_app_icon(_path) do
+        apply(GPUI.Native.Backend.module(), :package_app_icon, [_path])
       end
 
       def start_runtime() do

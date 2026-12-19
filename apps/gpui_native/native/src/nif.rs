@@ -115,6 +115,54 @@ pub(crate) fn check_app_icon_impl<'a>(env: Env<'a>, _path: String) -> NifResult<
         .encode(env))
 }
 
+/// The packaging icons `mix gpui.icon --platforms` writes, made from the master icon at
+/// `path`: the Windows `.ico` and its sizes, the macOS `.icns` and its entries' types and
+/// sizes, and the Linux hicolor PNGs by size. Or the decoder's error.
+#[cfg(feature = "real-gpui")]
+pub(crate) fn package_app_icon_impl<'a>(env: Env<'a>, path: String) -> NifResult<Term<'a>> {
+    #[derive(rustler::NifMap)]
+    #[rustler(encode)]
+    struct PackagedIcons<'a> {
+        ico: Binary<'a>,
+        ico_sizes: Vec<u32>,
+        icns: Binary<'a>,
+        icns_entries: Vec<(&'static str, u32)>,
+        hicolor: Vec<(u32, Binary<'a>)>,
+    }
+
+    let icons = match crate::app_icon::package(&path) {
+        Ok(icons) => icons,
+        Err(reason) => return encode_command_result(env, Err::<(), _>(reason)),
+    };
+    let binary = |bytes: &[u8]| {
+        let mut binary = rustler::OwnedBinary::new(bytes.len())
+            .ok_or_else(|| rustler::Error::Term(Box::new("icon_allocation_failed")))?;
+        binary.as_mut_slice().copy_from_slice(bytes);
+        Ok::<_, rustler::Error>(binary.release(env))
+    };
+    let packaged = PackagedIcons {
+        ico: binary(&icons.ico)?,
+        ico_sizes: crate::app_icon::ICO_SIZES.to_vec(),
+        icns: binary(&icons.icns)?,
+        icns_entries: crate::app_icon::ICNS_ENTRIES.to_vec(),
+        hicolor: icons
+            .hicolor
+            .iter()
+            .map(|(size, png)| Ok((*size, binary(png)?)))
+            .collect::<NifResult<_>>()?,
+    };
+    Ok((atoms::ok(), packaged).encode(env))
+}
+
+#[cfg(not(feature = "real-gpui"))]
+pub(crate) fn package_app_icon_impl<'a>(env: Env<'a>, _path: String) -> NifResult<Term<'a>> {
+    Ok((
+        atoms::error(),
+        "this GPUI native library has no renderer, so it makes no icons",
+    )
+        .encode(env))
+}
+
 pub(crate) fn text_buffer_new_impl<'a>(
     env: Env<'a>,
     text: String,
