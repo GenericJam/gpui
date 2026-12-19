@@ -19,11 +19,12 @@
   of filling the work area: on a 1280x800 Xvfb, a window opened at 1264x744 at a UI
   scale of 1.5 grew to 1280x800 at (0, 0) at 2.0. One that has to move goes back 8
   points in from the edges it crossed.
-- A window the UI scale grew goes back to the size and place it had before (fitted to
-  the work area as it is then) when the scale drops, unless the user resized or moved it
-  since: a 1280x800 window with a 900x600 minimum grew to 1800x1200 at a scale of 2 and
-  stayed that size back at 1. Growth is still only to the scaled minimum. A display
-  scale (DPI) change in between doesn't count as the user's, and scale changes faster
+- A window the UI scale grew goes back to the size and place it had before (cut to the
+  work area only if it no longer fits there) when the scale drops, unless the user
+  resized or moved it since: a 1280x800 window with a 900x600 minimum grew to 1800x1200
+  at a scale of 2 and stayed that size back at 1. Growth is still only to the scaled
+  minimum. The system resizing it in place for a new display scale (DPI) doesn't count
+  as the user's change (dragging it to another screen does), and scale changes faster
   than macOS and Windows apply them end at the last one's size.
 - A window opens with its frame centered vertically in the work area as each platform
   places it: on X11 without a window manager (no title bar) its content is centered (it

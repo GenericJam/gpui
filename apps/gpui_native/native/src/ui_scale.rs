@@ -77,9 +77,10 @@ struct ScaleGrowth {
 impl ScaleGrowth {
     /// The growth while the window, `now` in units `scale` of which make a window point,
     /// is as it left it: where GPUI put it, or changed for a new display scale alone
-    /// (Windows resizes a window by its new DPI): the same content in window points. The
-    /// frame from before is then taken to the new scale with the window, its decorations
-    /// as they are now. A window the user resized or moved since has none.
+    /// (Windows resizes a window by its new DPI): the same top-left corner and the same
+    /// content in window points. The frame from before is then taken to the new scale with
+    /// the window, its decorations as they are now. A window the user resized or moved
+    /// since, also to a screen of another scale, has none.
     fn holding(self, now: Placement, scale: f32) -> Option<Self> {
         let (frame, content) = now;
         if same_place(self.placed.0, frame) {
@@ -88,7 +89,10 @@ impl ScaleGrowth {
         let ratio = scale / self.scale;
         let ((before, before_content), (placed, placed_content)) = (self.before, self.placed);
         let scaled = |(width, height): (f32, f32)| (width * ratio, height * ratio);
-        if (ratio - 1.0).abs() < 1.0e-3 || !same_size(scaled(placed_content), content) {
+        if (ratio - 1.0).abs() < 1.0e-3
+            || !same_size((placed.x, placed.y), (frame.x, frame.y))
+            || !same_size(scaled(placed_content), content)
+        {
             return None;
         }
         let before_content = scaled(before_content);
@@ -164,12 +168,11 @@ impl Scaling {
 }
 
 /// What a window must fit at a scale, in the units of its screen: its `minimum` content
-/// (already within `room`), the most content the `work` area has `room` for with the
-/// window's decorations and allowance, and the `margin` kept from the work area's edges.
+/// (already within what the work area has room for), the `work` area and the `margin`
+/// kept from its edges.
 #[derive(Clone, Copy, Debug)]
 struct Fit {
     minimum: (f32, f32),
-    room: (f32, f32),
     work: Rect,
     margin: f32,
 }
@@ -180,7 +183,8 @@ struct Fit {
 /// `allowance` as a window opening there does, and a window that grows moves, if it has
 /// to, so that all of it stays in the work area. `scaling` is the window's: a window the
 /// scale grew and the user left alone since goes back to its size and place from before
-/// the growth (fitted to the work area) once the scale no longer needs it larger.
+/// the growth (cut to the work area if it no longer fits) once the scale no longer needs
+/// it larger.
 ///
 /// The minimum the system enforces while the user resizes the window follows on macOS,
 /// Windows and X11; on Wayland it stays the one the window opened with. Wayland
@@ -213,7 +217,6 @@ pub(crate) fn fit_minimum_size(
     native::set_minimum_size(window, minimum.0 / scale, minimum.1 / scale);
     let fit = Fit {
         minimum,
-        room: room(frame, content, work, allowance),
         work,
         margin: allowance.margin,
     };
@@ -322,9 +325,20 @@ fn kept_in(start: f32, length: f32, origin: f32, extent: f32, margin: f32) -> f3
         .max(origin + margin)
 }
 
-/// `placement` with its content no larger than `room`, its frame shrunk with it.
-fn within((frame, content): Placement, room: (f32, f32)) -> Placement {
-    let fitted = (content.0.min(room.0), content.1.min(room.1));
+/// `placement` fitted to `work`: as it is when its frame fits there, else with its
+/// content cut to what the work area holds with the frame's decorations.
+fn within((frame, content): Placement, work: Rect) -> Placement {
+    if frame.width <= work.width && frame.height <= work.height {
+        return (frame, content);
+    }
+    let fitted = (
+        content
+            .0
+            .min((work.width - (frame.width - content.0)).max(1.0)),
+        content
+            .1
+            .min((work.height - (frame.height - content.1)).max(1.0)),
+    );
     (
         Rect {
             width: frame.width - content.0 + fitted.0,
@@ -339,9 +353,9 @@ fn within((frame, content): Placement, room: (f32, f32)) -> Placement {
 /// point, goes at a new scale to `fit`, given the `growth` an earlier scale gave it that
 /// still holds (`ScaleGrowth::holding`): the placement when it changes, and the growth to
 /// remember. A window an earlier scale grew starts again from before that: back to its
-/// size, fitted to the room the work area has now, and place, kept in the work area, or
-/// grown from there to the minimum. Any other window (never grown, or resized or moved
-/// by the user since) grows from where it is, or stays as it is.
+/// size (cut to the work area if it no longer fits there) and place, kept in the work
+/// area, or grown from there to the minimum. Any other window (never grown, or resized
+/// or moved by the user since) grows from where it is, or stays as it is.
 fn rescaled(
     now: Placement,
     fit: Fit,
@@ -350,13 +364,12 @@ fn rescaled(
 ) -> (Option<Placement>, Option<ScaleGrowth>) {
     let Fit {
         minimum,
-        room,
         work,
         margin,
     } = fit;
     let before = growth.map_or(now, |growth| growth.before);
     let (from, from_content) = match growth {
-        Some(_) => within(before, room),
+        Some(_) => within(before, work),
         None => now,
     };
     let (target, target_content) = match grown(from, from_content, minimum, work, margin) {
@@ -1182,7 +1195,6 @@ mod tests {
         );
         Fit {
             minimum: (minimum.0.min(room.0), minimum.1.min(room.1)),
-            room,
             work,
             margin: allowance.margin,
         }
@@ -1335,28 +1347,35 @@ mod tests {
         made(&mut scaling, BEFORE, 1.0, fit((1800.0, 1200.0), work, 1.0));
         let resized = (rect(640.0, 281.0, 2400.0, 1645.0), (2400.0, 1600.0));
         assert_eq!(made(&mut scaling, resized, 1.5, at_1), None);
+
+        // Dragged to a screen of another scale, Windows resizing it by the DPI on the way:
+        // the user moved it, and it stays.
+        let mut scaling = Scaling::default();
+        made(&mut scaling, BEFORE, 1.0, fit((1800.0, 1200.0), work, 1.0));
+        let moved = (rect(1000.0, 100.0, 2700.0, 1845.0), (2700.0, 1800.0));
+        assert_eq!(made(&mut scaling, moved, 1.5, at_1), None);
     }
 
     #[test]
     fn a_window_goes_back_to_what_the_work_area_holds_now() {
         // Grown, then the work area shrank to 700 high (a taller taskbar, another screen
-        // setup): back at 1 its earlier size is fitted to the 644 high room left and its
-        // place kept inside.
+        // setup): back at 1 its earlier size is cut to the work area's height with its
+        // title bar, and its place kept inside.
         let short = rect(0.0, 0.0, 2560.0, 700.0);
         let mut scaling = Scaling::default();
         made(&mut scaling, BEFORE, 1.0, fit((1800.0, 1200.0), WORK, 1.0));
         assert_eq!(
             made(&mut scaling, GROWN, 1.0, fit((900.0, 600.0), short, 1.0)),
-            Some((rect(640.0, 18.0, 1280.0, 674.0), (1280.0, 644.0)))
+            Some((rect(640.0, 0.0, 1280.0, 700.0), (1280.0, 670.0)))
         );
 
-        // At 1.5 its earlier height is still more than the room: grown from there to the
-        // minimum's width, its height the room's.
+        // At 1.5 its earlier height is still more than the work area holds: grown from
+        // that cut size to the minimum's width.
         let mut scaling = Scaling::default();
         made(&mut scaling, BEFORE, 1.0, fit((1800.0, 1200.0), WORK, 1.0));
         assert_eq!(
             made(&mut scaling, GROWN, 1.0, fit((1350.0, 900.0), short, 1.0)),
-            Some((rect(640.0, 18.0, 1350.0, 674.0), (1350.0, 644.0)))
+            Some((rect(640.0, 0.0, 1350.0, 700.0), (1350.0, 670.0)))
         );
 
         // A work area that still holds it, but not where it was: moved up into it.
@@ -1372,6 +1391,25 @@ mod tests {
                 fit((900.0, 600.0), lower, 1.0)
             ),
             Some((rect(640.0, 162.0, 1280.0, 830.0), (1280.0, 800.0)))
+        );
+    }
+
+    #[test]
+    fn a_window_that_fits_the_work_area_goes_back_exactly() {
+        // macOS: a 1440 x 875 work area and a window the user made its full height, 1000
+        // x 875 with a 28-point title bar: more than a window opening there gets. At 2 a
+        // 1400 x 600 minimum widens it; back at 1 it is exactly as the user had it.
+        let work = rect(0.0, 0.0, 1440.0, 875.0);
+        let before = (rect(0.0, 0.0, 1000.0, 875.0), (1000.0, 847.0));
+        let grown = (rect(0.0, 0.0, 1400.0, 875.0), (1400.0, 847.0));
+        let mut scaling = Scaling::default();
+        assert_eq!(
+            made(&mut scaling, before, 1.0, fit((1400.0, 600.0), work, 1.0)),
+            Some(grown)
+        );
+        assert_eq!(
+            made(&mut scaling, grown, 1.0, fit((700.0, 300.0), work, 1.0)),
+            Some(before)
         );
     }
 

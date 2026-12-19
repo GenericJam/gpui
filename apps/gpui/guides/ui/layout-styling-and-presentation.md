@@ -118,9 +118,10 @@ template points too: it opens at its size times the scale, and a window smaller
 than its minimum size at a new scale grows to it (only to its minimum: its
 content lays out at the new scale in the room it has). When the scale drops
 again, a window the scale grew goes back to the size and place it had before
-(fitted to the work area as it is then), unless the user resized or moved it
-since: then it stays as they left it. The system moving it to a new display
-scale (DPI) doesn't count as the user's change.
+(cut to the work area only if it no longer fits there), unless the user resized
+or moved it since: then it stays as they left it. The system resizing it for a
+new display scale (DPI) in place doesn't count as the user's change; dragging it
+to another screen does.
 
 Neither ever takes a window off the screen. A window opens no larger than the
 work area of the screen it opens on (the screen less taskbars, docks and
