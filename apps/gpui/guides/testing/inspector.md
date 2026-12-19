@@ -1004,6 +1004,63 @@ reader (VoiceOver, NVDA, Orca) what they can't: how a screen reader phrases and 
 what it reads, its own navigation (rotor, browse mode), announcements it drops or merges,
 and platform differences in the native accessibility tree.
 
+### What the operating system exposes
+
+`aria_snapshot` and the checks above read the inspector's model, built from the layout.
+`os_a11y` reads what a screen reader actually gets: the window's tree as the operating
+system's accessibility API exposes it, from GPUI's AccessKit tree through the platform
+adapter. It then compares that tree with `aria_snapshot`. The reader is UI Automation on
+Windows; the AT-SPI (Linux) and AXUIElement (macOS) readers are still to come, and until
+then `os_a11y` there answers with an error saying so. Visible and headless windows are
+read alike.
+
+```sh
+mix gpui.inspect os_a11y                  # the OS tree as an outline, and the differences
+mix gpui.inspect os_a11y --format tree    # the OS nodes: native role, rect, state
+```
+
+The OS tree comes in `aria_snapshot`'s shape. Roles use the inspector's names for what
+the platform presents: UI Automation's `Edit` is `textbox`, its `Text` is `text`. Each
+node also carries `native` (the control type, localized control type, ARIA role, class
+and framework) and a `rect` in window points. The window's title bar is left out.
+
+Each entry in `differences` has:
+
+- a `kind`:
+  - `missing`: the inspector has the node, but the OS doesn't expose it;
+  - `extra`: only the OS has it;
+  - `role`, `name`, `description`, `value`, `state` (checked, selected, expanded,
+    enabled) or `live`: a paired node differs;
+  - `order`: the OS reads the node at another place;
+  - `focus`: the OS has keyboard focus on another node;
+- the `element`, what the `inspector` and the `os` have, and a `message`.
+
+Nodes pair by id first: the `#id` is UI Automation's AutomationId. The rest pair by role
+and name in reading order. Some roles have no UI Automation counterpart and are accepted
+as the role that stands in for them: a switch is a button with a toggle state, and a
+heading is text.
+
+Keyboard focus is compared only while the window is the foreground one, because UI
+Automation reports focus there only. A headless window never is, so `focus` says why it
+wasn't compared.
+
+Reading turns the app's accessibility on, as a screen reader does. A window that last
+drew with it off is drawn again first, and accessibility stays on afterwards.
+
+Sample: the controlled-form example (`apps/gpui/examples/getting_started/04_controlled_form.exs`)
+shows that its plain text runs never reach a screen reader:
+
+```text
+snapshot:
+- textbox "Display name" #display-name: Ada Lovelace
+- button "Desktop notifications" #notifications [checked]
+- button "Save" #save
+differences:
+- missing: text "Profile": UI Automation doesn't expose it
+- missing: text "Display name (required)": UI Automation doesn't expose it
+- missing: text "Saved": UI Automation doesn't expose it
+```
+
 ## Tracing
 
 A trace records what is done to the app, step by step, as Playwright's traces do. Start

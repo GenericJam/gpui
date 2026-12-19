@@ -146,12 +146,15 @@ defmodule Mix.Tasks.Gpui.Inspect do
                                                  # factor (DPI / 96), as on another display
       mix gpui.inspect clipboard [get | set TEXT | clear]
 
-  Accessibility (`GPUI.Inspector.A11y`, `GPUI.Inspector.Announcements`):
+  Accessibility (`GPUI.Inspector.A11y`, `GPUI.Inspector.Announcements`,
+  `GPUI.Inspector.OSA11y`):
 
       mix gpui.inspect a11y_audit [--rules R,...] [--exclude R,...] [--within TARGET]
                                                  # [--no-pixels]: findings with their fix
       mix gpui.inspect tab_order [--max N] [--no-reverse]  # Tab/Shift+Tab order, traps
       mix gpui.inspect announcements [--since MARK] [--clear]  # what live regions said
+      mix gpui.inspect os_a11y [--format tree]   # the OS accessibility tree (UI Automation
+                                                 # on Windows) against aria_snapshot
 
   Recording and replaying (`GPUI.Inspector.Trace`, `GPUI.Inspector.Flow`):
 
@@ -497,6 +500,7 @@ defmodule Mix.Tasks.Gpui.Inspect do
     }
 
   defp command_args("tab_order", [], opts), do: %{max: opts[:max], reverse: opts[:reverse]}
+  defp command_args("os_a11y", [], opts), do: %{format: opts[:format]}
 
   defp command_args("announcements", [], opts),
     do: %{since: opts[:since], clear: opts[:clear]}

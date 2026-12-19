@@ -41,7 +41,8 @@ defmodule GPUI.Runtime do
     :clock,
     :environment,
     :observe_input,
-    :frame_times
+    :frame_times,
+    :os_accessibility
   ]
   @event_history_limit 1_000
   @sync_retry_interval 50
@@ -287,6 +288,20 @@ defmodule GPUI.Runtime do
         runtime,
         {:display_call, :frame_times, [window_id, since]},
         @call_timeout
+      )
+
+  @doc """
+  A window as the operating system's accessibility API shows it to screen readers (see
+  `c:GPUI.Display.os_accessibility/2` and `GPUI.Inspector.os_a11y/2`). Displays without
+  it return `{:error, :unsupported}`.
+  """
+  @spec os_accessibility(GenServer.server(), pos_integer()) :: {:ok, map()} | {:error, term()}
+  def os_accessibility(runtime, window_id),
+    do:
+      GenServer.call(
+        runtime,
+        {:display_call, :os_accessibility, [window_id]},
+        @capture_timeout
       )
 
   @doc """

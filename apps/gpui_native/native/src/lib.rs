@@ -55,6 +55,10 @@ mod native_build;
 use native_build::native_build_impl;
 mod native_test;
 #[cfg(feature = "real-gpui")]
+mod os_accessibility;
+#[cfg(feature = "real-gpui")]
+use os_accessibility::os_accessibility_impl;
+#[cfg(feature = "real-gpui")]
 mod perf;
 #[cfg(feature = "real-gpui")]
 use perf::frame_times_impl;

@@ -247,6 +247,29 @@ Accessible actions must invoke the same consumer-owned event path as pointer or
 keyboard activation. They must not mutate application assigns independently in
 Rust.
 
+## Checking what the platform exposes
+
+`GPUI.Inspector.os_a11y/2` (`mix gpui.inspect os_a11y`) reads a running window's tree
+through the operating system's accessibility API and compares it with the inspector's
+`aria_snapshot` (`GPUI.Inspector.OSA11y`). It is the platform/AccessKit-tree inspection
+that the validation rules above ask for.
+
+- **Windows.** A UI Automation client inside the NIF (`src/os_accessibility.rs`) runs on
+  a thread of its own in the multithreaded apartment. It calls `ElementFromHandle` on
+  the window's HWND and reads the control view with one `BuildUpdatedCache` call, which
+  goes through UI Automation core, `WM_GETOBJECT` and the `accesskit_windows` provider,
+  as Narrator and NVDA do. `GPUI.Inspector.OSA11y.UIA` maps control types and patterns
+  to the neutral tree.
+- **Other readers.** An AT-SPI or AXUIElement reader returns the same neutral tree
+  through `c:GPUI.Display.os_accessibility/2`, with its own `api` and its
+  `equivalent_roles`. The comparison is shared.
+- **Activation.** AccessKit's adapter starts on the first request, and GPUI sends it the
+  real tree on its next frame, so the harness redraws a window whose last frame was
+  drawn with accessibility off before it reads that window.
+
+A first finding: text runs (`<text>` without an id and a role) have no AccessKit node, so
+screen readers can't reach headings, field labels or status lines written as plain text.
+
 ## Explicitly unsupported claims
 
 Until separately implemented and validated, gpui_ex must not claim:
