@@ -265,10 +265,19 @@ defmodule GPUI.Inspector.TraceTest do
       assert %{"type" => "end", "reason" => "stopped", "steps" => 5} = List.last(lines(dir))
 
       # The trace's coverage: the checkbox's and the discard button's handlers were never
-      # reached.
+      # reached, each with where FormView binds it (the discard twin's too).
       assert %{"views" => [view]} = summary.coverage |> File.read!() |> JSON.decode!()
       assert view["module"] == inspect(FormView)
-      assert view["never_handled"] == ["discard", "toggle"]
+      here = Path.relative_to_cwd(__ENV__.file)
+
+      assert [
+               %{"event" => "discard", "locations" => [_discard, _twin]},
+               %{"event" => "toggle", "bindings" => ["click"], "file" => ^here, "line" => line}
+             ] = view["never_handled"]
+
+      assert __ENV__.file |> File.read!() |> String.split("\n") |> Enum.at(line - 1) =~
+               ~s(phx-click="toggle")
+
       assert [%{"target" => "#agree", "label" => "Agree"}, discard] = view["never_acted"]
       assert %{"label" => "Discard draft"} = discard
 
@@ -279,6 +288,23 @@ defmodule GPUI.Inspector.TraceTest do
       assert html =~ "observed &quot;Ada&quot;"
       assert html =~ "careful"
       refute html =~ ~r/<(script|link)\b/
+
+      # Its coverage first: what was handled, the handler never reached and where it is
+      # bound, the element never acted on.
+      assert html =~ ~s(<span class="cmd">Coverage</span>)
+      assert html =~ "1 of 3 bound events handled · 1 of 3 elements acted on"
+
+      assert html =~
+               ~s(<tr class="bad"><td>toggle</td><td>click</td><td>#{here}:#{line}</td></tr>)
+
+      assert html =~ "<li>div #agree &quot;Agree&quot; (click: toggle)</li>"
+      assert html =~ ~s(<a href="coverage.json">coverage.json</a>)
+
+      [coverage_at, steps_at] =
+        for part <- [~s(class="coverage"), ~s(id="step-)],
+            do: html |> :binary.match(part) |> elem(0)
+
+      assert coverage_at < steps_at
 
       # Only what changed or checked the app and succeeded is replayed.
       assert %{"name" => "profile", "steps" => flow_steps} =

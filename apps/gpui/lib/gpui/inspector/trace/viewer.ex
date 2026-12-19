@@ -3,11 +3,12 @@ defmodule GPUI.Inspector.Trace.Viewer do
   # The `index.html` of a trace directory: one page, its style inline, no script and
   # nothing loaded from elsewhere; screenshots are the PNGs next to it. Each step is a
   # <details> block, failed ones open. A trace's video (an animated PNG) plays beside
-  # the steps, each step marked with when it started in it.
+  # the steps, each step marked with when it started in it. The trace's coverage, when it
+  # has a `coverage.json`, comes before the steps.
 
   @doc "The page for a trace read with `GPUI.Inspector.Trace.read/1`."
   @spec render(map()) :: iodata()
-  def render(%{trace: header, steps: steps, ended: ended}) do
+  def render(%{trace: header, steps: steps, ended: ended} = trace) do
     failed = Enum.count(steps, &(&1["ok"] != true))
     title = escape(header["name"] || header["app"] || "GPUI trace")
     video = ended && ended["video"]
@@ -31,10 +32,11 @@ defmodule GPUI.Inspector.Trace.Viewer do
       meta_line(header, steps, failed, ended),
       """
       </p>
-      <p class="meta"><a href="flow.json">flow.json</a> · <a href="trace.jsonl">trace.jsonl</a></p>
+      <p class="meta"><a href="flow.json">flow.json</a> · <a href="trace.jsonl">trace.jsonl</a>#{if trace[:coverage], do: ~s( · <a href="coverage.json">coverage.json</a>)}</p>
       </header>
       """,
       ~s(<div class="#{if video, do: "layout with-video", else: "layout"}"><main>),
+      coverage(trace[:coverage]),
       if(steps == [],
         do: ~s(<p class="meta">No steps were recorded.</p>),
         else: Enum.map(steps, &step(&1, started))
@@ -160,6 +162,142 @@ defmodule GPUI.Inspector.Trace.Viewer do
       ~s(<p class="meta">#{escape(step["time"])}#{if step["window"], do: " · window #{escape(step["window"])}", else: ""}</p>),
       "</div></details>\n"
     ]
+  end
+
+  # A `coverage.json` (`GPUI.Inspector.Coverage`), read like trace.jsonl: every value is
+  # escaped where it lands.
+  defp coverage(%{"views" => views} = report) when is_list(views) do
+    [
+      ~s(<details class="coverage" open><summary><span class="cmd">Coverage</span><span class="args">),
+      coverage_counts(report["summary"]),
+      ~s(</span></summary><div class="body">),
+      ~s(<p class="meta">),
+      escape(report["summary_line"]),
+      ~s( · <a href="coverage.json">coverage.json</a></p>),
+      for(%{} = view <- views, do: coverage_view(view)),
+      case List.wrap(report["never_rendered"]) do
+        [] ->
+          []
+
+        modules ->
+          ["<h3>Never rendered</h3><p>", escape(Enum.map_join(modules, ", ", &plain/1)), "</p>"]
+      end,
+      "</div></details>\n"
+    ]
+  end
+
+  defp coverage(_none), do: []
+
+  defp coverage_counts(%{
+         "views" => %{} = views,
+         "events" => %{} = events,
+         "elements" => %{} = elements
+       }) do
+    escape(
+      "#{plain(views["rendered"])}/#{plain(views["known"])} views rendered · " <>
+        "#{plain(events["handled"])}/#{plain(events["bound"])} bound events handled · " <>
+        "#{plain(elements["acted"])}/#{plain(elements["with_handlers"])} elements acted on"
+    )
+  end
+
+  defp coverage_counts(_none), do: []
+
+  defp coverage_view(view) do
+    bound =
+      for %{"bindings" => [_ | _]} = event <- List.wrap(view["events"]),
+          event["observer"] != true,
+          do: event
+
+    elements = for %{} = element <- List.wrap(view["elements"]), do: element
+    never_handled = for %{} = event <- List.wrap(view["never_handled"]), do: event
+    never_acted = for %{} = element <- List.wrap(view["never_acted"]), do: element
+
+    windows =
+      for %{"title" => title} <- List.wrap(view["windows"]), title != nil, do: plain(title)
+
+    [
+      "<h3>",
+      escape(view["module"]),
+      if(windows == [], do: [], else: [" (", escape(Enum.join(windows, ", ")), ")"]),
+      "</h3>",
+      ~s(<p class="meta">),
+      escape(
+        "#{Enum.count(bound, &(&1["handled"] != 0))} of #{length(bound)} bound events handled · " <>
+          "#{Enum.count(elements, &(&1["acted"] == true))} of #{length(elements)} elements acted on"
+      ),
+      "</p>",
+      if(never_handled == [],
+        do: [],
+        else: [
+          "<table><tr><th>never handled</th><th>bound by</th><th>where</th></tr>",
+          Enum.map(never_handled, &never_handled_row/1),
+          "</table>"
+        ]
+      ),
+      if(never_acted == [],
+        do: [],
+        else: [
+          ~s(<p class="meta">Never acted on:</p><ul>),
+          for(element <- never_acted, do: ["<li>", escape(describe(element)), "</li>"]),
+          "</ul>"
+        ]
+      ),
+      case List.wrap(view["handled_unbound"]) do
+        [] ->
+          []
+
+        names ->
+          [
+            ~s(<p class="meta">Handled, bound by no template: ),
+            escape(Enum.map_join(names, ", ", &plain/1)),
+            "</p>"
+          ]
+      end
+    ]
+  end
+
+  defp never_handled_row(event) do
+    where =
+      case for(
+             %{"file" => file, "line" => line} <- List.wrap(event["locations"]),
+             do: "#{plain(file)}:#{plain(line)}"
+           ) do
+        [] -> "its name is built at runtime"
+        places -> Enum.join(places, ", ")
+      end
+
+    where = if event["rendered"] == false, do: where <> " (never rendered)", else: where
+
+    [
+      ~s(<tr class="bad"><td>),
+      escape(event["event"]),
+      "</td><td>",
+      escape(Enum.map_join(List.wrap(event["bindings"]), ", ", &plain/1)),
+      "</td><td>",
+      escape(where),
+      "</td></tr>"
+    ]
+  end
+
+  # `button #delete "Delete" (click: delete)`.
+  defp describe(element) do
+    events =
+      case element["events"] do
+        %{} = events ->
+          Enum.map_join(events, ", ", fn {attr, event} -> "#{attr}: #{plain(event)}" end)
+
+        _none ->
+          ""
+      end
+
+    [
+      plain(element["tag"] || "element"),
+      element["id"] && "#" <> plain(element["id"]),
+      (element["label"] || element["text"]) && inspect(plain(element["label"] || element["text"])),
+      events != "" && "(#{events})"
+    ]
+    |> Enum.filter(&is_binary/1)
+    |> Enum.join(" ")
   end
 
   defp status(%{"ok" => true, "verdict" => verdict}) when is_binary(verdict), do: "✓ " <> verdict
@@ -319,6 +457,12 @@ defmodule GPUI.Inspector.Trace.Viewer do
     .log{font-family:ui-monospace,monospace;font-size:12px}
     .log.error,.log.critical,.log.alert,.log.emergency{color:#ff7b72}
     .log.warning{color:#e3b341}
+    .coverage{border:1px solid #2a2f36;border-radius:6px;margin:6px 0 12px;background:#171b20}
+    .coverage ul{margin:2px 0;padding-left:20px;font-size:12px}
+    table{border-collapse:collapse;font-size:12px;margin:4px 0}
+    th,td{text-align:left;padding:2px 12px 2px 0;vertical-align:top}
+    th{color:#8a93a0;font-weight:500}
+    tr.bad td:first-child{color:#ff7b72}
     """
   end
 end

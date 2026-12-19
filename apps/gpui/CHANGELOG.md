@@ -26,6 +26,12 @@
   is stopped and fails the flow at it, saying how long it had (a traced flow records it
   as that failed step); a step whose own `timeout` is longer gets that plus 5 s. No
   limit without it. (#65)
+- `GPUI.Template.bindings/1`: the `phx-*` events a module's templates bind by literal
+  name (and those of the components they call), each with its attribute, tag, file and
+  line, recorded when `~GPUI` compiles. `GPUI.Inspector.Coverage` reports use them: each
+  event's `locations` and `rendered`, `never_handled` entries with the `file` and `line`
+  they are bound at (a branch that never rendered included), and `event (file:line)` in
+  the summary line. A trace's `index.html` starts with its coverage. (#86)
 - `GPUI.Inspector.Coverage` and the inspector's `coverage` command: the `phx-*` events
   each rendered view bound against those it handled, elements with handlers never acted
   on and view modules never rendered, since a named start, with optional Erlang `:cover`

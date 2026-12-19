@@ -22,6 +22,14 @@
   the target shows, then drops there, as a person does; it reports the area's `scrolled`
   offset (#68). Before, scrolling the target into view first scrolled the source away
   and the drag reported `no drag started from grip-1 (no item_drag_start event)`.
+- Coverage says where each event never handled is bound (#86): `~GPUI` records every
+  `phx-*` attribute given a literal event name with its file and line when it compiles
+  (`GPUI.Template.bindings/1`), so a report's `never_handled` entries carry `file`,
+  `line` and `locations`, its summary line names `event (file:line)`, and an event bound
+  only in a branch that never rendered counts as bound (`rendered: false`). Names built
+  at runtime are still read from the rendered trees. A trace's `index.html` opens with a
+  Coverage section: per view, the bound events handled, those never handled with where
+  they're bound, the elements never acted on, and a link to `coverage.json`.
 - Coverage of a run: what a smoke run, a monkey run, a trace or an agent exploring by
   hand exercised and what it never touched (#61). Per window root view, the `phx-*`
   events its rendered templates bound against those its handlers ran, the elements with

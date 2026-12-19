@@ -27,6 +27,13 @@ defmodule GPUI.Template do
   A template whose root carries `:if` or `:for`, or is a `<template>`, returns a
   list of elements (possibly empty) rather than one element; place it inside a
   parent element or splice it in with `{...}`.
+
+  Each template records, in the module it is compiled in, the `phx-*` events it binds
+  by name (`phx-click="save"`, on an element, a component or a slot entry, in a branch
+  that may never render included) with their file and line: `bindings/1` lists them,
+  and coverage reports (`GPUI.Inspector.Coverage`) say where each event never handled
+  is bound. A name built in braces (`phx-click={"open-" <> id}`) is known only once
+  rendered.
   """
 
   alias GPUI.Element
@@ -54,10 +61,115 @@ defmodule GPUI.Template do
         tag_handler: GPUI.Template.Engine
       )
 
-    case Enum.reject(nodes, &blank_text?/1) do
-      [node] -> [node] |> compile_children(caller) |> hd()
-      [] -> raise ArgumentError, "GPUI templates require one root element"
-      _nodes -> raise ArgumentError, "GPUI templates require exactly one root element"
+    ast =
+      case Enum.reject(nodes, &blank_text?/1) do
+        [node] -> [node] |> compile_children(caller) |> hd()
+        [] -> raise ArgumentError, "GPUI templates require one root element"
+        _nodes -> raise ArgumentError, "GPUI templates require exactly one root element"
+      end
+
+    record_bindings(nodes, caller)
+    ast
+  end
+
+  @bindings_attribute :__gpui_template_bindings__
+
+  @typedoc """
+  An event a template binds by name: the attribute (`"phx-click"`), the event, the tag
+  or component it is on, and where (`file` relative to the directory it was compiled
+  from).
+  """
+  @type binding :: %{
+          attr: String.t(),
+          event: String.t(),
+          tag: String.t(),
+          file: String.t(),
+          line: pos_integer()
+        }
+
+  @doc """
+  The events `module`'s templates bind by name (see the module doc), sorted by file and
+  line, and those of the components they call (`<Remote.function>`, `<.function>`): each
+  called function's templates, and the components those call. `[]` for a module that
+  isn't loaded or has no templates.
+  """
+  @spec bindings(module()) :: [binding()]
+  def bindings(module) when is_atom(module) do
+    {bindings, _seen} = reach({module, :all}, {[], MapSet.new()})
+    bindings |> Enum.uniq() |> Enum.sort_by(&{&1.file, &1.line, &1.attr, &1.event})
+  end
+
+  # The bindings of the templates in `function` of `module` (`:all`: anywhere in it) and
+  # of the components they call. A function component takes one argument, its assigns.
+  defp reach({module, function} = key, {bindings, seen} = acc) do
+    if MapSet.member?(seen, key) or MapSet.member?(seen, {module, :all}) do
+      acc
+    else
+      entries =
+        for {kind, from, value} <- template_entries(module),
+            function == :all or from == {function, 1},
+            do: {kind, value}
+
+      acc = {for({:binding, binding} <- entries, do: binding) ++ bindings, MapSet.put(seen, key)}
+      for {:component, target} <- entries, reduce: acc, do: (acc -> reach(target, acc))
+    end
+  end
+
+  defp template_entries(module) do
+    if Code.ensure_loaded?(module) and function_exported?(module, :__info__, 1),
+      do: for({@bindings_attribute, [entry]} <- module.__info__(:attributes), do: entry),
+      else: []
+  end
+
+  # Persisted in the module the template is compiled in, for `bindings/1` to read from
+  # its compiled code: `{:binding, function, binding}` per literal `phx-*` attribute and
+  # `{:component, function, {module, function}}` per component called, `function` the
+  # `{name, arity}` the template is in (`nil` outside one).
+  defp record_bindings(nodes, %Macro.Env{module: module} = caller) do
+    if module != nil and Module.open?(module) do
+      unless Module.has_attribute?(module, @bindings_attribute),
+        do:
+          Module.register_attribute(module, @bindings_attribute, accumulate: true, persist: true)
+
+      file = Path.relative_to_cwd(caller.file || "nofile")
+
+      for entry <- node_entries(nodes, file, caller),
+          do: Module.put_attribute(module, @bindings_attribute, entry)
+    end
+
+    :ok
+  end
+
+  defp node_entries(nodes, file, caller),
+    do: Enum.flat_map(nodes, &node_entry(&1, file, caller))
+
+  defp node_entry({:block, type, name, attrs, children, meta, _close_meta}, file, caller),
+    do: tag_entries(type, name, attrs, meta, file, caller) ++ node_entries(children, file, caller)
+
+  defp node_entry({:self_close, type, name, attrs, meta}, file, caller),
+    do: tag_entries(type, name, attrs, meta, file, caller)
+
+  defp node_entry(_text_or_expression, _file, _caller), do: []
+
+  defp tag_entries(type, name, attrs, meta, file, caller) do
+    from = caller.function
+    fallback = meta_line(meta, caller.line)
+
+    bindings =
+      for {"phx-" <> _ = attr, {:string, event, value_meta}, attr_meta} <- attrs, event != "" do
+        line = meta_line(attr_meta, meta_line(value_meta, fallback))
+        {:binding, from, %{attr: attr, event: event, tag: name, file: file, line: line}}
+      end
+
+    case type do
+      :remote_component ->
+        [{:component, from, remote_component_target(name, caller)} | bindings]
+
+      :local_component ->
+        [{:component, from, {caller.module, compile_time_atom(name)}} | bindings]
+
+      _tag_or_slot ->
+        bindings
     end
   end
 

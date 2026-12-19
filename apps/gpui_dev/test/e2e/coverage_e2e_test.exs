@@ -63,8 +63,14 @@ defmodule GPUI.DevServer.CoverageE2ETest do
              Enum.find(view["events"], &(&1["event"] == "name_changed"))
 
     assert handled > 0
-    assert "notifications_changed" in view["never_handled"]
-    refute "name_changed" in view["never_handled"]
+
+    # Where the switch's handler is bound, from the example's compiled template.
+    assert %{"file" => file, "line" => line} =
+             Enum.find(view["never_handled"], &(&1["event"] == "notifications_changed"))
+
+    assert String.ends_with?(file, "getting_started/04_controlled_form.exs")
+    assert is_integer(line)
+    refute Enum.any?(view["never_handled"], &(&1["event"] == "name_changed"))
 
     targets = for element <- view["never_acted"], do: element["target"]
     assert "#notifications" in targets
