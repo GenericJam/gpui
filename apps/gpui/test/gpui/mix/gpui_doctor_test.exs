@@ -35,6 +35,12 @@ defmodule Mix.Tasks.Gpui.DoctorTest do
     def mount(_args), do: {:ok, []}
   end
 
+  defmodule RaisingIdentity do
+    use GPUI.Application
+    def identity, do: raise("missing identity configuration")
+    def mount(_args), do: {:ok, []}
+  end
+
   defmodule WithIconSet do
     use GPUI.Application
 
@@ -621,7 +627,8 @@ defmodule Mix.Tasks.Gpui.DoctorTest do
       for {module, message} <- [
             {BadIdentity, "reverse-DNS"},
             {UnknownIdentityField, "colour"},
-            {NotAnIdentity, "no function clause"}
+            {NotAnIdentity, "no function clause"},
+            {RaisingIdentity, "missing identity configuration"}
           ] do
         bad = Keyword.put(probes, :application_modules, fn _app -> {:ok, [module]} end)
         assert {:fail, "identity", detail, _fix} = check(bad, "Project", "identity")
