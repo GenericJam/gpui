@@ -291,14 +291,18 @@ layout that frame gave its image. A change the app makes later on its own (a mes
 sends itself, a timer, a task's result) needs `wait_for` or `expect`.
 
 An element's bounds always come from the frame that drew the tree its id, role and state
-come from: when the app changes the tree while a read waits for its frame (pictures or
-icons arriving just after start), the read is made again, rather than pairing a frame
-with a tree it didn't draw (which would give elements their neighbours' ids). A read
-fails, saying why, once its `--timeout` (5000 ms for reads without one) passes without
-such a frame: when the window doesn't draw (minimized, or hidden where the system stops
-drawing it), or when the app changed its tree during every read until then. The
-recorder (`record_start`, `mix gpui.record`) resolves clicks the same way; a window it
-can't read as drawn keeps the last one it could.
+come from, never from a frame of another tree (which would give elements their
+neighbours' ids, as when pictures or icons arrive just after start). The native display
+says which tree each frame drew, so a read is that frame with that tree, also while the
+app keeps changing its view; it may then be a frame behind the newest change, which the
+next read or `expect` sees. With a display that can't say, a read during which the
+window's tree changed is made again. A read fails, saying why, once its `--timeout`
+(5000 ms for reads without one) passes without such a frame: when the window doesn't
+draw (minimized, or hidden where the system stops drawing it), or, with a display that
+can't say which tree it drew, when the app changed the window's tree during every read
+until then. The recorder (`record_start`, `mix gpui.record`) resolves clicks the same
+way; a window it can't read as drawn keeps the last one it could for resolving input,
+and reports no field values from it.
 
 ### Dialogs
 

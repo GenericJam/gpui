@@ -9,6 +9,11 @@
   the inspector) and screenshots are that frame's. Before, it returned as the window
   began drawing it, and a layout read right after could be the previous frame's (#33).
   `GPUI.Stream.stats/1`'s `shown` likewise names a frame a finished draw showed.
+- A window's layout (`GPUI.Display.Native.inspect_layout/2`) names the tree its frame
+  drew: the `generation` `update_window` and `open_window` now return for each tree,
+  and that tree (`:tree`; the display keeps each window's last 8). The inspector pairs
+  them exactly, so it reads a window whose view changes every frame correctly instead
+  of giving up or matching a layout to a later tree.
 - A controlled `UI.input` (and select, combobox, slider, popover, dialog and dropdown
   menu) shows the value the view renders after handling an edit, also when the view
   answers with its previous value to refuse or normalise it. Renders drawn before the

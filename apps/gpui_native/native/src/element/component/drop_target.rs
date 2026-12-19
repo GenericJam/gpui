@@ -353,7 +353,9 @@ mod tests {
             paths: gpui::ExternalPaths(smallvec![PathBuf::from("/display/a")]),
         });
 
-        assert!(state.set_tree(crate::ElementNode::empty_root(), 0));
+        assert!(state
+            .replace_tree(crate::ElementNode::empty_root(), 0)
+            .is_some());
         cx.update(|window, cx| window.draw(cx).clear(cx));
         cx.simulate_event(FileDropEvent::Submit {
             position: point(px(20.0), px(20.0)),
@@ -389,7 +391,7 @@ mod tests {
             paths: gpui::ExternalPaths(smallvec![PathBuf::from("/display/a")]),
         });
 
-        assert!(state.set_tree(drop_target_tree(), 0));
+        assert!(state.replace_tree(drop_target_tree(), 0).is_some());
         cx.update(|window, cx| window.draw(cx).clear(cx));
         cx.simulate_event(FileDropEvent::Pending {
             position: point(px(30.0), px(25.0)),

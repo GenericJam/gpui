@@ -31,10 +31,12 @@ defmodule GPUI.Inspector do
   see it. A change the view makes later (a message sent with `send/2`, a timer, a
   task's result) isn't there yet: `wait_for/3` or `expect/4` waits for it. Each element's
   bounds are those of the frame that drew the very tree its id, role and state come
-  from: a read during which the application changed the tree is made again. These raise
-  once the `:timeout` of the action, `expect/4` or `wait_for/3` (5000 ms for other
-  reads) passes without such a read: when the window doesn't draw (minimized, or hidden
-  where the system stops drawing it), or the application changed its tree during every
+  from. A display that names the tree each frame drew (`GPUI.Display.Native`) gives that
+  pair even while the view keeps changing; with another display a read during which the
+  window's tree changed is made again. These raise once the `:timeout` of the action,
+  `expect/4` or `wait_for/3` (5000 ms for other reads) passes without such a read: when
+  the window doesn't draw (minimized, or hidden where the system stops drawing it), or,
+  with a display that doesn't name the trees, the window's tree changed during every
   read until then.
 
   ## Actions wait until they can act
@@ -161,8 +163,8 @@ defmodule GPUI.Inspector do
       %{layout: nil} ->
         raise ArgumentError, "this display has no layout to inspect (not GPUI.Display.Native)"
 
-      %{layout: layout, window: window} ->
-        Model.build(layout, window.root.tree)
+      %{layout: layout, tree: tree} ->
+        Model.build(layout, tree)
     end
   end
 
@@ -187,13 +189,13 @@ defmodule GPUI.Inspector do
   """
   @spec tree(GenServer.server(), keyword()) :: map() | [map()]
   def tree(runtime, opts \\ []) do
-    %{window: window, layout: layout} =
+    %{tree: tree, layout: layout} =
       drawn!(runtime, window_id(runtime, opts), Drawn.budget(@timeout))
 
-    laid_out = if layout, do: Model.build(layout, window.root.tree).elements, else: []
+    laid_out = if layout, do: Model.build(layout, tree).elements, else: []
     by_index = Map.new(laid_out, &{&1.index, &1})
     by_id = for %{id: id} = e <- laid_out, id != nil, into: %{}, do: {id, e}
-    {nodes, _next} = node(window.root.tree, 0, {by_id, by_index}, Keyword.get(opts, :all, false))
+    {nodes, _next} = node(tree, 0, {by_id, by_index}, Keyword.get(opts, :all, false))
 
     case nodes do
       [root] -> root

@@ -17,9 +17,14 @@
   Before, a read could take a frame's layout with the tree the view rendered after it
   (pictures or icons arriving just after start), and every element after the change got
   its neighbour's id and role: an icon read as a second copy of the text field beside it
-  (CaraScan's 1 in 4 e2e failure). A read during which the tree changed is made again;
-  one that never sees the tree hold still before its timeout fails saying so, and the
-  recorder keeps the last window it could read.
+  (CaraScan's 1 in 4 e2e failure). A display can name the tree each frame drew (the
+  layout's `generation` and `tree`, `c:GPUI.Display.inspect_layout/2`; the native
+  display does): the read is then that frame with that tree, also while the view keeps
+  changing. With other displays a read during which the window's tree changed is made
+  again, and one that never sees it hold still before its timeout fails saying so;
+  announcements and other windows' changes don't count. The recorder reports what a
+  field shows only from a window it just read as drawn: before, a window it couldn't
+  read reported its last model's text, which could drop what was typed from the `fill`.
 - The recorder (`record_start`/`record_stop`, `mix gpui.record`) writes a `fill` with
   the text the field held when Enter, Tab or a click ended the typing, also when that
   key comes right after the last keystroke or the field goes away with it; before, it

@@ -1,18 +1,23 @@
 defmodule GPUI.Inspector.Drawn do
   @moduledoc false
-  # A window as drawn: its rendered tree with the layout of a frame that drew that very
-  # tree. `GPUI.Inspector.Model` matches the two up by tree position, so they must be the
-  # same tree: a tree the display took but hasn't drawn yet, or one it took after the frame
-  # was read, shifts every position after the change, and laid-out elements would take
-  # their neighbours' ids and roles (an icon read as the text field next to it).
+  # A window as drawn: the layout of a frame with the very tree that frame drew.
+  # `GPUI.Inspector.Model` matches the two up by tree position, so they must be the same
+  # tree: a layout matched to a tree the window drew before or after it shifts every
+  # position after the change, and laid-out elements take their neighbours' ids and roles
+  # (an icon read as the text field next to it).
   #
-  # So a read takes the runtime's revision and the window's tree, waits for the frame that
-  # draws the display's latest tree (the one read: the runtime synchronizes a tree to the
-  # display before it answers anything else), reads the layout, and takes the revision
-  # again. The same revision, synchronized, means no other tree reached the display in
-  # between and the layout is that tree's; otherwise it reads again, until its deadline.
-  # An application whose tree changes during every read until then gets an error saying
-  # so, never a layout matched to another tree.
+  # A read waits for the frame that draws the display's latest tree (the runtime
+  # synchronizes a tree to the display before it answers anything else, so that is at
+  # least the tree the read started from), then reads the layout:
+  #
+  #   * a display that says which tree a frame drew (`GPUI.Display.Native`: the layout's
+  #     `generation` and `tree`) gives the exact pair, whatever the application renders
+  #     meanwhile; a frame of a tree it no longer keeps is read again;
+  #   * for any other display the window's tree is read before the wait and again after
+  #     the layout: unchanged (and the display synchronized), the layout is that tree's;
+  #     otherwise it is read again.
+  #
+  # Until the deadline: then an error says why, never a layout matched to another tree.
 
   alias GPUI.Runtime
 
@@ -24,11 +29,11 @@ defmodule GPUI.Inspector.Drawn do
   @type budget :: {integer(), non_neg_integer()}
 
   @typedoc """
-  A read: the window (its snapshot entry, tree included), the layout of a frame that drew
-  its tree (nil when the display has no layout to inspect) and the runtime revision both
-  are of.
+  A read: the window's tree, the layout of a frame that drew it (nil when the display has
+  no layout to inspect), and what identifies the pair (`{:generation, n}` or
+  `{:tree, hash}`; nil without a layout).
   """
-  @type t :: %{window: map(), layout: map() | nil, revision: non_neg_integer()}
+  @type t :: %{tree: map(), layout: map() | nil, version: term()}
 
   @doc "A wait of `timeout` ms from now."
   @spec budget(non_neg_integer()) :: budget()
@@ -42,45 +47,77 @@ defmodule GPUI.Inspector.Drawn do
   @spec frame_wait(budget()) :: pos_integer()
   def frame_wait({deadline, _timeout}), do: max(deadline - now(), @min_frame_wait_ms)
 
-  @doc "Window `window_id`'s tree and the layout of a frame that drew it, within `budget`."
+  @doc "Window `window_id`'s layout and the tree its frame drew, within `budget`."
   @spec read(GenServer.server(), pos_integer(), budget()) :: {:ok, t()} | {:error, String.t()}
-  def read(runtime, window_id, budget), do: read(runtime, window_id, budget, 1, nil)
+  def read(runtime, window_id, budget), do: read(runtime, window_id, budget, 1)
 
-  defp read(runtime, window_id, {deadline, timeout} = budget, reads, first) do
-    before = Runtime.info(runtime)
-
-    with {:ok, window} <- window(runtime, window_id),
+  defp read(runtime, window_id, {deadline, timeout} = budget, reads) do
+    with {:ok, tree} <- tree(runtime, window_id),
          {:ok, layout} <- drawn_layout(runtime, window_id, budget) do
-      now = Runtime.info(runtime)
+      case pair(runtime, window_id, tree, layout) do
+        {:ok, drawn} ->
+          {:ok, drawn}
 
-      cond do
-        now.revision == before.revision and now.synchronized? ->
-          {:ok, %{window: window, layout: layout, revision: now.revision}}
+        {:again, _why} when reads < @min_reads ->
+          read(runtime, window_id, budget, reads + 1)
 
-        reads < @min_reads or now() < deadline ->
-          read(runtime, window_id, budget, reads + 1, first || before.revision)
-
-        not now.synchronized? ->
-          {:error,
-           "window #{window_id}'s display hasn't taken the application's latest tree " <>
-             "(synchronizing it fails: GPUI.Runtime.info/1 reads synchronized?: false), so " <>
-             "its layout can't be matched to the tree"}
-
-        true ->
-          {:error,
-           "window #{window_id}'s tree changed while each read of its layout waited for " <>
-             "its frame, for #{timeout}ms (revisions #{first || before.revision} to " <>
-             "#{now.revision}), so its layout couldn't be matched to the tree it drew"}
+        {:again, why} ->
+          if now() < deadline,
+            do: read(runtime, window_id, budget, reads + 1),
+            else: {:error, message(why, window_id, timeout)}
       end
     end
   end
 
-  defp window(runtime, window_id) do
+  defp pair(_runtime, _window_id, tree, nil), do: {:ok, drawn(tree, nil, nil)}
+
+  # The display named the tree the frame drew.
+  defp pair(_runtime, _window_id, _tree, %{tree: drawn, generation: generation} = layout)
+       when is_map(drawn),
+       do: {:ok, drawn(drawn, Map.delete(layout, :tree), {:generation, generation})}
+
+  defp pair(_runtime, _window_id, _tree, %{tree: nil, generation: generation}),
+    do: {:again, {:forgotten, generation}}
+
+  # It didn't: the window's tree, unchanged since before the wait, is the one drawn.
+  defp pair(runtime, window_id, before, layout) do
+    with {:ok, ^before} <- tree(runtime, window_id),
+         %{synchronized?: true} <- Runtime.info(runtime) do
+      {:ok, drawn(before, layout, {:tree, :erlang.phash2(before)})}
+    else
+      %{synchronized?: false} -> {:again, :unsynchronized}
+      _changed -> {:again, :changed}
+    end
+  end
+
+  @spec drawn(map(), map() | nil, term()) :: t()
+  defp drawn(tree, layout, version), do: %{tree: tree, layout: layout, version: version}
+
+  defp message({:forgotten, generation}, window_id, timeout),
+    do:
+      "window #{window_id}'s frames drew trees its display no longer keeps (the latest " <>
+        "read, generation #{generation}) until the #{timeout}ms timeout ran out: the " <>
+        "application changed it faster than it drew, so its layout couldn't be matched " <>
+        "to the tree it drew"
+
+  defp message(:unsynchronized, window_id, _timeout),
+    do:
+      "window #{window_id}'s display hasn't taken the application's latest tree " <>
+        "(synchronizing it fails: GPUI.Runtime.info/1 reads synchronized?: false), so its " <>
+        "layout can't be matched to the tree"
+
+  defp message(:changed, window_id, timeout),
+    do:
+      "window #{window_id}'s tree changed while each read of its layout waited for its " <>
+        "frame, for #{timeout}ms, so its layout couldn't be matched to the tree it drew " <>
+        "(this display doesn't say which tree a frame drew)"
+
+  defp tree(runtime, window_id) do
     case Runtime.snapshot(runtime) do
       {:ok, snapshot} ->
         case Enum.find(snapshot.windows, &(&1.id == window_id)) do
           nil -> {:error, "no window #{window_id}"}
-          window -> {:ok, window}
+          window -> {:ok, window.root.tree}
         end
 
       {:error, reason} ->

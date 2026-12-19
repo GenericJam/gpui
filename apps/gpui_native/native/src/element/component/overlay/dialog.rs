@@ -126,9 +126,11 @@ pub(crate) fn render_dialog(
         .components
         .dialog_mut(&node.id)
         .expect("component dialog should exist");
-    dialog
-        .content_state
-        .set_tree(content_tree, context.acknowledged_events);
+    dialog.content_state.set_tree(
+        content_tree,
+        context.acknowledged_events,
+        crate::inspect::current_generation(),
+    );
     if let Ok(mut keyboard) = dialog.keyboard.lock() {
         *keyboard = node.keyboard;
     }

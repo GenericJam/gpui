@@ -116,6 +116,42 @@ defmodule GPUI.Native.LayoutSyncE2ETest do
     assert misses == [], "#{length(misses)} stale reads in #{@rounds} rounds: #{inspect(misses)}"
   end
 
+  test "while the view changes without pause, each read pairs a frame with the tree it drew",
+       %{runtime: runtime, window_id: window_id} do
+    changer =
+      Task.async(fn ->
+        Enum.reduce_while(Stream.cycle([:on, :off]), 0, fn on?, sent ->
+          message =
+            if on? == :on, do: {:camera, %{}}, else: {:camera_problem, :blocked}
+
+          {:ok, _snapshot} = GPUI.Runtime.send_view(runtime, window_id, message)
+
+          receive do
+            :stop -> {:halt, sent + 1}
+          after
+            1 -> {:cont, sent + 1}
+          end
+        end)
+      end)
+
+    # Matched to a tree it didn't draw, the image (laid out without an id) would take
+    # another node's name and role, and the live view another element's bounds.
+    misses =
+      Enum.flat_map(1..@rounds, fn round ->
+        elements = Inspector.layout(runtime).elements
+        images = for %{tag: "img"} = element <- elements, do: element[:name]
+        lives = for %{id: "live-large"} = element <- elements, do: {element.width, element.height}
+
+        if images == ["Camera"] and lives in [[], [{96.0, 54.0}]],
+          do: [],
+          else: [{round, images, lives}]
+      end)
+
+    send(changer.pid, :stop)
+    assert Task.await(changer) > @rounds
+    assert misses == [], "#{length(misses)} mismatched reads in #{@rounds}: #{inspect(misses)}"
+  end
+
   defp text(runtime, id) do
     [element] = Inspector.find(runtime, test_id: id)
     element[:text] || element[:name]

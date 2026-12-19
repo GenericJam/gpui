@@ -272,11 +272,10 @@ defmodule GPUI.Inspector.Recorder do
     end
   end
 
-  # The window now, or the last model kept when it can't be read as drawn just now.
-  defp fresh(state, window) do
-    kept = state.models[window.id]
-    drawn_model(state.runtime, window.id, kept) || kept
-  end
+  # The window now; nil when it can't be read as drawn just now, so nothing is reported
+  # from it (input is still resolved against the frames kept in `history`).
+  defp fresh(state, window),
+    do: drawn_model(state.runtime, window.id, state.models[window.id])
 
   # What the elements the recording waits on show now.
   defp report_values(state, snapshot) do
@@ -340,11 +339,11 @@ defmodule GPUI.Inspector.Recorder do
   # nil when the display has no layout or the window couldn't be read as drawn.
   defp drawn_model(runtime, window_id, kept) do
     case {Drawn.read(runtime, window_id, Drawn.budget(@read_ms)), kept} do
-      {{:ok, %{layout: %{frame: frame}, revision: revision}}, %{frame: frame, revision: revision}} ->
+      {{:ok, %{layout: %{frame: frame}, version: version}}, %{frame: frame, version: version}} ->
         kept
 
-      {{:ok, %{layout: %{} = layout, window: window, revision: revision}}, _kept} ->
-        layout |> Model.build(window.root.tree) |> Map.put(:revision, revision)
+      {{:ok, %{layout: %{} = layout, tree: tree, version: version}}, _kept} ->
+        layout |> Model.build(tree) |> Map.put(:version, version)
 
       _unread ->
         nil

@@ -76,6 +76,9 @@ defmodule GPUI.Display.Native do
   # A sync that opens a window waits (natively, up to 30 s) for it to be created, which
   # software rendering can be slow at; every other native command keeps its own 5 s limit.
   @sync_timeout 40_000
+  # Trees kept per window for layouts to name the one their frame drew: a frame drawing a
+  # tree reports it at most a few synchronizations later.
+  @kept_trees 8
 
   @impl GPUI.Display
   def sync(display, snapshot), do: GenServer.call(display, {:sync, snapshot}, @sync_timeout)
@@ -133,6 +136,12 @@ defmodule GPUI.Display.Native do
     )
   end
 
+  @doc """
+  A window's last frame layout (`c:GPUI.Display.inspect_layout/2`) with the `generation`
+  of the tree that frame drew and that tree (`:tree`; nil when the window has had more
+  trees since than this display keeps, or no `:tree` when the frame drew an open dialog's
+  content from another tree than the window's).
+  """
   @impl GPUI.Display
   def inspect_layout(display, window_id) when is_integer(window_id) and window_id > 0,
     do: GenServer.call(display, {:inspect_layout, window_id})
@@ -445,6 +454,9 @@ defmodule GPUI.Display.Native do
          %{
            runtime: runtime,
            windows: %{},
+           # Each window's latest trees, newest first, by the generation the native window
+           # gave them: a layout names the one its frame drew.
+           trees: %{},
            resources: %{},
            streams: %{},
            snapshot: nil,
@@ -585,8 +597,19 @@ defmodule GPUI.Display.Native do
     end
   end
 
+  # The layout of the window's last frame with the tree that frame drew (`:tree`, nil when
+  # no longer kept), for `GPUI.Inspector` to pair the two exactly.
   def handle_call({:inspect_layout, window_id}, _from, state) do
-    {:reply, GPUI.Native.Backend.inspect_layout(state.runtime, window_id), state}
+    reply =
+      case GPUI.Native.Backend.inspect_layout(state.runtime, window_id) do
+        {:ok, %{generation: generation} = layout} when generation > 0 ->
+          {:ok, Map.put(layout, :tree, drawn_tree(state, window_id, generation))}
+
+        other ->
+          other
+      end
+
+    {:reply, reply, state}
   end
 
   def handle_call({:inspect_window, window_id}, _from, state) do
@@ -1038,7 +1061,8 @@ defmodule GPUI.Display.Native do
           into: MapSet.new(),
           do: window_id
 
-    %{state | windows: Map.drop(state.windows, MapSet.to_list(closed_ids))}
+    closed = MapSet.to_list(closed_ids)
+    %{state | windows: Map.drop(state.windows, closed), trees: Map.drop(state.trees, closed)}
   end
 
   defp sync_snapshot(state, %{windows: windows, resources: resources}) do
@@ -1084,10 +1108,35 @@ defmodule GPUI.Display.Native do
     removed = Map.keys(state.windows) -- Map.keys(desired)
 
     with :ok <- each_ok(removed, &close_window(state.runtime, &1)),
-         :ok <-
-           each_ok(desired, fn {_id, {config, window}} -> sync_window(state, window, config) end) do
-      {:ok, %{state | windows: Map.new(desired, fn {id, {config, _window}} -> {id, config} end)}}
+         {:ok, trees} <- sync_each(state, desired) do
+      windows = Map.new(desired, fn {id, {config, _window}} -> {id, config} end)
+      {:ok, %{state | windows: windows, trees: trees}}
     end
+  end
+
+  defp sync_each(state, desired) do
+    trees = Map.take(state.trees, Map.keys(desired))
+
+    Enum.reduce_while(desired, {:ok, trees}, fn {id, {config, window}}, {:ok, trees} ->
+      case sync_window(state, window, config) do
+        {:ok, how, generation} -> {:cont, {:ok, keep_tree(trees, id, how, generation, window)}}
+        {:error, reason} -> {:halt, {:error, reason}}
+      end
+    end)
+  end
+
+  # The window's tree of `generation`: a window that opened starts its list again (its
+  # generations do).
+  defp keep_tree(trees, id, how, generation, window) do
+    tree = {generation, get_in(window, [:root, :tree])}
+    kept = if how == :opened, do: [], else: Map.get(trees, id, [])
+    Map.put(trees, id, Enum.take([tree | kept], @kept_trees))
+  end
+
+  defp drawn_tree(state, window_id, generation) do
+    Enum.find_value(Map.get(state.trees, window_id, []), fn {kept, tree} ->
+      if kept == generation, do: tree
+    end)
   end
 
   defp close_window(runtime, window_id) do
@@ -1099,23 +1148,15 @@ defmodule GPUI.Display.Native do
   end
 
   defp sync_window(state, %{id: id} = window, config) do
-    result =
-      case Map.fetch(state.windows, id) do
-        {:ok, ^config} ->
-          update_or_reopen_window(state.runtime, window)
+    case Map.fetch(state.windows, id) do
+      {:ok, ^config} ->
+        update_or_reopen_window(state.runtime, window)
 
-        {:ok, _changed_config} ->
-          with :ok <- close_window(state.runtime, id) do
-            GPUI.Native.Backend.open_window(state.runtime, window)
-          end
+      {:ok, _changed_config} ->
+        with :ok <- close_window(state.runtime, id), do: open_window(state.runtime, window)
 
-        :error ->
-          GPUI.Native.Backend.open_window(state.runtime, window)
-      end
-
-    case result do
-      {:ok, _value} -> :ok
-      {:error, reason} -> {:error, reason}
+      :error ->
+        open_window(state.runtime, window)
     end
   end
 
@@ -1134,8 +1175,16 @@ defmodule GPUI.Display.Native do
 
   defp update_or_reopen_window(runtime, %{id: id} = window) do
     case GPUI.Native.Backend.update_window(runtime, id, get_in(window, [:root, :tree])) do
-      {:error, "unknown_window"} -> GPUI.Native.Backend.open_window(runtime, window)
-      result -> result
+      {:ok, generation} -> {:ok, :updated, generation}
+      {:error, "unknown_window"} -> open_window(runtime, window)
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp open_window(runtime, window) do
+    case GPUI.Native.Backend.open_window(runtime, window) do
+      {:ok, generation} -> {:ok, :opened, generation}
+      {:error, reason} -> {:error, reason}
     end
   end
 
