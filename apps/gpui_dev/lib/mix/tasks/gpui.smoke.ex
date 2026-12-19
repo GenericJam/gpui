@@ -289,22 +289,15 @@ defmodule Mix.Tasks.Gpui.Smoke do
     )
   end
 
-  defp context(opts, artifacts) do
+  defp context(flows, opts, artifacts) do
     %{
       opts: opts,
       artifacts: artifacts,
       retries: Keyword.get(opts, :retries, 0),
+      shared: Smoke.shared_names(flows),
       cover: opts[:cover] == true
     }
   end
-
-  defp context(flows, opts, artifacts),
-    do: %{
-      opts: opts,
-      artifacts: artifacts,
-      retries: Keyword.get(opts, :retries, 0),
-      shared: Smoke.shared_names(flows)
-    }
 
   defp not_run(flow), do: %{name: flow.name, file: flow.file, status: :not_run}
 
