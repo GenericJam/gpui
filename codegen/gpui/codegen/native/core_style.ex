@@ -6,7 +6,8 @@ defmodule GPUI.Codegen.Native.CoreStyle do
 
   @spec items() :: [AST.item()]
   def items do
-    fields = Enum.map(GPUI.Schema.style_specs(), &field/1)
+    # State styles are interactivity the native containers apply; the core model has none.
+    fields = for spec <- GPUI.Schema.style_specs(), spec.type != :states, do: field(spec)
 
     [
       %AST.Enum{
@@ -36,7 +37,7 @@ defmodule GPUI.Codegen.Native.CoreStyle do
   end
 
   defp field_type({:atom_eq, _expected}), do: A.type_path(:bool)
-  defp field_type(:atom_string), do: option(A.type_path(:String))
+  defp field_type(type) when type in [:atom_string, :group], do: option(A.type_path(:String))
   defp field_type(:color), do: option(A.type_path(:u32))
   defp field_type(type) when type in [:number, :px, :radius], do: option(A.type_path(:f32))
 

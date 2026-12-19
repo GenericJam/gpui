@@ -24,6 +24,7 @@ defmodule GPUI.Event do
           | :range_geometry
           | :hit_test
           | :bounds
+          | :scroll
           | :focus
           | :blur
           | :keydown
@@ -80,6 +81,7 @@ defmodule GPUI.Event do
     :range_geometry,
     :hit_test,
     :bounds,
+    :scroll,
     :focus,
     :blur,
     :keydown,
@@ -236,6 +238,7 @@ defmodule GPUI.Event do
   defp normalize_value(:range_geometry, event), do: require_value(event, &is_list/1)
   defp normalize_value(:hit_test, event), do: require_value(event, &is_map/1)
   defp normalize_value(:bounds, event), do: require_value(event, &is_map/1)
+  defp normalize_value(:scroll, event), do: require_value(event, &valid_scroll?/1)
 
   defp normalize_value(type, event) when type in [:focus, :blur],
     do: require_value(event, &valid_focus?/1)
@@ -308,6 +311,17 @@ defmodule GPUI.Event do
 
   defp valid_focus?(%{id: id}), do: is_binary(id) and id != "" and String.valid?(id)
   defp valid_focus?(_value), do: false
+
+  # A `<scroll>`'s `phx-scroll`: how far down it is scrolled and can be, and how tall its
+  # view and content are, in template points.
+  defp valid_scroll?(
+         %{offset_y: offset, max_offset_y: max, viewport_height: view, content_height: content} =
+           value
+       )
+       when map_size(value) == 4,
+       do: Enum.all?([offset, max, view, content], &(finite_number?(&1) and &1 >= 0))
+
+  defp valid_scroll?(_value), do: false
 
   defp valid_file_read_value?(%{operation_id: id, status: :cancelled}),
     do: valid_operation_id?(id)

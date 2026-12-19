@@ -26,6 +26,8 @@ defmodule GPUI.Runtime do
   use GenServer
   use GPUI.Display.FrameAPI
 
+  require Logger
+
   @call_timeout 5_000
   @capture_timeout 30_000
   # Display callbacks the runtime forwards (for `GPUI.Inspector`, and streams).
@@ -494,6 +496,7 @@ defmodule GPUI.Runtime do
   def handle_call({:send_view, window_id, message}, _from, state) do
     state.session
     |> GPUI.Session.send_view(window_id, message)
+    |> log_update_failure()
     |> synchronized_snapshot_reply(state)
   end
 
@@ -683,8 +686,11 @@ defmodule GPUI.Runtime do
   defp synchronized_snapshot_reply({:error, _reason} = error, state),
     do: {:reply, error, state}
 
+  # An idle poll drains nothing: skip the session, which would otherwise render every
+  # window only for the snapshot to be dropped.
   defp drain_display_events(state) do
     case GPUI.Display.Support.drain(state.display_module, state.display) do
+      {:ok, []} -> {:ok, [], state}
       {:ok, events} -> apply_display_events(state, events)
       {:error, reason} -> {:error, {:display_drain_failed, reason}, state}
     end
@@ -692,15 +698,51 @@ defmodule GPUI.Runtime do
 
   defp apply_display_events(state, events) do
     case GPUI.Session.dispatch_events(state.session, events) do
-      {:ok, handled, snapshot} -> synchronize_display_events(state, events, handled, snapshot)
-      {:error, reason} -> {:error, reason, state}
+      {:ok, handled, snapshot} ->
+        synchronize_display_events(state, handled, snapshot)
+
+      {:error, reason} = error ->
+        log_update_failure(error)
+        {:error, reason, state}
     end
   end
 
-  defp synchronize_display_events(state, [], handled, _snapshot),
-    do: {:ok, handled, record_events(state, handled)}
+  # Polls and `drain_events/1` callers drop these errors, `send_view/3` callers may ignore
+  # them, and a failed event handler only marks its event, so the discarded update would
+  # look like a lost input. Logging puts it in `GPUI.Inspector.Log`, the inspector's
+  # health counts and the errors of a smoke-flow step.
+  defp log_update_failure({:error, {:render_failed, reason, stacktrace}} = result) do
+    Logger.error(
+      "GPUI discarded a view update because rendering failed:\n" <>
+        Exception.format(:error, reason, stacktrace)
+    )
 
-  defp synchronize_display_events(state, _events, handled, snapshot) do
+    result
+  end
+
+  defp log_update_failure(
+         {:error, {:callback_failed, module, callback, reason, stacktrace}} = result
+       ) do
+    Logger.error(
+      "GPUI discarded a view update because #{inspect(module)}.#{callback} failed:\n" <>
+        Exception.format(:error, reason, stacktrace)
+    )
+
+    result
+  end
+
+  defp log_update_failure({:error, {:invalid_callback_return, module, callback, value}} = result) do
+    Logger.error(
+      "GPUI discarded a view update because #{inspect(module)}.#{callback} returned " <>
+        inspect(value, limit: 5, printable_limit: 200)
+    )
+
+    result
+  end
+
+  defp log_update_failure(result), do: result
+
+  defp synchronize_display_events(state, handled, snapshot) do
     state = record_events(state, handled)
 
     case sync_display(state, snapshot) do
@@ -720,6 +762,9 @@ defmodule GPUI.Runtime do
   defp record_events(state, []), do: state
 
   defp record_events(state, handled) do
+    # A handler that raised leaves its window's state as it was; say so.
+    for %{error: reason} <- handled, do: log_update_failure({:error, reason})
+
     events = handled |> Enum.reverse(state.events) |> Enum.take(@event_history_limit)
     %{state | events: events}
   end
@@ -779,8 +824,20 @@ defmodule GPUI.Runtime do
 
   defp sync_display(state, snapshot) do
     case GPUI.Display.Support.sync_snapshot(state.display_module, state.display, snapshot) do
-      :ok -> :ok
-      {:error, reason} -> {:error, {:display_sync_failed, reason}}
+      :ok ->
+        :ok
+
+      {:error, reason} ->
+        # Logged once as the display falls behind (retries stay quiet), so a tree the
+        # display rejects (one nested too deep, say) shows in `GPUI.Inspector.Log`.
+        unless state.unsynchronized? do
+          Logger.error(
+            "GPUI display rejected a view update and keeps showing the previous one: " <>
+              inspect(reason, limit: 5, printable_limit: 200)
+          )
+        end
+
+        {:error, {:display_sync_failed, reason}}
     end
   end
 

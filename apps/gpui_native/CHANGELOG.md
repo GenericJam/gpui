@@ -4,6 +4,16 @@
 
 ### Fixed
 
+- Nested `flex flex-col` containers lay out in time proportional to their depth. Each
+  level used to double the layout time (18 levels took over a second; 21 timed out), from
+  the layout engine's cache (Taffy 0.13), now patched with Taffy 0.14's fix.
+- The keyboard focus ring (clickable containers, sidebar items, tabs, rich text with
+  links) no longer moves the element's content or changes its size: it is a 2-point ring
+  inside the element over its background instead of a 2-point border. An element's own
+  `focus-visible:` style replaces it.
+- A scrolled `<scroll>`'s `phx-bounds-change` and inspector bounds are its own, no longer
+  moved by its scroll offset, and the components inside it (`UI.button`, `UI.input`, …)
+  are inspected where they are drawn, not where they would be unscrolled.
 - A controlled `UI.input` (and select, combobox, slider, popover, dialog and dropdown
   menu) shows the value the view renders after handling an edit, also when the view
   answers with its previous value to refuse or normalise it. Renders drawn before the
@@ -14,6 +24,33 @@
   cleared.
 - Changing a focused multi-line `UI.input`'s `min_lines`, `max_lines`, `submit_policy`
   or `newlines` keeps the focus without sending `phx-blur` and `phx-focus`.
+- Enter in a dialog no longer closes it: an input's `phx-submit` (or a focused button)
+  handles it once and the dialog stays open until the app closes it. Escape, the close
+  button and the overlay still dismiss it.
+- Focus asked for (`focus_request`) in the same render that closes a dialog or menu
+  stays there; the dialog no longer moves it back to where it opened from.
+- A click reaches only the innermost element with `phx-click`, as in LiveView: a button
+  inside a clickable row no longer clicks the row too. This is the element the
+  inspector's `at` reports as the click handler.
+- A `<text_input>` with an `id` keeps its focus, caret and pending edits when elements
+  are added or removed above it.
+- `<text_input>`: the placeholder is drawn in the input's text colour, faded, so it shows
+  on dark backgrounds; `text-center` / `text-right` align the text, and the caret,
+  selection, pointer and IME positions follow it. Cmd-Left / Cmd-Right (and Shift to
+  select, also Shift-Home / Shift-End) move to the start and end.
+- A `w-*`, `min-w-*` or `max-w-*` class on `UI.input`, `UI.select` or `UI.combobox` sizes
+  the whole control: its layout slot, and the bounds and click point the inspector
+  reports, are the visible box instead of the parent's width. The control can be
+  targeted by id in `GPUI.Test` native tests (`bounds/2`, `click/2`).
+- A text field's context menu (right-click: Cut, Copy, Paste, Select All) no longer
+  blocks a headless or inspector-driven app on macOS and Windows: there it is drawn in
+  the window, as on Linux, instead of by the operating system, whose menu loop held every
+  command until a person closed it. Drawn popup menus (also dropdown menus' panels) are
+  in the inspector's layout as a `menu` with `menuitem`s, which `click` chooses and
+  Escape closes.
+- `GPUI.Test` native sessions bind the `<text_input>` keys (Backspace, Delete, arrows,
+  Home / End, copy and paste) as the runtime does, and find a `<text_input>` by its id
+  for `click/2` and `bounds/2`.
 
 ### Added
 
@@ -30,6 +67,19 @@
   `GetCurrentProcessExplicitAppUserModelID`, which `App::set_app_identity` sets before the
   first window opens; Linux: the identity's `WM_CLASS` / `app_id`; macOS: the bundle
   identifier).
+- Containers apply state styles (`states`, `group`, `visibility`) through gpui's own
+  hover, active, focus and focus-visible styles; focus-within follows the focus inside
+  the element (CSS's, where gpui's `in_focus` is the reverse) without a click on the
+  element taking the focus. The inspector records which states hold for elements with
+  state styles, keyboard controls and groups.
+- Both hosts render `<scroll>`'s scrollbar (a gutter while the content overflows, thumb
+  drag, paging on the track), its `phx-scroll` reports and its `scroll_request` /
+  `scroll_top` / `scroll_to`, keeping its offset in the window's element state.
+  `GPUI.Test.scroll/3` targets a scroll container by its id.
+- The `:gpui_component` host renders `UI.pan_zoom` (wheel and drag panning, pinch,
+  Ctrl/Cmd + wheel and double-click zooming around the pointer). The display takes
+  trackpad pinches from the inspector (`inject_input` kind `"pinch"`) and observes a
+  person's pinches for the recorder.
 - Radios built from generic elements (`accessibility_role="radio"` with an `id` and
   `phx-click`, such as the `<button>`s of a segmented control) inside an
   `accessibility_role="group"` are one radio group: one Tab stop at the checked radio,

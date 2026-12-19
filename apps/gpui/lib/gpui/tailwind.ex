@@ -6,7 +6,15 @@ defmodule GPUI.Tailwind do
   Unknown classes are preserved under `:class` by callers and handled according
   to the `:unknown_classes` application setting: `:warn` (the development
   default), `:error`, or `:keep`.
+
+  State variants build the `states` style (`GPUI.StateStyle`): `hover:`, `active:`,
+  `focus:`, `focus-visible:`, `focus-within:`, `group-hover:` and `group-active:`, with
+  `group` marking the group (`group/name` and `group-hover/name:` for a named one). A
+  variant takes one paint class (`bg-*`, `text-<colour>`, `border-<colour>`, `opacity-*`,
+  `visible`, `invisible`); anything else in a variant is an unsupported class.
   """
+
+  alias GPUI.StateStyle
 
   @cache_table __MODULE__.Cache
   @cache_limit 4_096
@@ -29,6 +37,16 @@ defmodule GPUI.Tailwind do
     "normal" => 24.0,
     "relaxed" => 26.0,
     "loose" => 32.0
+  }
+
+  @state_variants %{
+    "hover" => :hover,
+    "active" => :active,
+    "focus" => :focus,
+    "focus-visible" => :focus_visible,
+    "focus-within" => :focus_within,
+    "group-hover" => :group_hover,
+    "group-active" => :group_active
   }
 
   @type result :: %{style: keyword(), unknown: [String.t()]}
@@ -60,10 +78,10 @@ defmodule GPUI.Tailwind do
 
       :warn ->
         require Logger
-        Logger.warning("unsupported GPUI classes: #{Enum.join(classes, ", ")}")
+        Logger.warning(unknown_message(classes))
 
       :error ->
-        raise ArgumentError, "unsupported GPUI classes: #{Enum.join(classes, ", ")}"
+        raise ArgumentError, unknown_message(classes)
 
       policy ->
         raise ArgumentError,
@@ -71,16 +89,31 @@ defmodule GPUI.Tailwind do
     end
   end
 
-  defp default_unknown_class_policy do
-    if Code.ensure_loaded?(Mix) and Mix.env() == :dev, do: :warn, else: :keep
+  defp unknown_message(classes) do
+    message = ["unsupported GPUI classes: ", Enum.intersperse(classes, ", ")]
+
+    if Enum.any?(classes, &String.contains?(&1, ":")) do
+      IO.iodata_to_binary([message | state_variant_hint()])
+    else
+      IO.iodata_to_binary(message)
+    end
   end
 
-  defp normalize_binary(classes) do
-    classes
-    |> String.split(~r/\s+/, trim: true)
-    |> Enum.reduce(%{style: [], unknown: []}, &normalize_class/2)
-    |> Map.update!(:style, &Enum.reverse/1)
-    |> Map.update!(:unknown, &Enum.reverse/1)
+  defp state_variant_hint do
+    variants = Enum.map(StateStyle.states(), &[StateStyle.variant(&1), ":"])
+
+    [
+      " (a state variant (",
+      Enum.intersperse(variants, ", "),
+      ") takes one class that only paints: bg-*, text-<colour>, border-<colour>, opacity-*, ",
+      "visible or invisible, setting ",
+      Enum.intersperse(Enum.map(StateStyle.properties(), &Atom.to_string/1), ", "),
+      "; an element follows one group per group state)"
+    ]
+  end
+
+  defp default_unknown_class_policy do
+    if Code.ensure_loaded?(Mix) and Mix.env() == :dev, do: :warn, else: :keep
   end
 
   defp cached(classes) do
@@ -132,6 +165,74 @@ defmodule GPUI.Tailwind do
     end
   end
 
+  defp normalize_binary(classes) do
+    classes
+    |> String.split(~r/\s+/, trim: true)
+    |> Enum.reduce(%{style: [], unknown: []}, &normalize_token/2)
+    |> Map.update!(:style, &Enum.reverse/1)
+    |> Map.update!(:unknown, &Enum.reverse/1)
+  end
+
+  defp normalize_token(class, acc) do
+    case String.split(class, ":", parts: 2) do
+      [variant, inner] -> state_class(acc, class, variant, inner)
+      [_plain] -> normalize_class(class, acc)
+    end
+  end
+
+  defp state_class(acc, class, variant, inner) do
+    with {:ok, state} <- state_variant(variant),
+         {:ok, refinement} <- state_refinement(inner),
+         {:ok, states} <- put_state(Keyword.get(acc.style, :states, %{}), state, refinement) do
+      put_style(acc, :states, states)
+    else
+      :error -> unknown(acc, class)
+    end
+  end
+
+  defp state_variant("group-hover/" <> name), do: named_group(:group_hover, name)
+  defp state_variant("group-active/" <> name), do: named_group(:group_active, name)
+  defp state_variant(variant), do: Map.fetch(@state_variants, variant)
+
+  defp named_group(state, name),
+    do: if(StateStyle.group_name?(name), do: {:ok, {state, name}}, else: :error)
+
+  # A variant's class, normalized alone: it must set paint properties only.
+  defp state_refinement(class) do
+    case normalize_class(class, %{style: [], unknown: []}) do
+      %{style: [_ | _] = style, unknown: []} ->
+        if Keyword.keys(style) -- StateStyle.properties() == [],
+          do: {:ok, Map.new(style)},
+          else: :error
+
+      _other ->
+        :error
+    end
+  end
+
+  # gpui follows one group per group state, so a second group for it is refused.
+  defp put_state(states, state, refinement) do
+    kind = group_kind(state)
+
+    if kind && Enum.any?(Map.keys(states), &(&1 != state and group_kind(&1) == kind)) do
+      :error
+    else
+      {:ok, Map.update(states, state, refinement, &Map.merge(&1, refinement))}
+    end
+  end
+
+  defp group_kind({kind, _name}), do: kind
+  defp group_kind(kind) when kind in [:group_hover, :group_active], do: kind
+  defp group_kind(_state), do: nil
+
+  defp normalize_class("group", acc), do: put_style(acc, :group, true)
+
+  defp normalize_class("group/" <> name = class, acc) do
+    if StateStyle.group_name?(name), do: put_style(acc, :group, name), else: unknown(acc, class)
+  end
+
+  defp normalize_class("visible", acc), do: put_style(acc, :visibility, :visible)
+  defp normalize_class("invisible", acc), do: put_style(acc, :visibility, :hidden)
   defp normalize_class("relative", acc), do: put_style(acc, :position, :relative)
   defp normalize_class("absolute", acc), do: put_style(acc, :position, :absolute)
   defp normalize_class("flex-1", acc), do: put_style(acc, :flex, :one)

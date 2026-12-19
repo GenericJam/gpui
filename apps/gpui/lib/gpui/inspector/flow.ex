@@ -53,7 +53,8 @@ defmodule GPUI.Inspector.Flow do
         }
 
   @acting ~w(click dblclick hover fill clear check uncheck select_option press type focus
-             blur drag drop_files move down up scroll scroll_to resize activate close menu)
+             blur drag drop_files move down up scroll pinch scroll_to resize activate close
+             menu)
   @asserting ~w(expect wait_for)
   @endpoint_only ~w(trace_start trace_stop record_start record_stop run_flow)
 

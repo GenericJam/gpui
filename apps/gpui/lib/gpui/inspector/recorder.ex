@@ -30,7 +30,7 @@ defmodule GPUI.Inspector.Recorder do
   @settle_ms 30
   @interactive_roles ~w(button checkbox switch radio tab option menuitem link slider combobox
                         textbox listitem treeitem searchbox spinbutton)
-  @pointer_features ~w(click drag_source drop_target pointer focus)
+  @pointer_features ~w(click drag_source drop_target pointer focus pan_zoom)
 
   @doc """
   Starts recording `runtime`'s windows. Options: `:path` (where to write the flow as it
@@ -396,7 +396,11 @@ defmodule GPUI.Inspector.Recorder do
               %{
                 type: element.type,
                 value: element.value,
-                precise: element.role == "slider" or "pointer" in element.features
+                # Where it is pressed matters: a slider's value, a pan/zoom viewport's
+                # double-click zooming around the pointer.
+                precise:
+                  element.role == "slider" or
+                    Enum.any?(element.features, &(&1 in ~w(pointer pan_zoom)))
               }
         })
 
@@ -417,12 +421,24 @@ defmodule GPUI.Inspector.Recorder do
         })
 
       "scroll" ->
-        element = model && first_with(model, point, "scroll")
+        element = model && first_with(model, point, ["pan_zoom", "scroll"])
         # The display reports how far the content moved; a scroll step says where to.
         Map.merge(base, %{
           target: target_or_point(model, element, point),
+          position: position(element, point),
           dx: -input.dx,
           dy: -input.dy
+        })
+
+      "pinch" ->
+        element = model && first_with(model, point, ["pan_zoom"])
+
+        # A pinch zooms around the pointer: where on the viewport matters.
+        Map.merge(base, %{
+          target: target_or_point(model, element, point),
+          position: position(element, point),
+          phase: input.key,
+          delta: input.dx
         })
 
       "file_enter" ->
@@ -436,6 +452,9 @@ defmodule GPUI.Inspector.Recorder do
         base
     end
   end
+
+  defp position(nil, _point), do: nil
+  defp position(element, {x, y}), do: [x - element.x, y - element.y]
 
   defp target_or_point(model, element, {x, y}) do
     (model && locator(model, element)) || [Float.round(x / 1, 1), Float.round(y / 1, 1)]
@@ -452,9 +471,11 @@ defmodule GPUI.Inspector.Recorder do
     end) || List.first(stack)
   end
 
-  defp first_with(model, point, feature) do
+  defp first_with(model, point, features) do
     stack = Model.stack(model, point)
-    Enum.find(stack, &(feature in &1.features)) || List.first(stack)
+
+    Enum.find(stack, fn element -> Enum.any?(List.wrap(features), &(&1 in element.features)) end) ||
+      List.first(stack)
   end
 
   defp focused_element(model) do

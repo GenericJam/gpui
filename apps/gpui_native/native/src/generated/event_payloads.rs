@@ -11,6 +11,14 @@ pub(crate) struct ElementBoundsGeometry {
     pub(crate) coordinate_space: String,
 }
 #[derive(Clone, Debug, PartialEq, rustler::NifMap)]
+#[cfg(feature = "real-gpui")]
+pub(crate) struct ScrollGeometry {
+    pub(crate) offset_y: f64,
+    pub(crate) max_offset_y: f64,
+    pub(crate) viewport_height: f64,
+    pub(crate) content_height: f64,
+}
+#[derive(Clone, Debug, PartialEq, rustler::NifMap)]
 #[cfg_attr(not(feature = "components"), allow(dead_code))]
 pub(crate) struct TransferEventValue {
     pub(crate) session_id: u64,

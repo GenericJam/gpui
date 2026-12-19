@@ -261,6 +261,7 @@ fn render_visible_items(
                 window,
                 cx,
                 radio_group: None,
+                scroll_reveal: None,
             };
             item.children
                 .into_iter()

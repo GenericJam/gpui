@@ -77,6 +77,24 @@ defmodule GPUI.EventTest do
     end
   end
 
+  test "a scroll report is an offset with the view and content heights, none negative" do
+    value = %{offset_y: 40.0, max_offset_y: 300.0, viewport_height: 100.0, content_height: 400.0}
+
+    assert {:ok, %{type: :scroll, event: "scrolled", value: ^value}} =
+             Event.normalize(%{type: :scroll, window_id: 1, event: "scrolled", value: value})
+
+    for value <- [
+          %{value | offset_y: -1.0},
+          %{value | max_offset_y: :nan},
+          Map.delete(value, :content_height),
+          Map.put(value, :offset_x, 0.0),
+          [40.0, 100.0, 300.0]
+        ] do
+      assert {:error, {:invalid_event, :value}} =
+               Event.normalize(%{type: :scroll, window_id: 1, event: "scrolled", value: value})
+    end
+  end
+
   test "validates representative event value shapes" do
     assert {:ok, %{type: :click}} =
              Event.normalize(%{type: :click, window_id: 1, event: "save"})

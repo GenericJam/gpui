@@ -13,6 +13,7 @@ defmodule GPUI.Codegen.Native.Style do
 
   defrustmod(GPUI, as: :gpui)
   defrustmod(StyleAttrs, as: :StyleAttrs)
+  defrustmod(StateStyles, as: :StateStyles)
 
   Definitions.define_style_data()
 

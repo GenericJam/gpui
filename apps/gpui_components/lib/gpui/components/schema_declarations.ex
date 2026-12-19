@@ -45,6 +45,32 @@ defmodule GPUI.Components.Schema.Declarations do
     %{
       __struct__: GPUI.Schema.Component,
       attrs: [
+        id: :required_string,
+        label: :required_string,
+        content_width: {:default, :positive_number, 1.0},
+        content_height: {:default, :positive_number, 1.0},
+        pan_x: {:default, :number, 0.0},
+        pan_y: {:default, :number, 0.0},
+        scale: {:default, :positive_number, 1.0},
+        min_scale: {:default, :positive_number, 0.25},
+        max_scale: {:default, :positive_number, 10.0},
+        fit: {:default, {:enum, ["contain", "scale_down", "width", "none"]}, "contain"},
+        fit_padding: {:default, :number, 0.0}
+      ],
+      children: true,
+      events: [change: :"phx-change"],
+      extension: nil,
+      kind: :pan_zoom_component,
+      public_hidden_attrs: [],
+      public_required_attrs: [:content_width, :content_height],
+      public_slots: [],
+      required_events: [:"phx-change"],
+      stateful: true,
+      tag: :ui_pan_zoom
+    },
+    %{
+      __struct__: GPUI.Schema.Component,
+      attrs: [
         id: :string,
         label: :required_string,
         clipboard_text: :string,

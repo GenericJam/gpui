@@ -446,6 +446,11 @@ pub(crate) struct ContainerNode {
     pub(crate) item_drop: Option<String>,
     pub(crate) pointer: Option<String>,
     pub(crate) title: Option<String>,
+    pub(crate) scroll: Option<String>,
+    pub(crate) scrollbar: bool,
+    pub(crate) scroll_request: u64,
+    pub(crate) scroll_top: Option<f64>,
+    pub(crate) scroll_to: Option<String>,
 }
 #[derive(Clone, Debug)]
 #[cfg(feature = "real-gpui")]
@@ -701,6 +706,15 @@ pub(crate) fn decode_container_node<'a>(
             item_drop: string_attr(term, atoms::phx_item_drop()),
             pointer: string_attr(term, atoms::phx_pointer()),
             title: non_empty_string_attr(term, atoms::title()),
+            scroll: string_attr(term, atoms::phx_scroll()),
+            scrollbar: component_bool_attr(term, atoms::scrollbar())?.unwrap_or(true),
+            scroll_request: component_non_negative_integer_attr(
+                    term,
+                    atoms::scroll_request(),
+                )?
+                .unwrap_or(0),
+            scroll_top: component_number_attr(term, atoms::scroll_top())?,
+            scroll_to: non_empty_string_attr(term, atoms::scroll_to()),
         }),
     )
 }
@@ -1028,6 +1042,9 @@ pub(crate) struct StyleAttrs {
     pub(crate) border_radius: Option<f32>,
     pub(crate) border_width: Option<f32>,
     pub(crate) border_color: Option<u32>,
+    pub(crate) visibility: Option<String>,
+    pub(crate) group: Option<String>,
+    pub(crate) states: Option<StateStyles>,
 }
 #[cfg(feature = "real-gpui")]
 pub(crate) fn full_length() -> gpui::DefiniteLength {
@@ -1384,6 +1401,24 @@ pub(crate) fn apply_generated_style_attr<'a>(
             let value = color_value(term);
             let valid = value.is_some();
             attrs.border_color = value;
+            valid
+        }
+        value if value == atoms::visibility() => {
+            let value = atom_string(term);
+            let valid = value.is_some();
+            attrs.visibility = value;
+            valid
+        }
+        value if value == atoms::group() => {
+            let value = group_value(term);
+            let valid = value.is_some();
+            attrs.group = value;
+            valid
+        }
+        value if value == atoms::states() => {
+            let value = states_value(term);
+            let valid = value.is_some();
+            attrs.states = value;
             valid
         }
         _ => false,
@@ -1828,6 +1863,15 @@ pub(crate) fn apply_generated_render_styles(
     match style.border_color {
         Some(value) => {
             element = element.border_color(gpui::rgba(value));
+        }
+        _ => {}
+    };
+    match style.visibility.as_deref() {
+        Some("visible") => {
+            element = element.visible();
+        }
+        Some("hidden") => {
+            element = element.invisible();
         }
         _ => {}
     };

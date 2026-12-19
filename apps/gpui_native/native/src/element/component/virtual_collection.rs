@@ -240,6 +240,7 @@ fn render_variable_item(
             window,
             cx,
             radio_group: None,
+            scroll_reveal: None,
         };
         item.children
             .clone()

@@ -23,6 +23,13 @@ pub(crate) fn valid(scale: f64) -> bool {
     scale.is_finite() && scale > 0.0 && scale <= f32::MAX as f64
 }
 
+/// The scale the current thread is decoding at, so a decode moved to another thread can
+/// carry it along.
+#[cfg(feature = "real-gpui")]
+pub(crate) fn decoding_scale() -> f32 {
+    DECODING.get()
+}
+
 /// Runs `decode` with the template lengths it reads scaled by `scale`.
 pub(crate) fn decoding<T>(scale: f32, decode: impl FnOnce() -> T) -> T {
     struct Restore(f32);

@@ -33,6 +33,7 @@ pub(crate) enum InputKind {
     Pointer,
     Focus,
     Blur,
+    Scroll,
     Transaction,
     Submit,
     Selection,
@@ -70,6 +71,7 @@ impl InputKind {
             Self::Pointer => atoms::pointer(),
             Self::Focus => atoms::focus(),
             Self::Blur => atoms::blur(),
+            Self::Scroll => atoms::scroll(),
             Self::Transaction => atoms::transaction(),
             Self::Submit => atoms::submit(),
             Self::Selection => atoms::selection(),
@@ -212,6 +214,15 @@ pub(crate) fn encode_bounds_event<'a>(
     value: ElementBoundsGeometry,
 ) -> NifResult<Term<'a>> {
     encode_value_event(env, atoms::bounds(), window_id, event, value.encode(env))
+}
+#[cfg(feature = "real-gpui")]
+pub(crate) fn encode_scroll_event<'a>(
+    env: Env<'a>,
+    window_id: u64,
+    event: String,
+    value: ScrollGeometry,
+) -> NifResult<Term<'a>> {
+    encode_value_event(env, atoms::scroll(), window_id, event, value.encode(env))
 }
 #[cfg(feature = "real-gpui")]
 pub(crate) fn encode_focus_event<'a>(

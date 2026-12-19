@@ -355,7 +355,7 @@ defmodule GPUI.Codegen.Native.Window do
 
   @spec decode_update(update_request()) :: R.nif_result({R.u64(), ElementNode.t()})
   defrust decode_update(request) do
-    case decode_element_node(request.tree) do
+    case decode_tree(request.tree) do
       {:ok, tree} -> {:ok, {request.window_id, tree}}
       {:error, reason} -> {:error, reason}
     end

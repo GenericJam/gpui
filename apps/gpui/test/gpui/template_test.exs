@@ -1235,6 +1235,69 @@ defmodule GPUI.TemplateTest do
     end
   end
 
+  test "static class styles with map and 3+-tuple values compile into the style" do
+    # No built-in class yields such values yet, so a cached normalization stands in for one.
+    class = "escape-probe-#{System.unique_integer([:positive])}"
+    shadow = [{{:px, 0.0}, {:px, 1.0}, {:px, 2.0}, {:px, 0.0}, {:rgba, 0x1A}, false}]
+    states = %{hover: [opacity: 0.5]}
+
+    # Normalizing once makes the cache table exist.
+    GPUI.Tailwind.normalize("p-1")
+
+    :ets.insert(
+      GPUI.Tailwind.Cache,
+      {class, %{style: [box_shadow: shadow, states: states], unknown: []}}
+    )
+
+    {element, _binding} =
+      Code.eval_string("""
+      import GPUI.Template, only: [sigil_GPUI: 2]
+
+      ~GPUI\"\"\"
+      <div>
+        <div class="#{class}"></div>
+        <div class="#{class}" style={[opacity: 1.0]}></div>
+      </div>
+      \"\"\"
+      """)
+
+    assert [%GPUI.Element{attrs: bare}, %GPUI.Element{attrs: merged}] = element.children
+    assert bare[:style] == [box_shadow: shadow, states: states]
+    assert merged[:style] == [opacity: 1.0, box_shadow: shadow, states: states]
+  end
+
+  test "state variant classes compile into the states style, statically and at runtime" do
+    {element, _binding} =
+      Code.eval_string("""
+      import GPUI.Template, only: [sigil_GPUI: 2]
+      dynamic = "hover:bg-slate-100"
+
+      ~GPUI\"\"\"
+      <div class="group/row flex">
+        <button class="invisible group-hover/row:visible active:bg-slate-200" phx-click="x">
+          Remove
+        </button>
+        <div class={dynamic}></div>
+      </div>
+      \"\"\"
+      """)
+
+    assert element.attrs[:style] == [group: "row", display: :flex]
+
+    assert [%GPUI.Element{attrs: button}, %GPUI.Element{} = dynamic] = element.children
+
+    assert button[:style] == [
+             visibility: :hidden,
+             states: %{
+               {:group_hover, "row"} => %{visibility: :visible},
+               active: %{background: {:rgb, 0xE2E8F0}}
+             }
+           ]
+
+    assert %{attrs: %{style: [states: %{hover: %{background: {:rgb, 0xF1F5F9}}}]}} =
+             GPUI.Element.to_payload(dynamic)
+  end
+
   defp compile_heredoc_probe(mistake) do
     Code.compile_string(
       """

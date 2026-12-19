@@ -1,7 +1,10 @@
 #[cfg(not(feature = "components"))]
 use super::render_component_fallback;
 #[cfg(feature = "components")]
-use super::{apply_component_styles, component_input_height, constrain_full_size_component};
+use super::{
+    apply_component_styles, component_input_height, constrain_full_size_component,
+    forward_component_width,
+};
 #[cfg(feature = "components")]
 use crate::element::component_registry::{
     filter_options, ComponentCombobox, ComponentInput, ComponentSelect, InputLines,
@@ -358,10 +361,7 @@ pub(crate) fn render_input_component(
         handles.insert((context.window_id, node.id.clone()), focus_handle.clone());
     }
     if request_focus && node.focus_request > 0 {
-        let requested_focus = focus_handle.clone();
-        context.window.defer(context.cx, move |window, cx| {
-            requested_focus.focus(window, cx)
-        });
+        crate::element::focus_after_frame(focus_handle.clone(), context.window, context.cx);
     }
     let mut element = Input::new(&input.state)
         .role(gpui::Role::GenericContainer)
@@ -377,9 +377,11 @@ pub(crate) fn render_input_component(
         element = element.mask_toggle();
     }
 
+    let selector = node.id.clone();
     let mut accessible_element = gpui::div()
         .id(format!("input-accessibility-{}", node.id))
         .accessibility_id(node.id.clone())
+        .debug_selector(move || selector)
         .role(accessibility.role)
         .aria_label(accessibility.label)
         .track_focus(&focus_handle.tab_stop(!node.disabled))
@@ -417,9 +419,11 @@ pub(crate) fn render_input_component(
     if let Some(placeholder) = accessibility.placeholder {
         accessible_element = accessible_element.aria_placeholder(placeholder);
     }
+    let mut style = node.style;
+    let accessible_element = forward_component_width(accessible_element, &mut style);
 
     accessible_element
-        .child(apply_component_styles(element, node.style))
+        .child(apply_component_styles(element, style))
         .into_any_element()
 }
 
@@ -640,9 +644,11 @@ pub(crate) fn render_select_component(
     if let Some(placeholder) = accessibility.placeholder {
         accessible_element = accessible_element.aria_placeholder(placeholder);
     }
+    let mut style = node.style;
+    let accessible_element = forward_component_width(accessible_element, &mut style);
 
     accessible_element
-        .child(apply_component_styles(element, node.style))
+        .child(apply_component_styles(element, style))
         .into_any_element()
 }
 
@@ -835,8 +841,10 @@ pub(crate) fn render_combobox_component(
         _ => element,
     };
 
+    let selector = node.id.clone();
     let mut accessible_element = gpui::div()
         .id(format!("combobox-accessibility-{}", node.id))
+        .debug_selector(move || selector)
         .role(gpui::Role::Group)
         .aria_label(accessibility.label)
         .w_full();
@@ -846,10 +854,12 @@ pub(crate) fn render_combobox_component(
     if let Some(placeholder) = accessibility.placeholder {
         accessible_element = accessible_element.aria_placeholder(placeholder);
     }
+    let mut style = node.style;
+    let accessible_element = forward_component_width(accessible_element, &mut style);
 
     accessible_element
         .child(constrain_full_size_component(
-            apply_component_styles(element, node.style),
+            apply_component_styles(element, style),
             component_height,
         ))
         .into_any_element()

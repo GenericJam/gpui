@@ -22,7 +22,8 @@ defmodule Examples.ComponentGallery.Catalog do
     Stories.VirtualList,
     Stories.DataTable,
     Stories.Tree,
-    Stories.CodeViewer
+    Stories.CodeViewer,
+    Stories.PanZoom
   ]
 
   def modules, do: @stories

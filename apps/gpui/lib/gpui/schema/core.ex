@@ -312,10 +312,14 @@ defmodule GPUI.Schema.Core do
         motion_policy: {:default, {:enum, ["respect_system", "disabled"]}, "respect_system"},
         motion_from_opacity: {:default, :number, 1.0},
         motion_from_x: {:default, :number, 0.0},
-        motion_from_y: {:default, :number, 0.0}
+        motion_from_y: {:default, :number, 0.0},
+        scrollbar: {:default, :boolean, true},
+        scroll_request: {:default, :non_negative_integer, 0},
+        scroll_top: :non_negative_number,
+        scroll_to: :string
       ],
       children: false,
-      events: [click: :"phx-click", bounds: :"phx-bounds-change"],
+      events: [click: :"phx-click", bounds: :"phx-bounds-change", scroll: :"phx-scroll"],
       extension: nil,
       kind: :container,
       public_hidden_attrs: [],

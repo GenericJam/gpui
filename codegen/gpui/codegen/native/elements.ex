@@ -56,7 +56,12 @@ defmodule GPUI.Codegen.Native.Elements do
           required(:item_drag_over) => R.option(String.t()),
           required(:item_drop) => R.option(String.t()),
           required(:pointer) => R.option(String.t()),
-          required(:title) => R.option(String.t())
+          required(:title) => R.option(String.t()),
+          required(:scroll) => R.option(String.t()),
+          required(:scrollbar) => boolean(),
+          required(:scroll_request) => R.u64(),
+          required(:scroll_top) => R.option(R.f64()),
+          required(:scroll_to) => R.option(String.t())
         }
 
   @type anchored_layer_node :: %{
@@ -297,7 +302,13 @@ defmodule GPUI.Codegen.Native.Elements do
          item_drag_over: string_attr(term, Atoms.phx_item_drag_over()),
          item_drop: string_attr(term, Atoms.phx_item_drop()),
          pointer: string_attr(term, Atoms.phx_pointer()),
-         title: non_empty_string_attr(term, Atoms.title())
+         title: non_empty_string_attr(term, Atoms.title()),
+         scroll: string_attr(term, Atoms.phx_scroll()),
+         scrollbar: unwrap!(component_bool_attr(term, Atoms.scrollbar())).unwrap_or(true),
+         scroll_request:
+           unwrap!(component_non_negative_integer_attr(term, Atoms.scroll_request())).unwrap_or(0),
+         scroll_top: unwrap!(component_number_attr(term, Atoms.scroll_top())),
+         scroll_to: non_empty_string_attr(term, Atoms.scroll_to())
        )
      )}
   end

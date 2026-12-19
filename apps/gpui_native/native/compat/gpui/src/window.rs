@@ -4721,18 +4721,32 @@ impl Window {
             frame_index,
         };
 
-        let tile = self
+        // GPUI-ELIXIR PATCH: atlas edge texels. The upload repeats the image's edge one
+        // texel around it (`RenderImage::atlas_data`) so linear filtering never samples a
+        // neighbouring atlas tile; only the inner tile, the image itself, is painted. An
+        // empty frame has nothing to upload or paint.
+        let image_size = data.size(frame_index);
+        let Some(tile) = self
             .sprite_atlas
             .get_or_insert_with(&params.into(), &mut || {
-                Ok(Some((
-                    data.size(frame_index),
-                    Cow::Borrowed(
-                        data.as_bytes(frame_index)
-                            .expect("It's the caller's job to pass a valid frame index"),
-                    ),
-                )))
+                Ok(data
+                    .atlas_data(frame_index)
+                    .map(|(size, pixels)| (size, Cow::Owned(pixels))))
             })?
-            .expect("Callback above only returns Some");
+        else {
+            return Ok(());
+        };
+        let tile = AtlasTile {
+            bounds: Bounds {
+                origin: tile.bounds.origin
+                    + point(
+                        DevicePixels((tile.bounds.size.width.0 - image_size.width.0) / 2),
+                        DevicePixels((tile.bounds.size.height.0 - image_size.height.0) / 2),
+                    ),
+                size: image_size,
+            },
+            ..tile
+        };
 
         let visible_bounds_snapped = self.snap_bounds(visible_bounds);
 

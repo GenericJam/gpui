@@ -39,6 +39,36 @@ defmodule GPUI.Test.Native.PointerTest do
     refute_receive {:gpui, ^ui, {:event, %{type: :pointer}}}
   end
 
+  defmodule NestedClickView do
+    use GPUI.View
+
+    @impl GPUI.View
+    def render(_assigns) do
+      ~GPUI"""
+      <div class="flex w-full h-full p-[40px]">
+        <div id="row" class="flex w-[300px] h-[60px] p-[10px]" phx-click="row_clicked">
+          <div id="action" class="w-[60px] h-[40px]" phx-click="action_clicked" />
+        </div>
+      </div>
+      """
+    end
+  end
+
+  # As phx-click in LiveView: a button inside a clickable row doesn't click the row too.
+  test "a click reaches only the innermost clickable element", %{ui: ui} do
+    render(ui, NestedClickView, [])
+    settle(ui)
+
+    click(ui, "action")
+    assert_receive {:gpui, ^ui, {:event, %{type: :click, event: "action_clicked"}}}
+    refute_receive {:gpui, ^ui, {:event, %{type: :click, event: "row_clicked"}}}
+
+    %{x: x, y: y} = bounds(ui, "row")
+    click(ui, {x + 200, y + 30})
+    assert_receive {:gpui, ^ui, {:event, %{type: :click, event: "row_clicked"}}}
+    refute_received {:gpui, ^ui, {:event, %{type: :click, event: "action_clicked"}}}
+  end
+
   defp facts(ui) do
     receive do
       {:gpui, ^ui, {:event, %{type: :pointer, event: "pad", value: value}}} ->

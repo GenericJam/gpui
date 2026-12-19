@@ -39,8 +39,8 @@ defmodule GPUI.Inspector.Model do
 
     elements =
       laid_out
-      |> Enum.map(&unscroll(&1, nodes, laid_out, viewport))
       |> Enum.map(&enrich(&1, nodes, viewport))
+      |> with_states(nodes)
       |> Enum.sort_by(& &1.order)
 
     %{
@@ -163,6 +163,114 @@ defmodule GPUI.Inspector.Model do
   defp option({label, value}), do: %{label: label, value: value}
   defp option(value) when is_binary(value), do: %{label: value, value: value}
 
+  ## State styles
+
+  # The order gpui lays state styles over each other: a later one wins.
+  @state_order [
+    :focus_within,
+    :focus,
+    :focus_visible,
+    :group_hover,
+    :hover,
+    :group_active,
+    :active
+  ]
+
+  # Each element's declared state styles (`states`, as `GPUI.StateStyle.describe/1` gives
+  # them), the states that hold now (`interaction`: its own as recorded, and its groups'
+  # from the group's element) and, where a state style hides it or an ancestor
+  # (`visibility: :hidden`), `visible: false`: it keeps its place but isn't drawn.
+  defp with_states(elements, nodes) do
+    by_index = Map.new(elements, &{&1.index, &1})
+    held = Map.new(elements, &{&1.index, interaction(&1, nodes, by_index)})
+
+    Enum.map(elements, fn element ->
+      hidden? =
+        Enum.any?([element.index | element.ancestors], &invisible?(&1, nodes, held))
+
+      element
+      |> Map.put(:states, GPUI.StateStyle.describe(states(nodes[element.index])))
+      |> Map.put(:interaction, held[element.index])
+      |> Map.update!(:visible, &(&1 and not hidden?))
+      |> resolve_background(nodes[element.index], held[element.index])
+    end)
+  end
+
+  # The background a state paints over the recorded (base) one, so what reads it (the
+  # contrast audit) sees the element as it is drawn now.
+  defp resolve_background(element, node, holding) do
+    node
+    |> held_refinements(holding || [])
+    |> Enum.reduce(element, fn {_state, refinement}, element ->
+      case refinement do
+        %{background: color} -> Map.put(element, :background, rgba(color))
+        _other -> element
+      end
+    end)
+  end
+
+  defp held_refinements(node, holding) do
+    node
+    |> states()
+    |> Enum.filter(fn {state, _refinement} -> GPUI.StateStyle.variant(state) in holding end)
+    |> Enum.sort_by(fn {state, _refinement} -> state_rank(state) end)
+  end
+
+  defp rgba({:rgb, rgb}), do: rgba({:rgba, rgb * 256 + 255})
+  defp rgba([unit, value]), do: rgba({unit, value})
+
+  defp rgba({:rgba, value}) do
+    <<r, g, b, a>> = <<value::32>>
+    Enum.map([r, g, b, a], &(&1 / 255))
+  end
+
+  defp interaction(element, nodes, by_index) do
+    node = nodes[element.index]
+
+    groups =
+      for {state, _refinement} <- states(node),
+          {kind, group} = group_state(state),
+          kind != nil,
+          ancestor = Enum.find(node.ancestors, &(style(nodes[&1])[:group] == group)),
+          kind in (get_in(by_index, [ancestor, :interaction]) || []),
+          do: GPUI.StateStyle.variant(state)
+
+    (element[:interaction] || []) ++ groups
+  end
+
+  defp group_state({:group_hover, name}), do: {"hover", name}
+  defp group_state({:group_active, name}), do: {"active", name}
+  defp group_state(:group_hover), do: {"hover", true}
+  defp group_state(:group_active), do: {"active", true}
+  defp group_state(_state), do: {nil, nil}
+
+  defp invisible?(index, nodes, held) do
+    node = nodes[index]
+    holding = held[index] || []
+
+    visibility =
+      node
+      |> held_refinements(holding)
+      |> Enum.reduce(style(node)[:visibility], fn {_state, refinement}, visibility ->
+        Map.get(refinement, :visibility, visibility)
+      end)
+
+    visibility == :hidden
+  end
+
+  defp state_rank({state, _group}), do: state_rank(state)
+  defp state_rank(state), do: Enum.find_index(@state_order, &(&1 == state))
+
+  defp states(node) do
+    case style(node)[:states] do
+      states when is_map(states) -> states
+      _none -> %{}
+    end
+  end
+
+  defp style(%{attrs: %{style: style}}) when is_list(style) or is_map(style), do: Map.new(style)
+  defp style(_node), do: %{}
+
   @doc "Whether `element` is `ancestor` or inside it in the rendered tree."
   def inside?(element, ancestor),
     do: element.index == ancestor.index or ancestor.index in element.ancestors
@@ -244,11 +352,40 @@ defmodule GPUI.Inspector.Model do
   # select (`owner`): each becomes a node of its own inside the select, numbered past the
   # tree's positions, with the option's attributes (`disabled`, and `selected` for the
   # application's value).
+  #
+  # An open popup menu (a text field's context menu, a dropdown menu's panel) is drawn
+  # outside the tree too: it is recorded with its own number as `index` and its items
+  # with that number as `owner`. The menu becomes a node of the window's root, its items
+  # nodes inside it.
   defp place_parts(elements, nodes) do
     next = (nodes |> Map.keys() |> Enum.max(fn -> -1 end)) + 1
 
+    {menus, next} =
+      elements
+      |> Enum.filter(&(&1.tag == "popup_menu"))
+      |> Enum.map_reduce(next, fn menu, index -> {{menu.index, index}, index + 1} end)
+
+    menus = Map.new(menus)
+    root = if is_map_key(nodes, 0), do: [0], else: []
+
     {elements, {nodes, _next}} =
       Enum.map_reduce(elements, {nodes, next}, fn
+        %{tag: "popup_menu"} = menu, {nodes, index} ->
+          at = menus[menu.index]
+          node = tree_node(:popup_menu, %{}, root, "")
+          {%{menu | index: at}, {Map.put(nodes, at, node), index}}
+
+        %{tag: "popup_menu_item", owner: owner} = item, {nodes, index}
+        when is_map_key(menus, owner) ->
+          attrs = %{disabled: "click" not in item.features}
+          node = tree_node(:popup_menu_item, attrs, [menus[owner] | root], item.label)
+          {%{item | index: index, owner: nil}, {Map.put(nodes, index, node), index + 1}}
+
+        %{tag: "popup_menu_item"} = item, {nodes, index} ->
+          # Its menu wasn't recorded (cut off): an item of no menu.
+          node = tree_node(:popup_menu_item, %{}, root, item.label)
+          {%{item | index: index, owner: nil}, {Map.put(nodes, index, node), index + 1}}
+
         %{owner: owner} = part, {nodes, index} when is_map_key(nodes, owner) ->
           select = nodes[owner]
           attrs = part_attrs(select.attrs, part[:value])
@@ -274,47 +411,6 @@ defmodule GPUI.Inspector.Model do
 
   ## Elements
 
-  # A scrolling container is recorded from inside its own scrolled content, so its origin
-  # moves with its scroll offset. Its clip, though, is its true bounds cut by the clip it
-  # sits in (its parent's): where an edge isn't cut, the clip's edge is the true one.
-  defp unscroll(%{clip: [cx, cy, cw, ch]} = element, nodes, elements, viewport) do
-    if "scroll" in element.features do
-      {px, py, pw, ph} = parent_clip(element, nodes, elements) || viewport
-
-      %{
-        element
-        | x: true_origin(cx, cw, px, pw, element.width, element.x),
-          y: true_origin(cy, ch, py, ph, element.height, element.y)
-      }
-    else
-      element
-    end
-  end
-
-  defp unscroll(element, _nodes, _elements, _viewport), do: element
-
-  defp parent_clip(element, nodes, elements) do
-    ancestors = get_in(nodes, [element.index, :ancestors]) || []
-    by_index = Map.new(elements, &{&1.index, &1})
-
-    Enum.find_value(ancestors, fn index ->
-      case by_index[index] do
-        %{clip: [x, y, w, h]} -> {x, y, w, h}
-        _ -> nil
-      end
-    end)
-  end
-
-  defp true_origin(clip_at, clip_size, parent_at, parent_size, size, recorded) do
-    cond do
-      clip_at > parent_at + 0.5 -> clip_at
-      clip_at + clip_size < parent_at + parent_size - 0.5 -> clip_at + clip_size - size
-      abs(clip_size - size) < 0.5 -> clip_at
-      # Cut on both sides by its parent: only the recorded origin is left.
-      true -> recorded
-    end
-  end
-
   defp enrich(element, nodes, viewport) do
     node = Map.get_lazy(nodes, element.index, fn -> tree_node(nil, %{}, [], "") end)
     attrs = node.attrs
@@ -326,9 +422,11 @@ defmodule GPUI.Inspector.Model do
     label = label(element, attrs)
 
     element
+    |> Map.delete(:scrollbar)
     |> Map.merge(%{
       # Text runs and images are laid out without their id; the tree has it.
       id: element.id || attrs[:id],
+      scroll: scroll(element),
       type: type,
       attrs: attrs,
       ancestors: node.ancestors,
@@ -349,9 +447,25 @@ defmodule GPUI.Inspector.Model do
       live: attrs[:accessibility_live],
       value: value(element, attrs),
       editable: editable(type, disabled, attrs),
-      focused: focused(element, type)
+      focused: focused(element, type),
+      pan_zoom: pan_zoom(element[:pan_zoom])
     })
   end
+
+  # A pan/zoom viewport's view as it is drawn (`GPUI.UI.pan_zoom/1`).
+  defp pan_zoom([pan_x, pan_y, scale, zoom]),
+    do: %{pan_x: pan_x, pan_y: pan_y, scale: scale, zoom: zoom}
+
+  defp pan_zoom(_none), do: nil
+
+  # A scroll container's offset and how far it can scroll (`[x, y]` window points each),
+  # and its scrollbar's thumb `[x, y, width, height]` while one is drawn.
+  defp scroll(%{scroll: [x, y, max_x, max_y]} = element) do
+    %{offset: [x, y], max: [max_x, max_y], thumb: element[:scrollbar]}
+    |> Map.reject(fn {_key, value} -> is_nil(value) end)
+  end
+
+  defp scroll(_element), do: nil
 
   defp label(element, attrs) do
     element[:label] || attrs[:accessibility_label] || attrs[:label] || attrs[:title] ||
@@ -495,7 +609,9 @@ defmodule GPUI.Inspector.Model do
       above ->
         above
 
-      model.dialogs != [] and not in_dialog?(model, element) ->
+      # An open popup menu is drawn over everything, an open dialog too.
+      model.dialogs != [] and not in_dialog?(model, element) and
+          element[:type] not in [:popup_menu, :popup_menu_item] ->
         dialog = hd(model.dialogs)
 
         %{

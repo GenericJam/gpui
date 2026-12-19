@@ -1,4 +1,4 @@
-use crate::{DevicePixels, Pixels, Result, SharedString, Size, size};
+use crate::{size, DevicePixels, Pixels, Result, SharedString, Size};
 use smallvec::SmallVec;
 
 use image::{Delay, Frame};
@@ -84,6 +84,51 @@ impl RenderImage {
                 size(width.into(), height.into())
             })
             .unwrap_or_default()
+    }
+
+    // GPUI-ELIXIR PATCH: atlas edge texels. Linear filtering must clamp at the image's
+    // edge, not sample the shared atlas texture's neighbouring texels. The upload is the
+    // image with its edge pixels repeated one texel around it; `Window::paint_image`
+    // paints only the inner tile, so the display size and UVs are unchanged. Public so
+    // `gpui_nif` can unit-test it (`src/atlas_edge_tests.rs`).
+    /// The frame's size and RGBA bytes as uploaded to the sprite atlas: the image with
+    /// its edge pixels repeated one texel around it. `None` for a missing or empty frame.
+    pub fn atlas_data(&self, frame_index: usize) -> Option<(Size<DevicePixels>, Vec<u8>)> {
+        let frame = self.data.get(frame_index)?.buffer();
+        let width = frame.width() as usize;
+        let height = frame.height() as usize;
+        if width == 0 || height == 0 {
+            return None;
+        }
+        // An image at the texture limit already spans the atlas edge, where the sampler
+        // clamps; it gets only the room that is left for its repeated edge.
+        const TEXTURE_LIMIT: usize = 16_384;
+        let atlas_width = width + TEXTURE_LIMIT.saturating_sub(width).min(2);
+        let atlas_height = height + TEXTURE_LIMIT.saturating_sub(height).min(2);
+        let left = (atlas_width - width) / 2;
+        let top = (atlas_height - height) / 2;
+        let stride = atlas_width * 4;
+        let mut padded = vec![0; stride * atlas_height];
+        for row in 0..atlas_height {
+            let source_row = row.saturating_sub(top).min(height - 1);
+            let source = &frame.as_raw()[source_row * width * 4..(source_row + 1) * width * 4];
+            let target = &mut padded[row * stride..(row + 1) * stride];
+            let start = left * 4;
+            target[start..start + source.len()].copy_from_slice(source);
+            if left > 0 {
+                target[..4].copy_from_slice(&source[..4]);
+            }
+            if atlas_width > left + width {
+                target[stride - 4..].copy_from_slice(&source[source.len() - 4..]);
+            }
+        }
+        Some((
+            size(
+                DevicePixels(atlas_width as i32),
+                DevicePixels(atlas_height as i32),
+            ),
+            padded,
+        ))
     }
 
     /// Get the size of this image, in pixels for display, adjusted for the scale factor.

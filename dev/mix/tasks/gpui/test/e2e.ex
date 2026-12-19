@@ -25,6 +25,7 @@ defmodule Mix.Tasks.Gpui.Test.E2e do
     {"agent tooling", ~w(apps/gpui_dev/test/e2e)},
     {"native controls and examples", ~w(
        apps/gpui_native/test/e2e/gpui/native/a11y_test.exs
+       apps/gpui_native/test/e2e/gpui/native/click_target_inspector_test.exs
        apps/gpui_native/test/e2e/gpui/native/clock_test.exs
        apps/gpui_native/test/e2e/gpui/native/code_viewer_test.exs
        apps/gpui_native/test/e2e/gpui/native/components_test.exs
@@ -40,9 +41,11 @@ defmodule Mix.Tasks.Gpui.Test.E2e do
        apps/gpui_native/test/e2e/gpui/native/interactivity_test.exs
        apps/gpui_native/test/e2e/gpui/native/lifecycle_test.exs
        apps/gpui_native/test/e2e/gpui/native/menus_test.exs
+       apps/gpui_native/test/e2e/gpui/native/pan_zoom_test.exs
        apps/gpui_native/test/e2e/gpui/native/perf_video_test.exs
        apps/gpui_native/test/e2e/gpui/native/record_test.exs
        apps/gpui_native/test/e2e/gpui/native/screenshot_compare_test.exs
+       apps/gpui_native/test/e2e/gpui/native/scroll_test.exs
        apps/gpui_native/test/e2e/gpui/native/text_fields_test.exs
        apps/gpui_native/test/e2e/gpui/native/focus_events_test.exs
        apps/gpui_native/test/e2e/gpui/native/headless_no_display_test.exs

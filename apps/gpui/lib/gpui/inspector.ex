@@ -25,6 +25,15 @@ defmodule GPUI.Inspector do
   `value` (inputs and selects), `focused`, `editable`, its `role` and accessible `name`.
   `aria_snapshot/2` gives the same as a compact accessibility tree.
 
+  An element with state styles (`GPUI.StateStyle`) lists them in `states` (each state's
+  Tailwind variant to what it paints: `%{"hover" => %{background: "#f1f5f9"}}`), and it
+  and a `group` list the states that hold now in `interaction`: `hover`, `active`,
+  `focus`, `focus-visible`, `focus-within`, and `group-hover` / `group-active` (with
+  `/name` for a named group). An element a state hides (`invisible`, or `visibility:
+  :hidden`), or that is inside one, is not `visible`. `hover/3`, `down/3` and `up/3`, Tab
+  (`press/3`) and `focus/3` drive those states; `expect/4` asserts them with
+  `interaction:`.
+
   ## Actions wait until they can act
 
   Before acting on an element target, an action waits (up to `:timeout` ms, 5000 by
@@ -67,7 +76,19 @@ defmodule GPUI.Inspector do
 
   @pointer_checks [:visible, :stable, :enabled, :receives]
   @hover_checks [:visible, :stable, :receives]
-  @state_keys [:role, :name, :visible, :enabled, :checked, :selected, :value, :focused, :editable]
+  @state_keys [
+    :role,
+    :name,
+    :visible,
+    :enabled,
+    :checked,
+    :selected,
+    :value,
+    :focused,
+    :editable,
+    :states,
+    :interaction
+  ]
 
   @typedoc "An element id, label or text, a window point, or a selector (`GPUI.Inspector.Locator`)."
   @type target :: Locator.t()
@@ -135,7 +156,11 @@ defmodule GPUI.Inspector do
   the tree), `tag`, `x`, `y`, `width`, `height`, paint `order` (later is drawn over
   earlier), `features` (`click`, `drag_source`, `drop_target`, `pointer`, `focus`,
   `scroll`), `role`, `name`, `label`, `text`, and state: `visible`, `enabled`, `checked`,
-  `selected`, `value`, `focused`, `editable` (each when it applies).
+  `selected`, `value`, `focused`, `editable` (each when it applies), and state styles:
+  `states` and `interaction` (see "Elements and their state"). A scrollable area (a
+  `<scroll>`) has `scroll`: its `offset` (how far its content is scrolled) and `max` (how
+  far it can be), `[x, y]` in points, and its scrollbar's `thumb` `[x, y, width, height]`
+  while one is drawn (drag it to scroll).
   """
   @spec layout(GenServer.server(), keyword()) :: map()
   def layout(runtime, opts \\ []) do
@@ -886,27 +911,186 @@ defmodule GPUI.Inspector do
     end)
   end
 
-  @doc "Scrolls by `{dx, dy}` points with the pointer over `target` (positive `dy` scrolls down)."
+  @doc """
+  Scrolls by `{dx, dy}` points with the pointer over `target` (positive `dy` scrolls down).
+  `modifiers:` are held while the wheel turns: with `["primary"]` (or `["ctrl"]`) the
+  wheel zooms a pan/zoom viewport (`GPUI.UI.pan_zoom/1`) around the pointer, in for a
+  negative `dy`, as Ctrl or Cmd with the wheel does; without, it pans it.
+
+  Over a scrollable area (a `<scroll>`; see the `scroll` of `layout/2`'s elements) it
+  checks where the wheel took it: `scrolled` gives its `target`, `offset`, `max` and how
+  far it `moved` (`[0, 0]` when it was already at that end). It raises when the area
+  could scroll that way but its offset didn't follow: it didn't move, or not by
+  `{dx, dy}` (as far as its content goes).
+  """
   @spec scroll(GenServer.server(), target(), {number(), number()}, keyword()) :: map()
   def scroll(runtime, target, {dx, dy}, opts \\ []) do
     window_id = window_id(runtime, opts)
-    {_element, point, _model} = locate!(runtime, window_id, target, [], opts)
+    {_element, point, model} = locate!(runtime, window_id, target, [], opts)
+    modifiers = Keyword.get(opts, :modifiers, [])
 
-    act(runtime, window_id, %{point: Tuple.to_list(point)}, fn ->
+    # The areas the wheel reaches, innermost first: a pan/zoom viewport takes it first.
+    areas =
+      model
+      |> Model.stack(point)
+      |> Enum.take_while(&("pan_zoom" not in &1.features))
+      |> Enum.filter(& &1[:scroll])
+
+    result =
+      act(runtime, window_id, %{point: Tuple.to_list(point)}, fn ->
+        input!(runtime, window_id, :move, point)
+
+        input!(runtime, window_id, :scroll, point,
+          delta_x: -dx,
+          delta_y: -dy,
+          modifiers: modifiers
+        )
+      end)
+
+    if areas == [] do
+      result
+    else
+      now = Map.new(model(runtime, window_id).elements, &{&1.index, &1})
+      Map.put(result, :scrolled, scrolled!(areas, now, {dx, dy}))
+    end
+  end
+
+  # Where the wheel took the areas under the pointer: the innermost one that moved must be
+  # where the delta takes it, and one that didn't move must have had no room to. A
+  # `<scroll>` scrolls vertically only; a sideways turn of the wheel scrolls it too.
+  defp scrolled!(areas, now, {dx, dy}) do
+    outcomes =
+      for area <- areas, %{scroll: %{} = after_scroll} <- [now[area.index]] do
+        %{offset: [x, y], max: [_max_x, max_y]} = area.scroll
+        {area, after_scroll, [x, clamp(y + if(dy == 0, do: dx, else: dy), max_y)]}
+      end
+
+    moved = Enum.find(outcomes, fn {area, now, _to} -> now.offset != area.scroll.offset end)
+    stuck = Enum.find(outcomes, fn {area, _now, to} -> not near?(area.scroll.offset, to) end)
+
+    case {moved, stuck, outcomes} do
+      {{area, now, expected}, _stuck, _outcomes} ->
+        unless near?(now.offset, expected) do
+          raise ArgumentError,
+                "scrolling #{Model.describe(area)} by #{inspect([dx, dy])} from " <>
+                  "#{inspect(area.scroll.offset)} took it to #{inspect(now.offset)}, " <>
+                  "not #{inspect(expected)} (it scrolls up to #{inspect(now.max)})"
+        end
+
+        scrolled(area, now)
+
+      {nil, {area, now, expected}, _outcomes} ->
+        raise ArgumentError,
+              "scrolling #{Model.describe(area)} by #{inspect([dx, dy])} left it at " <>
+                "#{inspect(now.offset)}; it should have reached #{inspect(expected)}"
+
+      {nil, nil, [{area, now, _expected} | _rest]} ->
+        scrolled(area, now)
+
+      {nil, nil, []} ->
+        nil
+    end
+  end
+
+  defp scrolled(area, now) do
+    %{
+      target: Model.describe(area),
+      offset: now.offset,
+      max: now.max,
+      moved: Enum.zip_with(now.offset, area.scroll.offset, &(&1 - &2))
+    }
+  end
+
+  defp clamp(value, max), do: value |> max(0) |> min(max)
+
+  defp near?(offsets, expected),
+    do: offsets |> Enum.zip_with(expected, &(abs(&1 - &2) <= 1)) |> Enum.all?()
+
+  @doc """
+  Pinches on `target` as two fingers on a trackpad do, magnifying by `factor` (2.0 doubles
+  the size, 0.5 halves it) around the pointer: the pinch starts, changes in `:steps`
+  steps (default 1, a frame apart) and ends, or with `cancel: true` is cancelled after its
+  steps, which puts a pan/zoom viewport (`GPUI.UI.pan_zoom/1`) back where the pinch
+  started. Aim at a point of the content to zoom around it: `[x, y]` is a target.
+
+  `factor` may also be a list: the magnification of each step in turn (`[2.0, 0.5]`
+  spreads the fingers, then brings them back), as a recorded pinch replays. A viewport
+  that reaches its largest or smallest zoom stops there during a step, so a pinch that
+  turns back at a limit ends elsewhere than one by the product of its steps.
+
+  Returns the result of an action and, when the target is a pan/zoom viewport, its view
+  after the pinch (`pan_zoom`).
+  """
+  @spec pinch(GenServer.server(), target(), number() | [number()], keyword()) :: map()
+  def pinch(runtime, target, factor, opts \\ []) do
+    moves = pinch_moves!(factor, max(Keyword.get(opts, :steps, 1), 1))
+    window_id = window_id(runtime, opts)
+    {element, point, model} = locate!(runtime, window_id, target, @hover_checks, opts)
+    held = [modifiers: Keyword.get(opts, :modifiers, [])]
+    last = if Keyword.get(opts, :cancel, false) == true, do: "cancel", else: "end"
+
+    runtime
+    |> act(window_id, Map.put(aimed(element, point, model), :factor, factor), fn ->
       input!(runtime, window_id, :move, point)
-      input!(runtime, window_id, :scroll, point, delta_x: -dx, delta_y: -dy)
+      input!(runtime, window_id, :pinch, point, [key: "start", delta_x: 0] ++ held)
+
+      for move <- moves do
+        input!(runtime, window_id, :pinch, point, [key: "move", delta_x: move - 1] ++ held)
+        settle_frame(runtime, window_id, 16)
+      end
+
+      input!(runtime, window_id, :pinch, point, [key: last, delta_x: 0] ++ held)
     end)
+    |> with_view(runtime, window_id, point)
+  end
+
+  # The magnification of each step of a pinch.
+  defp pinch_moves!(factor, steps) when is_number(factor) and factor > 0,
+    do: List.duplicate(:math.pow(factor, 1 / steps), steps)
+
+  defp pinch_moves!([_ | _] = factors, _steps) do
+    if Enum.all?(factors, &(is_number(&1) and &1 > 0)),
+      do: factors,
+      else: bad_pinch!(factors)
+  end
+
+  defp pinch_moves!(factor, _steps), do: bad_pinch!(factor)
+
+  defp bad_pinch!(factor),
+    do:
+      raise(
+        ArgumentError,
+        "pinch needs a factor greater than 0 or a list of them, got: #{inspect(factor)}"
+      )
+
+  # The view of the pan/zoom viewport under `point` after an action on it.
+  defp with_view(result, runtime, window_id, point) do
+    model = model(runtime, window_id)
+
+    case model |> Model.stack(point) |> Enum.find(& &1[:pan_zoom]) do
+      nil -> result
+      viewport -> Map.put(result, :pan_zoom, viewport.pan_zoom)
+    end
   end
 
   @doc """
-  Scrolls the scrollable areas holding `target` until it is in view; returns its bounds
-  and whether it is `visible`.
+  Scrolls the scrollable areas holding `target` until it is in view; returns its bounds,
+  whether it is `visible` and, inside a scrollable area that reports it, `scrolled`: that
+  area's `target`, `offset` and `max`.
   """
   @spec scroll_to(GenServer.server(), target(), keyword()) :: map()
   def scroll_to(runtime, target, opts \\ []) do
     window_id = window_id(runtime, opts)
-    {element, _point, _model} = locate!(runtime, window_id, target, [:visible], opts)
-    %{target: Model.describe(element), bounds: bounds(element), visible: element.visible}
+    {element, _point, model} = locate!(runtime, window_id, target, [:visible], opts)
+    result = %{target: Model.describe(element), bounds: bounds(element), visible: element.visible}
+
+    case Model.scroll_area(model, element) do
+      %{scroll: %{offset: offset, max: max}} = area ->
+        Map.put(result, :scrolled, %{target: Model.describe(area), offset: offset, max: max})
+
+      _none ->
+        result
+    end
   end
 
   @doc ~S"""
@@ -1746,10 +1930,14 @@ defmodule GPUI.Inspector do
     * `text: pattern` - its text (a text run's, else the text inside it, else its label)
       contains `pattern` (case-insensitive), equals it with `exact: true`, or matches a
       `/regex/`;
-    * `value: value` - an input's or select's value;
+    * `value: value` - an input's or select's value, a pan/zoom viewport's zoom
+      (`"150%"`);
     * `visible: boolean`, `hidden: true` (absent counts as hidden);
     * `enabled: boolean`, `disabled: true`;
     * `checked: boolean`, `focused: boolean`;
+    * `interaction: state` - the element's state `state` holds now (`"hover"`,
+      `"active"`, `"focus-visible"`, `"group-hover/row"`...; see `interaction` in
+      "Elements and their state"), or a list of states that all hold; `[]` for none;
     * `count: n` - how many elements `target` matches;
     * `assigns: path, equals: value` - the root assigns at `path` (a list of keys)
       equal `value` (`target` is ignored; pass nil);
@@ -1904,8 +2092,8 @@ defmodule GPUI.Inspector do
     end
   end
 
-  @assertions ~w(text value visible hidden enabled disabled checked focused count assigns
-                 tab_order a11y announced perf)a
+  @assertions ~w(text value visible hidden enabled disabled checked focused interaction count
+                 assigns tab_order a11y announced perf)a
   @screenshot_options ~w(screenshot max_diff_pixels max_diff_pixel_ratio threshold mask
                          animations caret update dir)a
 
@@ -1953,6 +2141,17 @@ defmodule GPUI.Inspector do
 
   defp holds(:value, value, target, _exact),
     do: {state(target, :value), &(comparable(&1) == comparable(value))}
+
+  defp holds(:interaction, states, target, _exact) do
+    wanted = states |> List.wrap() |> Enum.map(&to_string/1)
+
+    holds? = fn held ->
+      held = held || []
+      if wanted == [], do: held == [], else: wanted -- held == []
+    end
+
+    {state(target, :interaction), holds?}
+  end
 
   defp holds(key, value, target, _exact) when key in [:enabled, :checked, :focused],
     do: {state(target, key), &(&1 == value)}

@@ -2305,6 +2305,10 @@ impl Interactivity {
             || self.tracked_focus_handle.is_some()
             || self.hover_style.is_some()
             || self.group_hover_style.is_some()
+            // GPUI-ELIXIR PATCH: pressed styles need the hitbox their press is hit-tested
+            // against; an element with only `active`/`group_active` styles had none.
+            || self.active_style.is_some()
+            || self.group_active_style.is_some()
             || self.hover_listener.is_some()
             || !self.mouse_up_listeners.is_empty()
             || !self.mouse_pressure_listeners.is_empty()
@@ -2418,6 +2422,14 @@ impl Interactivity {
                 self.paint_hover_group_handler(window, cx);
 
                 if style.visibility == Visibility::Hidden {
+                    // GPUI-ELIXIR PATCH: a hidden element still follows its group's press,
+                    // so `group_active` can show it (`invisible group-active:visible`).
+                    if self.group_active_style.is_some()
+                        && let (Some(hitbox), Some(element_state)) =
+                            (hitbox, element_state.as_mut())
+                    {
+                        self.paint_active_listeners(hitbox, element_state, window, cx);
+                    }
                     return ((), element_state);
                 }
 
@@ -3103,6 +3115,20 @@ impl Interactivity {
                 );
             }
 
+            self.paint_active_listeners(hitbox, element_state, window, cx);
+        }
+    }
+
+    // GPUI-ELIXIR PATCH: the pressed-state listeners, split out of `paint_mouse_listeners`
+    // so a hidden element (painted no further) can follow its group's press too.
+    fn paint_active_listeners(
+        &self,
+        hitbox: &Hitbox,
+        element_state: &mut InteractiveElementState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        {
             // We unconditionally bind both the mouse up and mouse down active state handlers
             // Because we might not get a chance to render a frame before the mouse up event arrives.
             let active_state = element_state

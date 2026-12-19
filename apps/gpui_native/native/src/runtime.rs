@@ -55,7 +55,7 @@ pub(crate) struct RuntimeState {
     #[cfg(feature = "real-gpui")]
     pub(crate) refocusing: Mutex<std::collections::HashSet<(u64, String)>>,
     #[cfg(feature = "real-gpui")]
-    pub(crate) element_bounds: Mutex<HashMap<(u64, String), crate::event::ElementBoundsGeometry>>,
+    pub(crate) element_bounds: Mutex<crate::element::event::BoundsCache>,
     #[cfg(feature = "real-gpui")]
     pub(crate) item_drag_hover: Mutex<HashMap<u64, crate::element::item_drag::ItemDragHover>>,
     /// The drop target under the pointer in the mouse move being handled: nested targets
@@ -114,7 +114,7 @@ impl RuntimeState {
             #[cfg(feature = "real-gpui")]
             refocusing: Mutex::new(std::collections::HashSet::new()),
             #[cfg(feature = "real-gpui")]
-            element_bounds: Mutex::new(HashMap::new()),
+            element_bounds: Mutex::new(crate::element::event::BoundsCache::default()),
             #[cfg(feature = "real-gpui")]
             item_drag_hover: Mutex::new(HashMap::new()),
             #[cfg(feature = "real-gpui")]

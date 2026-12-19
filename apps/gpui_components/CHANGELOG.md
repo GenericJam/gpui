@@ -4,6 +4,13 @@
 
 ### Added
 
+- `UI.pan_zoom`: a controlled pan/zoom viewport around one content element, for a
+  scanned page or an image. The wheel, trackpad and dragging pan it; a pinch,
+  Ctrl/Cmd + wheel and a double-click (fitted view ↔ actual size) zoom it around the
+  pointer, between `min_scale` and `max_scale`. `fit` (`contain`, `scale_down`, `width`,
+  `none`) and `fit_padding` say what the fitted view shows. The view (`pan_x`, `pan_y`,
+  `scale`) is the app's; `phx-change` sends `[pan_x, pan_y, scale, zoom]`. It reads as a
+  group with its zoom (`"150%"`) as its value.
 - `UI.input` `newlines={false}` (with `multiline`): a field that wraps but never takes
   a line break, for names and titles. Shift+Enter submits like Enter, and line breaks
   that arrive in pasted, dropped or composed text become spaces (a CRLF one space).

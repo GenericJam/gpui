@@ -6,9 +6,12 @@ defmodule GPUI.Codegen.Native.StyleAdapterTest do
   test "converts every schema-owned style field exactly once" do
     source = GPUI.Codegen.Native.StyleAdapter.items() |> Rust.render_all()
 
-    for spec <- GPUI.Schema.style_specs() do
+    for spec <- GPUI.Schema.style_specs(), spec.type != :states do
       assert [_assignment] = Regex.scan(~r/style\.#{spec.field} = wire\.#{spec.field}/, source)
     end
+
+    # State styles are interactivity the native containers apply: no core field.
+    refute source =~ "style.states"
 
     assert source =~ "gpui_core::style_wire::length"
     assert source =~ "gpui_core::style_wire::definite_length"

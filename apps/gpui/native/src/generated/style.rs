@@ -64,4 +64,6 @@ pub struct Style {
     pub border_radius: Option<f32>,
     pub border_width: Option<f32>,
     pub border_color: Option<u32>,
+    pub visibility: Option<String>,
+    pub group: Option<String>,
 }

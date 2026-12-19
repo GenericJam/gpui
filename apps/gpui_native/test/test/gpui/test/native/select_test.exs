@@ -121,4 +121,36 @@ defmodule GPUI.Test.Native.SelectTest do
     pick_beyond_the_box(ui, 60)
     refute_receive {:gpui, ^ui, {:event, %{type: :change, event: "kind_changed"}}}, 300
   end
+
+  defmodule SizedFieldsView do
+    use GPUI.View
+
+    @impl GPUI.View
+    def render(_assigns) do
+      ~GPUI"""
+      <div class="flex flex-col gap-4 w-[400px]">
+        <GPUI.UI.select id="plan" label="Plan" value="a" options={[%{label: "A", value: "a"}]}
+          class="w-[260px]" phx-change="changed" />
+        <GPUI.UI.input id="name" label="Name" value="Ada" class="w-[260px]" phx-change="changed" />
+        <GPUI.UI.combobox id="city" label="City" value="a" options={[%{label: "A", value: "a"}]}
+          class="w-[260px]" phx-change="changed" />
+        <GPUI.UI.input id="half" label="Half" value="" class="w-1/2" phx-change="changed" />
+      </div>
+      """
+    end
+  end
+
+  # The layout slot is the visible box, not the parent's width: what the inspector
+  # reports as bounds and click point is the control.
+  test "select, input and combobox take the width set on them", %{ui: ui} do
+    render(ui, SizedFieldsView, [])
+    settle(ui)
+
+    for id <- ["plan", "name", "city"] do
+      assert %{width: 260.0} = bounds(ui, id), id
+    end
+
+    # A fraction of the parent's width, applied once.
+    assert %{width: 200.0} = bounds(ui, "half")
+  end
 end

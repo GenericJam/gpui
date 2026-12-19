@@ -14,6 +14,7 @@ pub enum GeneratedComponentKind {
     PaintComponent,
     DropTargetComponent,
     SplitComponent,
+    PanZoomComponent,
     ButtonComponent,
     ProgressComponent,
     PopoverComponent,
@@ -488,6 +489,11 @@ pub(crate) struct ContainerNode {
     pub(crate) item_drop: Option<String>,
     pub(crate) pointer: Option<String>,
     pub(crate) title: Option<String>,
+    pub(crate) scroll: Option<String>,
+    pub(crate) scrollbar: bool,
+    pub(crate) scroll_request: u64,
+    pub(crate) scroll_top: Option<f64>,
+    pub(crate) scroll_to: Option<String>,
 }
 #[derive(Clone, Debug)]
 #[cfg(feature = "real-gpui")]
@@ -742,6 +748,15 @@ pub(crate) fn decode_container_node<'a>(
             item_drop: string_attr(term, atoms::phx_item_drop()),
             pointer: string_attr(term, atoms::phx_pointer()),
             title: non_empty_string_attr(term, atoms::title()),
+            scroll: string_attr(term, atoms::phx_scroll()),
+            scrollbar: component_bool_attr(term, atoms::scrollbar())?.unwrap_or(true),
+            scroll_request: component_non_negative_integer_attr(
+                    term,
+                    atoms::scroll_request(),
+                )?
+                .unwrap_or(0),
+            scroll_top: component_number_attr(term, atoms::scroll_top())?,
+            scroll_to: non_empty_string_attr(term, atoms::scroll_to()),
         }),
     )
 }
@@ -1068,6 +1083,9 @@ pub(crate) struct StyleAttrs {
     pub(crate) border_radius: Option<f32>,
     pub(crate) border_width: Option<f32>,
     pub(crate) border_color: Option<u32>,
+    pub(crate) visibility: Option<String>,
+    pub(crate) group: Option<String>,
+    pub(crate) states: Option<StateStyles>,
 }
 #[cfg(feature = "real-gpui")]
 pub(crate) fn full_length() -> gpui::DefiniteLength {
@@ -1424,6 +1442,24 @@ pub(crate) fn apply_generated_style_attr<'a>(
             let value = color_value(term);
             let valid = value.is_some();
             attrs.border_color = value;
+            valid
+        }
+        value if value == atoms::visibility() => {
+            let value = atom_string(term);
+            let valid = value.is_some();
+            attrs.visibility = value;
+            valid
+        }
+        value if value == atoms::group() => {
+            let value = group_value(term);
+            let valid = value.is_some();
+            attrs.group = value;
+            valid
+        }
+        value if value == atoms::states() => {
+            let value = states_value(term);
+            let valid = value.is_some();
+            attrs.states = value;
             valid
         }
         _ => false,
@@ -1868,6 +1904,15 @@ pub(crate) fn apply_generated_render_styles(
     match style.border_color {
         Some(value) => {
             element = element.border_color(gpui::rgba(value));
+        }
+        _ => {}
+    };
+    match style.visibility.as_deref() {
+        Some("visible") => {
+            element = element.visible();
+        }
+        Some("hidden") => {
+            element = element.invisible();
         }
         _ => {}
     };
@@ -2454,6 +2499,59 @@ pub(crate) fn decode_generated_split_component<'a>(
                 atoms::resize_request(),
             )?
             .unwrap_or(0),
+        children: decode_children(term)?,
+        change: component_string_attr(term, atoms::phx_change())?,
+    })
+}
+#[derive(Clone, Debug)]
+#[cfg(feature = "real-gpui")]
+#[allow(dead_code)]
+pub(crate) struct PanZoomComponentNode {
+    pub(crate) style: StyleAttrs,
+    pub(crate) id: String,
+    pub(crate) label: String,
+    pub(crate) content_width: f64,
+    pub(crate) content_height: f64,
+    pub(crate) pan_x: f64,
+    pub(crate) pan_y: f64,
+    pub(crate) scale: f64,
+    pub(crate) min_scale: f64,
+    pub(crate) max_scale: f64,
+    pub(crate) fit: Option<String>,
+    pub(crate) fit_padding: f64,
+    pub(crate) children: Vec<ElementNode>,
+    pub(crate) change: Option<String>,
+}
+#[cfg(feature = "real-gpui")]
+#[allow(clippy::redundant_field_names)]
+#[allow(clippy::useless_vec)]
+pub(crate) fn decode_generated_pan_zoom_component<'a>(
+    term: Term<'a>,
+) -> NifResult<PanZoomComponentNode> {
+    Ok(PanZoomComponentNode {
+        style: decode_style(term)?,
+        id: component_required_string_attr(term, atoms::id())?,
+        label: component_required_string_attr(term, atoms::label())?,
+        content_width: component_positive_number_attr(term, atoms::content_width())?
+            .unwrap_or(1.0),
+        content_height: component_positive_number_attr(term, atoms::content_height())?
+            .unwrap_or(1.0),
+        pan_x: component_number_attr(term, atoms::pan_x())?.unwrap_or(0.0),
+        pan_y: component_number_attr(term, atoms::pan_y())?.unwrap_or(0.0),
+        scale: component_positive_number_attr(term, atoms::scale())?.unwrap_or(1.0),
+        min_scale: component_positive_number_attr(term, atoms::min_scale())?
+            .unwrap_or(0.25),
+        max_scale: component_positive_number_attr(term, atoms::max_scale())?
+            .unwrap_or(10.0),
+        fit: match component_enum_attr(
+            term,
+            atoms::fit(),
+            &vec!["contain", "scale_down", "width", "none"],
+        )? {
+            Some(value) => Some(value),
+            None => Some("contain".to_string()),
+        },
+        fit_padding: component_number_attr(term, atoms::fit_padding())?.unwrap_or(0.0),
         children: decode_children(term)?,
         change: component_string_attr(term, atoms::phx_change())?,
     })
@@ -3959,6 +4057,7 @@ pub(crate) enum ElementNode {
     PaintComponent(PaintComponentNode),
     DropTargetComponent(DropTargetComponentNode),
     SplitComponent(SplitComponentNode),
+    PanZoomComponent(PanZoomComponentNode),
     ButtonComponent(ButtonComponentNode),
     ProgressComponent(ProgressComponentNode),
     PopoverComponent(PopoverComponentNode),
@@ -4024,6 +4123,7 @@ pub enum GeneratedElementTag {
     UiPaint,
     UiDropTarget,
     UiSplit,
+    UiPanZoom,
     UiButton,
     UiProgress,
     UiPopover,
@@ -4088,6 +4188,7 @@ pub fn decode_generated_element_tag(tag: &str) -> GeneratedElementTag {
         "ui_paint" => GeneratedElementTag::UiPaint,
         "ui_drop_target" => GeneratedElementTag::UiDropTarget,
         "ui_split" => GeneratedElementTag::UiSplit,
+        "ui_pan_zoom" => GeneratedElementTag::UiPanZoom,
         "ui_button" => GeneratedElementTag::UiButton,
         "ui_progress" => GeneratedElementTag::UiProgress,
         "ui_popover" => GeneratedElementTag::UiPopover,
@@ -4153,6 +4254,7 @@ pub fn generated_component_kind(tag: GeneratedElementTag) -> GeneratedComponentK
         GeneratedElementTag::UiPaint => GeneratedComponentKind::PaintComponent,
         GeneratedElementTag::UiDropTarget => GeneratedComponentKind::DropTargetComponent,
         GeneratedElementTag::UiSplit => GeneratedComponentKind::SplitComponent,
+        GeneratedElementTag::UiPanZoom => GeneratedComponentKind::PanZoomComponent,
         GeneratedElementTag::UiButton => GeneratedComponentKind::ButtonComponent,
         GeneratedElementTag::UiProgress => GeneratedComponentKind::ProgressComponent,
         GeneratedElementTag::UiPopover => GeneratedComponentKind::PopoverComponent,
@@ -4268,6 +4370,10 @@ pub(crate) fn decode_generated_element_node<'a>(
         GeneratedComponentKind::SplitComponent => {
             decode_generated_split_component(term)
                 .map(|node| ElementNode::SplitComponent(node))
+        }
+        GeneratedComponentKind::PanZoomComponent => {
+            decode_generated_pan_zoom_component(term)
+                .map(|node| ElementNode::PanZoomComponent(node))
         }
         GeneratedComponentKind::ButtonComponent => {
             decode_generated_button_component(term)
@@ -4465,6 +4571,9 @@ pub(crate) fn render_generated_component_node(
         }
         ElementNode::SplitComponent(node) => {
             element::component::split::render(node, context)
+        }
+        ElementNode::PanZoomComponent(node) => {
+            element::component::pan_zoom::render(element_id, node, context)
         }
         ElementNode::ButtonComponent(node) => {
             element::component::controls::render_button_component(node, context)

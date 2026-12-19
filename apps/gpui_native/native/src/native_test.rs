@@ -207,6 +207,8 @@ fn initialize(
 ) -> TestSession {
     let mut app = gpui::TestAppContext::single();
     app.update(gpui_component::init);
+    // The primitive text input's keys, as the runtime binds them.
+    app.update(crate::bind_input_keys);
     let runtime = Arc::new(crate::runtime::RuntimeState::new());
     let state = Arc::new(
         crate::WindowState::new(ElementNode::empty_root(), commands)
@@ -359,6 +361,7 @@ pub(crate) fn start(
 
     std::thread::Builder::new()
         .name("gpui-native-test".to_string())
+        .stack_size(crate::decode::TREE_STACK_SIZE)
         .spawn(move || {
             let ready_after_panic = ready.clone();
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {

@@ -259,6 +259,38 @@ multiple view updates, install the raster once and render a reference:
 Resource references avoid copying the complete pixel payload through each later
 snapshot and work across local and remote displays.
 
+### Panning and zooming a page or image
+
+`UI.pan_zoom` shows one content element (a scanned page, a photo) fitted to its
+bounds and lets the user pan it with the wheel, the trackpad or by dragging, and zoom
+it around the pointer with a pinch, with Ctrl or Cmd and the wheel, or with a
+double-click, which goes from the fitted view to actual size and back. Give it the
+content's own size; the view is the app's, so keep what `phx-change` sends:
+
+```elixir
+<UI.pan_zoom id="page" label="Scanned page" class="w-full h-full"
+  content_width={raster.width} content_height={raster.height} fit="contain" fit_padding={16}
+  pan_x={assigns.pan_x} pan_y={assigns.pan_y} scale={assigns.scale}
+  phx-change="page_view">
+  <img raster={GPUI.ResourceRef.new("page", :raster)} label="Page 1" class="w-full h-full" />
+</UI.pan_zoom>
+```
+
+```elixir
+def handle_event("page_view", %{value: [pan_x, pan_y, scale, zoom]}, assigns),
+  do: {:noreply, %{assigns | pan_x: pan_x, pan_y: pan_y, scale: scale, zoom: zoom}}
+```
+
+`scale` is relative to the fitted view (`1.0` is fitted, and `min_scale` /
+`max_scale` bound it); `zoom` is the size on screen against the content's own (`1.0`
+is actual size), for a "150%" label. `fit` chooses the fitted view: `"contain"` (the
+whole content), `"scale_down"` (the same, never enlarged), `"width"` (a page read from
+its top) or `"none"` (actual size). Setting `pan_x: 0, pan_y: 0, scale: 1` fits it
+again, from a toolbar button or a saved view. The fitted view follows the viewport as
+the window resizes. With `GPUI.Inspector` an agent zooms it with `pinch`, pans it with
+`scroll` and `drag`, and reads its view in the layout (the inspector guide's "Pan and
+zoom").
+
 ## Live video and camera frames
 
 Frames that change many times a second (a webcam, a video, a live preview) go

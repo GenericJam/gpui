@@ -249,6 +249,29 @@ defmodule GPUI.RuntimeTest do
     end
   end
 
+  defmodule CountingView do
+    use GPUI.View
+
+    @impl GPUI.View
+    def render(assigns) do
+      send(assigns.owner, {:rendered, assigns.label})
+      %GPUI.Element{type: :text, children: [assigns.label]}
+    end
+
+    @impl GPUI.View
+    def handle_event("relabel", %{value: label}, assigns),
+      do: {:noreply, %{assigns | label: label}}
+  end
+
+  defmodule CountingApp do
+    use GPUI.Application
+
+    @impl GPUI.Application
+    def mount(owner) do
+      {:ok, [window("Counting", do: root(CountingView, owner: owner, label: "idle"))]}
+    end
+  end
+
   defmodule EmptyApp do
     use GPUI.Application
 
@@ -604,6 +627,7 @@ defmodule GPUI.RuntimeTest do
     Process.flag(:trap_exit, previous)
   end
 
+  @tag :capture_log
   test "runtime operations return display failures without crashing" do
     {:ok, runtime} =
       GPUI.Runtime.start_link(
@@ -672,6 +696,117 @@ defmodule GPUI.RuntimeTest do
     end
   end
 
+  test "idle display polls do not render, while drained events still do" do
+    runtime =
+      start_supervised!(
+        {GPUI.Runtime,
+         app: CountingApp, args: self(), display: GPUI.Test.Display, poll_interval: nil}
+      )
+
+    assert_receive {:rendered, "idle"}
+    flush_renders()
+
+    for _poll <- 1..5, do: send(runtime, :poll_display)
+    assert {:ok, []} = GPUI.Runtime.drain_events(runtime)
+    refute_received {:rendered, _label}
+
+    assert {:ok, :ok} =
+             GPUI.Runtime.inject_event(runtime, %{
+               type: :change,
+               window_id: 1,
+               event: "relabel",
+               value: "busy"
+             })
+
+    send(runtime, :poll_display)
+    _state = :sys.get_state(runtime)
+    assert_received {:rendered, "busy"}
+    assert %{windows: [%{root: %{assigns: %{label: "busy"}}}]} = GPUI.Runtime.snapshot!(runtime)
+  end
+
+  defp flush_renders do
+    receive do
+      {:rendered, _label} -> flush_renders()
+    after
+      0 -> :ok
+    end
+  end
+
+  test "an idle poll does not render a view that would fail" do
+    key = {RenderFailureView, :fail?}
+    :persistent_term.put(key, false)
+    on_exit(fn -> :persistent_term.erase(key) end)
+
+    runtime =
+      start_supervised!(
+        {GPUI.Runtime, app: RenderFailureApp, display: GPUI.Test.Display, poll_interval: nil}
+      )
+
+    :persistent_term.put(key, true)
+
+    log =
+      ExUnit.CaptureLog.capture_log(fn ->
+        send(runtime, :poll_display)
+        assert {:ok, []} = GPUI.Runtime.drain_events(runtime)
+      end)
+
+    assert log == ""
+  end
+
+  test "logs view updates that render failures discard" do
+    key = {RenderFailureView, :fail?}
+    :persistent_term.put(key, false)
+    on_exit(fn -> :persistent_term.erase(key) end)
+
+    runtime =
+      start_supervised!(
+        {GPUI.Runtime, app: RenderFailureApp, display: GPUI.Test.Display, poll_interval: nil}
+      )
+
+    :persistent_term.put(key, true)
+
+    polled =
+      ExUnit.CaptureLog.capture_log(fn ->
+        {:ok, _} =
+          GPUI.Runtime.inject_event(runtime, %{type: :click, window_id: 1, event: "ignored"})
+
+        send(runtime, :poll_display)
+        :sys.get_state(runtime)
+      end)
+
+    assert polled =~ "GPUI discarded a view update because rendering failed"
+    assert polled =~ "render failed"
+
+    sent =
+      ExUnit.CaptureLog.capture_log(fn ->
+        assert {:error, {:render_failed, _, _}} = GPUI.Runtime.send_view(runtime, 1, :ignored)
+      end)
+
+    assert sent =~ "GPUI discarded a view update because rendering failed"
+  end
+
+  test "logs view updates that event callback failures discard" do
+    runtime =
+      start_supervised!(
+        {GPUI.Runtime,
+         app: CountingApp, args: self(), display: GPUI.Test.Display, poll_interval: nil}
+      )
+
+    log =
+      ExUnit.CaptureLog.capture_log(fn ->
+        {:ok, _} =
+          GPUI.Runtime.inject_event(runtime, %{type: :click, window_id: 1, event: "unhandled"})
+
+        assert {:ok, [%{error: {:callback_failed, CountingView, :handle_event, _, _}}]} =
+                 GPUI.Runtime.drain_events(runtime)
+      end)
+
+    assert log =~
+             "GPUI discarded a view update because #{inspect(CountingView)}.handle_event failed"
+
+    assert log =~ "FunctionClauseError"
+  end
+
   test "runtime retries authoritative snapshots after a display sync failure" do
     runtime =
       start_supervised!(
@@ -682,13 +817,15 @@ defmodule GPUI.RuntimeTest do
     observer = self()
     Agent.update(display, &Map.merge(&1, %{failures: 1, observer: observer}))
 
-    assert {:error, {:display_sync_failed, :temporary}} =
-             GPUI.Runtime.dispatch_event(runtime, %{
-               type: :change,
-               window_id: 1,
-               event: "rename",
-               value: "Recovered"
-             })
+    ExUnit.CaptureLog.capture_log(fn ->
+      assert {:error, {:display_sync_failed, :temporary}} =
+               GPUI.Runtime.dispatch_event(runtime, %{
+                 type: :change,
+                 window_id: 1,
+                 event: "rename",
+                 value: "Recovered"
+               })
+    end)
 
     assert %{windows: [%{root: %{assigns: %{name: "Recovered"}}}]} =
              GPUI.Runtime.snapshot!(runtime)
@@ -701,6 +838,34 @@ defmodule GPUI.RuntimeTest do
            ] = Agent.get(display, & &1.snapshots)
 
     refute :sys.get_state(runtime).unsynchronized?
+  end
+
+  test "a display rejecting an update is logged once until it catches up" do
+    runtime =
+      start_supervised!(
+        {GPUI.Runtime, app: DemoApp, display: RecoveringDisplay, poll_interval: nil}
+      )
+
+    %{display: display} = :sys.get_state(runtime)
+    observer = self()
+    Agent.update(display, &Map.merge(&1, %{failures: 2, observer: observer}))
+
+    log =
+      ExUnit.CaptureLog.capture_log(fn ->
+        assert {:error, {:display_sync_failed, :temporary}} =
+                 GPUI.Runtime.dispatch_event(runtime, %{
+                   type: :change,
+                   window_id: 1,
+                   event: "rename",
+                   value: "Rejected"
+                 })
+
+        assert_receive {:display_synced, %{windows: [%{root: %{assigns: %{name: "Rejected"}}}]}},
+                       1_000
+      end)
+
+    assert [_rejected] =
+             Regex.scan(~r/GPUI display rejected a view update.*:temporary/, log)
   end
 
   defp set_display_mode(display, mode), do: Agent.update(display, fn _current -> mode end)

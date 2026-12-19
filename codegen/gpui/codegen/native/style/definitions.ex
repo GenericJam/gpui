@@ -58,7 +58,11 @@ defmodule GPUI.Codegen.Native.Style.Definitions do
   defp style_type_field(spec), do: {required(spec.field), style_field_type(spec.type)}
 
   defp style_field_type({:atom_eq, _expected}), do: quote(do: boolean())
-  defp style_field_type(:atom_string), do: quote(do: R.option(String.t()))
+
+  defp style_field_type(type) when type in [:atom_string, :group],
+    do: quote(do: R.option(String.t()))
+
+  defp style_field_type(:states), do: quote(do: R.option(StateStyles.t()))
   defp style_field_type(:color), do: quote(do: R.option(R.u32()))
 
   defp style_field_type(type) when type in [:number, :px, :radius],
@@ -106,6 +110,9 @@ defmodule GPUI.Codegen.Native.Style.Definitions do
   defp style_decode_call(:position_length), do: quote(do: position_length_value(term))
   defp style_decode_call(:flex_basis), do: quote(do: flex_basis_value(term))
   defp style_decode_call(:radius), do: quote(do: radius_value(term))
+  # Hand-written in `gpui_native`'s `element::state_style`: they decode structured values.
+  defp style_decode_call(:group), do: quote(do: group_value(term))
+  defp style_decode_call(:states), do: quote(do: states_value(term))
 
   defp render_statement(%{field: field, render: :flex_if_true}) do
     style_field = field_access(:style, field)

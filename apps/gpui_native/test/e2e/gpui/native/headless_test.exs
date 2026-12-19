@@ -198,6 +198,50 @@ defmodule GPUI.Native.HeadlessE2ETest do
              })
   end
 
+  # A right-click in a text field opens its Cut / Copy / Paste menu. An operating-system
+  # menu would block the app until a person dismissed it, which never happens headless:
+  # the menu is drawn in the window, where an agent sees and drives it.
+  test "a text field's context menu is drawn in the window and driven by the inspector",
+       %{wire: wire} do
+    request!(wire, "settle")
+    note = %{"role" => "textbox", "name" => "Note"}
+    menu_item = &%{"role" => "menuitem", "name" => &1}
+    request!(wire, "click", %{"target" => note})
+    request!(wire, "type", %{"text" => "Rent", "into" => note})
+
+    request!(wire, "click", %{"target" => note, "button" => "right"})
+    # The app keeps answering.
+    assert %{"note" => "Rent"} = request!(wire, "assigns")
+    items = request!(wire, "find", %{"query" => %{"role" => "menuitem"}})
+    names = Enum.map(items, & &1["name"])
+    assert Enum.all?(["Cut", "Copy", "Paste", "Select All"], &(&1 in names)), inspect(names)
+    assert %{"snapshot" => snapshot} = request!(wire, "aria_snapshot")
+    assert snapshot =~ ~s(- menu:)
+    assert snapshot =~ ~s(menuitem "Select All")
+
+    request!(wire, "click", %{"target" => menu_item.("Select All")})
+    assert [] = request!(wire, "find", %{"query" => %{"role" => "menuitem"}})
+    request!(wire, "press", %{"key" => "primary-c"})
+    assert %{"text" => "Rent"} = request!(wire, "clipboard")
+
+    # A right-click past the text puts the caret at its end, where Paste inserts.
+    request!(wire, "clipboard", %{"set" => " due"})
+    request!(wire, "click", %{"target" => note, "button" => "right"})
+    request!(wire, "click", %{"target" => menu_item.("Paste")})
+    assert %{"note" => "Rent due"} = request!(wire, "assigns")
+
+    request!(wire, "click", %{"target" => note, "button" => "right"})
+    assert [_ | _] = request!(wire, "find", %{"query" => %{"role" => "menuitem"}})
+    request!(wire, "press", %{"key" => "escape"})
+    assert [] = request!(wire, "find", %{"query" => %{"role" => "menuitem"}})
+
+    # The field still has the keyboard and the app still takes clicks.
+    request!(wire, "click", %{"target" => %{"role" => "button", "name" => "Count"}})
+
+    assert %{"pass" => true} =
+             request!(wire, "expect", %{"target" => "status", "text" => "Count: 1; Dropped: none"})
+  end
+
   # The opens above were handed nowhere: seconds later nothing has run. Not vacuous: the
   # app finds the logging stand-ins first on its PATH, and on macOS the system launches
   # the target bundle when asked.

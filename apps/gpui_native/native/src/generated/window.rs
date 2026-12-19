@@ -359,7 +359,7 @@ fn observe_input<'a>(
     observe_input_impl(env, runtime, action)
 }
 fn decode_update<'a>(request: UpdateRequest<'a>) -> NifResult<(u64, ElementNode)> {
-    match decode_element_node(request.tree) {
+    match decode_tree(request.tree) {
         Ok(tree) => Ok((request.window_id, tree)),
         Err(reason) => Err(reason),
     }

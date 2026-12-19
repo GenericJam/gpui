@@ -16,7 +16,8 @@ defmodule GPUI.TestSupport.Desktop.HeadlessProcess do
   @doc """
   Starts the app titled `title`, its endpoint file in `tmp`; returns its endpoint. Options:
   `:open`, the path its Help, Open and Show buttons hand to the system (default `tmp`),
-  and `:env`, more environment variables (`{name, value}` strings; a `nil` value unsets it).
+  `:env`, more environment variables (`{name, value}` strings; a `nil` value unsets it),
+  and `:app`, another app script under `test/support/desktop/` reading the same variables.
   """
   @spec start!(String.t(), Path.t(), keyword()) :: map()
   def start!(title, tmp, opts \\ []) do
@@ -33,7 +34,7 @@ defmodule GPUI.TestSupport.Desktop.HeadlessProcess do
         :exit_status,
         :stderr_to_stdout,
         cd: @umbrella_root,
-        args: ["run", "--no-compile", "--no-halt", @app],
+        args: ["run", "--no-compile", "--no-halt", app_script(opts)],
         env:
           [
             {~c"MIX_ENV", to_charlist(Mix.env())},
@@ -55,6 +56,13 @@ defmodule GPUI.TestSupport.Desktop.HeadlessProcess do
     end)
 
     connect!(port, endpoint, System.monotonic_time(:millisecond) + @startup_timeout, "")
+  end
+
+  defp app_script(opts) do
+    case Keyword.fetch(opts, :app) do
+      {:ok, name} -> Path.join(@project_root, "test/support/desktop/#{name}")
+      :error -> @app
+    end
   end
 
   @doc "Runs an inspector command; fails the test with its error."

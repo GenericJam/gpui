@@ -13,7 +13,7 @@ pub(crate) fn render(
 ) -> gpui::AnyElement {
     use gpui::{
         AccessibleAction, InteractiveElement, IntoElement, MouseButton, ParentElement,
-        StatefulInteractiveElement, Styled,
+        StatefulInteractiveElement,
     };
     use gpui_component::{
         tab::{Tab, TabBar},
@@ -83,7 +83,7 @@ pub(crate) fn render(
                 });
             } else {
                 tab = tab
-                    .focus_visible(|style| style.border_2().border_color(gpui::rgb(0x60a5fa)))
+                    .focus_visible(crate::element::state_style::focus_ring)
                     .on_mouse_down(MouseButton::Left, move |_event, window, cx| {
                         mouse_focus.focus(window, cx);
                     })

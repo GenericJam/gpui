@@ -88,7 +88,9 @@ must return an `:ok` or `:error` tuple. GPUI rejects invalid returns as
 
 `GPUI.Runtime` composes one session with one display. It synchronizes snapshots,
 polls display events, dispatches event batches through the session, and sends
-the resulting snapshot back to the display.
+the resulting snapshot back to the display. A poll that finds no events does not
+render. An update thrown away because a render or callback raised is logged as an
+error.
 
 ```elixir
 {:ok, runtime} =

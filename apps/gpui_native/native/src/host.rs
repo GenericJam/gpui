@@ -184,6 +184,7 @@ mod platform {
     ) -> Result<(), &'static str> {
         let thread = std::thread::Builder::new()
             .name("gpui-application".to_string())
+            .stack_size(crate::decode::TREE_STACK_SIZE)
             .spawn(move || super::run(commands, command_tx, ready))
             .map_err(|_error| "gpui_host_start_failed")?;
         *THREAD.lock().unwrap_or_else(PoisonError::into_inner) = Some(thread);

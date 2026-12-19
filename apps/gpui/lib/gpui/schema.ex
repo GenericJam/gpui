@@ -334,7 +334,18 @@ defmodule GPUI.Schema do
       field: :border_color,
       type: :color,
       render: {:option_method, :border_color, :color}
-    }
+    },
+    %Style{
+      name: :visibility,
+      field: :visibility,
+      type: :atom_string,
+      render: {:enum_methods, [{"visible", :visible}, {"hidden", :invisible}]}
+    },
+    # A hover/active group its descendants' `group_hover` / `group_active` states follow
+    # (`true` for the unnamed group, or its name). Interactivity, applied by containers.
+    %Style{name: :group, field: :group, type: :group},
+    # Paint refinements per interaction state (`GPUI.StateStyle`), applied by containers.
+    %Style{name: :states, field: :states, type: :states}
   ]
 
   @resources [

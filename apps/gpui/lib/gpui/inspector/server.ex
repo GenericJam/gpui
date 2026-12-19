@@ -24,8 +24,8 @@ defmodule GPUI.Inspector.Server do
       base64-encoded);
     * acting (waiting until the target is actionable): `click`, `dblclick`, `hover`,
       `fill`, `clear`, `check`, `uncheck`, `select_option`, `press`, `type`, `focus`,
-      `blur`, `drag`, `drop_files`, `scroll`, `scroll_to`, and low-level `move` / `down` /
-      `up`;
+      `blur`, `drag`, `drop_files`, `scroll`, `pinch`, `scroll_to`, and low-level `move` /
+      `down` / `up`;
     * the window and the OS-drawn UI: `resize`, `activate`, `close`, `menus`, `menu`,
       `file_chooser`, `opened`;
     * asserting and waiting: `expect`, `settle`, `wait_for`;
@@ -512,7 +512,13 @@ defmodule GPUI.Inspector.Server do
         "Elements matching query, in paint order, each with id, index, tag, x, y, width, height " <>
           "(window points), features (click, drag_source, drop_target, file_drop, pointer, " <>
           "focus, scroll), role, name, label, text and state: visible, enabled, checked, " <>
-          "selected, value, focused, editable. A string query matches id, label, name or " <>
+          "selected, value, focused, editable. An element with state styles lists them in " <>
+          "states (Tailwind variant => paint, e.g. {\"hover\": {\"background\": \"#f1f5f9\"}}), " <>
+          "and it and a group list the states holding now in interaction (hover, active, " <>
+          "focus, focus-visible, focus-within, group-hover[/name], group-active[/name]); one a " <>
+          "state hides is not visible. A scrollable area has scroll: offset and max " <>
+          "([x, y] points) and its scrollbar's thumb [x, y, width, height] (drag it to " <>
+          "scroll). A string query matches id, label, name or " <>
           "text by case-insensitive substring; a selector object matches as targets do (all " <>
           "matches).",
       args: %{
@@ -793,19 +799,56 @@ defmodule GPUI.Inspector.Server do
     %{
       name: "scroll",
       description:
-        "Scroll by dx/dy points with the pointer over the target (positive dy scrolls down). #{@action_result}",
+        "Scroll by dx/dy points with the pointer over the target (positive dy scrolls down). " <>
+          "On a pan/zoom viewport it pans; with modifiers [\"primary\"] it zooms around the " <>
+          "pointer instead (in for a negative dy), as Ctrl/Cmd + wheel does. Over a " <>
+          "scrollable area the result's scrolled gives its target, offset, max and how far " <>
+          "it moved; it fails when the area could scroll that way but didn't follow the " <>
+          "delta. #{@action_result}",
       args: %{
         "target" => @target,
         "dx" => %{"type" => "number"},
         "dy" => %{"type" => "number"},
+        "modifiers" => @modifiers,
         "window" => @window
       },
       required: ["target"]
     },
     %{
+      name: "pinch",
+      description:
+        "Pinch on the target as two fingers on a trackpad do, magnifying by factor " <>
+          "(2 doubles, 0.5 halves) around the pointer: aim at [x, y] to zoom around that " <>
+          "point. A pan/zoom viewport zooms; the result carries its view after " <>
+          "(pan_zoom: pan_x, pan_y, scale, zoom). cancel: true cancels the pinch after its " <>
+          "steps, which puts the view back. factor may be a list: each step's " <>
+          "magnification in turn, as a recorded pinch that turned back replays. #{@action_result}",
+      args: %{
+        "target" => @target,
+        "factor" => %{
+          "oneOf" => [
+            %{"type" => "number", "exclusiveMinimum" => 0},
+            %{
+              "type" => "array",
+              "minItems" => 1,
+              "items" => %{"type" => "number", "exclusiveMinimum" => 0}
+            }
+          ]
+        },
+        "steps" => %{"type" => "integer", "description" => "Default 1, a frame apart."},
+        "cancel" => %{"type" => "boolean"},
+        "modifiers" => @modifiers,
+        "timeout" => @timeout,
+        "force" => @force,
+        "window" => @window
+      },
+      required: ["target", "factor"]
+    },
+    %{
       name: "scroll_to",
       description:
-        "Scroll the scrollable areas holding the target until it is in view; returns its bounds.",
+        "Scroll the scrollable areas holding the target until it is in view; returns its " <>
+          "bounds and the scrolled area's target, offset and max.",
       args: %{"target" => @target, "timeout" => @timeout, "window" => @window},
       required: ["target"]
     },
@@ -976,7 +1019,9 @@ defmodule GPUI.Inspector.Server do
       description:
         "Assert, retrying each frame until it holds or timeout (default 5000 ms). Give one of: " <>
           "text (contains, case-insensitive; exact: true for whole-string; /regex/), value, visible, " <>
-          "hidden (absent counts), enabled, disabled, checked, focused, count (matches of target), " <>
+          "hidden (absent counts), enabled, disabled, checked, focused, interaction (a state " <>
+          "such as hover, active, focus-visible or group-hover/row, or a list that must all " <>
+          "hold; [] for none), count (matches of target), " <>
           "assigns (a key path) with equals (no target), or screenshot. Returns {pass: true, " <>
           "observed}; fails with the last observed value. screenshot NAME compares the window " <>
           "(or target) with the baseline image <app cwd>/test/screenshots/NAME-<darwin|linux|" <>
@@ -1043,6 +1088,13 @@ defmodule GPUI.Inspector.Server do
         "disabled" => %{"type" => "boolean"},
         "checked" => %{"type" => "boolean"},
         "focused" => %{"type" => "boolean"},
+        "interaction" => %{
+          "type" => ["string", "array"],
+          "items" => %{"type" => "string"},
+          "description" =>
+            "State styles' states that hold now: hover, active, focus, focus-visible, " <>
+              "focus-within, group-hover[/name], group-active[/name]."
+        },
         "count" => %{"type" => "integer"},
         "assigns" => %{"type" => "array", "items" => %{"type" => ["string", "integer"]}},
         "equals" => %{"description" => "The value assigns at the path must equal."},
@@ -1417,6 +1469,15 @@ defmodule GPUI.Inspector.Server do
   defp command(runtime, "scroll", args, opts),
     do:
       Inspector.scroll(runtime, fetch!(args, "target"), {args["dx"] || 0, args["dy"] || 0}, opts)
+
+  defp command(runtime, "pinch", args, opts),
+    do:
+      Inspector.pinch(
+        runtime,
+        fetch!(args, "target"),
+        fetch!(args, "factor"),
+        given(args, ~w(steps cancel)a) ++ opts
+      )
 
   defp command(runtime, "resize", args, opts),
     do: Inspector.resize(runtime, {fetch!(args, "width"), fetch!(args, "height")}, opts)

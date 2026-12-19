@@ -251,6 +251,98 @@ defmodule GPUI.Inspector.RecordingTest do
                %{"cmd" => "scroll", "args" => %{"target" => "pane", "dx" => 0, "dy" => -10}}
              ]
     end
+
+    test "each wheel turn with Ctrl or Cmd held is a step of its own, where it turned" do
+      scroll = fn dy, modifiers ->
+        %{
+          kind: :scroll,
+          target: "page",
+          position: [40, 30],
+          dx: 0,
+          dy: dy,
+          modifiers: modifiers
+        }
+      end
+
+      steps =
+        record([
+          scroll.(30, []),
+          scroll.(10, ["shift"]),
+          scroll.(-20, ["cmd"]),
+          scroll.(-25, ["cmd"])
+        ])
+
+      zoom = fn dy ->
+        %{
+          "cmd" => "scroll",
+          "args" => %{
+            "target" => %{"test_id" => "page", "position" => [40, 30]},
+            "dx" => 0,
+            "dy" => dy,
+            "modifiers" => ["primary"]
+          }
+        }
+      end
+
+      assert steps == [
+               %{"cmd" => "scroll", "args" => %{"target" => "page", "dx" => 0, "dy" => 30}},
+               %{
+                 "cmd" => "scroll",
+                 "args" => %{"target" => "page", "dx" => 0, "dy" => 10, "modifiers" => ["shift"]}
+               },
+               zoom.(-20),
+               zoom.(-25)
+             ]
+    end
+
+    test "a pinch is replayed where it began, turning back where it turned back" do
+      pinch = fn phase, delta ->
+        %{kind: :pinch, target: "page", position: [40, 30], phase: phase, delta: delta}
+      end
+
+      page = %{"test_id" => "page", "position" => [40, 30]}
+
+      steps =
+        record([
+          pinch.("start", 0.0),
+          pinch.("move", 1.0),
+          pinch.("move", 0.0),
+          pinch.("move", -0.5),
+          pinch.("move", -0.5),
+          pinch.("move", 0.5),
+          pinch.("end", 0.0)
+        ])
+
+      assert steps == [
+               %{"cmd" => "pinch", "args" => %{"target" => page, "factor" => [2.0, 0.25, 1.5]}}
+             ]
+    end
+
+    test "a trackpad pinch is one pinch by the magnification of its steps" do
+      pinch = fn phase, delta -> %{kind: :pinch, target: "page", phase: phase, delta: delta} end
+
+      steps =
+        record([
+          pinch.("start", 0.0),
+          pinch.("move", 0.5),
+          pinch.("move", 1.0),
+          pinch.("end", 0.0),
+          pinch.("start", 0.0),
+          pinch.("move", -0.5),
+          pinch.("cancel", 0.0)
+        ])
+
+      assert steps == [
+               %{"cmd" => "pinch", "args" => %{"target" => "page", "factor" => 3.0}},
+               %{
+                 "cmd" => "pinch",
+                 "args" => %{"target" => "page", "factor" => 0.5, "cancel" => true}
+               }
+             ]
+
+      # The rest of a pinch that began before the recording is no step.
+      assert record([pinch.("move", 0.5), pinch.("end", 0.0)]) == []
+    end
   end
 
   describe "line breaks and reversals" do

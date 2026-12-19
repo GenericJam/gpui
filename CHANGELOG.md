@@ -49,6 +49,15 @@
 - The maintainer aliases backed by `dev/` modules (`mix rust.test`, `rust.fmt`,
   `rust.check`, `rust.clippy`, `rust.headless.clippy`, `rust.core.clippy`) compile
   first, so they work on their own and not only inside `mix ci`.
+- `phx-bounds-change` observers keep reporting however many element ids a window has
+  shown: they went silent once the runtime had seen 256 ids. An observer that stops
+  painting is forgotten a frame later and a closed window's observers with it.
+- A deeply nested element tree no longer overflows the native stack and takes down the
+  VM. Trees are decoded on their own large stack; one nested deeper than 220 elements is
+  rejected with `"native_tree_too_deep"`, and the runtime logs the rejected update
+  (shown by `GPUI.Inspector.Log`) and keeps the previous frame.
+- Magnified or scaled images no longer pick up a fringe of a neighbouring image's
+  colour at their edges.
 
 ## 0.2.0 - 2026-09-08
 

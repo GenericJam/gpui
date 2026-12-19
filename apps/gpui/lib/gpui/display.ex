@@ -42,7 +42,9 @@ defmodule GPUI.Display do
   optionally, for the accessibility checks, a text run's `color` (`[r, g, b, a]`, sRGB
   0..1), `font_size` and `font_weight`, a container's own `background` (a color, or `[]`
   when it is no single color), and the layout's `focus` (whether anything in the window
-  has keyboard focus, an element it lists or not).
+  has keyboard focus, an element it lists or not); and, for state styles, a container's
+  `interaction`: which of `"hover"`, `"active"`, `"focus"`, `"focus-visible"` and
+  `"focus-within"` hold now (`GPUI.StateStyle`).
   """
   @callback inspect_layout(GenServer.server(), pos_integer()) :: {:ok, map()} | {:error, term()}
 
@@ -54,7 +56,9 @@ defmodule GPUI.Display do
   content width and height), `"activate"`, `"focus"` (`key` is the element id) and `"blur"`.
   A file drag from outside the app, as the operating system delivers one: `"file_enter"`
   (at `x`, `y`, carrying `paths`), `"file_move"`, then `"file_drop"` (released) or
-  `"file_exit"` (left without dropping).
+  `"file_exit"` (left without dropping). A step of a trackpad pinch: `"pinch"` at `x`, `y`
+  with `key` its phase (`"start"`, `"move"`, `"end"`, `"cancel"`) and `delta_x` its
+  magnification (0.1 enlarges by a tenth).
   """
   @callback inject_input(GenServer.server(), pos_integer(), map()) :: :ok | {:error, term()}
 
@@ -156,10 +160,11 @@ defmodule GPUI.Display do
   Real platform input the display's windows received, for `GPUI.Inspector.record_start/2`:
   `:start` forgets what was observed and starts observing, `:drain` returns what was
   observed since the last call, `:stop` returns it and stops. Each input is a map with
-  `window_id`, `kind` (`"down"`, `"up"`, `"scroll"`, `"key"`, `"file_enter"`,
+  `window_id`, `kind` (`"down"`, `"up"`, `"scroll"`, `"pinch"`, `"key"`, `"file_enter"`,
   `"file_drop"`, `"file_exit"`), window point `x`/`y`, `button`, `clicks`, `modifiers`
-  (`"ctrl"`, `"alt"`, `"shift"`, `"cmd"`, `"fn"`), `key` and the `text` it types, scroll
-  distance `dx`/`dy` (positive moves the content down), `paths`, the layout `frame`
+  (`"ctrl"`, `"alt"`, `"shift"`, `"cmd"`, `"fn"`), `key` and the `text` it types (a
+  pinch's phase: `"start"`, `"move"`, `"end"`, `"cancel"`), scroll distance `dx`/`dy`
+  (positive moves the content down; a pinch's magnification in `dx`), `paths`, the layout `frame`
   the window showed and `value`, the text of the focused text field before the input
   was handled (nil: none, or unknown). Simulated input (`inject_input/3`) is not observed.
   """

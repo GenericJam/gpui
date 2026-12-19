@@ -111,6 +111,10 @@ one to normalise it; the field shows it, replacing only what changed so the care
 undo history stay. A render the view made before it saw an edit leaves the edit alone.
 Combobox search and option replacement can be asynchronous.
 
+A `w-*`, `min-w-*` or `max-w-*` class on an input, select or combobox sizes the whole
+control, so it takes that width in a row or column and the inspector reports the
+visible box as its bounds and click point.
+
 ## Boolean and grouped controls
 
 ```elixir
@@ -262,4 +266,6 @@ intentionally unsupported.
 
 Use `<text_input>` only for an unlabelled low-level single-line primitive.
 Ordinary forms should prefer `<UI.input>`; revisioned editor and composer
-surfaces should use `<text_surface>`.
+surfaces should use `<text_surface>`. Give it an `id` so it keeps its focus and caret
+when elements above it come and go. It draws its placeholder in its text colour,
+faded, and aligns its text with `text-center` / `text-right`.

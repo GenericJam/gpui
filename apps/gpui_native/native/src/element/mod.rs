@@ -13,9 +13,15 @@ pub(crate) mod pointer;
 #[cfg(feature = "real-gpui")]
 pub(crate) mod radio_group;
 #[cfg(feature = "real-gpui")]
+pub(crate) mod scroll;
+#[cfg(feature = "real-gpui")]
+pub(crate) mod state_style;
+#[cfg(feature = "real-gpui")]
 pub(crate) mod tooltip;
 
 use event::{apply_click_event, apply_input_events};
+#[cfg(feature = "real-gpui")]
+pub(crate) use state_style::{group_value, states_value, InteractionProbe, StateStyles};
 
 #[cfg(feature = "real-gpui")]
 pub(crate) struct ElementRenderContext<'a, 'cx> {
@@ -35,6 +41,9 @@ pub(crate) struct ElementRenderContext<'a, 'cx> {
     pub(crate) cx: &'a mut gpui::Context<'cx, ElixirRoot>,
     /// The radios of the group element being rendered, if any (`radio_group`).
     pub(crate) radio_group: Option<std::rc::Rc<radio_group::RadioGroup>>,
+    /// The element id the `<scroll>` being rendered was asked to scroll into view
+    /// (`scroll_to`), and that scroll container.
+    pub(crate) scroll_reveal: Option<(String, scroll::SharedScroll)>,
 }
 
 #[cfg(feature = "real-gpui")]
@@ -152,6 +161,11 @@ impl ContainerNode {
             item_drop: None,
             pointer: None,
             title: None,
+            scroll: None,
+            scrollbar: true,
+            scroll_request: 0,
+            scroll_top: None,
+            scroll_to: None,
         }
     }
 }
@@ -296,11 +310,22 @@ fn request_native_focus(
         })
         .unwrap_or(false);
     if request {
-        let requested_focus = focus_handle.clone();
-        context.window.defer(context.cx, move |window, cx| {
-            requested_focus.focus(window, cx)
-        });
+        focus_after_frame(focus_handle.clone(), context.window, context.cx);
     }
+}
+
+/// Focuses `handle` once the frame's other deferred work has run. A dialog or menu
+/// closing in the same render returns focus to where it opened from (in a deferral of
+/// its own); an element that asked for focus in that render must keep it.
+#[cfg(feature = "real-gpui")]
+pub(crate) fn focus_after_frame(
+    handle: gpui::FocusHandle,
+    window: &mut gpui::Window,
+    cx: &mut gpui::App,
+) {
+    window.defer(cx, move |window, cx| {
+        window.defer(cx, move |window, cx| handle.focus(window, cx));
+    });
 }
 
 #[cfg(feature = "real-gpui")]
@@ -654,7 +679,7 @@ pub(crate) fn render_input_primitive(
     input_node: InputNode,
     context: &mut ElementRenderContext<'_, '_>,
 ) -> gpui::AnyElement {
-    use gpui::{div, AppContext, ParentElement};
+    use gpui::{div, AppContext, InteractiveElement, ParentElement};
 
     let InputNode {
         style,
@@ -670,10 +695,19 @@ pub(crate) fn render_input_primitive(
     } = input_node;
     let runtime = context.runtime.clone();
     let window_id = context.window_id;
-    let input_id = format!(
-        "gpui-elixir-input-{window_id}-{}-{element_id}",
-        context.id_namespace
-    );
+    // An input with an id is keyed by it, as `UI.input` is: element numbers shift when the
+    // tree above changes (a banner, an error line), which would replace the input and drop
+    // its focus, selection and pending edits.
+    let input_id = match &stable_id {
+        Some(id) => format!(
+            "gpui-elixir-input-{window_id}-{}-id-{id}",
+            context.id_namespace
+        ),
+        None => format!(
+            "gpui-elixir-input-{window_id}-{}-{element_id}",
+            context.id_namespace
+        ),
+    };
     let focus_enabled = focus_request > 0 || focus.is_some() || blur.is_some();
     let public_id = stable_id.unwrap_or_else(|| input_id.clone());
     if focus_enabled {
@@ -732,6 +766,8 @@ pub(crate) fn render_input_primitive(
                 owner: None,
                 background: None,
                 drawn: None,
+                pan_zoom: None,
+                scroll: None,
             },
             runtime.clone(),
             window_id,
@@ -759,7 +795,7 @@ pub(crate) fn render_input_primitive(
     if focus_enabled {
         request_native_focus(
             &focus_handle,
-            public_id,
+            public_id.clone(),
             focus_request,
             runtime.clone(),
             window_id,
@@ -768,6 +804,7 @@ pub(crate) fn render_input_primitive(
     }
 
     let element = apply_generated_render_styles(div(), style)
+        .debug_selector(move || public_id)
         .child(input)
         .children(observer);
     apply_input_events(element, input_id, keydown, keyup, runtime, window_id)
@@ -1122,9 +1159,39 @@ pub(crate) fn render_container_primitive(
         item_drop,
         pointer,
         title,
+        scroll: scroll_event,
+        scrollbar,
+        scroll_request,
+        scroll_top,
+        scroll_to,
     } = node;
     let runtime = context.runtime.clone();
     let window_id = context.window_id;
+    // A scroll container's state (`scroll`): the offset it keeps and the view asks for.
+    let scroll_id = (tag == GeneratedElementTag::Scroll).then(|| {
+        stable_id.clone().unwrap_or_else(|| {
+            format!(
+                "gpui-elixir-scroll-{window_id}-{}-{element_id}",
+                context.id_namespace
+            )
+        })
+    });
+    let scroll_state = scroll_id.as_ref().map(|id| {
+        let state = scroll::state(id, context.window);
+        let top = context.points(scroll_top.unwrap_or(0.0));
+        scroll::apply_request(&state, scroll_request, top, scroll_to);
+        state
+    });
+    let scroll_handle = scroll_state
+        .as_ref()
+        .map(|state| state.borrow().handle.clone());
+    let gutter = scroll_state.as_ref().map_or(0.0, |state| {
+        scroll::gutter(state, scrollbar, runtime.ui_scale())
+    });
+    // State styles are interactivity rather than style: applied below (`state_style`).
+    let mut style = style;
+    let group = style.group.take();
+    let states = style.states.take().unwrap_or_default();
     // The tag's defaults first, so the template's own classes (padding, rounding, cursor)
     // override them.
     let mut element = apply_generated_render_styles(apply_container_semantics(div(), tag), style);
@@ -1170,6 +1237,48 @@ pub(crate) fn render_container_primitive(
         && accessibility.role.as_ref().is_some_and(|role| {
             role.is_activatable() || matches!(role, AccessibilityRole::ListItem)
         });
+    // A focus contract, or a keyboard control with a stable id: its focus handle is
+    // registered under its id (below).
+    let focus_contract = focus_request > 0
+        || focus.is_some()
+        || blur.is_some()
+        || (keyboard_control && stable_id.is_some());
+    // Interaction states, decided by gpui as it paints (hover, focus...), the default focus
+    // ring of a keyboard control, and focus-within, decided from the frame just drawn.
+    // The inspector reports the states of those with state styles (a keyboard control's
+    // focus ring is one) and of groups, which their members' group states follow.
+    let probed = keyboard_control || group.is_some() || states != StateStyles::default();
+    element = state_style::apply_states(element, group, &states, keyboard_control);
+    let mut probe = InteractionProbe::default();
+    if let Some(refinement) = &states.focus_within {
+        let registered = stable_id.as_ref().filter(|_| focus_contract).map(|id| {
+            let fresh = context.cx.focus_handle();
+            runtime
+                .focus_handles
+                .lock()
+                .map(|mut handles| {
+                    handles
+                        .entry((window_id, id.clone()))
+                        .or_insert(fresh.clone())
+                        .clone()
+                })
+                .unwrap_or(fresh)
+        });
+        let key = stable_id
+            .clone()
+            .unwrap_or_else(|| format!("{}-{element_id}", context.id_namespace));
+        let tracked = registered.is_none();
+        let (styled, handle) = state_style::apply_focus_within(
+            element,
+            refinement,
+            registered,
+            &key,
+            keyboard_control,
+            context,
+        );
+        element = styled;
+        probe.focus = tracked.then_some(handle);
+    }
     let synthetic_children = usize::from(bounds_change.is_some()) + usize::from(inspecting);
 
     if let Some(event) = bounds_change {
@@ -1179,8 +1288,13 @@ pub(crate) fn render_container_primitive(
             .clone()
             .expect("bounds-observed containers require stable IDs");
         let runtime_for_bounds = runtime.clone();
+        let bounds_handle = scroll_handle.clone();
         let observer = gpui::canvas(
             move |bounds, _window, _cx| {
+                // A scroll container's own bounds, not its scrolled content's.
+                let bounds = bounds_handle
+                    .as_ref()
+                    .map_or(bounds, |handle| handle.bounds());
                 // In template points, the space the app's lengths are in: what it sizes or
                 // places from them is scaled with the display's UI scale like any template
                 // length (window points at the default scale of 1).
@@ -1196,17 +1310,7 @@ pub(crate) fn render_container_primitive(
                 let changed = runtime_for_bounds
                     .element_bounds
                     .lock()
-                    .map(|mut known| {
-                        let key = (window_id, id.clone());
-                        if known.get(&key) == Some(&value)
-                            || (known.len() >= 256 && !known.contains_key(&key))
-                        {
-                            false
-                        } else {
-                            known.insert(key, value.clone());
-                            true
-                        }
-                    })
+                    .map(|mut known| known.observe(window_id, &value))
                     .unwrap_or(false);
                 if changed {
                     let _ = push_event(
@@ -1245,28 +1349,45 @@ pub(crate) fn render_container_primitive(
         .filter(|(has, _name)| *has)
         .map(|(_has, name)| name.to_string())
         .collect();
-        element = element.child(crate::inspect::element_observer(
-            crate::inspect::InspectMeta {
-                id: stable_id.clone(),
-                index: element_id as u32,
-                tag: format!("{tag:?}").to_lowercase(),
-                features,
-                role: accessibility
-                    .role
-                    .map(|role| format!("{role:?}").to_lowercase()),
-                label: accessibility.label.clone(),
-                text: None,
-                focus: None,
-                value_key: None,
-                value: None,
-                owner: None,
-                background,
-                drawn: None,
-            },
-            runtime.clone(),
-            window_id,
-        ));
+        let meta = crate::inspect::InspectMeta {
+            id: stable_id.clone(),
+            index: element_id as u32,
+            tag: format!("{tag:?}").to_lowercase(),
+            features,
+            role: accessibility
+                .role
+                .map(|role| format!("{role:?}").to_lowercase()),
+            label: accessibility.label.clone(),
+            text: None,
+            focus: None,
+            value_key: None,
+            value: None,
+            owner: None,
+            background,
+            drawn: None,
+            pan_zoom: None,
+            scroll: scroll_handle
+                .clone()
+                .map(|handle| crate::inspect::InspectScroll { handle, gutter }),
+        };
+        element = element.child(if probed {
+            crate::inspect::interaction_observer(meta, probe, runtime.clone(), window_id)
+        } else {
+            crate::inspect::element_observer(meta, runtime.clone(), window_id)
+        });
     }
+
+    // Asked to be scrolled into view by the scroll container it is in.
+    let revealer = match (&context.scroll_reveal, &stable_id) {
+        (Some((reveal, state)), Some(id)) if reveal == id => {
+            Some(scroll::revealer(state.clone(), id.clone()))
+        }
+        _ => None,
+    };
+    let outer_scroll_reveal = scroll_state.as_ref().map(|state| {
+        let reveal = scroll::pending_reveal(state).map(|id| (id, state.clone()));
+        std::mem::replace(&mut context.scroll_reveal, reveal)
+    });
 
     // A group's radios are one radio group: render them knowing it.
     let outer_radio_group =
@@ -1303,9 +1424,16 @@ pub(crate) fn render_container_primitive(
     if let Some(outer) = outer_radio_group {
         context.radio_group = outer;
     }
+    if let Some(outer) = outer_scroll_reveal {
+        context.scroll_reveal = outer;
+    }
+    if let Some(revealer) = revealer {
+        element = element.child(revealer);
+    }
     if !component_metas.is_empty() {
         element = element.on_children_prepainted(crate::inspect::children_recorder(
             component_metas,
+            scroll_handle.clone(),
             runtime.clone(),
             window_id,
         ));
@@ -1364,11 +1492,7 @@ pub(crate) fn render_container_primitive(
     // A keyboard control with a stable id has its focus handle registered under that id,
     // as a focus contract's is: the inspector reports and moves its focus, and focus
     // events reach it if asked for.
-    if focus_request > 0
-        || focus.is_some()
-        || blur.is_some()
-        || (keyboard_control && stable_id.is_some())
-    {
+    if focus_contract {
         let id = stable_id
             .clone()
             .expect("focus-enabled containers require stable IDs");
@@ -1400,14 +1524,28 @@ pub(crate) fn render_container_primitive(
         ));
     }
 
-    if tag == GeneratedElementTag::Scroll {
-        let scroll_id = stable_id.clone().unwrap_or_else(|| {
-            format!(
-                "gpui-elixir-scroll-{window_id}-{}-{element_id}",
-                context.id_namespace
-            )
+    if let (Some(scroll_id), Some(state)) = (scroll_id, scroll_state) {
+        use gpui::Styled;
+
+        let handle = state.borrow().handle.clone();
+        // Last, so the scrollbar is drawn over the content.
+        let overlay = scroll::overlay(scroll::Overlay {
+            state,
+            event: scroll_event,
+            scrollbar,
+            gutter,
+            runtime: runtime.clone(),
+            window_id,
         });
-        let element = element.id(scroll_id.clone()).overflow_y_scroll();
+        let selector = scroll_id.clone();
+        let element = element
+            .child(overlay)
+            .scrollbar_width(gpui::px(gutter))
+            .debug_selector(move || selector)
+            .id(scroll_id.clone())
+            .overflow_y_scroll()
+            .track_scroll(&handle);
+        let element = state_style::apply_press_states(element, states.press());
         let element = apply_window_control(element, window_control, runtime.clone(), window_id);
         let element = if let Some(event) = click {
             let runtime_for_click = runtime.clone();
@@ -1441,6 +1579,7 @@ pub(crate) fn render_container_primitive(
             element_motion,
             window_control,
             item_drag_source,
+            states.press(),
         )
     }
 }

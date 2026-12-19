@@ -302,7 +302,7 @@ pub(crate) fn open_window_impl<'a>(
         release_focus,
         tree,
     } = config;
-    let tree = ui_scale::decoding(runtime.state.ui_scale(), || decode_element_node(tree))?;
+    let tree = ui_scale::decoding(runtime.state.ui_scale(), || decode_tree(tree))?;
     let min_size = min_width.zip(min_height);
     let commands = validate_window_commands(commands)?;
     let shared_window =

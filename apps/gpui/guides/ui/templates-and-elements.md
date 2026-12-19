@@ -5,6 +5,11 @@
 `gpui-component`. Components build ordinary `%GPUI.Element{}` data; the native
 display owns GPUI entities, callbacks, focus, and transient interaction state.
 
+The native display renders element trees up to 220 elements deep. It rejects a deeper
+tree with `"native_tree_too_deep"`: the runtime logs the rejected update (so
+`GPUI.Inspector.Log` and the inspector's health show it) and the window keeps showing
+the previous frame.
+
 ## Aliases and templates
 
 Component aliases are resolved from the calling module:
@@ -104,6 +109,11 @@ vocabulary intentionally follows Phoenix conventions familiar to Elixir users;
 there is no Phoenix process or browser event behind them. The attribute value is
 a stable application event name delivered to the `GPUI.View` `handle_event/3`
 callback.
+
+As with `phx-click` in LiveView, a click reaches only the innermost element with
+`phx-click` under the pointer: a button inside a clickable row clicks the button, not
+the row as well. `GPUI.Inspector.at/3` reports that element as the point's `click`
+handler.
 
 A pointer click made while modifier keys are held carries them in the event
 value, so selection surfaces can implement Shift-click and Command/Control-click

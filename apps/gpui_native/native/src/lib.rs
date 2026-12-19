@@ -81,6 +81,10 @@ mod environment;
 #[cfg(feature = "real-gpui")]
 use environment::{appearance_impl, clipboard_impl};
 #[cfg(all(test, feature = "real-gpui"))]
+mod atlas_edge_tests;
+#[cfg(all(test, feature = "real-gpui"))]
+mod layout_cache_tests;
+#[cfg(all(test, feature = "real-gpui"))]
 mod line_wrap_tests;
 #[cfg(all(test, feature = "real-gpui"))]
 mod rounded_clip_tests;
@@ -139,6 +143,10 @@ include!("generated/schema.rs");
 #[cfg(not(feature = "components"))]
 include!("generated/vanilla_schema.rs");
 
+#[cfg(feature = "real-gpui")]
+mod decode;
+#[cfg(feature = "real-gpui")]
+use decode::decode_tree;
 #[cfg(feature = "real-gpui")]
 mod element;
 mod nif;

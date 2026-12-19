@@ -338,7 +338,7 @@ pub(crate) fn render(
     context: &mut ElementRenderContext<'_, '_>,
 ) -> gpui::AnyElement {
     use crate::element::apply_generated_render_styles;
-    use gpui::{InteractiveElement, IntoElement, ParentElement, Styled};
+    use gpui::{InteractiveElement, IntoElement, ParentElement};
 
     if context.components.rich_text_mut(&node.id).is_none() {
         let component = ComponentRichText::new(context.cx);
@@ -395,7 +395,7 @@ pub(crate) fn render(
     apply_generated_render_styles(gpui::div(), node.style)
         .id(node.id)
         .track_focus(&focus_handle.tab_stop(link_count > 0))
-        .focus_visible(|style| style.border_2().border_color(gpui::rgb(0x60a5fa)))
+        .focus_visible(crate::element::state_style::focus_ring)
         .on_mouse_down(gpui::MouseButton::Left, move |_event, window, cx| {
             focus_for_pointer.focus(window, cx);
         })

@@ -70,7 +70,8 @@ defmodule GPUI.UI do
     separator_options: :ui_separator,
     tabs_options: :ui_tabs,
     slider_options: :ui_slider,
-    split_options: :ui_split
+    split_options: :ui_split,
+    pan_zoom_options: :ui_pan_zoom
   )
 
   @type file_read_value ::
@@ -874,6 +875,60 @@ defmodule GPUI.UI do
     assigns = ComponentsSchema.apply_defaults(assigns, :ui_split)
     validate_split!(assigns)
     component(:ui_split, assigns)
+  end
+
+  @doc """
+  Builds a persistent controlled pan/zoom viewport around one content element: a
+  scanned page, an image, a diagram.
+
+  `content_width` and `content_height` are the content's own size in points; the
+  viewport lays its child out at that size times the zoom. `fit` says what the
+  fitted view shows: the whole content (`"contain"`, the default), the whole content
+  but never enlarged past actual size (`"scale_down"`), the content's width
+  (`"width"`; a taller content starts at its top) or the content at actual size
+  (`"none"`), with `fit_padding` points kept free around it.
+
+  The view is the app's: `scale` magnifies the fitted content (`1.0` is fitted) and
+  `pan_x` / `pan_y` move the content's centre from where fitting puts it, in points.
+  The user pans with the wheel or trackpad and by dragging, and zooms around the
+  pointer with a pinch, with Ctrl or Cmd held while turning the wheel, and with a
+  double-click, which shows the fitted content at actual size (twice the size when
+  fitting already shows it that large) and goes back to the fitted view from any
+  other view. Zoom stays between `min_scale` and `max_scale`, which are relative to
+  the fitted view too; limits that leave out `1.0` make the nearest of them the scale
+  a double-click goes back to.
+
+  Each change is sent as `phx-change` with `[pan_x, pan_y, scale, zoom]`; `zoom` is
+  the content's size on screen against its own (`1.0` is actual size), for showing a
+  percentage. Keep the first three in assigns and pass them back: a view rendered
+  without them goes back to its assigns once it has seen the change, as other
+  controlled components do. Setting them (`pan_x: 0, pan_y: 0, scale: 1` fits the
+  content again) moves the view.
+
+  `label` names the viewport for assistive technology, which reads the zoom as its
+  value (`"150%"`). `GPUI.Inspector` reports the view as the element's `pan_zoom`
+  and zooms it with `GPUI.Inspector.pinch/4`.
+
+  #{ComponentsSchema.component_options_doc(:ui_pan_zoom)}
+  """
+  @spec pan_zoom(pan_zoom_options()) :: Element.t()
+  def pan_zoom(assigns) when is_map(assigns) do
+    unless Map.has_key?(assigns, :content_width) and Map.has_key?(assigns, :content_height),
+      do: raise(ArgumentError, "ui_pan_zoom requires content_width and content_height")
+
+    assigns = ComponentsSchema.apply_defaults(assigns, :ui_pan_zoom)
+    ComponentsSchema.validate_component_assigns!(assigns, :ui_pan_zoom)
+
+    unless length(Map.get(assigns, :children, [])) == 1,
+      do: raise(ArgumentError, "ui_pan_zoom requires exactly one content element")
+
+    unless assigns.min_scale <= assigns.scale and assigns.scale <= assigns.max_scale,
+      do: raise(ArgumentError, "ui_pan_zoom scale must be between min_scale and max_scale")
+
+    unless assigns.fit_padding >= 0,
+      do: raise(ArgumentError, "ui_pan_zoom fit_padding must not be negative")
+
+    component(:ui_pan_zoom, assigns)
   end
 
   @doc """

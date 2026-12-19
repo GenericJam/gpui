@@ -289,8 +289,90 @@ defmodule GPUI.TailwindTest do
   test "preserves unsupported classes exactly" do
     assert %{
              style: [display: :flex],
-             unknown: ["hover:bg-blue-500", "w-[calc(100%-1rem)]", "mx-auto"]
-           } = GPUI.Tailwind.normalize("flex hover:bg-blue-500 w-[calc(100%-1rem)] mx-auto")
+             unknown: ["hover:p-2", "w-[calc(100%-1rem)]", "mx-auto"]
+           } = GPUI.Tailwind.normalize("flex hover:p-2 w-[calc(100%-1rem)] mx-auto")
+  end
+
+  describe "state variants" do
+    test "each variant collects its paint into the states style" do
+      assert %{style: style, unknown: []} =
+               GPUI.Tailwind.normalize(
+                 "bg-white hover:bg-slate-100 hover:text-blue-600 active:bg-slate-200 " <>
+                   "focus:border-blue-500 focus-visible:opacity-80 focus-within:bg-blue-50 " <>
+                   "group-hover:visible group-active:text-white"
+               )
+
+      assert style[:background] == {:rgb, 0xFFFFFF}
+
+      assert style[:states] == %{
+               hover: %{background: {:rgb, 0xF1F5F9}, color: {:rgb, 0x2563EB}},
+               active: %{background: {:rgb, 0xE2E8F0}},
+               focus: %{border_color: {:rgb, 0x3B82F6}},
+               focus_visible: %{opacity: 0.8},
+               focus_within: %{background: {:rgb, 0xEFF6FF}},
+               group_hover: %{visibility: :visible},
+               group_active: %{color: {:rgb, 0xFFFFFF}}
+             }
+    end
+
+    test "group marks the group; named groups and their variants carry the name" do
+      assert %{style: [group: true], unknown: []} = GPUI.Tailwind.normalize("group")
+      assert %{style: [group: "row"], unknown: []} = GPUI.Tailwind.normalize("group/row")
+
+      assert %{style: [visibility: :hidden, states: states], unknown: []} =
+               GPUI.Tailwind.normalize(
+                 "invisible group-hover/row:visible group-active/row:bg-black/50"
+               )
+
+      assert states == %{
+               {:group_hover, "row"} => %{visibility: :visible},
+               {:group_active, "row"} => %{background: {:rgba, 0x00000080}}
+             }
+    end
+
+    test "layout and other non-paint classes in a variant are unsupported" do
+      classes = ~w(hover:p-2 hover:border-2 focus:w-4 active:text-sm hover:hidden hover:group)
+
+      assert %{style: [], unknown: ^classes} = GPUI.Tailwind.normalize(Enum.join(classes, " "))
+    end
+
+    test "unknown variants, stacked variants, bad group names and a second group are unsupported" do
+      assert %{style: [], unknown: ["disabled:bg-white", "hover:focus:bg-white"]} =
+               GPUI.Tailwind.normalize("disabled:bg-white hover:focus:bg-white")
+
+      assert %{style: [], unknown: ["group/a.b", "group-hover/:bg-white"]} =
+               GPUI.Tailwind.normalize("group/a.b group-hover/:bg-white")
+
+      assert %{style: [states: %{group_hover: %{visibility: :visible}}], unknown: [second]} =
+               GPUI.Tailwind.normalize("group-hover:visible group-hover/row:bg-white")
+
+      assert second == "group-hover/row:bg-white"
+    end
+
+    test "every state style is supported by the native schema" do
+      assert %{style: style} = GPUI.Tailwind.normalize("group invisible hover:bg-white")
+      assert Enum.all?(Keyword.keys(style), &(&1 in GPUI.Schema.styles()))
+    end
+
+    test "the strict policy names what a state variant takes" do
+      Application.put_env(:gpui, :unknown_classes, :error)
+
+      assert_raise ArgumentError,
+                   ~r/unsupported GPUI classes: hover:p-2 .*takes one class that only paints.*background, color, border_color, opacity, visibility/,
+                   fn -> GPUI.Tailwind.handle_unknown!(["hover:p-2"]) end
+    end
+  end
+
+  test "describes state styles for agents" do
+    assert GPUI.StateStyle.describe(%{
+             :hover => %{background: {:rgb, 0xF1F5F9}, opacity: 0.5},
+             {:group_hover, "row"} => %{visibility: :visible, color: {:rgba, 0x11223380}}
+           }) == %{
+             "hover" => %{background: "#f1f5f9", opacity: 0.5},
+             "group-hover/row" => %{visibility: :visible, color: "#11223380"}
+           }
+
+    assert GPUI.StateStyle.describe(%{}) == nil
   end
 
   test "the class cache outlives the process that first used it" do

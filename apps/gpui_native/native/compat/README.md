@@ -5,7 +5,8 @@ a few changes. The workspace `Cargo.toml` and `gpui_nif`'s own `Cargo.toml` subs
 crates with `[patch."https://github.com/zed-industries/zed"]` and
 `[patch."https://github.com/longbridge/gpui-component"]`, so every crate that names
 `gpui` or `gpui-component` (gpui_platform, gpui_linux, gpui-component itself, our
-crates) builds against these copies. `cargo tree -i gpui` shows `gpui` coming from
+crates) builds against these copies. `taffy`, a crates.io crate, is substituted the same
+way through `[patch.crates-io]`. `cargo tree -i gpui` shows `gpui` coming from
 `compat/gpui`, and in `Cargo.lock` the patched packages have no `source` line.
 
 | Directory | Upstream | Why |
@@ -14,6 +15,7 @@ crates) builds against these copies. `cargo tree -i gpui` shows `gpui` coming fr
 | `gpui-component` | gpui-component `crates/ui` at `5c5eb1db04dc1146bdec903a8ac74407bd6c2098` | caret and transitions follow the clock (`README.md`) |
 | `gpui_linux` | Zed `crates/gpui_linux` | window capture, headless mode (`README.md`) |
 | `gpui_wgpu` | Zed `crates/gpui_wgpu` | window capture on Linux (`README.md`) |
+| `taffy` | crates.io `taffy` 0.13.0, the version gpui pins | nested `flex-col` layout no longer exponential (`PATCHES.md`) |
 | `ztracing` | stands in for Zed's `crates/ztracing` | a minimal re-export of `tracing` |
 
 Every change in a source file is marked with a `// GPUI-ELIXIR PATCH:` comment (search
@@ -47,6 +49,8 @@ When `Cargo.lock` moves to a new Zed or gpui-component revision:
    `cargo tree -i gpui --locked`, `mix rust.clippy`, the clock tests
    (`cargo test -p gpui_nif --all-features --lib clock`, the `clock_test.exs` E2E), and
    `mix gpui.test.packages` (the Hex package carries this directory and `Cargo.lock`).
+6. If the new gpui requires Taffy 0.14 or later, delete `compat/taffy` and its
+   `[patch.crates-io]` entries (`taffy/PATCHES.md`).
 
 Adding or changing a patch entry makes Cargo resolve the patched git source again at its
 default branch, which may no longer contain the crate (Zed's `main` dropped gpui). Resolve

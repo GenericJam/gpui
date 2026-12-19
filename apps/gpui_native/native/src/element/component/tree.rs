@@ -297,6 +297,7 @@ fn render_visible(
                 window,
                 cx,
                 radio_group: None,
+                scroll_reveal: None,
             };
             item.children
                 .into_iter()

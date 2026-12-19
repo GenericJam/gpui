@@ -42,6 +42,13 @@ Changes from upstream (each marked `// GPUI-ELIXIR PATCH:`):
   each, so `focus_prev` from the inner one moved to the outer one, the same handle:
   Shift+Tab never left the control. Covered by `gpui_native`'s `a11y_test.exs` E2E
   (gpui's own unit tests don't build here: they read fonts the copy leaves out).
+- `src/elements/div.rs` (pressed styles, for `GPUI.StateStyle`): an element with only
+  `active` / `group_active` styles inserts a hitbox (`should_insert_hitbox` ignored them,
+  so no press ever reached it), and a hidden element (`Visibility::Hidden`, painted no
+  further) still binds the pressed-state listeners when it has a `group_active` style,
+  so `invisible group-active:visible` can show it. The listeners moved, unchanged, from
+  `paint_mouse_listeners` into `paint_active_listeners`. Covered by `gpui_native`'s
+  `state_styles_test.exs` E2E.
 - `src/app.rs`: `App::end_external_paths_drag` ends the active drag of external paths
   (files dragged in from outside the app) when no platform-owned drag is in progress,
   and refreshes the windows. A window that closes while files are dragged over it (its
@@ -106,6 +113,15 @@ Changes from upstream (each marked `// GPUI-ELIXIR PATCH:`):
   clip's edge (more than half a pixel) are still clipped to the rectangle only.
   `RoundedClip` is public so `gpui_nif` can unit-test it (`src/rounded_clip_tests.rs`);
   covered end to end by `gpui_native`'s `rounded_clip_test.exs` E2E.
+- `src/assets.rs`, `src/window.rs`: atlas edge texels. Images share atlas textures and
+  are sampled with linear filtering, so a scaled image's edge pixels blended in the
+  neighbouring tile's texels (a thin fringe of another image's colour). Each image is
+  uploaded with its edge pixels repeated one texel around it
+  (`RenderImage::atlas_data`; an image at the 16384-texel texture limit gets only the
+  room that is left) and `paint_image` paints only the inner tile, so display size and
+  UVs are unchanged; an empty frame paints nothing instead of panicking. From
+  SteffenDE's fork (df6001a4). Unit-tested in `src/assets.rs`; covered end to end by
+  `gpui_native`'s `image_atlas_edge_test.exs` E2E.
 
 Not routed through the clock: input timing (gesture momentum, the input-rate tracker,
 double-click detection) and executor timers in general.

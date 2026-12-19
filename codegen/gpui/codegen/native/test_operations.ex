@@ -279,7 +279,7 @@ defmodule GPUI.Codegen.Native.TestOperations do
         ) :: R.nif_result(term())
   @cfg feature: "native-test"
   defrust native_test_render_impl(env, session, request) do
-    tree = unwrap!(decode_element_node(request.tree))
+    tree = unwrap!(decode_tree(request.tree))
 
     case render(ref(session), tree) do
       {:ok, _unit} -> {:ok, {Atoms.ok(), Atoms.ok()}.encode(env)}

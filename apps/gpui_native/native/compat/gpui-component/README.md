@@ -35,6 +35,16 @@ Changes from upstream (each marked `// GPUI-ELIXIR PATCH:`):
   `disabled()`): the arrow keys pass over a disabled item, Enter and a click don't
   confirm it, and its row reads as disabled to assistive technology. Upstream only greys
   it out.
+- `src/native_menu/mod.rs`: `native_menu::set_drawn_menus(true)` makes
+  `NativeMenu::show` (a text field's context menu) draw the menu in the window, as
+  upstream does on Linux, on every platform. macOS's `popUpMenuPositioningItem` and
+  Windows' `TrackPopupMenu` run modal loops that block the app until a person dismisses
+  the menu, which a headless window or an agent driving it through GPUI.Inspector never
+  does; `gpui_nif` turns it on for headless apps and once the inspector is on.
+- `src/menu/popup_menu.rs`, `src/menu/mod.rs`: `menu::observe_menus` installs an
+  observer a popup menu calls as it renders itself and each item (`MenuPart`); the
+  element it returns is added inside, where `gpui_nif` records the menu and its items'
+  bounds, roles and names for the inspector.
 - `Cargo.toml`: workspace inheritance replaced by the values the gpui-component workspace
   gave (`edition`, `[workspace.lints]`, dependency versions and features; its sibling
   crates as `git = "https://github.com/longbridge/gpui-component"` at the pinned `rev`,

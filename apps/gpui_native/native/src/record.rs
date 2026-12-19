@@ -17,7 +17,7 @@ const QUEUE_LIMIT: usize = 10_000;
 #[derive(Clone, Debug, PartialEq, NifMap)]
 pub(crate) struct ObservedInput {
     pub(crate) window_id: u64,
-    /// `down`, `up`, `scroll`, `key`, `file_enter`, `file_drop` or `file_exit`.
+    /// `down`, `up`, `scroll`, `pinch`, `key`, `file_enter`, `file_drop` or `file_exit`.
     pub(crate) kind: String,
     pub(crate) x: f64,
     pub(crate) y: f64,
@@ -115,6 +115,14 @@ pub(crate) fn register(id: gpui::WindowId, runtime: &SharedRuntime, window_id: u
     if let Ok(mut windows) = WINDOWS.lock() {
         windows.insert(id, (Arc::downgrade(runtime), window_id));
     }
+}
+
+/// The runtime and window id of `window`, while both are open.
+#[cfg(feature = "components")]
+pub(crate) fn owner(window: &gpui::Window) -> Option<(SharedRuntime, u64)> {
+    let windows = WINDOWS.lock().ok()?;
+    let (runtime, window_id) = windows.get(&window.window_handle().window_id())?;
+    Some((runtime.upgrade()?, *window_id))
 }
 
 /// Forgets a platform window that closed.
@@ -247,6 +255,19 @@ pub(crate) fn observed(
                 ..input("scroll", at(event.position))
             })
         }
+        // A step of a trackpad pinch: its phase as `key`, its magnification as `dx`.
+        PlatformInput::Pinch(event) => Some(ObservedInput {
+            dx: f64::from(event.delta),
+            key: match event.phase {
+                gpui::TouchPhase::Started => "start",
+                gpui::TouchPhase::Moved => "move",
+                gpui::TouchPhase::Ended => "end",
+                gpui::TouchPhase::Cancelled => "cancel",
+            }
+            .to_string(),
+            modifiers: modifier_names(&event.modifiers),
+            ..input("pinch", at(event.position))
+        }),
         PlatformInput::KeyDown(event) => Some(ObservedInput {
             modifiers: modifier_names(&event.keystroke.modifiers),
             key: event.keystroke.key.clone(),

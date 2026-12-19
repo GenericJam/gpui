@@ -6,9 +6,12 @@ defmodule GPUI.Codegen.Native.CoreStyleTest do
   test "generates every Elixir-owned style field without boundary types" do
     source = GPUI.Codegen.Native.CoreStyle.items() |> Rust.render_all()
 
-    for spec <- GPUI.Schema.style_specs() do
+    for spec <- GPUI.Schema.style_specs(), spec.type != :states do
       assert source =~ "pub #{spec.field}:"
     end
+
+    # State styles are interactivity the native containers apply: no core field.
+    refute source =~ "pub states:"
 
     assert source =~ "pub enum Length"
     assert source =~ "pub struct Style"

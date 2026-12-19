@@ -57,6 +57,26 @@ pub(crate) struct InspectElement {
     /// A container's own background: a solid color as `[r, g, b, a]`, or `[]` when it is
     /// painted with something that is no single color (a gradient, a pattern).
     pub(crate) background: Option<Vec<f64>>,
+    /// A pan/zoom viewport's view: `[pan_x, pan_y, scale, zoom]` (`UI.pan_zoom`).
+    pub(crate) pan_zoom: Option<Vec<f64>>,
+    /// A scroll container's `[offset_x, offset_y, max_x, max_y]`: how far its content is
+    /// scrolled and can be, in window points.
+    pub(crate) scroll: Option<Vec<f64>>,
+    /// A scroll container's scrollbar thumb, `[x, y, width, height]`, while it is drawn.
+    pub(crate) scrollbar: Option<Vec<f64>>,
+    /// The interaction states that hold now for a container with state styles or a group
+    /// (`element::state_style::InteractionProbe`): `hover`, `active`, `focus`,
+    /// `focus-visible`, `focus-within`.
+    pub(crate) interaction: Vec<String>,
+}
+
+/// A scroll container's handle, read when it is recorded: its bounds are the handle's
+/// (the container's own are recorded inside its scrolled content and move with it).
+#[derive(Clone)]
+pub(crate) struct InspectScroll {
+    pub(crate) handle: gpui::ScrollHandle,
+    /// The scrollbar's gutter this frame, in window points (0 without one).
+    pub(crate) gutter: f32,
 }
 
 /// What an element contributes to the layout, besides its bounds.
@@ -81,6 +101,10 @@ pub(crate) struct InspectMeta {
     pub(crate) background: Option<Vec<f64>>,
     /// A text run's layout, prepainted before its record: what it draws of `text`.
     pub(crate) drawn: Option<gpui::TextLayout>,
+    /// `InspectElement::pan_zoom`.
+    pub(crate) pan_zoom: Option<Vec<f64>>,
+    /// `InspectElement::scroll` and `scrollbar`.
+    pub(crate) scroll: Option<InspectScroll>,
 }
 
 /// What a record observed while the element was prepainted.
@@ -90,6 +114,9 @@ struct Observed {
     clip: Vec<f64>,
     text: Option<TextLook>,
     truncated: bool,
+    scroll: Option<Vec<f64>>,
+    scrollbar: Option<Vec<f64>>,
+    interaction: Vec<String>,
 }
 
 /// The text style in force where a text run is prepainted.
@@ -133,6 +160,8 @@ impl InspectMeta {
             owner: None,
             background: None,
             drawn: None,
+            pan_zoom: None,
+            scroll: None,
         }
     }
 }
@@ -190,8 +219,12 @@ pub(crate) struct WindowSnapshot {
 
 impl Inspector {
     pub(crate) fn new() -> Self {
+        let enabled = std::env::var_os("GPUI_INSPECT").is_some_and(|v| v == "1");
+        if enabled {
+            draw_menus();
+        }
         Self {
-            enabled: AtomicBool::new(std::env::var_os("GPUI_INSPECT").is_some_and(|v| v == "1")),
+            enabled: AtomicBool::new(enabled),
             layers: Mutex::new(HashMap::new()),
         }
     }
@@ -202,6 +235,7 @@ impl Inspector {
 
     /// Turns recording on; true when it was off (the caller should request a frame).
     pub(crate) fn enable(&self) -> bool {
+        draw_menus();
         !self.enabled.swap(true, Ordering::AcqRel)
     }
 
@@ -262,7 +296,34 @@ impl Inspector {
                 font_size,
                 font_weight,
                 background: meta.background.clone(),
+                pan_zoom: meta.pan_zoom.clone(),
+                scroll: observed.scroll,
+                scrollbar: observed.scrollbar,
+                interaction: observed.interaction,
             });
+        }
+    }
+
+    /// Sets the interaction states of the element at tree position `index` in `key`'s
+    /// last record of it (`interaction_observer`, once they are known while painting).
+    fn set_interaction(&self, key: LayerKey, index: u32, interaction: Vec<String>) {
+        if let Ok(mut layers) = self.layers.lock() {
+            if let Some(layout) = layers.get_mut(&key) {
+                let target = if layout.closed {
+                    &mut layout.published
+                } else {
+                    &mut layout.building
+                };
+                // A part drawn outside the tree (an open select's option row) counts its
+                // `index` among its parts: only the tree's own record is the element's.
+                if let Some(element) = target
+                    .iter_mut()
+                    .rev()
+                    .find(|e| e.index == index && e.owner.is_none())
+                {
+                    element.interaction = interaction;
+                }
+            }
         }
     }
 
@@ -374,6 +435,8 @@ pub(crate) fn component_meta(
         owner: None,
         background: None,
         drawn: None,
+        pan_zoom: None,
+        scroll: None,
     })
 }
 
@@ -388,30 +451,40 @@ pub(crate) fn component_meta(
 }
 
 /// Records the bounds of a container's component children, given as (position among the
-/// container's children, meta) pairs.
+/// container's children, meta) pairs. A scroll container passes its handle: gpui gives
+/// such a container's listener no bounds, and the handle's are laid out, not scrolled.
 pub(crate) fn children_recorder(
     metas: Vec<(usize, InspectMeta)>,
+    scroll: Option<gpui::ScrollHandle>,
     runtime: SharedRuntime,
     window_id: u64,
 ) -> impl Fn(Vec<gpui::Bounds<gpui::Pixels>>, &mut gpui::Window, &mut gpui::App) + 'static {
     let key = (window_id, current_layer());
     move |bounds, window, _cx| {
         for (position, meta) in &metas {
-            if let Some(child) = bounds.get(*position) {
-                observe(&runtime, key, meta, *child, window);
+            let child = match &scroll {
+                Some(handle) => handle.bounds_for_item(*position).map(|child| gpui::Bounds {
+                    origin: child.origin + handle.offset(),
+                    size: child.size,
+                }),
+                None => bounds.get(*position).copied(),
+            };
+            if let Some(child) = child {
+                observe(&runtime, key, meta, child, window, Vec::new());
             }
         }
     }
 }
 
 /// Records `meta` at `bounds` with what the window says about it now: whether it has
-/// focus, a text input's text, and the clip in force.
+/// focus, a text input's text, the clip in force and, for a scroll container, its offset.
 fn observe(
     runtime: &SharedRuntime,
     key: LayerKey,
     meta: &InspectMeta,
     bounds: gpui::Bounds<gpui::Pixels>,
     window: &gpui::Window,
+    interaction: Vec<String>,
 ) {
     let registered = || {
         let id = meta.id.as_ref()?;
@@ -455,6 +528,34 @@ fn observe(
         (Some(drawn), Some(text)) => drawn.text() != *text,
         _ => false,
     };
+    let (bounds, scroll, scrollbar) = match &meta.scroll {
+        Some(InspectScroll { handle, gutter }) => {
+            let view = handle.bounds();
+            let (offset, max) = crate::element::scroll::position(handle);
+            let offset_x = -f32::from(handle.offset().x);
+            let max_x = f32::from(handle.max_offset().x);
+            let positive = |value: f32| if value > 0.0 { value as f64 } else { 0.0 };
+            let ui_scale = runtime.ui_scale();
+            let thumb = crate::element::scroll::thumb(view, offset, max, *gutter, ui_scale).map(
+                |(_track, thumb)| {
+                    vec![
+                        f32::from(thumb.origin.x - origin.x) as f64,
+                        f32::from(thumb.origin.y - origin.y) as f64,
+                        f32::from(thumb.size.width) as f64,
+                        f32::from(thumb.size.height) as f64,
+                    ]
+                },
+            );
+            let scroll = vec![
+                positive(offset_x),
+                offset as f64,
+                positive(max_x),
+                max as f64,
+            ];
+            (view, Some(scroll), thumb)
+        }
+        None => (bounds, None, None),
+    };
     runtime.inspector.record(
         key,
         meta,
@@ -468,8 +569,123 @@ fn observe(
             clip,
             text,
             truncated,
+            scroll,
+            scrollbar,
+            interaction,
         },
     );
+}
+
+/// An `element_observer` that also records which of a container's interaction states hold
+/// (`InspectElement::interaction`), and follows its presses to tell.
+pub(crate) fn interaction_observer(
+    meta: InspectMeta,
+    probe: crate::element::InteractionProbe,
+    runtime: SharedRuntime,
+    window_id: u64,
+) -> gpui::AnyElement {
+    use gpui::IntoElement;
+
+    let layer = (window_id, current_layer());
+    let element = (
+        window_id,
+        meta.id
+            .clone()
+            .unwrap_or_else(|| format!("#{}", meta.index)),
+    );
+    let index = meta.index;
+    let registered = meta.id.clone();
+    let paint_runtime = runtime.clone();
+    gpui::canvas(
+        move |bounds, window, _cx| {
+            observe(&runtime, layer, &meta, bounds, window, Vec::new());
+            // A scroll container's view, not its scrolled content (as `observe` records).
+            let bounds = meta
+                .scroll
+                .as_ref()
+                .map_or(bounds, |scroll| scroll.handle.bounds());
+            window.insert_hitbox(bounds, gpui::HitboxBehavior::Normal)
+        },
+        move |_bounds, hitbox, window, cx| {
+            // gpui hit-tests a frame between its prepaint and its paint: the states are
+            // known now, and join the record just made.
+            let registered = registered.and_then(|id| {
+                let handles = paint_runtime.focus_handles.lock().ok()?;
+                handles.get(&(window_id, id)).cloned()
+            });
+            let states = probe.states(&element, registered, &hitbox, window, cx);
+            paint_runtime
+                .inspector
+                .set_interaction(layer, index, states);
+            crate::element::InteractionProbe::track_press(element, hitbox, window)
+        },
+    )
+    .absolute()
+    .inset_0()
+    .into_any_element()
+}
+
+/// Context menus (a text field's Cut / Copy / Paste) are drawn in the window from now on
+/// instead of by the operating system: an OS menu runs a modal loop that blocks the app
+/// until a person dismisses it, and the inspector can see and drive a drawn one
+/// (`menu_observer`).
+pub(crate) fn draw_menus() {
+    #[cfg(feature = "components")]
+    gpui_component::native_menu::set_drawn_menus(true);
+}
+
+/// Records an open popup menu (role `menu`) and its items (role `menuitem`, or
+/// `menuitemcheckbox` when checked), which gpui-component draws outside the rendered tree:
+/// installed with `gpui_component::menu::observe_menus`. A menu is recorded with its
+/// entity id as `index`; its items with that as `owner` and their row as `index`.
+#[cfg(feature = "components")]
+pub(crate) fn menu_observer(
+    menu: u64,
+    part: gpui_component::menu::MenuPart,
+    window: &mut gpui::Window,
+    _cx: &mut gpui::App,
+) -> Option<gpui::AnyElement> {
+    use gpui_component::menu::MenuPart;
+
+    let (runtime, window_id) = crate::record::owner(window)?;
+    if !runtime.inspector.enabled() {
+        return None;
+    }
+    let menu = menu as u32;
+    let meta = match part {
+        MenuPart::Menu => InspectMeta {
+            index: menu,
+            tag: "popup_menu".to_string(),
+            role: Some("menu".to_string()),
+            ..Default::default()
+        },
+        MenuPart::Item {
+            row,
+            label,
+            disabled,
+            checked,
+            submenu: _,
+        } => InspectMeta {
+            index: row as u32,
+            owner: Some(menu),
+            tag: "popup_menu_item".to_string(),
+            features: if disabled {
+                Vec::new()
+            } else {
+                vec!["click".to_string()]
+            },
+            role: Some(
+                match checked {
+                    true => "menuitemcheckbox",
+                    false => "menuitem",
+                }
+                .to_string(),
+            ),
+            label: Some(label.to_string()),
+            ..Default::default()
+        },
+    };
+    Some(layer_observer(meta, runtime, (window_id, CONTENT_LAYER)))
 }
 
 /// An absolutely positioned, zero-paint child that records its parent's bounds.
@@ -491,7 +707,7 @@ pub(crate) fn layer_observer(
     use gpui::IntoElement;
 
     gpui::canvas(
-        move |bounds, window, _cx| observe(&runtime, key, &meta, bounds, window),
+        move |bounds, window, _cx| observe(&runtime, key, &meta, bounds, window, Vec::new()),
         |_bounds, _prepaint, _window, _cx| {},
     )
     .absolute()
@@ -552,8 +768,11 @@ pub(crate) struct InjectedInput {
     pub(crate) y: f64,
     pub(crate) button: String,
     pub(crate) modifiers: Vec<String>,
-    /// A keystroke (`key`), the text to type (`text`) or the id to focus (`focus`).
+    /// A keystroke (`key`), the text to type (`text`), the id to focus (`focus`) or a
+    /// pinch's phase (`pinch`: `start`, `move`, `end` or `cancel`).
     pub(crate) key: String,
+    /// A wheel turn in points; a pinch step's magnification in `delta_x` (0.1 enlarges
+    /// by a tenth, -0.1 shrinks by a tenth), as the platform reports a trackpad pinch.
     pub(crate) delta_x: f64,
     pub(crate) delta_y: f64,
     /// A press or release's click count: 2 is the second click of a double click.
@@ -600,10 +819,11 @@ fn modifiers(names: &[String]) -> gpui::Modifiers {
     modifiers
 }
 
-/// The actions `input` stands for: one pointer event, one keystroke, a keystroke per
-/// character of typed text, or a step of a file drag from outside the app, which the
-/// platform delivers as `FileDropEvent`s: `file_enter` (with the paths), `file_move`,
-/// `file_drop` (released) and `file_exit` (left without dropping).
+/// The actions `input` stands for: one pointer event (a trackpad pinch step among them),
+/// one keystroke, a keystroke per character of typed text, or a step of a file drag from
+/// outside the app, which the platform delivers as `FileDropEvent`s: `file_enter` (with
+/// the paths), `file_move`, `file_drop` (released) and `file_exit` (left without
+/// dropping).
 pub(crate) fn platform_inputs(input: &InjectedInput) -> Result<Vec<InjectedAction>, String> {
     use InjectedAction::Platform;
 
@@ -648,6 +868,23 @@ pub(crate) fn platform_inputs(input: &InjectedInput) -> Result<Vec<InjectedActio
                 touch_phase: gpui::TouchPhase::Moved,
             },
         ))]),
+        "pinch" => {
+            let phase = match input.key.as_str() {
+                "start" => gpui::TouchPhase::Started,
+                "move" => gpui::TouchPhase::Moved,
+                "end" => gpui::TouchPhase::Ended,
+                "cancel" => gpui::TouchPhase::Cancelled,
+                other => return Err(format!("unknown pinch phase: {other}")),
+            };
+            Ok(vec![Platform(gpui::PlatformInput::Pinch(
+                gpui::PinchEvent {
+                    position,
+                    delta: input.delta_x as f32,
+                    modifiers: held,
+                    phase,
+                },
+            ))])
+        }
         "key" if input.key.trim().is_empty() => Err("a key needs a keystroke".to_string()),
         "key" => gpui::Keystroke::parse(&input.key)
             .map(|keystroke| vec![InjectedAction::Keystroke(keystroke)])
@@ -697,6 +934,7 @@ pub(crate) fn to_window_position(
         gpui::PlatformInput::MouseUp(event) => event.position += content,
         gpui::PlatformInput::MouseMove(event) => event.position += content,
         gpui::PlatformInput::ScrollWheel(event) => event.position += content,
+        gpui::PlatformInput::Pinch(event) => event.position += content,
         gpui::PlatformInput::FileDrop(
             gpui::FileDropEvent::Entered { position, .. }
             | gpui::FileDropEvent::Pending { position }
@@ -1241,6 +1479,38 @@ mod tests {
             panic!("a release is one mouse up");
         };
         assert_eq!(up.click_count, 2);
+    }
+
+    #[test]
+    fn a_pinch_step_is_a_trackpad_pinch_in_its_phase_at_a_window_position() {
+        let mut step = input("pinch", "", "move", &["ctrl"]);
+        step.delta_x = 0.5;
+        let [InjectedAction::Platform(injected)] = &platform_inputs(&step).unwrap()[..] else {
+            panic!("a pinch step is one platform input");
+        };
+        let content = gpui::point(gpui::px(0.0), gpui::px(28.0));
+        let gpui::PlatformInput::Pinch(pinch) = to_window_position(injected.clone(), content)
+        else {
+            panic!("a pinch step is a pinch");
+        };
+        assert_eq!(pinch.position, gpui::point(gpui::px(10.0), gpui::px(48.0)));
+        assert_eq!(pinch.delta, 0.5);
+        assert_eq!(pinch.phase, gpui::TouchPhase::Moved);
+        assert!(pinch.modifiers.control);
+
+        for (phase, expected) in [
+            ("start", gpui::TouchPhase::Started),
+            ("end", gpui::TouchPhase::Ended),
+            ("cancel", gpui::TouchPhase::Cancelled),
+        ] {
+            let [InjectedAction::Platform(gpui::PlatformInput::Pinch(pinch))] =
+                &platform_inputs(&input("pinch", "", phase, &[])).unwrap()[..]
+            else {
+                panic!("a pinch step is a pinch");
+            };
+            assert_eq!(pinch.phase, expected);
+        }
+        assert!(platform_inputs(&input("pinch", "", "twist", &[])).is_err());
     }
 
     #[test]

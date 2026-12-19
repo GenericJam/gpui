@@ -666,6 +666,16 @@ impl gpui::Render for ElixirRoot {
         scale_rem_size(self.runtime.ui_scale(), _window, cx);
 
         let (tree, acknowledged_events) = self.window_state.tree();
+        // Dialog-layer roots paint inside the main root's frame.
+        #[cfg(feature = "components")]
+        let owns_bounds_frame = self.render_dialog_layer;
+        #[cfg(not(feature = "components"))]
+        let owns_bounds_frame = true;
+        if owns_bounds_frame {
+            if let Ok(mut bounds) = self.runtime.element_bounds.lock() {
+                bounds.begin_frame(self.window_id);
+            }
+        }
         let mut active_input_ids = HashSet::new();
         #[cfg(feature = "components")]
         self.components.begin_render();
@@ -687,6 +697,7 @@ impl gpui::Render for ElixirRoot {
                 window: _window,
                 cx,
                 radio_group: None,
+                scroll_reveal: None,
             })
         });
         self.input_entities
@@ -1333,6 +1344,13 @@ pub(crate) fn run_gpui(
     application.run(move |cx: &mut App| {
         #[cfg(feature = "components")]
         gpui_component::init(cx);
+        // The inspector sees drawn context menus; headless windows only ever get those
+        // (no person can dismiss an OS menu there; GPUI_INSPECT turns them on too).
+        #[cfg(feature = "components")]
+        gpui_component::menu::observe_menus(crate::inspect::menu_observer);
+        if crate::headless::enabled() {
+            crate::inspect::draw_menus();
+        }
 
         bind_input_keys(cx);
         crate::record::install();
@@ -2024,6 +2042,9 @@ fn handle_platform_window_closed(
 
     if let Some(key) = key {
         if let Some(window) = windows.remove(&key) {
+            if let Ok(mut bounds) = window.runtime.element_bounds.lock() {
+                bounds.forget_window(key.1);
+            }
             let _ = push_event(
                 &window.runtime,
                 NativeEvent::WindowClosed { window_id: key.1 },
@@ -2162,6 +2183,9 @@ fn close_gpui_window(
     runtime.inspector.forget(key.1);
     runtime.tooltips.forget(key.1);
     runtime.announcements.forget(key.1);
+    if let Ok(mut bounds) = runtime.element_bounds.lock() {
+        bounds.forget_window(key.1);
+    }
     close_managed_window(window, cx)?;
     push_event(&runtime, NativeEvent::WindowClosed { window_id: key.1 })
         .map_err(|_error| "runtime_lock_failed".to_string())

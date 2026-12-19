@@ -107,6 +107,10 @@ template points:
 }
 ```
 
+Every observer that paints reports, however many there are; an observer reports
+again only when its geometry changes, and one that leaves the tree is forgotten,
+so it reports afresh when it comes back.
+
 Template points are the units the template's own lengths are in. A native
 display's `:ui_scale` multiplies every template length into window points, so
 a `w-[96px]` element is 96 template points wide at any scale and 144 window
@@ -154,6 +158,60 @@ only after layout, deduplicated while geometry is unchanged, and updated after
 rerender or resize. The event is asynchronous; it does not expose GPUI layout
 IDs or provide a synchronous measurement NIF. Use the resulting geometry as
 runtime `<layer>` coordinates while keeping static presentation in classes.
+
+## Scrolling
+
+`<scroll>` is the scrolling container: its content scrolls vertically with the
+wheel or trackpad, and a scrollbar shows while the content is taller than the
+view. The scrollbar takes a 10-point gutter on the right (UI-scaled) only then;
+dragging its thumb scrolls, and a press above or below the thumb pages.
+`scrollbar={false}` leaves it out.
+
+```elixir
+<scroll
+  id="pages"
+  class="flex flex-col w-full h-[400px]"
+  phx-scroll="pages_scrolled"
+  scroll_request={assigns.scroll_request}
+  scroll_to={assigns.scroll_to}
+>
+  ...
+</scroll>
+```
+
+`phx-scroll` reports where the container is, in template points:
+
+```elixir
+%{
+  type: :scroll,
+  event: "pages_scrolled",
+  value: %{offset_y: 120.0, max_offset_y: 1600.0, viewport_height: 400.0, content_height: 2000.0}
+}
+```
+
+The first report comes with the first frame; later ones when the offset or the
+sizes change, at most one every 50 ms while they keep changing, and the last
+change of a burst always arrives. `offset_y` is 0 at the top and `max_offset_y`
+at the bottom.
+
+The view moves the offset with `scroll_request`: each new value (a counter
+above 0) scrolls once, to `scroll_to` — `"top"`, `"bottom"`, or the `id` of a
+`div`, `button` or other container inside, scrolled just far enough to show it
+whole (its top when it is taller than the view) — or, without `scroll_to`, to
+`scroll_top` points from the top. Offsets past the content stop at its end; an
+`id` no element inside has scrolls nowhere. Rendering the same request again
+leaves the offset where the user put it, so restoring a position or resetting a
+list on a filter change is one increment:
+
+```elixir
+def handle_event("filter", %{value: filter}, assigns),
+  do: {:noreply, %{assigns | filter: filter, scroll_to: "top", scroll_request: assigns.scroll_request + 1}}
+```
+
+A container keeps its offset for as long as it is rendered: one left out of a
+frame (a hidden tab, a closed panel) starts at the top when it comes back. Give
+it an `id` so the offset follows it when the elements before it change; without
+one it is keyed by its position in the tree. The state belongs to its window.
 
 ## Styling
 
@@ -216,11 +274,76 @@ layout explicitly with classes. `<span>` is likewise a neutral container.
 
 Use the semantic `<scroll>` element for scrolling. An overflow utility is not
 accepted as a substitute because GPUI scrolling requires native scroll state and
-behavior. Unsupported variants and CSS expressions, such as `hover:*`,
+behavior. Unsupported variants and CSS expressions, such as `disabled:*`,
 `mx-auto`, or `w-[calc(...)]`, follow `GPUI.Tailwind`'s configured unknown-class
 policy instead of being silently reinterpreted. Programmatic trees explicitly
 import helpers such as `GPUI.Builder.style/3`, `GPUI.Builder.px/1`, and
 `GPUI.Builder.rgb/1`.
+
+### State styles
+
+Containers (`div`, `button`, `scroll` and the other container tags, and components
+made of them such as `UI.field`) change how they paint while they are hovered,
+pressed or focused, with Tailwind variants. `UI.*` controls drawn natively
+(`UI.button`, `UI.input`, `UI.select`…) paint their own hover, pressed and focus
+states and don't take these.
+
+| Variant | Holds while |
+| --- | --- |
+| `hover:` | the pointer is over the element and nothing in front of it takes the pointer |
+| `active:` | the element is pressed (from the press until the button is released) |
+| `focus:` | the element has keyboard focus |
+| `focus-visible:` | the element has focus and the last input was the keyboard (Tab, arrows), not a click |
+| `focus-within:` | the element or something inside it has focus |
+| `group-hover:` / `group-active:` | the nearest ancestor marked `group` is hovered / pressed |
+| `group-hover/<name>:` / `group-active/<name>:` | the nearest ancestor marked `group/<name>` is |
+
+A variant takes one class that only paints: a background (`bg-*`), a text colour
+(`text-<colour>`, which the text inside inherits), a border colour
+(`border-<colour>`), `opacity-*`, or `visible` / `invisible`. A state never moves
+anything, so layout classes in a variant (`hover:p-2`, `focus:border-2`,
+`active:text-sm`) are unsupported classes, reported under the unknown-class
+policy with what a variant accepts. An element follows one group for
+`group-hover` and one for `group-active`.
+
+`invisible` hides an element but keeps its place, so a group can reveal actions
+without the row changing size, as Zed's row actions do:
+
+```elixir
+<div class="group/row flex items-center gap-2 px-2 h-[32px] hover:bg-slate-100">
+  <text class="flex-1 truncate">{assigns.name}</text>
+  <button class="invisible group-hover/row:visible hover:bg-slate-200 active:bg-slate-300"
+          phx-click="remove">Remove</button>
+</div>
+```
+
+`focus:` and `focus-visible:` hold on elements that take focus: a control that
+answers `phx-click` with a button-like role (`<button>`, a link, a tab, a list item)
+or one with a focus contract (`phx-focus`, `phx-blur`, `focus_request`).
+`focus-within:` holds on any container; one that doesn't take focus itself keeps
+it where it is when clicked, so a click on the padding around a field leaves the
+field focused.
+
+Keyboard controls show a focus ring while they have keyboard focus: a 2-point ring
+drawn inside the element over its background, so focusing it moves nothing. An
+element's own `focus-visible:` style replaces the ring.
+
+Classes build the `states` style, which `style` takes directly (with the `group`
+style, `true` for an unnamed group or its name); see `GPUI.StateStyle`:
+
+```elixir
+style={[
+  group: "row",
+  states: %{
+    :hover => %{background: ~RGB"f1f5f9"},
+    {:group_hover, "row"} => %{visibility: :visible}
+  }
+]}
+```
+
+The inspector lists an element's state styles in `states` and the ones that hold
+now in `interaction`; `hover`, `down` / `up`, Tab and `focus` drive them and
+`expect … interaction: "hover"` asserts them (see `GPUI.Inspector`).
 
 ## Themes
 

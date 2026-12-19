@@ -3,7 +3,8 @@ defmodule GPUI.Inspector.Recording do
   Turns what a person did in a window into flow steps (`GPUI.Inspector.Flow`), the way a
   test recorder does: presses and releases become `click`, `dblclick` or `drag`, typing
   into an input becomes one `fill` with the text it ended up showing, typing elsewhere one
-  `type`, other keys `press`, wheel turns over one area one `scroll`, choosing in a select
+  `type`, other keys `press`, wheel turns over one area one `scroll` (with the modifiers
+  held, as Ctrl/Cmd + wheel zooming), a trackpad pinch one `pinch`, choosing in a select
   `select_option`, files dragged in `drop_files`, and a system file dialog's answer a
   `file_chooser` step queued before the action that opened it.
 
@@ -18,8 +19,11 @@ defmodule GPUI.Inspector.Recording do
     * `%{kind: :key, key:, text:, modifiers:, focused:}`: a keystroke and the text it
       types; `focused` is `%{target:, editable:, value:}` for the element with keyboard
       focus (nil: none);
-    * `%{kind: :scroll, target:, dx:, dy:}`: a wheel turn in points, positive `dy`
-      scrolling down;
+    * `%{kind: :scroll, target:, position:, dx:, dy:, modifiers:}`: a wheel turn in
+      points, positive `dy` scrolling down; `position` is where on `target` it turned;
+    * `%{kind: :pinch, target:, position:, phase:, delta:, modifiers:}`: a step of a
+      trackpad pinch, `phase` `"start"`, `"move"` (magnifying by `1 + delta`), `"end"` or
+      `"cancel"`;
     * `%{kind: :file_enter, paths:}`, `%{kind: :file_drop, target:}`, `%{kind: :file_exit}`;
     * `%{kind: :answer, value: paths | nil}`: a system file dialog was answered;
     * `%{kind: :value, target:, value:}`: what an element (the input being typed into, a
@@ -39,7 +43,7 @@ defmodule GPUI.Inspector.Recording do
   @select_steps 12
   @editing_keys ~w(backspace delete left right home end up down)
   @editing_shortcuts ~w(a c x v z)
-  @acting ~w(click dblclick fill type press drag scroll select_option drop_files)
+  @acting ~w(click dblclick fill type press drag scroll pinch select_option drop_files)
 
   @type observation :: map()
   @type step :: %{required(String.t()) => term()}
@@ -119,10 +123,27 @@ defmodule GPUI.Inspector.Recording do
   def add(state, %{kind: :key} = key), do: keystroke(state, key)
 
   def add(state, %{kind: :scroll, dx: dx, dy: dy} = scroll) do
-    same = {scroll.target, scroll[:window]}
+    held = modifiers(scroll[:modifiers] || [], state.primary)
+    same = {scroll.target, scroll[:window], held}
+    zooming? = Enum.any?(held, &(&1 in ~w(primary ctrl cmd)))
 
     case state.pending do
-      %{kind: :scroll, target: target, window: window} = pending when {target, window} == same ->
+      # A wheel turn with Ctrl or Cmd held zooms a pan/zoom viewport around the pointer,
+      # by an amount the viewport bounds per turn: each is a step of its own, where it was.
+      _pending when zooming? ->
+        args =
+          %{
+            "target" => positioned(scroll),
+            "dx" => round1(dx),
+            "dy" => round1(dy),
+            "modifiers" => held
+          }
+          |> with_window(scroll)
+
+        state |> flush() |> unwatch_select() |> push(step("scroll", args))
+
+      %{kind: :scroll, target: target, window: window, modifiers: modifiers} = pending
+      when {target, window, modifiers} == same ->
         if reverses?(pending.dx, dx) or reverses?(pending.dy, dy),
           do: %{flush(state) | pending: %{pending | dx: dx, dy: dy}},
           else: %{state | pending: %{pending | dx: pending.dx + dx, dy: pending.dy + dy}}
@@ -136,12 +157,45 @@ defmodule GPUI.Inspector.Recording do
               kind: :scroll,
               target: scroll.target,
               window: scroll[:window],
+              modifiers: held,
               dx: dx,
               dy: dy
             }
         }
     end
   end
+
+  def add(state, %{kind: :pinch, phase: "start"} = pinch) do
+    state = state |> flush() |> unwatch_select()
+
+    # Zooming is around the pointer: where on the viewport it began.
+    pending = %{
+      kind: :pinch,
+      target: positioned(pinch),
+      window: pinch[:window],
+      modifiers: modifiers(pinch[:modifiers] || [], state.primary),
+      runs: []
+    }
+
+    %{state | pending: pending}
+  end
+
+  # The steps' magnifications, multiplied while they go one way: a viewport stops at its
+  # zoom limits during each step, so a pinch that turns back is replayed turning back.
+  def add(%{pending: %{kind: :pinch} = pinch} = state, %{kind: :pinch, phase: "move"} = step) do
+    factor = 1 + step.delta
+    runs = if factor == 1, do: pinch.runs, else: add_pinch_run(pinch.runs, factor)
+
+    %{state | pending: %{pinch | runs: runs}}
+  end
+
+  def add(%{pending: %{kind: :pinch}} = state, %{kind: :pinch, phase: "end"}), do: flush(state)
+
+  def add(%{pending: %{kind: :pinch} = pinch} = state, %{kind: :pinch, phase: "cancel"}),
+    do: flush(%{state | pending: Map.put(pinch, :cancel, true)})
+
+  # Part of a pinch that began before the recording.
+  def add(state, %{kind: :pinch}), do: state
 
   def add(state, %{kind: :file_enter, paths: paths}), do: %{flush(state) | files: paths}
 
@@ -198,6 +252,11 @@ defmodule GPUI.Inspector.Recording do
         watch_select(state, down)
     end
   end
+
+  defp add_pinch_run([run | earlier], factor) when run > 1 == factor > 1,
+    do: [run * factor | earlier]
+
+  defp add_pinch_run(runs, factor), do: [factor | runs]
 
   defp click_target(%{target: nil, point: {x, y}}), do: [round1(x), round1(y)]
 
@@ -367,9 +426,27 @@ defmodule GPUI.Inspector.Recording do
   defp flush(%{pending: %{kind: :scroll} = scroll} = state) do
     args =
       %{"target" => scroll.target, "dx" => round1(scroll.dx), "dy" => round1(scroll.dy)}
+      |> with_modifiers(scroll.modifiers)
       |> with_window(scroll)
 
     %{state | pending: nil} |> push(step("scroll", args))
+  end
+
+  defp flush(%{pending: %{kind: :pinch} = pinch} = state) do
+    factor =
+      case Enum.map(Enum.reverse(pinch.runs), &Float.round(&1 / 1, 3)) do
+        [] -> 1.0
+        [factor] -> factor
+        factors -> factors
+      end
+
+    args =
+      %{"target" => pinch.target, "factor" => factor}
+      |> with_modifiers(pinch.modifiers)
+      |> then(&if(pinch[:cancel], do: Map.put(&1, "cancel", true), else: &1))
+      |> with_window(pinch)
+
+    %{state | pending: nil} |> push(step("pinch", args))
   end
 
   defp flush(%{pending: %{kind: :typing} = run} = state) do
@@ -456,6 +533,9 @@ defmodule GPUI.Inspector.Recording do
     do: Map.put(args, "window", window)
 
   defp with_window(args, _observation), do: args
+
+  defp with_modifiers(args, []), do: args
+  defp with_modifiers(args, modifiers), do: Map.put(args, "modifiers", modifiers)
 
   defp put_unless(map, _key, value, value), do: map
   defp put_unless(map, _key, nil, _default), do: map

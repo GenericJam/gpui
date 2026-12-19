@@ -302,7 +302,7 @@ pub(crate) fn native_test_render_impl<'a>(
     session: ResourceArc<native_test::NativeTestSessionResource>,
     request: RenderRequest<'a>,
 ) -> NifResult<Term<'a>> {
-    let tree = decode_element_node(request.tree)?;
+    let tree = decode_tree(request.tree)?;
     match render(&session, tree) {
         Ok(_unit) => Ok((atoms::ok(), atoms::ok()).encode(env)),
         Err(reason) => Err(Error::Term(Box::new(reason))),

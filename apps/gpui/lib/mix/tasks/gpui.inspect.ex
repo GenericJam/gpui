@@ -33,7 +33,11 @@ defmodule Mix.Tasks.Gpui.Inspect do
       mix gpui.inspect drag FROM TO [--steps 12] # reports where it dropped, or why not
       mix gpui.inspect drop_files TARGET PATH... [--steps 12] [--cancel]
                                                  # files dragged in from outside the app
-      mix gpui.inspect scroll TARGET DY [DX]     # positive DY scrolls down
+      mix gpui.inspect scroll TARGET DY [DX] [--modifiers primary]
+                                                 # positive DY scrolls down; with primary
+                                                 # a pan/zoom viewport zooms instead
+      mix gpui.inspect pinch TARGET FACTOR [--steps 1] [--cancel]
+                                                 # trackpad pinch: 2 zooms in twice as large
       mix gpui.inspect scroll_to TARGET
       mix gpui.inspect move|down|up TARGET [--button left]  # low level, no waiting
       mix gpui.inspect blur | activate | close
@@ -51,7 +55,8 @@ defmodule Mix.Tasks.Gpui.Inspect do
   Asserting, waiting and the application:
 
       mix gpui.inspect expect TARGET text Saved [--exact]  # also value, visible, hidden,
-                                                 # enabled, disabled, checked, focused, count
+                                                 # enabled, disabled, checked, focused, count,
+                                                 # interaction (e.g. hover, focus-visible)
       mix gpui.inspect expect assigns PATH VALUE # e.g. expect assigns user.name '"Ada"'
       mix gpui.inspect expect screenshot NAME [--target TARGET] [--mask TARGET]...
                                                  # the window looks like its baseline
@@ -246,8 +251,21 @@ defmodule Mix.Tasks.Gpui.Inspect do
   defp command_args(pointer, [target], opts) when pointer in ~w(move down up),
     do: Map.put(press(opts), :target, target(target))
 
-  defp command_args("scroll", [target, dy | dx], _opts),
-    do: %{target: target(target), dy: number(dy), dx: number(List.first(dx) || "0")}
+  defp command_args("scroll", [target, dy | dx], opts),
+    do: %{
+      target: target(target),
+      dy: number(dy),
+      dx: number(List.first(dx) || "0"),
+      modifiers: press(opts).modifiers
+    }
+
+  defp command_args("pinch", [target, factor], opts),
+    do: %{
+      target: target(target),
+      factor: number(factor),
+      steps: opts[:steps],
+      cancel: opts[:cancel]
+    }
 
   defp command_args("type", [text], opts),
     do: %{text: text, into: opts[:into] && target(opts[:into])}

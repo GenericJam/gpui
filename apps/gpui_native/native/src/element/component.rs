@@ -18,6 +18,8 @@ pub(crate) mod frost;
 pub(crate) mod overlay;
 pub(crate) mod paint;
 #[cfg(feature = "components")]
+pub(crate) mod pan_zoom;
+#[cfg(feature = "components")]
 pub(crate) mod radio;
 #[cfg(feature = "components")]
 pub(crate) mod rich_text;
@@ -77,6 +79,28 @@ where
     let mut refinement = apply_generated_render_styles(gpui::div(), style);
     component.style().refine(refinement.style());
     component
+}
+
+/// Moves the width an author set on a component (`w-*`, `min-w-*`, `max-w-*`) to the
+/// wrapper around it, so the layout slot, the inspector's bounds and its click point are
+/// the visible box rather than the parent's width. The component then fills its wrapper,
+/// so a fractional width isn't applied twice.
+#[cfg(feature = "components")]
+pub(super) fn forward_component_width<T>(mut wrapper: T, style: &mut crate::StyleAttrs) -> T
+where
+    T: gpui::Styled,
+{
+    if let Some(width) = style.width {
+        wrapper = wrapper.w(width);
+        style.width = Some(gpui::relative(1.));
+    }
+    if let Some(min_width) = style.min_width.take() {
+        wrapper = wrapper.min_w(min_width);
+    }
+    if let Some(max_width) = style.max_width.take() {
+        wrapper = wrapper.max_w(max_width);
+    }
+    wrapper
 }
 
 #[cfg_attr(not(feature = "components"), allow(dead_code))]

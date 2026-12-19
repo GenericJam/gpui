@@ -6,7 +6,8 @@ defmodule GPUI.Codegen.Native.StyleAdapter do
 
   @spec items() :: [AST.item()]
   def items do
-    assignments = Enum.map(GPUI.Schema.style_specs(), &assignment/1)
+    assignments =
+      for spec <- GPUI.Schema.style_specs(), spec.type != :states, do: assignment(spec)
 
     function = %AST.Function{
       name: :style_to_core,

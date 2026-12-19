@@ -24,8 +24,8 @@ Choose a guide by the task you are working on:
 - [Presentation primitives](presentation-primitives.html) covers bounded edge
   fades, frost fallbacks, and rectangle-and-line custom paint.
 - [Resources and display actions](resources-and-display-actions.html) covers
-  display-local file selection, clipboard writes, image decoding, and raster
-  resources.
+  display-local file selection, clipboard writes, image decoding, raster
+  resources, and panning and zooming a page or image (`UI.pan_zoom`).
 - [Windows and lifecycle](windows-and-lifecycle.html) covers declarative window
   constraints and lifecycle callbacks.
 - [Commands and keyboard shortcuts](commands-and-shortcuts.html) and

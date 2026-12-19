@@ -102,6 +102,19 @@ mix ci
   the OS would deliver (enter with the paths, moves, drop; `cancel: true` leaves
   instead). The paths must exist. Its `outcome` names the drop target that took them,
   or why none did.
+- Zoom and pan a `UI.pan_zoom` (a scanned page, an image) as a trackpad does: `pinch
+  {"target": ..., "factor": 2}` (aim at `[x, y]` to zoom around it), `scroll` to pan,
+  `scroll` with `"modifiers": ["primary"]` for Ctrl/Cmd + wheel, `dblclick` to toggle
+  fitted/actual size. `find` reports its view as `pan_zoom` and its zoom as `value`.
+- Scroll a `<scroll>` with `scroll {"target": ..., "dy": 300}`: it fails if the area
+  could move that way and didn't, and its `scrolled` gives the new `offset` and `max`. `find`
+  reports a scroll area's `scroll` (`offset`, `max`, the scrollbar `thumb` to `drag`);
+  `scroll_to` brings an element into view.
+- Hover, press and focus styles (`hover:`, `active:`, `focus-visible:`, `group-hover:`
+  ...) are native; check them with `hover` / Tab / `down` (held until `up`), then `expect
+  {"interaction": "hover"}` (or `active`, `focus-visible`, a list) and `find`'s
+  `states` and `visible` (a `group-hover:visible` child reads `visible: false` until
+  its group is hovered), plus a screenshot when the colour itself matters.
 - Use `eval` to put test data in place through the app's own functions. Point apps at
   scratch data and export folders through `launch`'s `env`: inputs change real data.
 - For "is it slow / does it leak": `perf {"mark": "warm"}` after warming the app up,

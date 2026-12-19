@@ -82,6 +82,19 @@ person can answer it. `file_chooser` alone lists the queued answers. An answer n
 used stays queued for the next dialog; `file_chooser --clear` drops them all. `menus`
 lists the application menus and `menu File Save` chooses an item as the menu bar would.
 
+A text field's context menu (Cut, Copy, Paste, Select All, from a right-click) is drawn
+in the window while the inspector is on (`GPUI_INSPECT=1`, `mix gpui.server`, or once
+any inspector command has run) and in headless apps, on every platform: the operating
+system's menu would hold the app in its own loop until a person closed it. The drawn
+menu is in `find` and `aria_snapshot` as a `menu` with `menuitem`s (`menuitemcheckbox`
+when checked; a disabled item is not enabled), as are dropdown menus' open panels:
+
+```sh
+mix gpui.inspect click note --button right
+mix gpui.inspect click '{"role": "menuitem", "name": "Select All"}'
+mix gpui.inspect press escape             # closes an open menu
+```
+
 ### What the app opened
 
 `opened` lists what the app handed to the system, oldest first (the last 100), while
@@ -119,6 +132,72 @@ no phx-drop handler`; `rejected: drop target attachments took no drop` (over 64 
 or paths too long); or `cancelled: ...`. In layouts and `at`, a drop target for files
 has the feature `file_drop`. The same on macOS, Linux X11 and Wayland and Windows,
 headless too.
+
+### Scrolling
+
+A `<scroll>` in `find` and layouts has `scroll`: its `offset` (how far its content is
+scrolled) and `max` (how far it can be), `[x, y]` in window points, and while its
+scrollbar is drawn the scrollbar's `thumb`, `[x, y, width, height]`. Drive it as a
+person does, the same on every platform and headless:
+
+```sh
+mix gpui.inspect scroll list 120          # the wheel: 120 points down
+mix gpui.inspect scroll_to row-42         # scrolls until row-42 is in view
+mix gpui.inspect drag 395,112 395,300     # drags the thumb (from `scroll.thumb`)
+```
+
+`scroll` checks where the wheel took the scrollable area under the pointer: its result's
+`scrolled` has the area's `target`, `offset`, `max` and how far it `moved` (`[0, 0]` at
+the end it was turned towards), and the action fails when the area could scroll that way
+but didn't follow the delta. `scroll_to` returns the `scrolled` area's offset too. The
+view hears where it is through `phx-scroll` (see
+[Layout, styling and presentation](layout-styling-and-presentation.html#scrolling)), so
+`expect` on the assigns it keeps from it.
+
+### Pan and zoom
+
+A pan/zoom viewport (`GPUI.UI.pan_zoom/1`, a scanned page or an image) is driven
+through the inspector as a person drives it with a trackpad, the same on every
+platform and headless:
+
+```sh
+mix gpui.inspect scroll page 120          # pans: the content moves up by 120 points
+mix gpui.inspect scroll page -100 --modifiers primary   # Ctrl/Cmd + wheel: zooms in
+mix gpui.inspect pinch page 2             # a trackpad pinch: twice as large
+mix gpui.inspect pinch 200,150 0.5        # zooms out around that window point
+mix gpui.inspect pinch page 3 --cancel    # a pinch cancelled: the view goes back
+mix gpui.inspect dblclick page            # fitted view <-> actual size
+mix gpui.inspect drag page 80,80          # drags the content along
+```
+
+Zooming keeps the point under the pointer where it is: aim at a point of the content
+(`X,Y` on the command line, `[x, y]` on the endpoint, or a selector's `position`) to
+zoom around it. A recorded pinch that turned back at a zoom limit replays as a `pinch`
+whose `factor` lists each turn's magnification. In `find` and layouts the
+viewport has the feature `pan_zoom`, its zoom as its `value` (`"150%"`, which `expect
+value` checks) and its view as `pan_zoom`: `pan_x`, `pan_y` and `scale` as the app
+gets them in `phx-change`, and `zoom` (1.0 is actual size). `pinch` returns that view
+as it is after the pinch.
+
+### State styles
+
+Elements with state styles (`hover:`, `active:`, `focus-visible:`, `group-hover:`…;
+see "State styles" in the layout guide) list them in `states`, and they, keyboard
+controls and groups list the states that hold now in `interaction`. Drive and check
+them as a person would trigger them:
+
+```sh
+mix gpui.inspect hover row
+mix gpui.inspect expect remove interaction group-hover/row   # the row's action shows
+mix gpui.inspect down save                                    # pressed until `up save`
+mix gpui.inspect expect save interaction active
+mix gpui.inspect press tab                                    # keyboard focus: focus-visible
+mix gpui.inspect expect next interaction '["focus", "focus-visible"]'
+```
+
+An element a state hides (`invisible`, until `group-hover:visible`) is not `visible`
+in layouts, so actions wait for it to show. A `screenshot` shows what each state
+paints.
 
 ## Turning it on (development mode)
 

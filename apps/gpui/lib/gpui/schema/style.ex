@@ -13,6 +13,8 @@ defmodule GPUI.Schema.Style do
           | :position_length
           | :flex_basis
           | :radius
+          | :group
+          | :states
           | {:atom_eq, atom()}
 
   @type render ::

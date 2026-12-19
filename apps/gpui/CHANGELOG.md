@@ -4,6 +4,20 @@
 
 ### Fixed
 
+- An idle runtime no longer renders every window on each display poll (about 60 times
+  a second) only to drop the result; views render when events, messages or refreshes
+  change them.
+- View updates thrown away because a render, an event handler or `handle_info` raised
+  (or returned something invalid) are logged as errors, so they show in the inspector's
+  `logs`, its health error count and a smoke-flow step's errors instead of looking like
+  lost input.
+- Tailwind class normalization no longer crashes with `ArgumentError` when the process
+  that first normalized a class exits: the cache table has a process of its own that
+  lives as long as the VM.
+- Static class styles whose values are maps or tuples of more than two elements compile
+  into `~GPUI` templates.
+- An app fetched as a dependency no longer takes its parent's `_build`, `deps` and
+  config as an umbrella's when that directory happens to contain a `mix.exs`.
 - The recorder (`record_start`/`record_stop`, `mix gpui.record`) writes a `fill` with
   the text the field held when Enter, Tab or a click ended the typing, also when that
   key comes right after the last keystroke or the field goes away with it; before, it
@@ -24,6 +38,39 @@
   (`endpoint … belongs to pid …, which is running`) instead of driving one of them, and
   notes on stderr when it drives an older endpoint than one an app that exited left: an
   app that allows one instance hands off to its running copy and exits.
+- State styles: containers paint differently while hovered, pressed or focused, with
+  the Tailwind variants `hover:`, `active:`, `focus:`, `focus-visible:`,
+  `focus-within:`, `group-hover:` and `group-active:` (groups marked `group`, or
+  `group/<name>` with `group-hover/<name>:`). A variant takes paint only: background,
+  text and border colours, opacity, and `visible` / `invisible` (new, also as plain
+  classes: hidden but keeping its place); layout classes in a variant are unsupported
+  classes. The `style` keyword takes the same as the `states` and `group` styles
+  (`GPUI.StateStyle`). See "State styles" in the layout guide.
+- Inspector elements list their state styles (`states`) and the states that hold now
+  (`interaction`: `hover`, `active`, `focus`, `focus-visible`, `focus-within`,
+  `group-hover[/name]`, `group-active[/name]`); an element a state hides is not
+  `visible`. `GPUI.Inspector.expect/4` takes `interaction:`, as do the inspector
+  endpoint, `mix gpui.inspect` and `mix gpui.server`'s tools.
+- `<scroll>` shows a scrollbar while its content overflows (`scrollbar={false}` leaves
+  it out), reports where it is with `phx-scroll` (`offset_y`, `max_offset_y`,
+  `viewport_height`, `content_height`; at most every 50 ms while scrolling, the last
+  offset always delivered), and is scrolled by the view: each new `scroll_request`
+  scrolls to `scroll_to` (`"top"`, `"bottom"` or the id of an element inside) or to
+  `scroll_top`. Its offset lives as long as it is rendered, in its own window. See
+  "Scrolling" in the layout guide.
+- In inspector layouts a `<scroll>` has `scroll`: its `offset`, `max` and scrollbar
+  `thumb`. `GPUI.Inspector.scroll/4` checks the offset the wheel left the area under the
+  pointer at (`scrolled`, and an error when it could scroll but didn't follow), and
+  `scroll_to/3` returns the area's offset; the same on the inspector endpoint and in
+  `mix gpui.server`'s tools.
+- `GPUI.Inspector.pinch/4` (`pinch` on the inspector endpoint and `mix gpui.inspect`):
+  a trackpad pinch on a target, magnifying by a factor around the pointer, `cancel: true`
+  for a cancelled one. `scroll` takes `modifiers` (`["primary"]` is Ctrl/Cmd + wheel,
+  which zooms a `UI.pan_zoom`). A pan/zoom viewport is in layouts with the feature
+  `pan_zoom`, its zoom as its `value` and its view as `pan_zoom` (`pan_x`, `pan_y`,
+  `scale`, `zoom`). The recorder writes a person's trackpad pinch as a `pinch` step and
+  keeps the modifiers held on wheel turns (Ctrl/Cmd + wheel replays as a zoom, not a
+  pan); a wheel turn over a pan/zoom viewport targets the viewport.
 - `GPUI.Runtime.announce(runtime, window, text, politeness \\ :polite)`: one-off screen
   reader announcements without a hidden live region in the template (the
   `c:GPUI.Display.announce/4` callback); subscribers get them in

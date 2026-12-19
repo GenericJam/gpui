@@ -30,6 +30,8 @@
   belongs to pid …, which is still running`, the app's info carries `handoff` (that
   copy's pid, app and endpoint file), and tools aimed at the exited app name that copy
   instead of only saying it exited. A crash or non-zero exit is reported as one.
+- The `pinch` tool (a trackpad pinch on a target) and `scroll`'s `modifiers`, to zoom
+  and pan a `UI.pan_zoom` as with a trackpad.
 - `mix gpui.record` launches the app in a visible window (or attaches to a running one)
   and writes what you do in it as a flow, saved as it grows, until Enter, Ctrl-C or
   the app closing; an app it launched stops with it, however it ends. `record_start` /

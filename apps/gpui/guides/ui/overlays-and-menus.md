@@ -76,6 +76,14 @@ trigger. The content slot accepts arbitrary GPUI content. Native dialogs expose
 a dialog role, trap focus, restore prior focus, and support configurable Escape,
 overlay dismissal, close buttons, and width. The trigger slot is optional for programmatic dialogs.
 
+The app owns a dialog's open state. Enter in its content belongs to the content: an
+input's `phx-submit` (or a focused button) handles it once and the dialog stays open
+until the view renders `open={false}`. Escape, the close button and the overlay still
+dismiss it, with `phx-change` reporting `false`. When the view closes a dialog and, in
+the same render, increments another element's `focus_request` (a palette command that
+focuses an editor), that element keeps the focus; the dialog returns focus to where it
+opened from only otherwise.
+
 ## Dropdown menus
 
 Dropdown menus use an arbitrary trigger and repeated textual item slots:

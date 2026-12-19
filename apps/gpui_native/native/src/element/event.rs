@@ -29,7 +29,7 @@ pub(crate) fn attach_accessible_action_target(
         element = element
             .key_context("GPUIAccessibleControl")
             .tab_index(0)
-            .focus_visible(|style| style.border_2().border_color(gpui::rgb(0x60a5fa)))
+            .focus_visible(super::state_style::focus_ring)
             .on_key_down(move |key, _window, cx| {
                 if matches!(key.keystroke.key.as_str(), "enter" | "space") {
                     emit_click_event(&keyboard_runtime, window_id, &keyboard_event);
@@ -57,6 +57,7 @@ pub(crate) fn apply_click_event(
     motion: super::ContainerMotion,
     window_control: Option<String>,
     item_drag_source: Option<super::item_drag::ItemDragSource>,
+    press: super::state_style::PressStates,
 ) -> gpui::AnyElement {
     use gpui::{AccessibleAction, InteractiveElement, StatefulInteractiveElement};
 
@@ -67,6 +68,7 @@ pub(crate) fn apply_click_event(
         element_id
     };
     let element = element.debug_selector(|| debug_selector).id(element_id);
+    let element = super::state_style::apply_press_states(element, press);
     // An element the app gave an id is found by it through accessibility (UI Automation's
     // AutomationId, macOS's AXIdentifier) too.
     let element = match accessibility_id {
@@ -95,9 +97,10 @@ pub(crate) fn apply_click_event(
             let keyboard_runtime = runtime.clone();
             let keyboard_event = event.clone();
             element
+                // Its focus ring is `state_style::apply_states`'s, which the author's
+                // `focus-visible` style replaces.
                 .key_context("GPUIAccessibleControl")
                 .tab_index(0)
-                .focus_visible(|style| style.border_2().border_color(gpui::rgb(0x60a5fa)))
                 .on_key_down(move |key, _window, cx| {
                     if matches!(key.keystroke.key.as_str(), "enter" | "space") {
                         emit_click_event(&keyboard_runtime, window_id, &keyboard_event);
@@ -122,6 +125,10 @@ pub(crate) fn apply_click_event(
         let element = if enabled {
             element
                 .on_click(move |click, window, cx| {
+                    // As phx-click in LiveView, only the innermost clickable element under
+                    // the pointer handles a click: a button in a clickable row doesn't
+                    // click the row too. The inspector's `at` reports the same element.
+                    cx.stop_propagation();
                     // Enter and Space already clicked it on key down (above); gpui's own
                     // keyboard click on their release would click it a second time.
                     if activatable && click.is_keyboard() {
@@ -295,5 +302,131 @@ mod tests {
                 NativeEvent::Click { window_id: 7, event, .. } if event == "toggle"
             ));
         }
+    }
+}
+
+/// The last bounds each `phx-bounds-change` observer reported, per window, so an
+/// observer only emits when its geometry changes. Observers that stop painting are
+/// retired a frame later and closed windows are dropped, so the cache holds only
+/// the live observers however many distinct ids a window has ever shown.
+#[cfg(feature = "real-gpui")]
+#[derive(Default)]
+pub(crate) struct BoundsCache {
+    windows: std::collections::HashMap<u64, WindowBounds>,
+}
+
+#[cfg(feature = "real-gpui")]
+#[derive(Default)]
+struct WindowBounds {
+    generation: u64,
+    entries: std::collections::HashMap<String, (u64, crate::event::ElementBoundsGeometry)>,
+}
+
+#[cfg(feature = "real-gpui")]
+impl BoundsCache {
+    /// Starts a window frame. Observers report while painting, after the root
+    /// renders, so the previous frame's entries stay for deduplication and only
+    /// ids missing for a whole frame are retired.
+    pub(crate) fn begin_frame(&mut self, window_id: u64) {
+        let window = self.windows.entry(window_id).or_default();
+        window.generation += 1;
+        let generation = window.generation;
+        window
+            .entries
+            .retain(|_, (seen, _)| *seen + 1 >= generation);
+    }
+
+    /// Records `value` and reports whether it differs from what was last reported.
+    pub(crate) fn observe(
+        &mut self,
+        window_id: u64,
+        value: &crate::event::ElementBoundsGeometry,
+    ) -> bool {
+        let window = self.windows.entry(window_id).or_default();
+        let generation = window.generation;
+        match window.entries.get_mut(&value.id) {
+            Some((seen, previous)) => {
+                *seen = generation;
+                if previous == value {
+                    false
+                } else {
+                    *previous = value.clone();
+                    true
+                }
+            }
+            None => {
+                window
+                    .entries
+                    .insert(value.id.clone(), (generation, value.clone()));
+                true
+            }
+        }
+    }
+
+    pub(crate) fn forget_window(&mut self, window_id: u64) {
+        self.windows.remove(&window_id);
+    }
+
+    #[cfg(test)]
+    fn len(&self, window_id: u64) -> usize {
+        self.windows
+            .get(&window_id)
+            .map_or(0, |window| window.entries.len())
+    }
+}
+
+#[cfg(all(test, feature = "real-gpui"))]
+mod bounds_cache_tests {
+    use super::BoundsCache;
+    use crate::event::ElementBoundsGeometry;
+
+    fn bounds(id: &str) -> ElementBoundsGeometry {
+        ElementBoundsGeometry {
+            id: id.to_string(),
+            x: 0.0,
+            y: 0.0,
+            width: 20.0,
+            height: 20.0,
+            coordinate_space: crate::ui_scale::APP_COORDINATE_SPACE.to_string(),
+        }
+    }
+
+    #[test]
+    fn reports_and_deduplicates_beyond_256_observers() {
+        let mut cache = BoundsCache::default();
+        cache.begin_frame(1);
+        for index in 0..1024 {
+            assert!(cache.observe(1, &bounds(&format!("row-{index}"))));
+        }
+        cache.begin_frame(1);
+        for index in 0..1024 {
+            assert!(!cache.observe(1, &bounds(&format!("row-{index}"))));
+        }
+        assert!(cache.observe(1, &bounds("new-sidebar")));
+        let mut moved = bounds("row-0");
+        moved.y = 30.0;
+        assert!(cache.observe(1, &moved));
+    }
+
+    #[test]
+    fn retires_removed_observers_and_closed_windows() {
+        let mut cache = BoundsCache::default();
+        for generation in 0..100 {
+            cache.begin_frame(1);
+            assert!(cache.observe(1, &bounds("stable")) == (generation == 0));
+            assert!(cache.observe(1, &bounds(&format!("transient-{generation}"))));
+        }
+        cache.begin_frame(1);
+        assert!(cache.len(1) <= 2, "retired ids must be pruned");
+        assert!(!cache.observe(1, &bounds("stable")));
+
+        cache.begin_frame(2);
+        assert!(cache.observe(2, &bounds("stable")));
+        cache.forget_window(2);
+        assert_eq!(cache.len(2), 0);
+        assert!(
+            cache.observe(2, &bounds("stable")),
+            "a reopened window reports again"
+        );
     }
 }

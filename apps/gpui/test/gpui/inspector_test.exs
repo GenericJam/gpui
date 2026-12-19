@@ -28,7 +28,9 @@ defmodule GPUI.InspectorTest do
     @impl GPUI.Display
     def inspect_layout(_display, window_id) do
       elements = [
-        element(nil, 1, "div", {0, 0, 400, 300}, 0, ["scroll"]),
+        element(nil, 1, "div", {0, 0, 400, 300}, 0, ["scroll"],
+          scroll: :persistent_term.get({__MODULE__, :scroll}, nil)
+        ),
         element(nil, 3, "text", {10, 0, 80, 20}, 1, [], text: "Pages"),
         element("row-0", 4, "div", {0, 20, 400, 60}, 2, ["drop_target"]),
         element("grip-0", 5, "div", {10, 30, 20, 40}, 3, ["drag_source"], label: "Drag page 1"),
@@ -68,6 +70,10 @@ defmodule GPUI.InspectorTest do
         %{vanish: kind} when kind == input.kind ->
           :persistent_term.put({__MODULE__, :vanished}, true)
 
+        # Where a wheel turn takes the scrollable area.
+        %{scroll: scroll} when input.kind == "scroll" ->
+          :persistent_term.put({__MODULE__, :scroll}, scroll)
+
         _script ->
           :ok
       end
@@ -86,7 +92,8 @@ defmodule GPUI.InspectorTest do
         features: features,
         role: nil,
         label: extra[:label],
-        text: extra[:text]
+        text: extra[:text],
+        scroll: extra[:scroll]
       }
   end
 
@@ -125,6 +132,7 @@ defmodule GPUI.InspectorTest do
     :persistent_term.put({LayoutDisplay, :owner}, self())
     :persistent_term.put({LayoutDisplay, :script}, %{})
     :persistent_term.put({LayoutDisplay, :vanished}, false)
+    :persistent_term.erase({LayoutDisplay, :scroll})
     %{runtime: start_runtime!(ListApp, display: LayoutDisplay)}
   end
 
@@ -264,6 +272,39 @@ defmodule GPUI.InspectorTest do
     after
       0 -> []
     end
+  end
+
+  test "a scroll checks the offset the wheel left the scrollable area at", %{runtime: runtime} do
+    script = fn after_scroll ->
+      :persistent_term.put({LayoutDisplay, :script}, %{scroll: after_scroll})
+    end
+
+    :persistent_term.put({LayoutDisplay, :scroll}, [0.0, 0.0, 0.0, 200.0])
+
+    script.([0.0, 40.0, 0.0, 200.0])
+
+    assert %{scrolled: %{offset: [+0.0, 40.0], max: [+0.0, 200.0], moved: [+0.0, 40.0]}} =
+             Inspector.scroll(runtime, {200, 150}, {0, 40})
+
+    assert_received {:injected, %{kind: "scroll", delta_y: -40}}
+
+    # It could scroll down further, but the wheel left it where it was.
+    assert_raise ArgumentError,
+                 ~r/left it at \[0\.0, 40\.0\]; it should have reached \[0\.0, 80\.0\]/,
+                 fn ->
+                   Inspector.scroll(runtime, {200, 150}, {0, 40})
+                 end
+
+    # It moved, but not by what the wheel turned.
+    script.([0.0, 200.0, 0.0, 200.0])
+
+    assert_raise ArgumentError, ~r/took it to \[0\.0, 200\.0\], not \[0\.0, 80\.0\]/, fn ->
+      Inspector.scroll(runtime, {200, 150}, {0, 40})
+    end
+
+    # At the bottom there is nowhere further down to go.
+    assert %{scrolled: %{offset: [+0.0, 200.0], moved: [+0.0, +0.0]}} =
+             Inspector.scroll(runtime, {200, 150}, {0, 40})
   end
 
   test "typing sends one character at a time", %{runtime: runtime} do
