@@ -1221,9 +1221,11 @@ display, and makes one `GPUI.Inspector` call per step, in order, with the same t
 an id, label or text as a string, a point as `{x, y}`, a selector as a map. Each
 `expect` is an `assert`, so a failing one reports what it expected and observed last
 at its line. An `eval` step's code is written into the test as it is, with `runtime`
-bound; steps that only look (`aria_snapshot`, `find`, ...) are kept as comments. An app
-that starts its own runtime when the project starts shouldn't do so in the test
-environment, or the test drives a second copy. From Elixir:
+bound; steps that only look (`aria_snapshot`, `find`, ...) are kept as comments, and a
+step that changes or checks the app but has no `GPUI.Inspector` call in the generator
+fails the export naming it rather than being skipped. An app that starts its own
+runtime when the project starts shouldn't do so in the test environment, or the test
+drives a second copy. From Elixir:
 `GPUI.Inspector.Flow.Codegen.to_exunit(flow, app: MyApp.App)`.
 
 ## Monkey testing and parallel runs

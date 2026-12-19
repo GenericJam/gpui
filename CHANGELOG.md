@@ -37,7 +37,11 @@
   `GPUI.Inspector`, with the flow's targets as the same locators and each `expect` kept
   as an `assert` (#59). `--app`, `--args`, `--module` and `--out` (default
   `test/e2e/<flow>_test.exs`) choose what it starts and writes. The recorder's input
-  method `compose` steps (#56) become `GPUI.Inspector.compose/4` calls.
+  method `compose` steps (#56) become `GPUI.Inspector.compose/4` calls, and gestures
+  (`swipe`, `long_press`, `touch`, #58) and window states (`minimize`, `restore`,
+  `maximize`, `unmaximize`, `fullscreen`, `move_window`, #57) their calls (#100). A step
+  that changes or checks the app but has no call fails the export naming it, instead of
+  becoming a comment the test skips.
 - Window states for the inspector (#57): `minimize`, `restore`, `maximize`,
   `unmaximize`, `fullscreen` (enter or leave) and `move_window` (to screen points, or
   onto another display) go through the platform window and wait for the window system
