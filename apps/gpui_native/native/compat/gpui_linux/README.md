@@ -47,7 +47,10 @@ Changes from upstream:
   not a new press. With an input method (XIM) connected, a key event changes the keys
   down as it is read and forwarded to it (`HeldKeys::forward`), and a press keeps the
   `is_held` it had then when the input method sends it back, so a KeymapNotify read in
-  between doesn't make a first press look held. A server without detectable auto-repeat
+  between doesn't make a first press look held. An event sent back never changes the
+  keys down; it also accounts for those forwarded before it the input method consumed
+  (it answers in order), however many wait, and the rest are forgotten when the window
+  loses the focus or the input method goes away. A server without detectable auto-repeat
   keeps reporting repeats as new presses (logged once at start). `process_x11_events`'
   coalescing of the events read in one go is `KeyEventCoalescer`'s: with detectable
   auto-repeat on (`detectable_auto_repeat`) a release no longer waits to be dropped if a

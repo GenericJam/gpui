@@ -688,6 +688,8 @@ impl X11Client {
                         log::error!("XIMClientError: {}", err);
                         let mut state = self.0.borrow_mut();
                         state.take_xim();
+                        // GPUI-ELIXIR PATCH: nothing comes back from it now (see `HeldKeys`).
+                        state.held_keys.forget_forwarded();
                         drop(state);
                         self.handle_event(event);
                     }
@@ -1059,7 +1061,11 @@ impl X11Client {
                 let modifiers = modifiers_from_state(event.state);
                 state.modifiers = modifiers;
                 // GPUI-ELIXIR PATCH: a press of a key already down is an auto-repeat.
-                let is_held = state.held_keys.press(&event);
+                let is_held = if state.xim_connected() {
+                    state.held_keys.press_returned(&event)
+                } else {
+                    state.held_keys.press(&event)
+                };
                 state.pre_key_char_down.take();
                 let key_event_state = xkb_state_for_key_event(&state.xkb, event.state);
 
@@ -1125,7 +1131,11 @@ impl X11Client {
                 let modifiers = modifiers_from_state(event.state);
                 state.modifiers = modifiers;
                 // GPUI-ELIXIR PATCH: the key is up (see `held_keys`).
-                state.held_keys.release(&event);
+                if state.xim_connected() {
+                    state.held_keys.release_returned(&event);
+                } else {
+                    state.held_keys.release(&event);
+                }
                 let key_event_state = xkb_state_for_key_event(&state.xkb, event.state);
 
                 let keystroke = {
@@ -1879,6 +1889,15 @@ impl LinuxClient for X11Client {
 impl X11ClientState {
     fn has_xim(&self) -> bool {
         self.ximc.is_some() && self.xim_handler.is_some()
+    }
+
+    // GPUI-ELIXIR PATCH: whether an input method is connected, so every key event read is
+    // forwarded to it (`xim_handle_event`), and one handled is the input method sending it
+    // back (see `HeldKeys`).
+    fn xim_connected(&self) -> bool {
+        self.xim_handler
+            .as_ref()
+            .is_some_and(|xim_handler| xim_handler.connected)
     }
 
     fn take_xim(&mut self) -> Option<(X11rbClient<Rc<XCBConnection>>, XimHandler)> {
@@ -2904,75 +2923,89 @@ fn is_auto_repeat_release(
 }
 
 // GPUI-ELIXIR PATCH: the keys held down (keycodes), changing in the order the client
-// reads key events and KeymapNotify. With an input method connected (XIM) a key event
-// goes to it (`forward`), to come back later, possibly after a KeymapNotify read
-// meanwhile, which already lists a key pressed: the event changes the keys down as it is
-// forwarded, and a press keeps the `is_held` it had then when it comes back (matched by
-// keycode and time, which the input method returns unchanged), so that snapshot doesn't
-// make a first press look held.
+// reads key events and KeymapNotify. With an input method connected (XIM) every key
+// event goes to it (`forward`), and those it doesn't consume come back later
+// (`press_returned`, `release_returned`), possibly after a KeymapNotify read meanwhile,
+// which already lists a key pressed. So the keys down change as an event is forwarded,
+// and a press keeps the `is_held` it had then when it comes back (matched by keycode,
+// time and kind, which the input method returns unchanged): that snapshot doesn't make a
+// first press look held. A returned event is never read as new input: one that matches
+// nothing (forgotten, see below) leaves the keys down alone, a press being held if its
+// key is down.
+//
+// The input method answers the events forwarded to it in order, so one coming back also
+// accounts for those forwarded before it that haven't: it consumed them. The rest wait,
+// however many (a key held through a slow input method), until it answers them, the
+// window loses the focus (`clear`), or the input method goes away
+// (`forget_forwarded`); the protocol (xim's client) says nothing when it consumes one.
 #[derive(Default)]
 pub(crate) struct HeldKeys {
     down: HashSet<xproto::Keycode>,
-    // The key events forwarded and not back yet, oldest first: keycode, time, and for a
-    // press (`Some`) whether it was held. The input method keeps some (composing), so
-    // only the latest `MAX_FORWARDED_KEYS` are remembered.
+    // The key events forwarded and not answered yet, oldest first: keycode, time, and for
+    // a press (`Some`) whether it was held.
     forwarded: VecDeque<(xproto::Keycode, xproto::Timestamp, Option<bool>)>,
 }
 
-const MAX_FORWARDED_KEYS: usize = 64;
-
 impl HeldKeys {
-    // Whether a key press is held, its key already down; the key is down now.
+    // Whether a key press read directly (no input method) is held, its key already down;
+    // the key is down now.
     fn press(&mut self, event: &xproto::KeyPressEvent) -> bool {
-        match self.take_forwarded(event, true) {
-            Some(Some(is_held)) => is_held,
-            _ => !self.down.insert(event.detail),
-        }
+        !self.down.insert(event.detail)
     }
 
     fn release(&mut self, event: &xproto::KeyReleaseEvent) {
-        if self.take_forwarded(event, false).is_none() {
-            self.down.remove(&event.detail);
-        }
+        self.down.remove(&event.detail);
     }
 
-    // A key event going to the input method, to come back through `press` or `release`.
+    // A key event going to the input method.
     fn forward(&mut self, event: &Event) {
         let forwarded = match event {
-            Event::KeyPress(event) => (
-                event.detail,
-                event.time,
-                Some(!self.down.insert(event.detail)),
-            ),
+            Event::KeyPress(event) => (event.detail, event.time, Some(self.press(event))),
             Event::KeyRelease(event) => {
-                self.down.remove(&event.detail);
+                self.release(event);
                 (event.detail, event.time, None)
             }
             _ => return,
         };
-        if self.forwarded.len() == MAX_FORWARDED_KEYS {
-            self.forwarded.pop_front();
-        }
         self.forwarded.push_back(forwarded);
     }
 
-    fn take_forwarded(
-        &mut self,
-        event: &xproto::KeyPressEvent,
-        press: bool,
-    ) -> Option<Option<bool>> {
+    // Whether a key press the input method sent back is held: as it was when forwarded.
+    fn press_returned(&mut self, event: &xproto::KeyPressEvent) -> bool {
+        match self.answered(event, true) {
+            Some(Some(is_held)) => is_held,
+            _ => self.down.contains(&event.detail),
+        }
+    }
+
+    fn release_returned(&mut self, event: &xproto::KeyReleaseEvent) {
+        self.answered(event, false);
+    }
+
+    // The forwarded event that came back, forgotten with those before it (consumed).
+    fn answered(&mut self, event: &xproto::KeyPressEvent, press: bool) -> Option<Option<bool>> {
         let index = self
             .forwarded
             .iter()
             .position(|&(keycode, time, is_held)| {
                 keycode == event.detail && time == event.time && is_held.is_some() == press
             })?;
-        self.forwarded.remove(index).map(|(_, _, is_held)| is_held)
+        self.forwarded
+            .drain(..=index)
+            .last()
+            .map(|(_, _, is_held)| is_held)
     }
 
-    // No key down: the keys that come up next go unheard.
+    // No key down: the keys that come up next go unheard. The events still with the
+    // input method are forgotten too.
     fn clear(&mut self) {
         self.down.clear();
+        self.forget_forwarded();
+    }
+
+    // No event is with the input method (it went away).
+    fn forget_forwarded(&mut self) {
+        self.forwarded.clear();
     }
 
     // The keys down are these (a KeymapNotify).
@@ -3088,24 +3121,103 @@ mod tests {
 
         held_keys.forward(&Event::KeyPress(press));
         held_keys.set([65]);
-        assert!(!held_keys.press(&press));
+        assert!(!held_keys.press_returned(&press));
 
         // Its auto-repeat, forwarded and back, is held; its release, forwarded, lets the
         // next press be a press, also with a snapshot read before the release is back.
         let repeat = key(65, 1_500);
         held_keys.forward(&Event::KeyPress(repeat));
-        assert!(held_keys.press(&repeat));
+        assert!(held_keys.press_returned(&repeat));
         let (release, next) = (key(65, 1_600), key(65, 1_700));
         held_keys.forward(&Event::KeyRelease(release));
         held_keys.forward(&Event::KeyPress(next));
         held_keys.set([65]);
-        held_keys.release(&release);
-        assert!(!held_keys.press(&next));
+        held_keys.release_returned(&release);
+        assert!(!held_keys.press_returned(&next));
+        assert!(held_keys.forwarded.is_empty());
 
         // Key events read directly (no input method) change the keys down as read.
         held_keys.release(&key(65, 1_800));
         assert!(!held_keys.press(&key(65, 1_900)));
         assert!(held_keys.press(&key(65, 1_950)));
+    }
+
+    // GPUI-ELIXIR PATCH: see `HeldKeys`. A key held while a slow input method has yet to
+    // send any of its events back: however many repeats wait, the first press stays a
+    // press.
+    #[test]
+    fn presses_waiting_on_the_input_method_keep_their_held_state_however_many() {
+        let left = 113;
+        let mut held_keys = HeldKeys::default();
+        let repeats = (1..=100)
+            .map(|n| key(left, 1_000 + 33 * n))
+            .collect::<Vec<_>>();
+
+        held_keys.forward(&Event::KeyPress(key(left, 1_000)));
+        for &repeat in &repeats {
+            held_keys.forward(&Event::KeyPress(repeat));
+        }
+        held_keys.set([left]);
+        assert!(!held_keys.press_returned(&key(left, 1_000)));
+        assert!(
+            repeats
+                .iter()
+                .all(|repeat| held_keys.press_returned(repeat))
+        );
+        assert!(held_keys.forwarded.is_empty());
+    }
+
+    // GPUI-ELIXIR PATCH: see `HeldKeys`. A release coming back late, after many other
+    // events, doesn't release its key pressed again since.
+    #[test]
+    fn a_release_coming_back_late_leaves_the_key_pressed_since_down() {
+        let (left, right) = (113, 114);
+        let mut held_keys = HeldKeys::default();
+
+        held_keys.forward(&Event::KeyRelease(key(left, 5_000)));
+        for n in 0..100 {
+            held_keys.forward(&Event::KeyPress(key(right, 5_100 + 33 * n)));
+        }
+        held_keys.forward(&Event::KeyPress(key(left, 9_000)));
+        held_keys.release_returned(&key(left, 5_000));
+        assert!(held_keys.forward_press_is_held(key(left, 9_033)));
+    }
+
+    // GPUI-ELIXIR PATCH: see `HeldKeys`. Events the input method consumed (composing)
+    // never come back; the next it sends back accounts for them, as do the focus leaving
+    // and the input method going away. One sent back that matches nothing is no new input.
+    #[test]
+    fn events_the_input_method_consumed_are_forgotten() {
+        let (a, b) = (38, 56);
+        let mut held_keys = HeldKeys::default();
+
+        held_keys.forward(&Event::KeyPress(key(a, 1_000)));
+        held_keys.forward(&Event::KeyRelease(key(a, 1_100)));
+        held_keys.forward(&Event::KeyPress(key(b, 1_200)));
+        assert!(!held_keys.press_returned(&key(b, 1_200)));
+        assert!(held_keys.forwarded.is_empty());
+
+        held_keys.forward(&Event::KeyPress(key(a, 2_000)));
+        held_keys.clear();
+        assert!(held_keys.forwarded.is_empty());
+        held_keys.forward(&Event::KeyPress(key(a, 3_000)));
+        held_keys.forget_forwarded();
+        assert!(held_keys.forwarded.is_empty());
+
+        // `a` is down (pressed at 3_000), `b` isn't: unmatched, they don't change that.
+        assert!(held_keys.press_returned(&key(a, 2_000)));
+        assert!(!held_keys.press_returned(&key(b, 2_100)));
+        held_keys.release_returned(&key(a, 2_200));
+        assert!(held_keys.forward_press_is_held(key(a, 3_033)));
+        assert!(!held_keys.forward_press_is_held(key(b, 3_100)));
+    }
+
+    impl HeldKeys {
+        // Whether a press forwarded now is held, as it will come back.
+        fn forward_press_is_held(&mut self, press: xproto::KeyPressEvent) -> bool {
+            self.forward(&Event::KeyPress(press));
+            self.forwarded.back().and_then(|&(_, _, is_held)| is_held) == Some(true)
+        }
     }
 
     fn test_keymap(layouts: &str) -> xkbc::Keymap {
