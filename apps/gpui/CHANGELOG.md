@@ -348,6 +348,11 @@
   while held now gets one command per press; opt back in with `repeat: true`
   (`shortcut("next", "space", repeat: true)`, or `GPUI.Command`'s `repeat:`). Other
   keys repeat as before, their repeats now marked `value: %{repeat: true}`. (#38)
+- Behaviour change: the inspector's JSON (`assigns`, `expect`'s `observed`, traces, the
+  MCP tools) writes a `MapSet` as a list of its elements, `[]` when empty. Before, the
+  set's internal struct leaked out as `{"map": {...}}`, so a check that compared an
+  assign with `%{"map" => %{}}` must now compare it with `[]` (or match both while
+  supporting older GPUI). (#37)
 - Screenshot baselines are per display scale as well as per platform:
   `<name>-<platform>.png` at scale 1 and `<name>-<platform>@2x.png` (`@1.5x`, ...) at
   others, so a capture on a 2× display is compared with a 2× baseline (and a missing one
