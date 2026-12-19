@@ -38,10 +38,21 @@ defmodule GPUI.Inspector.Client do
         _ -> []
       end
 
-    for path <- Enum.uniq(env ++ listed),
-        {:ok, endpoint} <- [read(path)],
-        alive?(endpoint, path),
-        do: endpoint
+    paths = Enum.uniq(env ++ listed)
+
+    # Checked together: Windows takes about 2 s to report a refused connection.
+    paths
+    |> Task.async_stream(
+      fn path ->
+        with {:ok, endpoint} <- read(path), true <- alive?(endpoint, path), do: endpoint
+      end,
+      max_concurrency: max(length(paths), 1),
+      timeout: :infinity
+    )
+    |> Enum.flat_map(fn
+      {:ok, %{} = endpoint} -> [endpoint]
+      _dead_or_unreadable -> []
+    end)
   end
 
   @doc """
@@ -153,8 +164,10 @@ defmodule GPUI.Inspector.Client do
     end
   end
 
+  # Long enough for a refused connection to be reported as one on Windows (about 2 s; it
+  # retries), so a dead application's endpoint file is removed rather than kept.
   defp alive?(%{"port" => port}, path) do
-    case :gen_tcp.connect(~c"127.0.0.1", port, [:binary], 1_000) do
+    case :gen_tcp.connect(~c"127.0.0.1", port, [:binary], 5_000) do
       {:ok, socket} ->
         :gen_tcp.close(socket)
         true
