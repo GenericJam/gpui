@@ -52,6 +52,21 @@ defmodule GPUI.Template.BindingsTest do
     def answer, do: 42
   end
 
+  # A component function named `all`, next to one no template calls.
+  defmodule Kit do
+    import GPUI.Template, only: [sigil_GPUI: 2]
+
+    def all(_assigns), do: ~GPUI|<button phx-click="kit_all">All</button>|
+    def unused(_assigns), do: ~GPUI|<button phx-click="kit_unused">Unused</button>|
+  end
+
+  defmodule KitView do
+    use GPUI.View
+
+    @impl GPUI.View
+    def render(_assigns), do: ~GPUI|<div><Kit.all /></div>|
+  end
+
   test "lists the events a module's templates and the components they call bind by name" do
     bindings = GPUI.Template.bindings(Screens)
     here = Path.relative_to_cwd(__ENV__.file)
@@ -81,6 +96,10 @@ defmodule GPUI.Template.BindingsTest do
 
   test "a component module lists its own bindings, in any of its functions" do
     assert ~w(tool_save tool_other) == for(b <- GPUI.Template.bindings(Toolbar), do: b.event)
+  end
+
+  test "a called component reaches its own function only, whatever its name" do
+    assert for(b <- GPUI.Template.bindings(KitView), do: b.event) == ["kit_all"]
   end
 
   test "a module without templates, or not loaded, binds nothing" do

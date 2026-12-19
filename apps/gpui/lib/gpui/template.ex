@@ -95,25 +95,34 @@ defmodule GPUI.Template do
   """
   @spec bindings(module()) :: [binding()]
   def bindings(module) when is_atom(module) do
-    {bindings, _seen} = reach({module, :all}, {[], MapSet.new()})
+    {bindings, _seen} = reach({:module, module}, {[], MapSet.new()})
     bindings |> Enum.uniq() |> Enum.sort_by(&{&1.file, &1.line, &1.attr, &1.event})
   end
 
-  # The bindings of the templates in `function` of `module` (`:all`: anywhere in it) and
-  # of the components they call. A function component takes one argument, its assigns.
-  defp reach({module, function} = key, {bindings, seen} = acc) do
-    if MapSet.member?(seen, key) or MapSet.member?(seen, {module, :all}) do
+  # The bindings of the templates of `{:module, module}` (anywhere in it) or of one
+  # component function `{module, function}`, and of the components they call. A function
+  # component takes one argument, its assigns.
+  defp reach(key, {bindings, seen} = acc) do
+    module = key_module(key)
+
+    if MapSet.member?(seen, key) or MapSet.member?(seen, {:module, module}) do
       acc
     else
       entries =
         for {kind, from, value} <- template_entries(module),
-            function == :all or from == {function, 1},
+            in_scope?(key, from),
             do: {kind, value}
 
       acc = {for({:binding, binding} <- entries, do: binding) ++ bindings, MapSet.put(seen, key)}
       for {:component, target} <- entries, reduce: acc, do: (acc -> reach(target, acc))
     end
   end
+
+  defp key_module({:module, module}), do: module
+  defp key_module({module, _function}), do: module
+
+  defp in_scope?({:module, _module}, _from), do: true
+  defp in_scope?({_module, function}, from), do: from == {function, 1}
 
   defp template_entries(module) do
     if Code.ensure_loaded?(module) and function_exported?(module, :__info__, 1),

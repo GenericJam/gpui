@@ -1346,6 +1346,11 @@ location. Templates in other modules count when they are called as components
  "locations": [{"file": "lib/my_app/editor_view.ex", "line": 42}]}
 ```
 
+`file` is relative to the directory the module was compiled in: in an umbrella, the app's
+directory (`lib/my_app/editor_view.ex`); for a script, the directory `mix run` ran in.
+Reports from before locations (their `never_handled` lists event names) still merge and
+show in a trace's `index.html`, without locations.
+
 `never_rendered` lists the app's view modules (`use GPUI.View`, from its OTP application
 and the loaded modules) that were never a window's root, `summary` counts it all and
 `summary_line` says it in one line:

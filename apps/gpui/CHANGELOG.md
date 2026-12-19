@@ -28,10 +28,12 @@
   limit without it. (#65)
 - `GPUI.Template.bindings/1`: the `phx-*` events a module's templates bind by literal
   name (and those of the components they call), each with its attribute, tag, file and
-  line, recorded when `~GPUI` compiles. `GPUI.Inspector.Coverage` reports use them: each
-  event's `locations` and `rendered`, `never_handled` entries with the `file` and `line`
-  they are bound at (a branch that never rendered included), and `event (file:line)` in
-  the summary line. A trace's `index.html` starts with its coverage. (#86)
+  line, recorded when `~GPUI` compiles (`file` relative to the directory the module was
+  compiled in: in an umbrella, the app's directory). `GPUI.Inspector.Coverage` reports
+  use them: each event's `locations` and `rendered`, `never_handled` entries with the
+  `file` and `line` they are bound at (a branch that never rendered included), and
+  `event (file:line)` in the summary line. A trace's `index.html` starts with its
+  coverage. (#86)
 - `GPUI.Inspector.Coverage` and the inspector's `coverage` command: the `phx-*` events
   each rendered view bound against those it handled, elements with handlers never acted
   on and view modules never rendered, since a named start, with optional Erlang `:cover`
@@ -57,6 +59,11 @@
 
 ### Changed
 
+- Breaking change: a coverage report's `never_handled` entries (`coverage.json`,
+  `GPUI.Inspector.Coverage`) are maps (`event`, `bindings`, `rendered`, `file`, `line`,
+  `locations`) where they were event-name strings. `Coverage.merge/1` still takes reports
+  from before (their events count as rendered, with no locations), and a trace's
+  `index.html` still shows their never-handled events. (#86)
 - Behaviour change: `find` (and `wait_for`) with a selector's `nth` give that one match,
   as actions take it: counted among every item, a virtual list's items out of view
   included, and returned once it is drawn (`[]` before, or when there is no such match).

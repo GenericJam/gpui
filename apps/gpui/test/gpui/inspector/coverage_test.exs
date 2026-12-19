@@ -21,6 +21,30 @@ defmodule GPUI.Inspector.CoverageTest do
   defp view(report, module), do: Enum.find(report["views"], &(&1["module"] == module))
   defp never_handled(view), do: Enum.map(view["never_handled"], & &1["event"])
 
+  # A report as written before binding locations (#86), read back from JSON: events
+  # without `locations` or `rendered` (and none bound only by a template that didn't
+  # render), `never_handled` as event names.
+  defp old_report(report) do
+    views =
+      for view <- report["views"] do
+        events =
+          for event <- view["events"],
+              event["rendered"] or event["bindings"] == [],
+              do: Map.drop(event, ~w(locations rendered))
+
+        names = MapSet.new(events, & &1["event"])
+
+        %{
+          view
+          | "events" => events,
+            "never_handled" =>
+              for(%{"event" => name} <- view["never_handled"], name in names, do: name)
+        }
+      end
+
+    %{report | "views" => views} |> JSON.encode!() |> JSON.decode!()
+  end
+
   defp editor(rows \\ []) do
     window(1, "Demo.Editor", [
       node(:button, %{id: "save", label: "Save", "phx-click": "save"}),
@@ -163,6 +187,45 @@ defmodule GPUI.Inspector.CoverageTest do
              } = merged["cover"]
 
       assert merged["summary_line"] =~ "lines 9/10 (90.0%) ran (:cover)"
+    end
+
+    test "takes reports from before binding locations: their events were rendered" do
+      one = Coverage.new("a", [editor()]) |> Coverage.observe([handled(1, :click, "save")], [])
+      two = Coverage.new("b", [editor()]) |> Coverage.observe([handled(1, :click, "delete")], [])
+
+      merged =
+        Coverage.merge([old_report(Coverage.build(one, [])), old_report(Coverage.build(two, []))])
+
+      editor = view(merged, "Demo.Editor")
+
+      assert [%{"event" => "title", "rendered" => true, "file" => nil, "locations" => []}] =
+               editor["never_handled"]
+
+      assert %{"rendered" => true, "locations" => [], "handled" => 1} =
+               Enum.find(editor["events"], &(&1["event"] == "delete"))
+
+      assert merged["summary"]["events"] == %{"bound" => 3, "handled" => 2, "never_handled" => 1}
+    end
+
+    test "an old report merged with a new one keeps the new one's locations" do
+      module = inspect(__MODULE__.PrizeView)
+      prize = window(1, module, [node(:div, %{id: "count", "phx-click": "increment"})])
+      new = Coverage.new("a", [prize]) |> Coverage.build([])
+
+      old =
+        Coverage.new("b", [prize])
+        |> Coverage.observe([handled(1, :click, "increment")], [])
+        |> Coverage.build([])
+        |> old_report()
+
+      prize_view = view(Coverage.merge([old, new]), module)
+      here = Path.relative_to_cwd(__ENV__.file)
+
+      assert %{"rendered" => true, "handled" => 1, "locations" => [%{"file" => ^here}]} =
+               Enum.find(prize_view["events"], &(&1["event"] == "increment"))
+
+      assert [%{"event" => "claim_prize", "rendered" => false, "file" => ^here}] =
+               Enum.filter(prize_view["never_handled"], &(&1["event"] == "claim_prize"))
     end
   end
 

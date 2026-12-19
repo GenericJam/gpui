@@ -538,10 +538,10 @@ defmodule GPUI.Inspector.Coverage do
           "bindings" => events |> Enum.flat_map(& &1["bindings"]) |> Enum.uniq() |> Enum.sort(),
           "locations" =>
             events
-            |> Enum.flat_map(& &1["locations"])
+            |> Enum.flat_map(&(&1["locations"] || []))
             |> Enum.uniq()
             |> Enum.sort_by(&{&1["file"], &1["line"]}),
-          "rendered" => Enum.any?(events, & &1["rendered"]),
+          "rendered" => Enum.any?(events, &rendered?/1),
           "handled" => Enum.sum_by(events, & &1["handled"]),
           "types" => events |> Enum.flat_map(& &1["types"]) |> Enum.uniq() |> Enum.sort(),
           "errors" => Enum.sum_by(events, & &1["errors"])
@@ -559,6 +559,11 @@ defmodule GPUI.Inspector.Coverage do
         |> Enum.uniq_by(&element_key/1)
     }
   end
+
+  # A report from before binding locations (#86) has no `locations` or `rendered`: every
+  # binding it lists came from a rendered tree.
+  defp rendered?(%{"rendered" => rendered}), do: rendered == true
+  defp rendered?(event), do: event["bindings"] != []
 
   defp merge_cover(covers) do
     covers

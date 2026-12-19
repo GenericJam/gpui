@@ -77,6 +77,13 @@
 
 ### Changed
 
+- Breaking change for anything reading `coverage.json` (#86): a view's `never_handled`
+  entries are maps (`event`, `bindings`, `rendered`, `file`, `line`, `locations`) where
+  they were event-name strings. `file` is relative to the directory the module was
+  compiled in: in an umbrella, the app's directory (`lib/my_app/editor.ex`); for a
+  script, the directory `mix run` ran in (`apps/gpui/examples/...`). Reports written before
+  it still merge (`mix gpui.smoke` against an older app, mixed instances: their events
+  count as rendered, with no locations) and still show in a trace's `index.html`.
 - `mix gpui.release.check` runs `cargo audit` with no ignored advisories (#88): the two it
   ignored, RUSTSEC-2026-0194 and -0195 in `quick-xml`, are fixed in the locked 0.41.0.
 

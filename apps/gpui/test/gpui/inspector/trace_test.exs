@@ -464,6 +464,45 @@ defmodule GPUI.Inspector.TraceTest do
       assert %{"steps" => [%{"cmd" => "check"}]} = flow |> File.read!() |> JSON.decode!()
     end
 
+    test "the viewer shows a coverage.json from before binding locations", %{dir: dir} do
+      File.mkdir_p!(dir)
+
+      File.write!(Path.join(dir, "trace.jsonl"), [
+        ~s({"type":"trace","started_at":"2026-12-17T10:00:00Z"}\n),
+        ~s({"type":"step","index":1,"cmd":"click","args":{},"ok":true,"time":"2026-12-17T10:00:01Z"}\n)
+      ])
+
+      # never_handled as event names; events without locations or rendered.
+      File.write!(
+        Path.join(dir, "coverage.json"),
+        JSON.encode!(%{
+          "summary_line" => "Coverage: 1/1 views rendered; never handled: delete, find",
+          "views" => [
+            %{
+              "module" => "Demo.Editor",
+              "events" => [
+                %{"event" => "delete", "bindings" => ["click"], "handled" => 0},
+                %{"event" => "save", "bindings" => ["click"], "handled" => 2}
+              ],
+              "never_handled" => ["delete", "find"],
+              "elements" => [],
+              "never_acted" => []
+            }
+          ]
+        })
+      )
+
+      assert {:ok, %{index: index}} = Trace.write_report(dir)
+      html = File.read!(index)
+      assert html =~ "1 of 2 bound events handled"
+
+      assert html =~
+               ~s|<tr class="bad"><td>delete</td><td>click</td><td>not recorded (a report from before locations)</td></tr>|
+
+      assert html =~
+               ~s|<tr class="bad"><td>find</td><td></td><td>not recorded (a report from before locations)</td></tr>|
+    end
+
     test "the video frames of a trace whose app crashed become its video, kept from then on",
          %{dir: dir} do
       # What a crashed app left: steps, no end line, and its recorder's frames.

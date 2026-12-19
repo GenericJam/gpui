@@ -209,7 +209,16 @@ defmodule GPUI.Inspector.Trace.Viewer do
           do: event
 
     elements = for %{} = element <- List.wrap(view["elements"]), do: element
-    never_handled = for %{} = event <- List.wrap(view["never_handled"]), do: event
+
+    events =
+      for %{"event" => name} = event <- List.wrap(view["events"]), into: %{}, do: {name, event}
+
+    never_handled =
+      for entry <- List.wrap(view["never_handled"]),
+          event = never_handled_entry(entry, events),
+          event != nil,
+          do: event
+
     never_acted = for %{} = element <- List.wrap(view["never_acted"]), do: element
 
     windows =
@@ -256,14 +265,29 @@ defmodule GPUI.Inspector.Trace.Viewer do
     ]
   end
 
+  # A report from before binding locations (#86) lists never-handled events by name: its
+  # entry in `events` stands for it, which has no `locations` either.
+  defp never_handled_entry(%{} = entry, _events), do: entry
+
+  defp never_handled_entry(name, events) when is_binary(name),
+    do: Map.get(events, name, %{"event" => name})
+
+  defp never_handled_entry(_other, _events), do: nil
+
   defp never_handled_row(event) do
     where =
-      case for(
-             %{"file" => file, "line" => line} <- List.wrap(event["locations"]),
-             do: "#{plain(file)}:#{plain(line)}"
-           ) do
-        [] -> "its name is built at runtime"
-        places -> Enum.join(places, ", ")
+      case event["locations"] do
+        nil ->
+          "not recorded (a report from before locations)"
+
+        locations ->
+          case for(
+                 %{"file" => file, "line" => line} <- List.wrap(locations),
+                 do: "#{plain(file)}:#{plain(line)}"
+               ) do
+            [] -> "its name is built at runtime"
+            places -> Enum.join(places, ", ")
+          end
       end
 
     where = if event["rendered"] == false, do: where <> " (never rendered)", else: where
