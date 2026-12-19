@@ -286,9 +286,10 @@ key, so "holding Space scans once" is a flow step
 (`{"cmd": "press", "args": {"key": "space", "hold": 2000}}`), with no xdotool or visible
 display. The result gives the `repeats` sent and `held_ms`. One press holds a key for at
 most 60 s. A hold can span presses with other steps between them, as a click while
-holding a key does: `--no-release` (`"release": false`) leaves the key down, and the next
-`press KEY --held` (`"held": true`) goes on holding it without a new key down, its
-repeats every 33 ms from its start, then releases it (unless it too has `--no-release`).
+holding a key does: `--no-release` (`"release": false`) leaves the key down (the press
+ends at its last repeat), and the next `press KEY --held` (`"held": true`) goes on
+holding it without a new key down, its repeats every 33 ms from its start, then releases
+it (unless it too has `--no-release`); `--held` alone only releases it.
 
 ### Waiting
 
@@ -743,10 +744,13 @@ What becomes a step:
   Backspace, arrows and the primary shortcuts inside it included); typed text elsewhere:
   one `type`;
 - other keys: `press`, with the platform's command modifier written `primary`
-  (`primary-s`), so the flow replays on every platform; a key held down is one `press`
-  with the `repeat` count of its auto-repeats, so the replay holds it as long (a click
-  during the hold, or a hold over 60 s, splits it: `release: false`, then `held: true`
-  presses going on with it);
+  (`primary-s`), so the flow replays on every platform, as the keyboard sent them: a key
+  pressed and released with nothing in between is one `press`, with the `repeat` count
+  of the auto-repeats right after it; when a click or other input comes while it is
+  down, its `press` has `release: false`, its later repeats are `held: true` presses
+  (one per run with the same keystroke and window, at most 60 s each) and its release a
+  `held: true` press or the end of the last run. A repeat replays as a repeat, so a
+  once-per-press shortcut runs as often as it did;
 - wheel turns over one scrollable area: one `scroll` with their sum;
 - the clicks or keys that chose another option in a select or combobox: one
   `select_option`;

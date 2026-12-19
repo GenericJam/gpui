@@ -273,6 +273,48 @@ defmodule GPUI.InspectorTest do
     end
   end
 
+  # A keystroke observed where nothing has focus, an auto-repeat of it, its release.
+  defp key_observed(key), do: %{kind: :key, key: key, text: nil, modifiers: [], focused: nil}
+  defp held(observed), do: Map.put(observed, :held, true)
+  defp key_up(observed), do: %{kind: :key_up, key: observed.key, modifiers: observed.modifiers}
+
+  # `observed`, then a click on `target` at `point`.
+  defp pressed(observed, target, point, element \\ %{type: :div, value: nil, precise: false}) do
+    observed ++
+      for kind <- [:down, :up] do
+        %{
+          kind: kind,
+          point: point,
+          button: "left",
+          clicks: 1,
+          modifiers: [],
+          target: target,
+          position: [5, 5],
+          element: element
+        }
+      end
+  end
+
+  # Records `observed` as a flow and replays it, which passes.
+  defp replay!(runtime, observed) do
+    recording =
+      Enum.reduce(observed, Inspector.Recording.new(), &Inspector.Recording.add(&2, &1))
+
+    assert {:ok, flow} =
+             Inspector.Flow.parse(Inspector.Recording.flow(recording, "replay"), "replay")
+
+    assert %{passed: true} = Inspector.Flow.run(runtime, flow, health: false)
+    flow
+  end
+
+  # How often a shortcut on `key` that runs once per press (`repeat: false`) runs: for
+  # each of its key downs, not their auto-repeats (a "key" input is pressed and released).
+  defp presses(injected, key),
+    do: Enum.count(injected, &(&1 in [{"key_down", key}, {"key", key}]))
+
+  defp live_presses(observed, key),
+    do: Enum.count(observed, &(match?(%{kind: :key, key: ^key}, &1) and &1[:held] != true))
+
   test "typing sends one character at a time", %{runtime: runtime} do
     Inspector.type(runtime, "ab")
     assert_received {:injected, %{kind: "text", key: "a"}}
@@ -1056,6 +1098,51 @@ defmodule GPUI.InspectorTest do
       assert verdict =~ "option: LABEL (--option) or use select_option"
       assert Inspector.assigns(form).language == "rust"
     end
+
+    test "a key recorded held in a field and out of it: the fill, then held repeats",
+         %{form: form} do
+      space = %{key_observed("space") | text: " "}
+      in_name = %{space | focused: %{target: "name", editable: true, value: ""}}
+
+      observed =
+        pressed([in_name, held(in_name)], "save", {20, 100}) ++ [held(space), key_up(space)]
+
+      flow = replay!(form, observed)
+      assert Enum.map(flow.steps, & &1.cmd) == ~w(fill click press)
+      assert Inspector.assigns(form).name == "  "
+
+      # The field took the press; outside it the key only repeats and comes up.
+      assert for({kind, "space"} <- injected_keys(), kind =~ "key", do: kind) ==
+               ~w(key_repeat key_up)
+    end
+
+    @tag form: [language: "rust"]
+    test "Down held through choosing in a select: no repeat after the select_option",
+         %{form: form} do
+      :persistent_term.put({FormDisplay, :extra}, [FormDisplay.language_select()])
+      down = key_observed("down")
+      select = %{type: :ui_select, value: "rust", precise: false}
+
+      observed =
+        [down, held(down)]
+        |> pressed("language", {20, 170}, select)
+        |> Kernel.++([held(down), held(down)])
+        |> pressed(%{"role" => "option", "name" => "Zig"}, {20, 250})
+        |> Kernel.++([key_up(down), %{kind: :value, target: "language", value: "zig"}])
+
+      flow = replay!(form, observed)
+      assert Enum.map(flow.steps, & &1.cmd) == ~w(press select_option press)
+      assert Inspector.assigns(form).language == "zig"
+      injected = injected_keys()
+
+      # Down went down and repeated before the select opened, and came up after it chose
+      # (its arrows and Enter are the select_option's own): no repeat reopens it.
+      assert for({kind, "down"} <- injected, kind in ~w(key_down key_repeat key_up), do: kind) ==
+               ~w(key_down key_repeat key_up)
+
+      assert Enum.drop_while(injected, &(&1 != {"key", "enter"})) ==
+               [{"key", "enter"}, {"key_up", "down"}]
+    end
   end
 
   describe "endpoint" do
@@ -1140,16 +1227,8 @@ defmodule GPUI.InspectorTest do
 
     test "a recorded held key replays held: down, as many auto-repeats, then up",
          %{runtime: runtime} do
-      right = %{kind: :key, key: "right", text: nil, modifiers: [], focused: nil}
-      observed = [right | List.duplicate(Map.put(right, :held, true), 3)]
-
-      recording =
-        Enum.reduce(observed, Inspector.Recording.new(), &Inspector.Recording.add(&2, &1))
-
-      assert {:ok, flow} =
-               Inspector.Flow.parse(Inspector.Recording.flow(recording, "held"), "held")
-
-      assert %{passed: true} = Inspector.Flow.run(runtime, flow, health: false)
+      right = key_observed("right")
+      replay!(runtime, [right | List.duplicate(held(right), 3)] ++ [key_up(right)])
       assert injected_kinds() == ~w(key_down key_repeat key_repeat key_repeat key_up)
     end
 
@@ -1157,7 +1236,8 @@ defmodule GPUI.InspectorTest do
          %{runtime: runtime} do
       started = System.monotonic_time(:millisecond)
 
-      assert %{repeats: 1, held_ms: 533} =
+      # Left down, the press ends at its last repeat.
+      assert %{repeats: 1, held_ms: 500} =
                GPUI.Inspector.Server.run(runtime, "press", %{
                  "key" => "right",
                  "repeat" => 1,
@@ -1174,13 +1254,18 @@ defmodule GPUI.InspectorTest do
                  "repeat" => 2
                })
 
-      assert System.monotonic_time(:millisecond) - started >= 533 + 99
+      assert System.monotonic_time(:millisecond) - started >= 500 + 99
       assert injected_kinds() == ~w(key_repeat key_repeat key_up)
 
       assert %{repeats: 3, held_ms: 100} =
                Inspector.press(runtime, "right", held: true, hold: 100)
 
       assert injected_kinds() == ~w(key_repeat key_repeat key_repeat key_up)
+
+      # Down with nothing more, then only the release.
+      assert %{repeats: 0, held_ms: 0} = Inspector.press(runtime, "right", release: false)
+      assert %{repeats: 0, held_ms: 0} = Inspector.press(runtime, "right", held: true)
+      assert injected_kinds() == ~w(key_down key_up)
 
       # At most 60 s a press: 500 + 1803 × 33 ms, or 33 + 1817 × 33 ms going on.
       for opts <- [[repeat: 1804], [held: true, repeat: 1818], [held: true, hold: 60_001]] do
@@ -1198,8 +1283,8 @@ defmodule GPUI.InspectorTest do
 
     test "a recorded click during a hold replays inside the hold: one key down, then up",
          %{runtime: runtime} do
-      right = %{kind: :key, key: "right", text: nil, modifiers: [], focused: nil}
-      held = List.duplicate(Map.put(right, :held, true), 2)
+      right = key_observed("right")
+      repeats = List.duplicate(held(right), 2)
 
       click =
         for kind <- [:down, :up] do
@@ -1215,39 +1300,24 @@ defmodule GPUI.InspectorTest do
           }
         end
 
-      recording =
-        Enum.reduce(
-          [right | held] ++ click ++ held,
-          Inspector.Recording.new(),
-          &Inspector.Recording.add(&2, &1)
-        )
+      observed = [right | repeats] ++ click ++ repeats ++ [key_up(right)]
+      replay!(runtime, observed)
+      injected = injected_keys()
 
-      assert {:ok, flow} =
-               Inspector.Flow.parse(Inspector.Recording.flow(recording, "held"), "held")
-
-      assert %{passed: true} = Inspector.Flow.run(runtime, flow, health: false)
-
-      # One key down: a repeat: false shortcut runs once; the click comes during the hold.
-      assert injected_kinds() ==
+      assert Enum.map(injected, &elem(&1, 0)) ==
                ~w(key_down key_repeat key_repeat move down up key_repeat key_repeat key_up)
+
+      # A repeat: false shortcut runs once, as it did.
+      assert presses(injected, "right") == live_presses(observed, "right")
+      assert presses(injected, "right") == 1
     end
 
-    test "a recorded hold whose modifiers change replays as one key down",
+    test "a recorded hold whose keystroke changes replays its repeats as repeats",
          %{runtime: runtime} do
-      right = %{kind: :key, key: "right", text: nil, modifiers: [], focused: nil, held: true}
+      right = key_observed("right")
       shift_right = %{right | modifiers: ["shift"]}
-
-      recording =
-        Enum.reduce(
-          [%{right | held: false}, right, shift_right],
-          Inspector.Recording.new(),
-          &Inspector.Recording.add(&2, &1)
-        )
-
-      assert {:ok, flow} =
-               Inspector.Flow.parse(Inspector.Recording.flow(recording, "held"), "held")
-
-      assert %{passed: true} = Inspector.Flow.run(runtime, flow, health: false)
+      observed = [right, held(right), held(shift_right), key_up(shift_right)]
+      replay!(runtime, observed)
 
       assert injected_keys() == [
                {"key_down", "right"},
@@ -1255,6 +1325,23 @@ defmodule GPUI.InspectorTest do
                {"key_repeat", "shift-right"},
                {"key_up", "shift-right"}
              ]
+
+      # Shift+1 types "!"; Shift comes up while 1 stays down: a shortcut on "1" with
+      # repeat: false ran for none of the 1s.
+      bang = %{key_observed("!") | text: "!", modifiers: ["shift"]}
+      one = %{key_observed("1") | text: "1"}
+      observed = [bang, held(one), held(one), key_up(one)]
+      replay!(runtime, observed)
+      injected = injected_keys()
+
+      assert injected == [
+               {"key_down", "shift-!"},
+               {"key_repeat", "1"},
+               {"key_repeat", "1"},
+               {"key_up", "1"}
+             ]
+
+      assert presses(injected, "1") == live_presses(observed, "1")
     end
   end
 

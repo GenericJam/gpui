@@ -158,9 +158,10 @@ defmodule GPUI.Display do
   Real platform input the display's windows received, for `GPUI.Inspector.record_start/2`:
   `:start` forgets what was observed and starts observing, `:drain` returns what was
   observed since the last call, `:stop` returns it and stops. Each input is a map with
-  `window_id`, `kind` (`"down"`, `"up"`, `"scroll"`, `"key"`, `"file_enter"`,
+  `window_id`, `kind` (`"down"`, `"up"`, `"scroll"`, `"key"`, `"key_up"`, `"file_enter"`,
   `"file_drop"`, `"file_exit"`), window point `x`/`y`, `button`, `clicks`, `modifiers`
-  (`"ctrl"`, `"alt"`, `"shift"`, `"cmd"`, `"fn"`), `key` and the `text` it types, `held`
+  (`"ctrl"`, `"alt"`, `"shift"`, `"cmd"`, `"fn"`), `key` (a key down's or a released
+  key's) and the `text` it types, `held`
   (`true` for the key downs a key held down repeats, not the press that put it down),
   scroll distance `dx`/`dy` (positive moves the content down), `paths`, the
   layout `frame` the window showed and `value`, the text of the focused text field before

@@ -920,13 +920,14 @@ defmodule GPUI.Inspector do
   when a person holds the key. The result gives the `repeats` sent and `held_ms`. One
   press holds a key for at most #{div(@max_key_hold_ms, 1000)} s.
 
-  A hold can span several presses of the key, with other steps (a click, more key
-  holds) between them, as when a person clicks while holding a key or holds it longer:
-  `release: false` leaves the key down after its hold, and the next press of it with
-  `held: true` continues the hold without a new key down, its repeats every
-  #{@key_repeat_interval_ms} ms from its start (`repeat: n` and `hold: ms` count from
-  there), releasing it at the end unless it too has `release: false`. A `repeat: false`
-  shortcut runs once for the whole hold.
+  A hold can span several presses of the key, with other steps (a click, another
+  window's or modifier's keystroke) between them, as the recorder writes a person's
+  hold: `release: false` leaves the key down, ending the press at its last repeat (at
+  once with none), and a press with `held: true` goes on with the key down, without a
+  key down of its own: its repeats every #{@key_repeat_interval_ms} ms from its start
+  (`repeat: n` and `hold: ms` count from there), then the release (`held: true` alone
+  only releases the key) unless it too has `release: false`. A repeat stays a repeat
+  across the steps: a `repeat: false` shortcut runs once for the whole hold.
 
   A shortcut (a keystroke with Ctrl, Cmd or the platform's primary modifier) that changed
   the clipboard says so in its effect: a text field copies without telling the app, so
@@ -1014,10 +1015,16 @@ defmodule GPUI.Inspector do
       down: not held,
       delay: delay,
       repeats: repeats,
-      held_ms: delay + repeats * @key_repeat_interval_ms,
+      held_ms: held_ms(held, release, delay, repeats),
       release: release
     }
   end
+
+  # Left down, the press ends at its last repeat; going on, a release alone is at once.
+  defp held_ms(_held, false, _delay, 0), do: 0
+  defp held_ms(_held, false, delay, repeats), do: delay + (repeats - 1) * @key_repeat_interval_ms
+  defp held_ms(true, true, _delay, 0), do: 0
+  defp held_ms(_held, true, delay, repeats), do: delay + repeats * @key_repeat_interval_ms
 
   @doc false
   # The most auto-repeats one press holds a key for: `held` when it continues an earlier

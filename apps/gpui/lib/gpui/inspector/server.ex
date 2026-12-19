@@ -680,7 +680,8 @@ defmodule GPUI.Inspector.Server do
           "elsewhere). With target, focus that element first. hold (ms) or repeat (count) " <>
           "holds the key down with the OS's auto-repeat (first repeat after 500 ms, then " <>
           "every 33 ms, at most 60 s) before releasing it; release: false leaves it down " <>
-          "and a later press of it with held: true continues that hold. #{@action_result}",
+          "and a later press of it with held: true goes on holding it (alone: releases it). " <>
+          @action_result,
       args: %{
         "key" => %{"type" => "string"},
         "target" => @target,
@@ -697,7 +698,7 @@ defmodule GPUI.Inspector.Server do
           "type" => "boolean",
           "description" =>
             "The key is still down from a press with release: false: no new key down, its " <>
-              "auto-repeats continue every 33 ms."
+              "auto-repeats go on every 33 ms, then it comes up; alone, it only comes up."
         },
         "release" => %{
           "type" => "boolean",

@@ -21,8 +21,9 @@
   `_NET_ACTIVE_WINDOW`: under one without EWMH (as twm) the app leaves the focus to it
   and asks it to activate windows, and one that crashed leaving its properties behind
   no longer stops windows getting the focus. (#37)
-- Observed real input (the recorder's) marks a held key's auto-repeats `held`, so a
-  recorded hold replays as one held `press`, not a press per repeat. (#38)
+- Observed real input (the recorder's) marks a held key's auto-repeats `held` and
+  reports key releases (`"key_up"`), so a recorded hold replays as the keyboard sent it:
+  one press, its repeats as repeats, its release. (#38)
 - A controlled `UI.input` (and select, combobox, slider, popover, dialog and dropdown
   menu) shows the value the view renders after handling an edit, also when the view
   answers with its previous value to refuse or normalise it. Renders drawn before the

@@ -187,6 +187,91 @@ defmodule GPUI.Native.RecordE2ETest do
     assert %{pass: true} = Inspector.expect(runtime, "name", value: "B")
   end
 
+  # Pages turned once per press of Left, and a pad to click while Left is held.
+  defmodule PagesView do
+    use GPUI.View
+
+    @impl GPUI.View
+    def render(_assigns) do
+      ~GPUI"""
+      <div class="flex flex-col w-full h-full gap-3 p-4 bg-white text-slate-900">
+        <div id="pad" accessibility_role="button" accessibility_label="Pad" phx-click="tapped" class="w-[120px] h-[40px] bg-slate-200">
+          <text>Pad</text>
+        </div>
+      </div>
+      """
+    end
+
+    @impl GPUI.View
+    def handle_event(event, payload, assigns) do
+      send(assigns.test, {assigns.title, event, Map.get(payload, :value)})
+      {:noreply, assigns}
+    end
+  end
+
+  defmodule PagesApp do
+    use GPUI.Application
+
+    @impl GPUI.Application
+    def mount(%{title: title, test: test}) do
+      {:ok,
+       [
+         window title do
+           size(320, 160)
+           shortcut("previous_page", "left", repeat: false)
+           root(PagesView, test: test, title: title)
+         end
+       ]}
+    end
+  end
+
+  # The X server's own auto-repeat of a key held down while the window is clicked: the
+  # recorder writes the key's press, its repeats and release around the click, so the
+  # replay runs the once-per-press shortcut once, as the hold did, and clicks once.
+  @tag skip: not match?({:unix, :linux}, :os.type()) && "X11 key auto-repeat"
+  test "a key held through a click replays its once-per-press shortcut once", %{
+    desktop: desktop
+  } do
+    Desktop.require_capability!(desktop, :synthetic_input)
+    title = "GPUI Record Hold E2E #{System.unique_integer([:positive])}"
+    runtime = start_runtime!(desktop, app: PagesApp, args: %{title: title, test: self()})
+    window = Desktop.window!(desktop, title)
+    Desktop.await_frame!(desktop, runtime, 1, window)
+    Desktop.focus!(desktop, window)
+
+    {:ok, recorder} = Inspector.record_start(runtime, name: "hold")
+
+    # Past the X server's repeat delay (660 ms by default) before and after the click.
+    Desktop.keys!(desktop, down: "Left")
+    assert_receive {^title, "previous_page", nil}, 3_000
+    Process.sleep(1_000)
+    Desktop.click!(desktop, window, at: center(runtime, "pad"))
+    assert_receive {^title, "tapped", _value}, 3_000
+    Process.sleep(1_000)
+    Desktop.keys!(desktop, up: "Left")
+
+    assert %{steps: steps} = Inspector.record_stop(recorder)
+
+    assert [
+             %{"cmd" => "press", "args" => %{"key" => "left", "release" => false} = down},
+             %{"cmd" => "click", "args" => %{"target" => "pad"}},
+             %{"cmd" => "press", "args" => %{"key" => "left", "held" => true} = held}
+           ] = steps
+
+    assert down["repeat"] > 0 and held["repeat"] > 0 and not Map.has_key?(held, "release")
+    refute_received {^title, _event, _value}
+
+    replay_title = title <> " replay"
+    replay = start_runtime!(desktop, app: PagesApp, args: %{title: replay_title, test: self()})
+    Desktop.await_frame!(desktop, replay, 1, Desktop.window!(desktop, replay_title))
+    {:ok, flow} = Flow.parse(steps, "hold")
+
+    assert %{passed: true, executed: 3} = Flow.run(replay, flow, health: false)
+    assert_receive {^replay_title, "previous_page", nil}, 3_000
+    assert_receive {^replay_title, "tapped", _value}, 3_000
+    refute_receive {^replay_title, "previous_page", _value}, 300
+  end
+
   test "input the inspector sends is not recorded", %{desktop: desktop} do
     title = "GPUI Record Simulated E2E #{System.unique_integer([:positive])}"
     runtime = start_runtime!(desktop, app: ListApp, args: %{title: title})

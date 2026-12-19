@@ -178,17 +178,19 @@ defmodule GPUI.Inspector.Recorder do
     end)
   end
 
-  # Anything but more text may end what is being typed: learn what it typed first, unless
-  # the input says what the field held when it arrived.
+  # Anything but more text (or a typed key's release) may end what is being typed: learn
+  # what it typed first, unless the input says what the field held when it arrived.
   defp before_flush?(state, observation) do
-    Recording.typing?(state.recording) and not more_text?(observation) and
+    Recording.typing?(state.recording) and ends_typing?(state.recording, observation) and
       not Recording.field_value?(state.recording, observation)
   end
 
-  defp more_text?(%{kind: :key, text: text}) when is_binary(text),
-    do: not String.match?(text, ~r/\p{C}/u)
+  defp ends_typing?(recording, %{kind: :key_up} = up), do: Recording.releases?(recording, up)
 
-  defp more_text?(_observation), do: false
+  defp ends_typing?(_recording, %{kind: :key, text: text}) when is_binary(text),
+    do: String.match?(text, ~r/\p{C}/u)
+
+  defp ends_typing?(_recording, _observation), do: true
 
   defp take_answers(state) do
     case Runtime.native_ui(state.runtime, :take_answered) do
@@ -416,6 +418,9 @@ defmodule GPUI.Inspector.Recorder do
                 value: focused.value
               }
         })
+
+      "key_up" ->
+        Map.put(base, :key, input.key)
 
       "scroll" ->
         element = model && first_with(model, point, "scroll")

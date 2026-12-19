@@ -30,6 +30,15 @@ defmodule GPUI.Inspector.RecordingTest do
   defp keys(text, focused),
     do: for(char <- String.graphemes(text), do: key(String.downcase(char), char, focused))
 
+  # The auto-repeat of a key held down, and a key coming up.
+  defp held(key), do: Map.put(key, :held, true)
+
+  defp up(key),
+    do: %{kind: :key_up, key: key.key, modifiers: key.modifiers, window: key[:window]}
+
+  # Pressed and released.
+  defp tap(key), do: [key, up(key)]
+
   @email %{target: "email", editable: true, value: ""}
 
   describe "pointer input" do
@@ -158,11 +167,8 @@ defmodule GPUI.Inspector.RecordingTest do
       steps =
         record(
           keys("hi", @email) ++
-            [
-              key("enter", "\r", @email),
-              key("tab", "\t", @email, ["shift"]),
-              key("s", "s", nil, ["cmd"])
-            ]
+            tap(key("enter", "\r", @email)) ++
+            tap(key("tab", "\t", @email, ["shift"])) ++ tap(key("s", "s", nil, ["cmd"]))
         )
 
       assert steps == [
@@ -233,25 +239,26 @@ defmodule GPUI.Inspector.RecordingTest do
     test "on other platforms ctrl is the primary modifier and cmd stays cmd" do
       state = Recording.new(primary: "ctrl")
 
-      assert record([key("s", "s", nil, ["ctrl"]), key("q", "q", nil, ["cmd"])], state) == [
+      observed = tap(key("s", "s", nil, ["ctrl"])) ++ tap(key("q", "q", nil, ["cmd"]))
+
+      assert record(observed, state) == [
                %{"cmd" => "press", "args" => %{"key" => "primary-s"}},
                %{"cmd" => "press", "args" => %{"key" => "cmd-q"}}
              ]
     end
 
-    test "a key held down is one press with the count of its auto-repeats" do
-      held = fn key -> Map.put(key, :held, true) end
+    test "a key pressed and released is a press, with the count of its repeats right after" do
       right = key("right", nil, nil)
       space = key("space", " ", nil)
-      observed = [right] ++ List.duplicate(held.(right), 3) ++ [right]
 
-      assert record(observed) == [
-               %{"cmd" => "press", "args" => %{"key" => "right", "repeat" => 3}},
-               %{"cmd" => "press", "args" => %{"key" => "right"}}
-             ]
+      assert record([right, held(right), held(right), held(right), up(right)] ++ tap(right)) ==
+               [
+                 %{"cmd" => "press", "args" => %{"key" => "right", "repeat" => 3}},
+                 %{"cmd" => "press", "args" => %{"key" => "right"}}
+               ]
 
       # Typed where no input has focus, the held key leaves the text typed before it.
-      assert record(keys("ab", nil) ++ [space, held.(space), held.(space)]) == [
+      assert record(keys("ab", nil) ++ [space, held(space), held(space), up(space)]) == [
                %{"cmd" => "type", "args" => %{"text" => "ab"}},
                %{"cmd" => "press", "args" => %{"key" => "space", "repeat" => 2}}
              ]
@@ -259,25 +266,27 @@ defmodule GPUI.Inspector.RecordingTest do
       # Into an input, the repeats are text the fill ends up with.
       a = key("a", "a", @email)
 
-      assert record([a, held.(a), held.(a)]) == [
+      assert record([a, held(a), held(a), up(a)]) == [
                %{"cmd" => "fill", "args" => %{"target" => "email", "text" => "aaa"}}
              ]
 
-      # Held since before the recording started: a press of its own.
-      assert record([held.(right)]) == [%{"cmd" => "press", "args" => %{"key" => "right"}}]
+      # Down since before the recording started: its repeats and release, no press.
+      assert record([held(right), up(right)]) == [
+               %{"cmd" => "press", "args" => %{"key" => "right", "held" => true, "repeat" => 1}}
+             ]
+
+      assert record([up(right)]) == []
     end
 
-    test "input during a hold leaves the press holding the key for the repeats after it" do
-      held = fn key -> Map.put(key, :held, true) end
+    test "input while a key is down: the press leaves it down, its repeats and release follow" do
       right = key("right", nil, nil)
-      repeats = &List.duplicate(held.(right), &1)
-
+      repeats = &List.duplicate(held(right), &1)
       scroll = %{kind: :scroll, target: "list", dx: 0, dy: 40}
 
       observed =
         [right] ++
           repeats.(2) ++
-          press("row-1", {10, 10}) ++ repeats.(2) ++ [scroll] ++ repeats.(1) ++ [right]
+          press("row-1", {10, 10}) ++ repeats.(2) ++ [scroll] ++ repeats.(1) ++ [up(right)]
 
       assert record(observed) == [
                %{
@@ -290,32 +299,39 @@ defmodule GPUI.Inspector.RecordingTest do
                  "args" => %{"key" => "right", "held" => true, "repeat" => 2, "release" => false}
                },
                %{"cmd" => "scroll", "args" => %{"target" => "list", "dx" => 0, "dy" => 40}},
-               %{"cmd" => "press", "args" => %{"key" => "right", "held" => true, "repeat" => 1}},
-               %{"cmd" => "press", "args" => %{"key" => "right"}}
+               %{"cmd" => "press", "args" => %{"key" => "right", "held" => true, "repeat" => 1}}
              ]
 
-      # Clicked right after the key went down, typed where no input has focus.
+      # Released after the click, without repeats: its release is a step of its own.
+      assert record([right] ++ press("row-1", {10, 10}) ++ [up(right)]) == [
+               %{"cmd" => "press", "args" => %{"key" => "right", "release" => false}},
+               %{"cmd" => "click", "args" => %{"target" => "row-1"}},
+               %{"cmd" => "press", "args" => %{"key" => "right", "held" => true}}
+             ]
+
+      # Typed while it is down, before its release.
+      assert record([right, key("a", "a", nil), up(key("a", "a", nil)), up(right)]) == [
+               %{"cmd" => "press", "args" => %{"key" => "right", "release" => false}},
+               %{"cmd" => "type", "args" => %{"text" => "a"}},
+               %{"cmd" => "press", "args" => %{"key" => "right", "held" => true}}
+             ]
+
+      # Typed where no input has focus and held through a click: the type step pressed
+      # it, its repeats after the click are held.
       b = key("b", "b", nil)
 
-      assert record(keys("ab", nil) ++ press("row-1", {10, 10}) ++ [held.(b)]) == [
-               %{"cmd" => "type", "args" => %{"text" => "a"}},
-               %{"cmd" => "press", "args" => %{"key" => "b", "release" => false}},
+      assert record(keys("ab", nil) ++ press("row-1", {10, 10}) ++ [held(b), up(b)]) == [
+               %{"cmd" => "type", "args" => %{"text" => "ab"}},
                %{"cmd" => "click", "args" => %{"target" => "row-1"}},
                %{"cmd" => "press", "args" => %{"key" => "b", "held" => true, "repeat" => 1}}
              ]
-
-      # A repeat while the mouse button is down: the click is written after it.
-      [down, up] = press("row-1", {10, 10})
-
-      assert record([right, held.(right), down, held.(right), up]) ==
-               record([right, held.(right), held.(right), down, up])
     end
 
     test "a hold longer than one press can replay goes on in held presses" do
       right = key("right", nil, nil)
       # 1803 repeats are 500 + 1803 × 33 ms, the most one press holds within 60 s; 1817
       # when it goes on with a hold (33 + 1817 × 33 ms).
-      observed = [right | List.duplicate(Map.put(right, :held, true), 1803 + 1817 + 5)]
+      observed = [right | List.duplicate(held(right), 1803 + 1817 + 5)] ++ [up(right)]
 
       assert record(observed) == [
                %{
@@ -335,13 +351,12 @@ defmodule GPUI.Inspector.RecordingTest do
              ]
     end
 
-    test "a held key going on with other modifiers or in another window is the same hold" do
-      held = fn key -> Map.put(key, :held, true) end
+    test "repeats with other modifiers, another key name or in another window stay repeats" do
       left = key("left", nil, nil)
       shift_left = key("left", nil, nil, ["shift"])
       in_second = Map.put(left, :window, 2)
 
-      assert record([left, held.(left), held.(shift_left), held.(shift_left)]) == [
+      assert record([left, held(left), held(shift_left), held(shift_left), up(shift_left)]) == [
                %{
                  "cmd" => "press",
                  "args" => %{"key" => "left", "repeat" => 1, "release" => false}
@@ -352,22 +367,53 @@ defmodule GPUI.Inspector.RecordingTest do
                }
              ]
 
-      assert record([left, held.(in_second), held.(in_second), in_second]) == [
+      assert record([left, held(in_second), held(in_second), up(in_second)]) == [
                %{"cmd" => "press", "args" => %{"key" => "left", "release" => false}},
                %{
                  "cmd" => "press",
                  "args" => %{"key" => "left", "held" => true, "repeat" => 2, "window" => 2}
-               },
-               %{"cmd" => "press", "args" => %{"key" => "left", "window" => 2}}
+               }
              ]
 
-      # Typed where no input has focus, then held with Shift: the typed key goes on.
-      b = key("b", "b", nil)
+      # Shift+1 types "!"; Shift released while 1 stays down, the repeats are 1's.
+      one = key("1", "1", nil)
 
-      assert record([key("a", "a", nil), b, held.(key("b", "B", nil, ["shift"]))]) == [
-               %{"cmd" => "type", "args" => %{"text" => "a"}},
-               %{"cmd" => "press", "args" => %{"key" => "b", "release" => false}},
-               %{"cmd" => "press", "args" => %{"key" => "shift-b", "held" => true, "repeat" => 1}}
+      assert record([key("!", "!", nil, ["shift"]), held(one), held(one), up(one)]) == [
+               %{"cmd" => "press", "args" => %{"key" => "shift-!", "release" => false}},
+               %{"cmd" => "press", "args" => %{"key" => "1", "held" => true, "repeat" => 2}}
+             ]
+    end
+
+    test "a key held into or out of an input: text there, held presses elsewhere" do
+      space = key("space", " ", nil)
+      in_email = %{space | focused: @email}
+
+      # Held down in the input, then the background clicked.
+      observed =
+        [in_email, held(in_email)] ++ press(nil, {300, 200}) ++ [held(space), up(space)]
+
+      assert record(observed) == [
+               %{"cmd" => "fill", "args" => %{"target" => "email", "text" => "  "}},
+               %{"cmd" => "click", "args" => %{"target" => [300, 200]}},
+               %{"cmd" => "press", "args" => %{"key" => "space", "held" => true, "repeat" => 1}}
+             ]
+
+      # Held down outside, through the input and out again.
+      observed =
+        [space, held(space)] ++
+          press("email", {5, 5}) ++
+          [held(in_email), held(in_email)] ++
+          press(nil, {300, 200}) ++ [held(space), up(space)]
+
+      assert record(observed) == [
+               %{
+                 "cmd" => "press",
+                 "args" => %{"key" => "space", "repeat" => 1, "release" => false}
+               },
+               %{"cmd" => "click", "args" => %{"target" => "email"}},
+               %{"cmd" => "fill", "args" => %{"target" => "email", "text" => "  "}},
+               %{"cmd" => "click", "args" => %{"target" => [300, 200]}},
+               %{"cmd" => "press", "args" => %{"key" => "space", "held" => true, "repeat" => 1}}
              ]
     end
   end
@@ -440,59 +486,64 @@ defmodule GPUI.Inspector.RecordingTest do
       assert [%{"cmd" => "click"}] = record(observed)
     end
 
-    test "a key held through choosing in a select goes on after the select_option" do
+    test "keys held while choosing in a select: their releases follow the select_option" do
       select = %{type: :ui_select, value: "red", precise: false}
-      held = fn key -> Map.put(key, :held, true) end
-      right = key("right", nil, nil)
+      option = press(%{"role" => "option", "name" => "Blue"}, {5, 80})
       chose = [%{kind: :value, target: "color", value: "blue"}]
+      down = key("down", nil, nil)
 
+      chosen = %{
+        "cmd" => "select_option",
+        "args" => %{"target" => "color", "option" => "blue"}
+      }
+
+      # Down held from before the select opened: its repeats moved the highlight.
+      for released <- [[up(down)] ++ chose, chose ++ [up(down)]] do
+        observed =
+          [down, held(down)] ++
+            press("color", {5, 30}, element: select) ++
+            [held(down), held(down)] ++ option ++ released
+
+        assert record(observed) == [
+                 %{
+                   "cmd" => "press",
+                   "args" => %{"key" => "down", "repeat" => 1, "release" => false}
+                 },
+                 chosen,
+                 %{"cmd" => "press", "args" => %{"key" => "down", "held" => true}}
+               ]
+      end
+
+      # A key put down after the click is gone with the steps that chose, and its release.
       observed =
-        [right, held.(right)] ++
-          press("color", {5, 30}, element: select) ++ [held.(right)] ++ chose ++ [held.(right)]
+        tap(key("right", nil, nil)) ++
+          press("color", {5, 30}, element: select) ++ [down] ++ chose ++ [up(down)]
 
-      assert record(observed) == [
-               %{
-                 "cmd" => "press",
-                 "args" => %{"key" => "right", "repeat" => 1, "release" => false}
-               },
-               %{"cmd" => "select_option", "args" => %{"target" => "color", "option" => "blue"}},
-               %{"cmd" => "press", "args" => %{"key" => "right", "held" => true, "repeat" => 2}}
-             ]
+      assert record(observed) == [%{"cmd" => "press", "args" => %{"key" => "right"}}, chosen]
 
-      # Held while the select was clicked, no repeat until it chose: the press goes on.
-      observed = [right] ++ press("color", {5, 30}, element: select) ++ chose ++ [held.(right)]
-
-      assert record(observed) == [
-               %{"cmd" => "press", "args" => %{"key" => "right", "release" => false}},
-               %{"cmd" => "select_option", "args" => %{"target" => "color", "option" => "blue"}},
-               %{"cmd" => "press", "args" => %{"key" => "right", "held" => true, "repeat" => 1}}
-             ]
-
-      # A key put down after the click went with the steps that chose.
-      observed =
-        [right] ++ press("color", {5, 30}, element: select) ++ [key("down", nil, nil)] ++ chose
-
-      assert record(observed ++ [held.(key("down", nil, nil))]) == [
-               %{"cmd" => "press", "args" => %{"key" => "right"}},
-               %{"cmd" => "select_option", "args" => %{"target" => "color", "option" => "blue"}},
-               %{"cmd" => "press", "args" => %{"key" => "down"}}
-             ]
-    end
-
-    test "a key typed before a select was clicked and held through it keeps its press" do
-      select = %{type: :ui_select, value: "red", precise: false}
-      chose = [%{kind: :value, target: "color", value: "blue"}]
+      # Typed before the click and held through it: the type step pressed it.
       b = key("b", "b", nil)
 
       observed =
-        keys("ab", nil) ++
-          press("color", {5, 30}, element: select) ++ [Map.put(b, :held, true)] ++ chose
+        keys("ab", nil) ++ press("color", {5, 30}, element: select) ++ [held(b)] ++ chose
+
+      assert record(observed ++ [up(b)]) == [
+               %{"cmd" => "type", "args" => %{"text" => "ab"}},
+               chosen
+             ]
+    end
+
+    test "a dialog's answer goes before the action that opened it, not a key's release" do
+      right = key("right", nil, nil)
+
+      observed =
+        [right] ++ press("open", {5, 5}) ++ [up(right), %{kind: :answer, value: nil}]
 
       assert record(observed) == [
-               %{"cmd" => "type", "args" => %{"text" => "a"}},
-               %{"cmd" => "press", "args" => %{"key" => "b", "release" => false}},
-               %{"cmd" => "select_option", "args" => %{"target" => "color", "option" => "blue"}},
-               %{"cmd" => "press", "args" => %{"key" => "b", "held" => true, "repeat" => 1}}
+               %{"cmd" => "press", "args" => %{"key" => "right", "release" => false}},
+               %{"cmd" => "file_chooser", "args" => %{"cancel" => true}},
+               %{"cmd" => "click", "args" => %{"target" => "open"}},
+               %{"cmd" => "press", "args" => %{"key" => "right", "held" => true}}
              ]
     end
 
