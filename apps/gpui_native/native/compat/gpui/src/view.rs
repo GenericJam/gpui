@@ -293,6 +293,9 @@ struct ViewElementCacheKey {
     bounds: Bounds<Pixels>,
     content_mask: ContentMask<Pixels>,
     text_style: TextStyle,
+    // GPUI-ELIXIR PATCH: rounded overflow clips cut and round what the view paints, so a
+    // change of one around it (a radius) paints it again.
+    rounded_clips: Vec<crate::RoundedClip>,
 }
 
 impl<V: View> Element for ViewElement<V> {
@@ -387,6 +390,7 @@ impl<V: View> Element for ViewElement<V> {
                             && element_state.cache_key.bounds == bounds
                             && element_state.cache_key.content_mask == content_mask
                             && element_state.cache_key.text_style == text_style
+                            && element_state.cache_key.rounded_clips == window.rounded_clip_stack
                             && !window.dirty_views.contains(&entity_id)
                             && !window.refreshing
                         {
@@ -427,6 +431,7 @@ impl<V: View> Element for ViewElement<V> {
                                     bounds,
                                     content_mask,
                                     text_style,
+                                    rounded_clips: window.rounded_clip_stack.clone(),
                                 },
                             },
                         )

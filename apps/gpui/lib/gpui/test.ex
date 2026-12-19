@@ -205,9 +205,17 @@ defmodule GPUI.Test do
   @spec focus(GPUI.Test.UI.t(), String.t()) :: GPUI.Test.UI.t()
   def focus(%GPUI.Test.UI{} = ui, target), do: GPUI.Test.NativeSession.focus(ui, target)
 
-  @doc "Presses a semantic key in an interactive deterministic UI."
-  @spec press(GPUI.Test.UI.t(), atom() | String.t()) :: GPUI.Test.UI.t()
-  def press(%GPUI.Test.UI{} = ui, key), do: GPUI.Test.NativeSession.press(ui, key)
+  @doc """
+  Presses a semantic key in an interactive deterministic UI: down, then up.
+
+  `repeat: n` holds it down for `n` auto-repeated key downs before the release, as the
+  operating system repeats a key held past its repeat delay: what a window shortcut's
+  `repeat:` option (`GPUI.Command`) and a view's `phx-keydown` see when a person holds
+  the key.
+  """
+  @spec press(GPUI.Test.UI.t(), atom() | String.t(), keyword()) :: GPUI.Test.UI.t()
+  def press(%GPUI.Test.UI{} = ui, key, opts \\ []),
+    do: GPUI.Test.NativeSession.press(ui, key, opts)
 
   @doc "Returns the rendered bounds for a stable element ID."
   @spec bounds(GPUI.Test.UI.t(), String.t()) :: map()

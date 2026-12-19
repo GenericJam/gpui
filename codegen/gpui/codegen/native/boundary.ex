@@ -15,7 +15,7 @@ defmodule GPUI.Codegen.Native.Boundary do
     bounds: {:native_test_bounds, [:id, :target]},
     settle: {:native_test_idle, [:id]},
     advance: {:native_test_advance, [:id, :milliseconds]},
-    press: {:native_test_key, [:id, :key]},
+    press: {:native_test_key, [:id, :key, :repeats]},
     events: {:native_test_events, [:id]},
     accessibility: {:native_test_accessibility, [:id]},
     stop: {:native_test_stop, [:id]}
@@ -35,7 +35,8 @@ defmodule GPUI.Codegen.Native.Boundary do
     bounds: "Returns target bounds from a deterministic native-test session.",
     settle: "Runs a deterministic native-test session until idle.",
     advance: "Advances a deterministic native-test session's clock.",
-    press: "Presses a key in a deterministic native-test session.",
+    press:
+      "Presses a key in a deterministic native-test session, with `repeats` auto-repeated key downs before its release.",
     events: "Drains events from a deterministic native-test session.",
     accessibility: "Returns the accessibility tree of a deterministic native-test session.",
     stop: "Stops a deterministic native-test session."

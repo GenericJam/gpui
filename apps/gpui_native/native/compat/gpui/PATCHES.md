@@ -91,21 +91,51 @@ Changes from upstream (each marked `// GPUI-ELIXIR PATCH:`):
   overflowed as the next one's predecessor (upstream kept the one before it, so the next
   character's break opportunity was judged wrongly). Unit-tested in `gpui_nif`
   (`src/line_wrap_tests.rs`, on gpui's `NoopTextSystem`).
-- `src/window.rs`, `src/elements/div.rs`: rounded overflow clips. Content masks are
-  rectangles (every renderer's shaders clip to one), so a div that hides its overflow
-  and rounds its corners also pushes a `RoundedClip` (`Window::with_overflow_clip`, its
-  inner radii less the border) while its children paint; `paint_image` and `paint_quad`
-  take extra corner radii from it (`RoundedClip::round`). A corner that coincides with the
-  clip's (within half a pixel) gets the clip's radius, so a picture or a panel filling a
+- `src/window.rs`, `src/elements/div.rs`, `src/view.rs`: rounded overflow clips. Content
+  masks are rectangles (every renderer's shaders clip to one), so a div that hides its
+  overflow and rounds its corners also pushes a `RoundedClip` (`Window::with_overflow_clip`,
+  its inner radii less the border) while its children prepaint and paint; `paint_image`
+  and `paint_quad` take extra corner radii from it (`RoundedClip::round`). A corner that
+  coincides with the clip's (within half a pixel) gets the clip's radius, so a picture
+  or a panel filling a
   `rounded-[8px] overflow-hidden` frame gets its corners. A corner that lies outside the
   clip's arc but further in gets the largest radius that cuts nothing inside the arc
   (`u - sqrt(R² - v²)` for the corner's offsets `u`, `v` from the arc's centre); a corner
   rounding can't follow the clip's circle exactly, so a sliver outside the arc may stay
   visible there, but no content inside the rounded shape is ever cut. A primitive inside
-  the rounded shape is untouched. Text, paths, SVGs and a primitive extending past the
+  the rounded shape is untouched. `paint_path` cuts the path's triangles to the clip
+  instead (`RoundedClip::clip_path`), on the CPU so every renderer draws the same: a
+  triangle reaching past a rounded corner's arc is cut (Sutherland–Hodgman) by the
+  sides of a polygon circumscribing that arc, at most a tenth of a device pixel outside
+  it, and fanned into triangles again with its curve coordinates interpolated; the
+  renderers' path anti-aliasing (MSAA) smooths the cut edges. Each side is a tangent of
+  the arc, so it cuts nothing inside the (convex) rounded shape, and the arc's ends are
+  exact, so arcs meeting on an edge (pills, circles) leave no sliver of a side; the
+  rectangle is the content mask's to cut. Triangles that don't reach a rounded corner,
+  or whose corners all lie inside the shape, are kept as they are: a path none of whose
+  triangles is cut keeps its mesh (a path reaching no corner costs one bounds check),
+  while one with any cut triangle gets a new mesh, the kept triangles copied into it.
+  The path keeps its bounds, where renderers place its gradient. A cached view
+  (`ViewElement`) keeps the rounded clips around it in its cache key, next to its
+  bounds, content mask and text style, so a change of one (an ancestor's radius) paints
+  it again instead of replaying primitives cut or rounded for the old one; this is why
+  the clip is pushed during prepaint too. `Window::rendered_scene` (test-support) lets
+  tests look at the frame drawn last. Text, SVGs and a quad or image extending past the
   clip's edge (more than half a pixel) are still clipped to the rectangle only.
-  `RoundedClip` is public so `gpui_nif` can unit-test it (`src/rounded_clip_tests.rs`);
-  covered end to end by `gpui_native`'s `rounded_clip_test.exs` E2E.
+  Deferred draws (overlays) paint after the tree, outside every rounded clip, as they
+  paint outside content masks. `RoundedClip` is public so `gpui_nif` can unit-test it
+  (`src/rounded_clip_tests.rs`: corner radii, cuts to rounded, pill, circular,
+  unequal and nested clips, cached views following an ancestor's radius, and an ignored
+  timing report, `clip_path_timing`); covered end to end by `gpui_native`'s
+  `rounded_clip_test.exs` E2E.
+- `src/app.rs`, `src/window.rs`: `KeystrokeEvent::is_held`, the key down's
+  `KeyDownEvent::is_held` (an auto-repeat of a key held down), for keystroke observers and
+  interceptors, so a window shortcut can run once per press (`GPUI.Command`'s `repeat:`).
+  `Window::dispatch_key_down(keystroke, is_held, cx)` is `dispatch_keystroke` with the
+  key down's `is_held` (`dispatch_keystroke` calls it with `false`): the inspector's
+  `press --hold` / `--repeat` and `GPUI.Test.press(ui, key, repeat: n)` send auto-repeats
+  through the same path as a typed key. Covered by `gpui_native`'s native
+  `command_repeat_test.exs`.
 
 Not routed through the clock: input timing (gesture momentum, the input-rate tracker,
 double-click detection) and executor timers in general.

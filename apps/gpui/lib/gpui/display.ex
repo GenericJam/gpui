@@ -42,7 +42,10 @@ defmodule GPUI.Display do
   optionally, for the accessibility checks, a text run's `color` (`[r, g, b, a]`, sRGB
   0..1), `font_size` and `font_weight`, a container's own `background` (a color, or `[]`
   when it is no single color), and the layout's `focus` (whether anything in the window
-  has keyboard focus, an element it lists or not).
+  has keyboard focus, an element it lists or not). A display that knows which tree the
+  frame drew adds it as `tree` (nil when it no longer keeps it) with its `generation`:
+  `GPUI.Inspector` then pairs the layout with exactly that tree; without them it reads
+  the window's tree before and after and uses the layout only when it held still.
   """
   @callback inspect_layout(GenServer.server(), pos_integer()) :: {:ok, map()} | {:error, term()}
 
@@ -54,7 +57,9 @@ defmodule GPUI.Display do
   content width and height), `"activate"`, `"focus"` (`key` is the element id) and `"blur"`.
   A file drag from outside the app, as the operating system delivers one: `"file_enter"`
   (at `x`, `y`, carrying `paths`), `"file_move"`, then `"file_drop"` (released) or
-  `"file_exit"` (left without dropping).
+  `"file_exit"` (left without dropping). A key held down, as the keyboard sends one:
+  `"key_down"` (`key` goes down, not released), `"key_repeat"` (an auto-repeated key down
+  of the held key) and `"key_up"` (released).
   """
   @callback inject_input(GenServer.server(), pos_integer(), map()) :: :ok | {:error, term()}
 
@@ -156,12 +161,15 @@ defmodule GPUI.Display do
   Real platform input the display's windows received, for `GPUI.Inspector.record_start/2`:
   `:start` forgets what was observed and starts observing, `:drain` returns what was
   observed since the last call, `:stop` returns it and stops. Each input is a map with
-  `window_id`, `kind` (`"down"`, `"up"`, `"scroll"`, `"key"`, `"file_enter"`,
+  `window_id`, `kind` (`"down"`, `"up"`, `"scroll"`, `"key"`, `"key_up"`, `"file_enter"`,
   `"file_drop"`, `"file_exit"`), window point `x`/`y`, `button`, `clicks`, `modifiers`
-  (`"ctrl"`, `"alt"`, `"shift"`, `"cmd"`, `"fn"`), `key` and the `text` it types, scroll
-  distance `dx`/`dy` (positive moves the content down), `paths`, the layout `frame`
-  the window showed and `value`, the text of the focused text field before the input
-  was handled (nil: none, or unknown). Simulated input (`inject_input/3`) is not observed.
+  (`"ctrl"`, `"alt"`, `"shift"`, `"cmd"`, `"fn"`), `key` (a key down's or a released
+  key's) and the `text` it types, `held`
+  (`true` for the key downs a key held down repeats, not the press that put it down),
+  scroll distance `dx`/`dy` (positive moves the content down), `paths`, the
+  layout `frame` the window showed and `value`, the text of the focused text field before
+  the input was handled (nil: none, or unknown). Simulated input (`inject_input/3`) is
+  not observed.
   """
   @callback observe_input(GenServer.server(), :start | :drain | :stop) ::
               {:ok, [map()]} | {:error, term()}

@@ -11,6 +11,7 @@ pub struct InputRequest {
 #[derive(Clone, Debug, rustler::NifMap)]
 pub struct KeyRequest {
     pub key: String,
+    pub repeats: u32,
 }
 #[derive(Clone, Debug, rustler::NifMap)]
 pub struct PointRequest {
@@ -57,8 +58,8 @@ fn input_request(text: String) -> InputRequest {
     InputRequest { text }
 }
 #[allow(clippy::redundant_field_names)]
-fn key_request(key: String) -> KeyRequest {
-    KeyRequest { key }
+fn key_request(key: String, repeats: u32) -> KeyRequest {
+    KeyRequest { key, repeats }
 }
 #[allow(clippy::redundant_field_names)]
 fn point_request(x: f64, y: f64) -> PointRequest {
@@ -90,7 +91,7 @@ fn native_test_start<'a>(
     env: Env<'a>,
     width: f64,
     height: f64,
-    commands: Vec<(String, String, bool)>,
+    commands: Vec<(String, String, bool, bool)>,
     release_focus: bool,
 ) -> NifResult<Term<'a>> {
     native_test_start_impl(env, width, height, commands, release_focus)
@@ -186,8 +187,9 @@ fn native_test_key<'a>(
     env: Env<'a>,
     session: ResourceArc<native_test::NativeTestSessionResource>,
     key: String,
+    repeats: u32,
 ) -> NifResult<Term<'a>> {
-    native_test_key_impl(env, session, key_request(key))
+    native_test_key_impl(env, session, key_request(key, repeats))
 }
 #[rustler::nif(schedule = "DirtyIo")]
 #[allow(unused_variables)]

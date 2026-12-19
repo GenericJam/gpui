@@ -82,7 +82,7 @@ pub(crate) fn native_test_key_impl<'a>(
     session: ResourceArc<native_test::NativeTestSessionResource>,
     request: KeyRequest,
 ) -> NifResult<Term<'a>> {
-    match key(&session, request.key) {
+    match key(&session, request.key, request.repeats) {
         Ok(_unit) => Ok((atoms::ok(), atoms::ok()).encode(env)),
         Err(reason) => Ok((atoms::error(), reason).encode(env)),
     }
@@ -261,7 +261,7 @@ pub(crate) fn native_test_start_impl<'a>(
     env: Env<'a>,
     width: f64,
     height: f64,
-    commands: Vec<(String, String, bool)>,
+    commands: Vec<(String, String, bool, bool)>,
     release_focus: bool,
 ) -> NifResult<Term<'a>> {
     match start(width as f32, height as f32, commands, release_focus) {
@@ -274,7 +274,7 @@ pub(crate) fn native_test_start_impl<'a>(
     env: Env<'a>,
     _width: f64,
     _height: f64,
-    _commands: Vec<(String, String, bool)>,
+    _commands: Vec<(String, String, bool, bool)>,
     _release_focus: bool,
 ) -> NifResult<Term<'a>> {
     Ok((atoms::error(), "native_test_disabled").encode(env))

@@ -61,6 +61,31 @@ defmodule GPUI.DevServer.Monkey do
   def job_seed(seed, 1), do: seed
   def job_seed(seed, job), do: :erlang.phash2({seed, job}, 4_294_967_296)
 
+  @doc """
+  Runs jobs `1..jobs`: `launch.(job)` for job 1 alone, then for the others at once (the
+  first instance compiles, and consolidates protocols, what the others then only load;
+  started together they'd all write the same build files), then `drive.(launched)` for
+  every job at once. Returns the drives' results in job order.
+  """
+  @spec run_jobs(pos_integer(), (pos_integer() -> launched), (launched -> result)) ::
+          [result]
+        when launched: term(), result: term()
+  def run_jobs(jobs, launch, drive) do
+    # As `mix gpui.smoke --jobs` launches its instances; every job at once, however many
+    # schedulers there are.
+    all_at_once = [timeout: :infinity, ordered: true, max_concurrency: jobs]
+    first = launch.(1)
+
+    rest =
+      2..jobs//1
+      |> Task.async_stream(launch, all_at_once)
+      |> Enum.map(fn {:ok, launched} -> launched end)
+
+    [first | rest]
+    |> Task.async_stream(drive, all_at_once)
+    |> Enum.map(fn {:ok, result} -> result end)
+  end
+
   @doc "A duration like `90`, `30s`, `5m` or `1h` in milliseconds."
   @spec parse_duration(String.t()) :: {:ok, pos_integer()} | {:error, String.t()}
   def parse_duration(text) do

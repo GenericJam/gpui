@@ -1,21 +1,3 @@
-use zed_gpui as gpui;
-
-pub fn missing_resource_placeholder() -> gpui::AnyElement {
-    use gpui::{div, IntoElement, ParentElement, Styled};
-
-    div()
-        .flex()
-        .items_center()
-        .justify_center()
-        .border(gpui::px(1.0))
-        .border_color(gpui::rgb(0xcc3333))
-        .bg(gpui::rgb(0x332222))
-        .text_color(gpui::rgb(0xffaaaa))
-        .p(gpui::px(8.0))
-        .child("missing resource")
-        .into_any_element()
-}
-
 pub fn motion_easing(easing: &str, delta: f32) -> f32 {
     match easing {
         "ease_in" => delta * delta * delta,

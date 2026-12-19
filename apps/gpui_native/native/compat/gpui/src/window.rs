@@ -1149,8 +1149,8 @@ pub fn observe_platform_input(observer: fn(&PlatformInput, &Window)) {
 /// (the outer radii less the border the mask leaves out, as CSS does).
 ///
 /// Content masks are rectangles, so primitives painted inside take extra corner radii
-/// from it instead (`round`).
-#[derive(Clone, Copy, Debug)]
+/// from it instead (`round`), and paths are cut to it (`clip_path`).
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RoundedClip {
     bounds: Bounds<Pixels>,
     corner_radii: Corners<Pixels>,
@@ -1254,6 +1254,172 @@ impl RoundedClip {
         }
     }
 
+    /// Cuts `path` to this clip's rounded corners (the content mask cuts it to the
+    /// rectangle). A path is triangles, so unlike a quad or an image it is cut exactly:
+    /// each triangle reaching past a rounded corner's arc is cut by the sides of a polygon
+    /// circumscribing the arc, whose vertices lie at most `tolerance` outside it (nothing
+    /// inside the rounded shape is cut), and what is left is split into triangles again,
+    /// with the curve coordinates (`st_position`) interpolated as the triangle
+    /// interpolates them. Other triangles stay as they are; a path cut away entirely is
+    /// left without vertices. The path's bounds stay: renderers place gradients in them.
+    pub fn clip_path(&self, path: &mut crate::Path<Pixels>, tolerance: Pixels) {
+        let tolerance = f32::from(tolerance).max(0.);
+        let corners = self.arc_corners(tolerance);
+        if !corners
+            .iter()
+            .flatten()
+            .any(|corner| corner.square.intersects(&path.bounds))
+        {
+            return;
+        }
+
+        // The corners whose arcs cut `triangle` (a bit each), none for a triangle inside
+        // the rounded shape (its corners inside the shape, which is convex).
+        let clip = self.bounds;
+        let cutting = |triangle: &[crate::PathVertex<Pixels>]| -> u8 {
+            let (min, max) = triangle.iter().fold(
+                (triangle[0].xy_position, triangle[0].xy_position),
+                |(min, max), vertex| (min.min(&vertex.xy_position), max.max(&vertex.xy_position)),
+            );
+            let bounds = Bounds::from_corners(min, max);
+            let mut cutting = 0;
+            for (index, corner) in corners.iter().enumerate() {
+                if let Some(corner) = corner
+                    && corner.square.intersects(&bounds)
+                {
+                    cutting |= 1 << index;
+                }
+            }
+            let inside = |vertex: &crate::PathVertex<Pixels>| {
+                let at = vertex.xy_position;
+                clip.left() <= at.x
+                    && at.x <= clip.right()
+                    && clip.top() <= at.y
+                    && at.y <= clip.bottom()
+                    && corners.iter().flatten().all(|corner| !corner.outside(at))
+            };
+            if cutting != 0 && triangle.iter().all(inside) {
+                0
+            } else {
+                cutting
+            }
+        };
+        let Some(first) = path
+            .vertices
+            .chunks_exact(3)
+            .position(|triangle| cutting(triangle) != 0)
+        else {
+            return;
+        };
+
+        let mut vertices = Vec::with_capacity(path.vertices.len() + 12);
+        vertices.extend_from_slice(&path.vertices[..first * 3]);
+        let mut outlines: [Option<Vec<Point<f32>>>; 4] = Default::default();
+        let (mut polygon, mut cut) = (Vec::new(), Vec::new());
+        for triangle in path.vertices[first * 3..].chunks_exact(3) {
+            let corners_cutting = cutting(triangle);
+            if corners_cutting == 0 {
+                vertices.extend_from_slice(triangle);
+                continue;
+            }
+
+            polygon.clear();
+            polygon.extend(
+                triangle
+                    .iter()
+                    .map(|vertex| (vertex.xy_position.map(f32::from), vertex.st_position)),
+            );
+            for (index, corner) in corners.iter().enumerate() {
+                let Some(corner) = corner else { continue };
+                if corners_cutting & (1 << index) == 0 || polygon.len() < 3 {
+                    continue;
+                }
+                let centre = corner.centre.map(f32::from);
+                let outline = outlines[index].get_or_insert_with(|| corner.outline(tolerance));
+                for side in outline.windows(2) {
+                    let (from, to) = (side[0], side[1]);
+                    // Positive on the arc's side of the polygon's side from `from` to `to`
+                    // (both from the arc's centre).
+                    let inner = |at: Point<f32>| {
+                        let (x, y) = (at.x - centre.x, at.y - centre.y);
+                        (to.x - from.x) * (y - from.y) - (to.y - from.y) * (x - from.x)
+                    };
+                    cut.clear();
+                    for (vertex, &(xy, st)) in polygon.iter().enumerate() {
+                        let (next_xy, next_st) = polygon[(vertex + 1) % polygon.len()];
+                        let (here, there) = (inner(xy), inner(next_xy));
+                        if here >= 0. {
+                            cut.push((xy, st));
+                        }
+                        if (here >= 0.) != (there >= 0.) {
+                            let t = here / (here - there);
+                            let lerp = |a: Point<f32>, b: Point<f32>| {
+                                point(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t)
+                            };
+                            cut.push((lerp(xy, next_xy), lerp(st, next_st)));
+                        }
+                    }
+                    std::mem::swap(&mut polygon, &mut cut);
+                    if polygon.len() < 3 {
+                        break;
+                    }
+                }
+            }
+
+            if polygon.len() < 3 {
+                continue;
+            }
+            let vertex = |(xy, st): (Point<f32>, Point<f32>)| crate::PathVertex {
+                xy_position: xy.map(px),
+                st_position: st,
+                content_mask: Default::default(),
+            };
+            for fan in 1..polygon.len() - 1 {
+                vertices.extend([
+                    vertex(polygon[0]),
+                    vertex(polygon[fan]),
+                    vertex(polygon[fan + 1]),
+                ]);
+            }
+        }
+        path.vertices = vertices;
+    }
+
+    /// The clip's rounded corners, top-left, top-right, bottom-right, bottom-left; `None`
+    /// for one rounded no more than `tolerance` (the content mask's square corner is
+    /// then within the tolerance of the arc).
+    fn arc_corners(&self, tolerance: f32) -> [Option<ArcCorner>; 4] {
+        let clip = self.bounds;
+        let radii = self.corner_radii;
+        [
+            (radii.top_left, clip.origin, point(-1., 0.)),
+            (radii.top_right, clip.top_right(), point(0., -1.)),
+            (radii.bottom_right, clip.bottom_right(), point(1., 0.)),
+            (radii.bottom_left, clip.bottom_left(), point(0., 1.)),
+        ]
+        .map(
+            |(radius, corner, start): (Pixels, Point<Pixels>, Point<f32>)| {
+                if f32::from(radius) <= tolerance {
+                    return None;
+                }
+                // The arc runs clockwise on screen from `start` to `end`, a quarter turn on;
+                // the clip's corner lies beyond both from the arc's centre.
+                let end = point(-start.y, start.x);
+                let centre = point(
+                    corner.x - radius * (start.x + end.x),
+                    corner.y - radius * (start.y + end.y),
+                );
+                Some(ArcCorner {
+                    square: Bounds::from_corners(corner.min(&centre), corner.max(&centre)),
+                    centre,
+                    radius,
+                    start,
+                    end,
+                })
+            },
+        )
+    }
+
     /// The largest radius `r` for a corner inset `x` and `y` (both >= 0) from a clip
     /// corner of radius `clip_radius` whose rounding cuts nothing inside the clip's arc;
     /// 0 or less when the corner isn't outside the arc.
@@ -1268,6 +1434,55 @@ impl RoundedClip {
             return 0.;
         }
         u - (clip_radius * clip_radius - v * v).sqrt()
+    }
+}
+
+// GPUI-ELIXIR PATCH: rounded overflow clips.
+/// A rounded corner of a `RoundedClip`.
+#[derive(Clone, Copy, Debug)]
+struct ArcCorner {
+    /// Between the arc's centre and the clip's corner: where the arc cuts.
+    square: Bounds<Pixels>,
+    centre: Point<Pixels>,
+    radius: Pixels,
+    /// The directions from the centre to the arc's ends, clockwise on screen.
+    start: Point<f32>,
+    end: Point<f32>,
+}
+
+impl ArcCorner {
+    /// Whether `at` lies beyond the arc, toward the clip's corner.
+    fn outside(&self, at: Point<Pixels>) -> bool {
+        let (x, y) = (
+            f32::from(at.x - self.centre.x),
+            f32::from(at.y - self.centre.y),
+        );
+        x * (self.start.x + self.end.x) > 0.
+            && y * (self.start.y + self.end.y) > 0.
+            && x.hypot(y) > f32::from(self.radius)
+    }
+
+    /// A polygon circumscribing the arc, from its start to its end and relative to its
+    /// centre: its sides touch the arc, its vertices are at most `tolerance` outside it
+    /// (or as close as 64 sides allow). The ends are exact, so the sides along the clip's
+    /// edges are too.
+    fn outline(&self, tolerance: f32) -> Vec<Point<f32>> {
+        use std::f32::consts::FRAC_PI_2;
+
+        let radius = f32::from(self.radius);
+        let max_step = 2. * (radius / (radius + tolerance)).acos();
+        let steps = (FRAC_PI_2 / max_step).ceil().clamp(1., 64.) as usize;
+        let step = FRAC_PI_2 / steps as f32;
+        let (start, reach) = (self.start.y.atan2(self.start.x), radius / (step / 2.).cos());
+
+        let mut outline = Vec::with_capacity(steps + 2);
+        outline.push(point(self.start.x * radius, self.start.y * radius));
+        outline.extend((0..steps).map(|side| {
+            let angle = start + (side as f32 + 0.5) * step;
+            point(reach * angle.cos(), reach * angle.sin())
+        }));
+        outline.push(point(self.end.x * radius, self.end.y * radius));
+        outline
     }
 }
 
@@ -1298,8 +1513,9 @@ pub struct Window {
     pub(crate) element_offset_stack: Vec<Point<Pixels>>,
     pub(crate) element_opacity: f32,
     pub(crate) content_mask_stack: Vec<ContentMask<Pixels>>,
-    // GPUI-ELIXIR PATCH: rounded overflow clips around what is being painted.
-    rounded_clip_stack: Vec<RoundedClip>,
+    // GPUI-ELIXIR PATCH: rounded overflow clips around what is being drawn (prepaint
+    // and paint); part of a cached view's cache key.
+    pub(crate) rounded_clip_stack: Vec<RoundedClip>,
     pub(crate) requested_autoscroll: Option<Bounds<Pixels>>,
     /// The [`TextInputConfiguration`] most recently forwarded to the platform
     /// window, so that only actual changes are forwarded (reconfiguring a live
@@ -2374,6 +2590,8 @@ impl Window {
                     keystroke: key_down_event.keystroke.clone(),
                     action: action.as_ref().map(|action| action.boxed_clone()),
                     context_stack: context_stack.clone(),
+                    // GPUI-ELIXIR PATCH: is_held (see KeystrokeEvent).
+                    is_held: key_down_event.is_held,
                 },
                 self,
                 cx,
@@ -2399,6 +2617,8 @@ impl Window {
                         keystroke: key_down_event.keystroke.clone(),
                         action: None,
                         context_stack: context_stack.clone(),
+                        // GPUI-ELIXIR PATCH: is_held (see KeystrokeEvent).
+                        is_held: key_down_event.is_held,
                     },
                     self,
                     cx,
@@ -3883,11 +4103,13 @@ impl Window {
     }
 
     // GPUI-ELIXIR PATCH: rounded overflow clips.
-    /// Paint with `style`'s overflow clip for an element at `bounds`: its content mask
-    /// (`Style::overflow_mask`) and, when the style also rounds its corners, a rounded
-    /// clip. Content masks are rectangles, so images and quads painted inside take their
-    /// corner radii from the rounded clip where they reach into its corners
-    /// (`clipped_corner_radii`); other primitives are clipped to the rectangle only.
+    /// Prepaint or paint with `style`'s overflow clip for an element at `bounds`: its
+    /// content mask (`Style::overflow_mask`) and, when the style also rounds its corners, a
+    /// rounded clip. Content masks are rectangles, so images and quads painted inside take
+    /// their corner radii from the rounded clip where they reach into its corners
+    /// (`clipped_corner_radii`), and paths are cut to it (`RoundedClip::clip_path`);
+    /// other primitives are clipped to the rectangle only. Cached views inside compare the
+    /// rounded clips around them at prepaint, so a change of one repaints them.
     pub(crate) fn with_overflow_clip<R>(
         &mut self,
         style: &Style,
@@ -3920,6 +4142,13 @@ impl Window {
         self.rounded_clip_stack
             .iter()
             .fold(corner_radii, |radii, clip| clip.round(bounds, radii))
+    }
+
+    // GPUI-ELIXIR PATCH: rounded overflow clips (tests).
+    /// The scene of the frame drawn last, for tests to look at what was painted.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn rendered_scene(&self) -> &crate::Scene {
+        &self.rendered_frame.scene
     }
 
     /// Obtain the current content mask. This method should only be called during element drawing.
@@ -4382,6 +4611,17 @@ impl Window {
         self.invalidator.debug_assert_paint();
 
         let scale_factor = self.scale_factor();
+        // GPUI-ELIXIR PATCH: rounded overflow clips cut the path's triangles, at most a
+        // tenth of a device pixel outside their arcs.
+        if !self.rounded_clip_stack.is_empty() {
+            let tolerance = px(0.1 / scale_factor);
+            for clip in &self.rounded_clip_stack {
+                clip.clip_path(&mut path, tolerance);
+            }
+            if path.vertices.is_empty() {
+                return;
+            }
+        }
         let content_mask = self.content_mask();
         let opacity = self.element_opacity();
         path.content_mask = content_mask;
@@ -5194,11 +5434,20 @@ impl Window {
     /// Dispatch a given keystroke as though the user had typed it.
     /// You can create a keystroke with Keystroke::parse("").
     pub fn dispatch_keystroke(&mut self, keystroke: Keystroke, cx: &mut App) -> bool {
+        self.dispatch_key_down(keystroke, false, cx)
+    }
+
+    // GPUI-ELIXIR PATCH: `dispatch_keystroke` with the key down's `is_held`, so an
+    // auto-repeated key down (a key held past the repeat delay) can be simulated through
+    // the same path as a typed one: key bindings first, then the focused input.
+    /// Dispatch a keystroke as though the user had typed it; `is_held` makes it an
+    /// auto-repeated key down of a key held down.
+    pub fn dispatch_key_down(&mut self, keystroke: Keystroke, is_held: bool, cx: &mut App) -> bool {
         let keystroke = keystroke.with_simulated_ime();
         let result = self.dispatch_event(
             PlatformInput::KeyDown(KeyDownEvent {
                 keystroke: keystroke.clone(),
-                is_held: false,
+                is_held,
                 prefer_character_input: false,
             }),
             cx,

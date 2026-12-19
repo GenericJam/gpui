@@ -102,6 +102,19 @@ defmodule GPUI.EventTest do
                })
     end
 
+    assert {:ok, %{value: %{repeat: true}}} =
+             Event.normalize(%{
+               type: :command,
+               window_id: 1,
+               event: "next_page",
+               value: %{repeat: true}
+             })
+
+    for value <- [%{repeat: false}, %{repeat: true, modifiers: []}, true] do
+      assert {:error, {:invalid_event, :value}} =
+               Event.normalize(%{type: :command, window_id: 1, event: "scan", value: value})
+    end
+
     assert {:ok, %{value: ["page-2", "page-5", "before"]}} =
              Event.normalize(%{
                type: :item_drop,

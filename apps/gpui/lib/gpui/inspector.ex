@@ -25,6 +25,20 @@ defmodule GPUI.Inspector do
   `value` (inputs and selects), `focused`, `editable`, its `role` and accessible `name`.
   `aria_snapshot/2` gives the same as a compact accessibility tree.
 
+  They read the frame that drew the window's latest tree: right after
+  `GPUI.Runtime.send_view/3` (or anything else the runtime synchronized, an event or a
+  resource) returns, they wait for the window to draw what the view rendered, so they
+  see it. A change the view makes later (a message sent with `send/2`, a timer, a
+  task's result) isn't there yet: `wait_for/3` or `expect/4` waits for it. Each element's
+  bounds are those of the frame that drew the very tree its id, role and state come
+  from. A display that names the tree each frame drew (`GPUI.Display.Native`) gives that
+  pair even while the view keeps changing; with another display a read during which the
+  window's tree changed is made again. These raise once the `:timeout` of the action,
+  `expect/4` or `wait_for/3` (5000 ms for other reads) passes without such a read: when
+  the window doesn't draw (minimized, or hidden where the system stops drawing it), or,
+  with a display that doesn't name the trees, the window's tree changed during every
+  read until then.
+
   ## Actions wait until they can act
 
   Before acting on an element target, an action waits (up to `:timeout` ms, 5000 by
@@ -57,13 +71,16 @@ defmodule GPUI.Inspector do
       GPUI.Inspector.expect(runtime, "status", text: "Saved")
   """
 
-  alias GPUI.Inspector.{A11y, Announcements, Locator, Model, Perf, PNG, Screenshot}
+  alias GPUI.Inspector.{A11y, Announcements, Drawn, Locator, Model, Perf, PNG, Screenshot}
   alias GPUI.Runtime
 
   @settle_ms 60
-  @layout_attempts 20
   @timeout 5_000
   @scroll_attempts 20
+  # A held key's auto-repeat, at common desktop defaults (`xset r rate 500 30`).
+  @key_repeat_delay_ms 500
+  @key_repeat_interval_ms 33
+  @max_key_hold_ms 60_000
 
   @pointer_checks [:visible, :stable, :enabled, :receives]
   @hover_checks [:visible, :stable, :receives]
@@ -91,14 +108,15 @@ defmodule GPUI.Inspector do
   The runtime's windows: `id`, `title`, `size` (its content's `[width, height]` now, in
   window points, as `layout/2` measures; without a display that knows, the template's
   `size`) and, from the display, `platform`, its `screen` bounds (points, the frame
-  around the content included where the platform reports it), `scale` and whether it is
-  `focused`; and what the operating system knows it by: `handle` (the native window
-  handle in hex: `HWND`, X11 window, Wayland surface, `NSView`), the process's `pid`,
-  `dpi` (Windows: the window's; elsewhere 96 × `scale`), `icon` (`set`: whether it shows
-  the application icon, the Dock on macOS; `sizes`: the pixel sizes of the images showing
-  one) and `app_id` (Windows: the process's AppUserModelID as Windows reports it; Linux:
-  the X11 `WM_CLASS` / Wayland `app_id` its identity gave it; macOS: the bundle
-  identifier, `nil` for an unbundled app).
+  around the content included where the platform reports it; where the window is now,
+  also after GPUI moved it, on X11 its content's top-left corner as `xwininfo` gives
+  it), `scale` and whether it is `focused`; and what the operating system knows it by:
+  `handle` (the native window handle in hex: `HWND`, X11 window, Wayland surface,
+  `NSView`), the process's `pid`, `dpi` (Windows: the window's; elsewhere 96 × `scale`),
+  `icon` (`set`: whether it shows the application icon, the Dock on macOS; `sizes`: the
+  pixel sizes of the images showing one) and `app_id` (Windows: the process's
+  AppUserModelID as Windows reports it; Linux: the X11 `WM_CLASS` / Wayland `app_id` its
+  identity gave it; macOS: the bundle identifier, `nil` for an unbundled app).
   """
   @spec windows(GenServer.server()) :: [map()]
   def windows(runtime) do
@@ -130,12 +148,12 @@ defmodule GPUI.Inspector do
   defp content_size(_info), do: nil
 
   @doc """
-  The window's elements as laid out in the last complete frame (containers, text runs,
-  images, inputs and controls): `id` (when it has one), `index` (pre-order position in
-  the tree), `tag`, `x`, `y`, `width`, `height`, paint `order` (later is drawn over
-  earlier), `features` (`click`, `drag_source`, `drop_target`, `pointer`, `focus`,
-  `scroll`), `role`, `name`, `label`, `text`, and state: `visible`, `enabled`, `checked`,
-  `selected`, `value`, `focused`, `editable` (each when it applies).
+  The window's elements as laid out in the frame that drew its latest tree (containers,
+  text runs, images, inputs and controls): `id` (when it has one), `index` (pre-order
+  position in the tree), `tag`, `x`, `y`, `width`, `height`, paint `order` (later is
+  drawn over earlier), `features` (`click`, `drag_source`, `drop_target`, `pointer`,
+  `focus`, `scroll`), `role`, `name`, `label`, `text`, and state: `visible`, `enabled`,
+  `checked`, `selected`, `value`, `focused`, `editable` (each when it applies).
   """
   @spec layout(GenServer.server(), keyword()) :: map()
   def layout(runtime, opts \\ []) do
@@ -151,31 +169,26 @@ defmodule GPUI.Inspector do
     }
   end
 
-  defp model(runtime, window_id) do
-    layout = fresh_layout(runtime, window_id, @layout_attempts)
-    Model.build(layout, window(runtime, window: window_id).root.tree)
-  end
-
-  defp fresh_layout(runtime, window_id, attempts) do
-    case Runtime.inspect_layout(runtime, window_id) do
-      {:ok, %{frame: frame, newly_enabled: false} = layout} when frame > 0 ->
-        layout
-
-      {:ok, _not_yet} when attempts > 0 ->
-        # Recording was just turned on, or no frame has been drawn since: draw one.
-        _ = Runtime.request_frame(runtime)
-        _ = Runtime.await_frame(runtime, window_id)
-        Process.sleep(16)
-        fresh_layout(runtime, window_id, attempts - 1)
-
-      {:ok, layout} ->
-        layout
-
-      {:error, :unsupported} ->
+  # The window's model: its tree and the layout of the frame that drew it (`Drawn`),
+  # waiting for that frame until `budget` (`Drawn.budget/1`) runs out.
+  defp model(runtime, window_id, budget \\ Drawn.budget(@timeout)) do
+    case drawn!(runtime, window_id, budget) do
+      %{layout: nil} ->
         raise ArgumentError, "this display has no layout to inspect (not GPUI.Display.Native)"
 
-      {:error, reason} ->
-        raise ArgumentError, "layout unavailable: #{inspect(reason)}"
+      %{layout: layout, tree: tree} ->
+        Model.build(layout, tree)
+    end
+  end
+
+  # A tree the display took just now (a view message, an event, a resource) is drawn on
+  # the window's next frame, and the layout is that of the last frame drawn: the read
+  # waits for the frame drawing the tree it reads, so a read right after
+  # `Runtime.send_view/3` (or anything else that synchronized) sees what the view rendered.
+  defp drawn!(runtime, window_id, budget) do
+    case Drawn.read(runtime, window_id, budget) do
+      {:ok, drawn} -> drawn
+      {:error, message} -> raise ArgumentError, message
     end
   end
 
@@ -184,22 +197,18 @@ defmodule GPUI.Inspector do
   (`phx-*` names and values), `drag_id` and, when laid out, `bounds`, `features` and its
   state (`role`, `name`, `visible`, `enabled`, `checked`, `selected`, `value`,
   `focused`, `editable`). Without `all: true`, nodes carrying none of those are left out
-  and their children take their place.
+  and their children take their place. A display without layout (a test display) gives
+  the tree alone; a window that hasn't drawn its latest change raises, as other reads do.
   """
   @spec tree(GenServer.server(), keyword()) :: map() | [map()]
   def tree(runtime, opts \\ []) do
-    window = window(runtime, opts)
+    %{tree: tree, layout: layout} =
+      drawn!(runtime, window_id(runtime, opts), Drawn.budget(@timeout))
 
-    laid_out =
-      try do
-        model(runtime, window.id).elements
-      rescue
-        ArgumentError -> []
-      end
-
+    laid_out = if layout, do: Model.build(layout, tree).elements, else: []
     by_index = Map.new(laid_out, &{&1.index, &1})
     by_id = for %{id: id} = e <- laid_out, id != nil, into: %{}, do: {id, e}
-    {nodes, _next} = node(window.root.tree, 0, {by_id, by_index}, Keyword.get(opts, :all, false))
+    {nodes, _next} = node(tree, 0, {by_id, by_index}, Keyword.get(opts, :all, false))
 
     case nodes do
       [root] -> root
@@ -915,12 +924,31 @@ defmodule GPUI.Inspector do
   `target:` focuses that element first (as `focus/3`); `modifiers:` adds held modifiers
   (`["shift", "primary"]`).
 
+  `hold: ms` or `repeat: n` holds the key down before releasing it, with the operating
+  system's auto-repeat: the key goes down, repeats (key downs a held key sends,
+  `KeyDownEvent::is_held`) after #{@key_repeat_delay_ms} ms and then every
+  #{@key_repeat_interval_ms} ms (`xset r rate #{@key_repeat_delay_ms} 30`), and comes up
+  `ms` after it went down, or one repeat interval after the `n`th repeat. A window
+  shortcut's `repeat:` (`GPUI.Command`) and a view's `phx-keydown` see what they see
+  when a person holds the key. The result gives the `repeats` sent and `held_ms`. One
+  press holds a key for at most #{div(@max_key_hold_ms, 1000)} s.
+
+  A hold can span several presses of the key, with other steps (a click, another
+  window's or modifier's keystroke) between them, as the recorder writes a person's
+  hold: `release: false` leaves the key down, ending the press at its last repeat (at
+  once with none), and a press with `held: true` goes on with the key down, without a
+  key down of its own: its repeats every #{@key_repeat_interval_ms} ms from its start
+  (`repeat: n` and `hold: ms` count from there), then the release (`held: true` alone
+  only releases the key) unless it too has `release: false`. A repeat stays a repeat
+  across the steps: a `repeat: false` shortcut runs once for the whole hold.
+
   A shortcut (a keystroke with Ctrl, Cmd or the platform's primary modifier) that changed
   the clipboard says so in its effect: a text field copies without telling the app, so
   its verdict is `"copied to the clipboard"` rather than `"no effect: nothing handled"`.
   """
   @spec press(GenServer.server(), String.t(), keyword()) :: map()
   def press(runtime, keystroke, opts \\ []) when is_binary(keystroke) do
+    held = held_key!(opts)
     window_id = window_id(runtime, opts)
     if target = opts[:target], do: focus(runtime, target, Keyword.put(opts, :window, window_id))
     keystroke = keystroke(Keyword.get(opts, :modifiers, []), keystroke)
@@ -931,9 +959,93 @@ defmodule GPUI.Inspector do
       runtime,
       window_id,
       %{key: keystroke},
-      fn -> input!(runtime, window_id, :key, {0, 0}, key: keystroke) end,
+      fn -> press_key(runtime, window_id, keystroke, held) end,
       clipboard: clipboard?
     )
+  end
+
+  # Plain: pressed and released. Held: down, the OS's auto-repeat, up.
+  defp press_key(runtime, window_id, keystroke, nil),
+    do: input!(runtime, window_id, :key, {0, 0}, key: keystroke)
+
+  defp press_key(runtime, window_id, keystroke, held) do
+    if held.down, do: input!(runtime, window_id, :key_down, {0, 0}, key: keystroke)
+    started = System.monotonic_time(:millisecond)
+
+    for repeat <- 0..(held.repeats - 1)//1 do
+      sleep_until(started + held.delay + repeat * @key_repeat_interval_ms)
+      input!(runtime, window_id, :key_repeat, {0, 0}, key: keystroke)
+    end
+
+    sleep_until(started + held.held_ms)
+    if held.release, do: input!(runtime, window_id, :key_up, {0, 0}, key: keystroke)
+    %{repeats: held.repeats, held_ms: held.held_ms}
+  end
+
+  defp sleep_until(deadline),
+    do: Process.sleep(max(deadline - System.monotonic_time(:millisecond), 0))
+
+  # How a held key is pressed, nil for a plain press: whether it goes `down` (not when
+  # `held:` continues an earlier press's hold), its `repeats` the first `delay` ms after
+  # the press starts and then one every interval, how long the press lasts, and whether
+  # the key comes up at its end.
+  defp held_key!(opts) do
+    {held, release} = {Keyword.get(opts, :held, false), Keyword.get(opts, :release, true)}
+
+    unless is_boolean(held) and is_boolean(release) do
+      raise ArgumentError,
+            "press takes held: and release: as booleans; " <>
+              "got held: #{inspect(held)}, release: #{inspect(release)}"
+    end
+
+    delay = if held, do: @key_repeat_interval_ms, else: @key_repeat_delay_ms
+    max_repeats = max_key_repeats(held)
+
+    case {opts[:hold], opts[:repeat]} do
+      {nil, nil} when not held and release ->
+        nil
+
+      {nil, nil} ->
+        held_key(held, release, delay, 0)
+
+      {hold, nil} when is_integer(hold) and hold > 0 and hold <= @max_key_hold_ms ->
+        repeats = if hold < delay, do: 0, else: div(hold - delay, @key_repeat_interval_ms) + 1
+        %{held_key(held, release, delay, repeats) | held_ms: hold}
+
+      {nil, repeats} when is_integer(repeats) and repeats >= 0 and repeats <= max_repeats ->
+        held_key(held, release, delay, repeats)
+
+      {hold, repeats} ->
+        raise ArgumentError,
+              "press holds a key with hold: MS (1..#{@max_key_hold_ms}) or repeat: N " <>
+                "(auto-repeats, within #{@max_key_hold_ms} ms), not both; " <>
+                "got hold: #{inspect(hold)}, repeat: #{inspect(repeats)}"
+    end
+  end
+
+  defp held_key(held, release, delay, repeats) do
+    %{
+      down: not held,
+      delay: delay,
+      repeats: repeats,
+      held_ms: held_ms(held, release, delay, repeats),
+      release: release
+    }
+  end
+
+  # Left down, the press ends at its last repeat; going on, a release alone is at once.
+  defp held_ms(_held, false, _delay, 0), do: 0
+  defp held_ms(_held, false, delay, repeats), do: delay + (repeats - 1) * @key_repeat_interval_ms
+  defp held_ms(true, true, _delay, 0), do: 0
+  defp held_ms(_held, true, delay, repeats), do: delay + repeats * @key_repeat_interval_ms
+
+  @doc false
+  # The most auto-repeats one press holds a key for: `held` when it continues an earlier
+  # press's hold (`held: true`). The recorder splits longer holds.
+  @spec max_key_repeats(boolean()) :: pos_integer()
+  def max_key_repeats(held) do
+    delay = if held, do: @key_repeat_interval_ms, else: @key_repeat_delay_ms
+    div(@max_key_hold_ms - delay, @key_repeat_interval_ms)
   end
 
   defp keystroke(modifiers, key) do
@@ -1752,7 +1864,9 @@ defmodule GPUI.Inspector do
     * `checked: boolean`, `focused: boolean`;
     * `count: n` - how many elements `target` matches;
     * `assigns: path, equals: value` - the root assigns at `path` (a list of keys)
-      equal `value` (`target` is ignored; pass nil);
+      equal `value` (`target` is ignored; pass nil), compared as JSON carries it: a
+      `MapSet` equals a list of its elements in any order, a tuple the list of its
+      elements;
     * `screenshot: name` - the window, or `target` when given, looks like the baseline
       image `name`, with `max_diff_pixels`, `max_diff_pixel_ratio`, `threshold`, `mask`,
       `animations`, `caret`, `update` and `dir` (see `GPUI.Inspector.Screenshot`);
@@ -1926,7 +2040,7 @@ defmodule GPUI.Inspector do
       [{:assigns, path}] ->
         expected = Map.fetch!(assertion, :equals)
         observe = fn _model -> {:observed, assigns_at(runtime, List.wrap(path))} end
-        {:assigns, expected, observe, &(comparable(&1) == comparable(expected))}
+        {:assigns, expected, observe, &same?(&1, expected)}
 
       [{kind, expected}] ->
         {observe, holds?} = holds(kind, expected, target, exact)
@@ -1952,7 +2066,7 @@ defmodule GPUI.Inspector do
     do: {state(target, :text), &(is_binary(&1) and Locator.text?(&1, pattern, exact))}
 
   defp holds(:value, value, target, _exact),
-    do: {state(target, :value), &(comparable(&1) == comparable(value))}
+    do: {state(target, :value), &same?(&1, value)}
 
   defp holds(key, value, target, _exact) when key in [:enabled, :checked, :focused],
     do: {state(target, key), &(&1 == value)}
@@ -2022,29 +2136,81 @@ defmodule GPUI.Inspector do
     ArgumentError -> []
   end
 
+  # Whether `observed`, as Elixir holds it, equals `expected`, as JSON (or Elixir) writes
+  # it: a MapSet equals a list of the same elements in any order, a tuple the list of its
+  # elements, an atom its name, a map key its text (`inspect/1` of a key that is no
+  # atom, string or number, as `GPUI.Inspector.Server.jsonable/1` writes it).
+  defp same?(%MapSet{} = set, expected) when is_list(expected) or is_struct(expected, MapSet),
+    do: same_set?(Enum.to_list(set), Enum.to_list(expected))
+
+  defp same?(observed, %MapSet{} = set) when is_list(observed),
+    do: same_set?(observed, Enum.to_list(set))
+
+  defp same?(%MapSet{} = set, expected), do: comparable(set) == comparable(expected)
+
+  defp same?(observed, expected) when is_tuple(observed),
+    do: same?(Tuple.to_list(observed), expected)
+
+  defp same?(observed, expected) when is_tuple(expected),
+    do: same?(observed, Tuple.to_list(expected))
+
+  defp same?(observed, expected) when is_list(observed) and is_list(expected),
+    do:
+      length(observed) == length(expected) and
+        Enum.all?(Enum.zip_with(observed, expected, &same?/2))
+
+  defp same?(%_{} = observed, expected), do: same?(Map.from_struct(observed), expected)
+  defp same?(observed, %_{} = expected), do: same?(observed, Map.from_struct(expected))
+
+  defp same?(observed, expected) when is_map(observed) and is_map(expected) do
+    observed = Map.new(observed, fn {key, item} -> {comparable_key(key), item} end)
+    expected = Map.new(expected, fn {key, item} -> {comparable_key(key), item} end)
+
+    map_size(observed) == map_size(expected) and
+      Enum.all?(observed, fn {key, item} ->
+        Map.has_key?(expected, key) and same?(item, expected[key])
+      end)
+  end
+
+  defp same?(observed, expected), do: comparable(observed) == comparable(expected)
+
+  # Each element of one list equals one of the other's, and the other way round.
+  defp same_set?(observed, expected),
+    do:
+      all_found?(observed, expected, &same?/2) and all_found?(expected, observed, &same?(&2, &1))
+
+  defp all_found?(items, others, same?),
+    do: Enum.all?(items, fn item -> Enum.any?(others, &same?.(item, &1)) end)
+
   # Values as JSON carries them, so a wire assertion compares with what Elixir holds.
   defp comparable(value) when is_boolean(value) or is_nil(value), do: value
   defp comparable(value) when is_atom(value), do: Atom.to_string(value)
   defp comparable(value) when is_tuple(value), do: value |> Tuple.to_list() |> comparable()
   defp comparable(value) when is_list(value), do: Enum.map(value, &comparable/1)
+  defp comparable(%MapSet{} = set), do: set |> Enum.map(&comparable/1) |> Enum.sort()
   defp comparable(%_{} = value), do: value |> Map.from_struct() |> comparable()
 
   defp comparable(value) when is_map(value),
-    do: Map.new(value, fn {key, item} -> {to_string(key), comparable(item)} end)
+    do: Map.new(value, fn {key, item} -> {comparable_key(key), comparable(item)} end)
 
   defp comparable(value) when is_float(value) and value == trunc(value), do: trunc(value)
   defp comparable(value), do: value
 
+  defp comparable_key(key) when is_atom(key) or is_binary(key) or is_number(key),
+    do: to_string(key)
+
+  defp comparable_key(key), do: inspect(key)
+
   # Observes the window each frame until `done?` holds for what `observe` reports, or the
   # timeout passes: `{:ok, observed}` or `{:timeout, last observed}`.
   defp poll(runtime, window_id, opts, observe, done?) do
-    deadline = System.monotonic_time(:millisecond) + Keyword.get(opts, :timeout, @timeout)
-    poll_loop(runtime, window_id, observe, done?, deadline)
+    budget = Drawn.budget(Keyword.get(opts, :timeout, @timeout))
+    poll_loop(runtime, window_id, observe, done?, budget)
   end
 
-  defp poll_loop(runtime, window_id, observe, done?, deadline) do
+  defp poll_loop(runtime, window_id, observe, done?, {deadline, _timeout} = budget) do
     # `{:observed, value}`, or `{:missing, why}` when there is nothing to observe yet.
-    observed = observe.(model(runtime, window_id))
+    observed = observe.(model(runtime, window_id, budget))
 
     cond do
       match?({:observed, _}, observed) and done?.(elem(observed, 1)) ->
@@ -2054,8 +2220,8 @@ defmodule GPUI.Inspector do
         {:timeout, elem(observed, 1)}
 
       true ->
-        settle_frame(runtime, window_id, 50)
-        poll_loop(runtime, window_id, observe, done?, deadline)
+        settle_frame(runtime, window_id, 50, budget)
+        poll_loop(runtime, window_id, observe, done?, budget)
     end
   end
 
@@ -2230,7 +2396,7 @@ defmodule GPUI.Inspector do
   end
 
   defp await_actionable(runtime, window_id, locator, checks, deadline, state) do
-    model = model(runtime, window_id)
+    model = model(runtime, window_id, {deadline, state.timeout})
 
     case actionable(model, locator, checks, state.previous) do
       {:ok, element, point} ->
@@ -2280,7 +2446,7 @@ defmodule GPUI.Inspector do
             "timed out after #{state.timeout}ms waiting for #{Locator.describe(state.target)} " <>
               "to be #{check_word(check)}: #{detail}"
     else
-      settle_frame(runtime, window_id, 16)
+      settle_frame(runtime, window_id, 16, {deadline, state.timeout})
       await_actionable(runtime, window_id, locator, checks, deadline, state)
     end
   end
@@ -2563,6 +2729,14 @@ defmodule GPUI.Inspector do
   defp settle_frame(runtime, window_id, ms) do
     Process.sleep(ms)
     _ = Runtime.await_frame(runtime, window_id)
+    :ok
+  end
+
+  # The same within a caller's `budget`: a window that stops drawing meanwhile shows in
+  # the next read (`Drawn.read/3`).
+  defp settle_frame(runtime, window_id, ms, budget) do
+    Process.sleep(ms)
+    _ = Runtime.await_frame(runtime, window_id, Drawn.frame_wait(budget))
     :ok
   end
 end

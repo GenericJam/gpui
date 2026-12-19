@@ -396,8 +396,9 @@ defmodule GPUI.Inspector.Server do
   }
   @target %{
     "description" =>
-      "The element to act on: an element id, accessibility label or a text run's exact text " <>
-        "(a string); [x, y] window points; or a selector object such as " <>
+      "The element to act on: an element id or #id (as aria_snapshot writes it), " <>
+        "accessibility label or a text run's exact text (a string); [x, y] window points; " <>
+        "or a selector object such as " <>
         ~s({"role": "button", "name": "Save"} or {"text": "/^Total/i", "within": "summary"}) <>
         ". Text values written /pattern/flags are regular expressions. A selector must match " <>
         "one element unless it sets nth; errors list the matches or the closest candidates.",
@@ -679,11 +680,35 @@ defmodule GPUI.Inspector.Server do
       description:
         "Press a keystroke through the window's key bindings and focused input: enter, escape, " <>
           "tab, down, backspace, shift-tab, ctrl-s, cmd-s, primary-s (cmd on macOS, ctrl " <>
-          "elsewhere). With target, focus that element first. #{@action_result}",
+          "elsewhere). With target, focus that element first. hold (ms) or repeat (count) " <>
+          "holds the key down with the OS's auto-repeat (first repeat after 500 ms, then " <>
+          "every 33 ms, at most 60 s) before releasing it; release: false leaves it down " <>
+          "and a later press of it with held: true goes on holding it (alone: releases it). " <>
+          @action_result,
       args: %{
         "key" => %{"type" => "string"},
         "target" => @target,
         "modifiers" => @modifiers,
+        "hold" => %{
+          "type" => "integer",
+          "description" => "Hold the key down this many ms, auto-repeating, then release."
+        },
+        "repeat" => %{
+          "type" => "integer",
+          "description" => "Hold the key down for this many auto-repeated key downs."
+        },
+        "held" => %{
+          "type" => "boolean",
+          "description" =>
+            "The key is still down from a press with release: false: no new key down, its " <>
+              "auto-repeats go on every 33 ms, then it comes up; alone, it only comes up."
+        },
+        "release" => %{
+          "type" => "boolean",
+          "description" =>
+            "false: leave the key down after the hold, for a later press with held: true " <>
+              "(default true)."
+        },
         "window" => @window
       },
       required: ["key"]
@@ -1045,7 +1070,11 @@ defmodule GPUI.Inspector.Server do
         "focused" => %{"type" => "boolean"},
         "count" => %{"type" => "integer"},
         "assigns" => %{"type" => "array", "items" => %{"type" => ["string", "integer"]}},
-        "equals" => %{"description" => "The value assigns at the path must equal."},
+        "equals" => %{
+          "description" =>
+            "The value assigns at the path must equal; a set (MapSet) equals a list of its " <>
+              "elements in any order, a tuple the list of its elements."
+        },
         "tab_order" => %{
           "type" => "array",
           "items" => %{"type" => "string"},
@@ -1394,7 +1423,15 @@ defmodule GPUI.Inspector.Server do
 
   defp command(runtime, "press", args, opts) do
     target = if args["target"], do: [target: args["target"]], else: []
-    Inspector.press(runtime, fetch!(args, "key"), target ++ opts)
+
+    # `release: false` is an option too: keep false, drop only what wasn't given.
+    held =
+      for key <- ~w(hold repeat held release)a,
+          value <- [Map.get(args, Atom.to_string(key))],
+          value != nil,
+          do: {key, value}
+
+    Inspector.press(runtime, fetch!(args, "key"), target ++ held ++ opts)
   end
 
   defp command(runtime, "type", args, opts) do
@@ -1572,6 +1609,7 @@ defmodule GPUI.Inspector.Server do
   end
 
   @doc false
+  def jsonable(%MapSet{} = set), do: Enum.map(set, &jsonable/1)
   def jsonable(%_{} = struct), do: struct |> Map.from_struct() |> jsonable()
   def jsonable(map) when is_map(map), do: Map.new(map, fn {k, v} -> {key(k), jsonable(v)} end)
   def jsonable(list) when is_list(list), do: Enum.map(list, &jsonable/1)

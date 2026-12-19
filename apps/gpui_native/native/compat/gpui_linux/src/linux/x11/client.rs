@@ -13,7 +13,7 @@ use log::Level;
 use smallvec::SmallVec;
 use std::{
     cell::RefCell,
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, HashSet, VecDeque},
     ops::Deref,
     path::PathBuf,
     rc::{Rc, Weak},
@@ -208,6 +208,12 @@ pub struct X11ClientState {
     pub(crate) pre_edit_text: Option<String>,
     pub(crate) composing: bool,
     pub(crate) pre_key_char_down: Option<Keystroke>,
+    // GPUI-ELIXIR PATCH: the keys held down, so a key press of a key already down is
+    // reported as an auto-repeat (`KeyDownEvent::is_held`).
+    pub(crate) held_keys: HeldKeys,
+    // GPUI-ELIXIR PATCH: whether the server granted XKB detectable auto-repeat: every
+    // release it sends is then a real one.
+    pub(crate) detectable_auto_repeat: bool,
     pub(crate) cursor_handle: cursor::Handle,
     pub(crate) cursor_styles: HashMap<xproto::Window, CursorStyle>,
     pub(crate) cursor_cache: HashMap<CursorStyle, Option<xproto::Cursor>>,
@@ -250,6 +256,9 @@ impl X11ClientStatePtr {
         }
         if state.keyboard_focused_window == Some(x_window) {
             state.keyboard_focused_window = None;
+            // GPUI-ELIXIR PATCH: the FocusOut of a destroyed window is ignored (see
+            // `get_window`), and a key it had down comes up unheard: forget the keys down.
+            state.held_keys.clear();
         }
         if state.cursor_hidden_window == Some(x_window) {
             state.cursor_hidden_window = None;
@@ -424,6 +433,36 @@ impl X11Client {
             ),
         )?;
 
+        // GPUI-ELIXIR PATCH: detectable auto-repeat. By default the X server reports an
+        // auto-repeating key as a release and a press for every repeat, which can't be
+        // told apart from the user pressing the key again; with this flag it sends only the
+        // presses, and the release when the key really comes up. A press of a key already
+        // down (`held_keys`) is then a repeat, and a release just before a press of the same
+        // key is a real one (see `is_auto_repeat_release`). A server without the flag keeps
+        // reporting every repeat as a release and a new press, as upstream does.
+        let auto_repeat = xkb::PerClientFlag::DETECTABLE_AUTO_REPEAT;
+        let detectable_auto_repeat = match get_reply(
+            || "Failed to set XKB detectable auto-repeat",
+            xcb_connection.xkb_per_client_flags(
+                xkb::ID::USE_CORE_KBD.into(),
+                auto_repeat,
+                auto_repeat,
+                xkb::BoolCtrl::default(),
+                xkb::BoolCtrl::default(),
+                xkb::BoolCtrl::default(),
+            ),
+        ) {
+            Ok(reply) if reply.value.contains(auto_repeat) => true,
+            Ok(_reply) => {
+                log::warn!("x11: no XKB detectable auto-repeat; held keys repeat as presses");
+                false
+            }
+            Err(error) => {
+                log::warn!("x11: {error:#}");
+                false
+            }
+        };
+
         let xkb_context = new_xkb_context()?;
         let xkb_device_id = xkbc::x11::get_core_keyboard_device_id(&xcb_connection);
         let xkb_state = {
@@ -547,6 +586,8 @@ impl X11Client {
             compose_state,
             pre_edit_text: None,
             pre_key_char_down: None,
+            held_keys: HeldKeys::default(),
+            detectable_auto_repeat,
             composing: false,
 
             cursor_handle,
@@ -570,71 +611,19 @@ impl X11Client {
         xcb_connection: &XCBConnection,
     ) -> Result<(), EventHandlerError> {
         loop {
-            let mut events = Vec::new();
             let mut windows_to_refresh = HashSet::new();
-
-            let mut last_key_release = None;
-
-            // event handlers for new keyboard / remapping refresh the state without using event
-            // details, this deduplicates them.
-            let mut last_keymap_change_event: Option<Event> = None;
+            // GPUI-ELIXIR PATCH: upstream coalesced key releases and keymap changes here,
+            // inline; now `KeyEventCoalescer`.
+            let mut events = KeyEventCoalescer::new(self.0.borrow().detectable_auto_repeat);
 
             loop {
                 match xcb_connection.poll_for_event() {
-                    Ok(Some(event)) => {
-                        match event {
-                            Event::Expose(expose_event) => {
-                                windows_to_refresh.insert(expose_event.window);
-                            }
-                            Event::KeyRelease(_) => {
-                                if let Some(last_keymap_change_event) =
-                                    last_keymap_change_event.take()
-                                {
-                                    if let Some(last_key_release) = last_key_release.take() {
-                                        events.push(last_key_release);
-                                    }
-                                    events.push(last_keymap_change_event);
-                                }
-
-                                last_key_release = Some(event);
-                            }
-                            Event::KeyPress(key_press) => {
-                                if let Some(last_keymap_change_event) =
-                                    last_keymap_change_event.take()
-                                {
-                                    if let Some(last_key_release) = last_key_release.take() {
-                                        events.push(last_key_release);
-                                    }
-                                    events.push(last_keymap_change_event);
-                                }
-
-                                if let Some(Event::KeyRelease(key_release)) =
-                                    last_key_release.take()
-                                {
-                                    // We ignore that last KeyRelease if it's too close to this KeyPress,
-                                    // suggesting that it's auto-generated by X11 as a key-repeat event.
-                                    if key_release.detail != key_press.detail
-                                        || key_press.time.saturating_sub(key_release.time) > 20
-                                    {
-                                        events.push(Event::KeyRelease(key_release));
-                                    }
-                                }
-                                events.push(Event::KeyPress(key_press));
-                            }
-                            Event::XkbNewKeyboardNotify(_) | Event::XkbMapNotify(_) => {
-                                if let Some(release_event) = last_key_release.take() {
-                                    events.push(release_event);
-                                }
-                                last_keymap_change_event = Some(event);
-                            }
-                            _ => {
-                                if let Some(release_event) = last_key_release.take() {
-                                    events.push(release_event);
-                                }
-                                events.push(event);
-                            }
+                    Ok(Some(event)) => match event {
+                        Event::Expose(expose_event) => {
+                            windows_to_refresh.insert(expose_event.window);
                         }
-                    }
+                        event => events.push(event),
+                    },
                     Ok(None) => {
                         break;
                     }
@@ -649,12 +638,7 @@ impl X11Client {
                 }
             }
 
-            if let Some(release_event) = last_key_release.take() {
-                events.push(release_event);
-            }
-            if let Some(keymap_change_event) = last_keymap_change_event.take() {
-                events.push(keymap_change_event);
-            }
+            let events = events.finish();
 
             if events.is_empty() && windows_to_refresh.is_empty() {
                 break;
@@ -704,6 +688,8 @@ impl X11Client {
                         log::error!("XIMClientError: {}", err);
                         let mut state = self.0.borrow_mut();
                         state.take_xim();
+                        // GPUI-ELIXIR PATCH: nothing comes back from it now (see `HeldKeys`).
+                        state.held_keys.forget_forwarded();
                         drop(state);
                         self.handle_event(event);
                     }
@@ -990,6 +976,10 @@ impl X11Client {
                 // Set last scroll values to `None` so that a large delta isn't created if scrolling is done outside the window (the valuator is global)
                 reset_all_pointer_device_scroll_positions(&mut state.pointer_device_states);
                 state.keyboard_focused_window = None;
+                // GPUI-ELIXIR PATCH: keys released while another window has the focus send
+                // this one no release; the KeymapNotify after the next FocusIn says which
+                // keys are down then.
+                state.held_keys.clear();
                 if let Some(compose_state) = state.compose_state.as_mut() {
                     compose_state.reset();
                 }
@@ -998,6 +988,13 @@ impl X11Client {
                 drop(state);
                 self.reset_ime();
                 window.handle_ime_delete();
+            }
+            // GPUI-ELIXIR PATCH: the keys down, which the server sends right after a FocusIn
+            // (and a pointer entry), in order with the key events. A key already down as a
+            // window gets the focus is held: its next auto-repeat isn't a new press.
+            Event::KeymapNotify(event) => {
+                let mut state = self.0.borrow_mut();
+                state.held_keys.set(keymap_keycodes(&event.keys));
             }
             Event::XkbNewKeyboardNotify(_) | Event::XkbMapNotify(_) => {
                 let mut state = self.0.borrow_mut();
@@ -1063,6 +1060,12 @@ impl X11Client {
 
                 let modifiers = modifiers_from_state(event.state);
                 state.modifiers = modifiers;
+                // GPUI-ELIXIR PATCH: a press of a key already down is an auto-repeat.
+                let is_held = if state.xim_connected() {
+                    state.held_keys.press_returned(&event)
+                } else {
+                    state.held_keys.press(&event)
+                };
                 state.pre_key_char_down.take();
                 let key_event_state = xkb_state_for_key_event(&state.xkb, event.state);
 
@@ -1117,7 +1120,7 @@ impl X11Client {
                 drop(state);
                 window.handle_input(PlatformInput::KeyDown(gpui::KeyDownEvent {
                     keystroke,
-                    is_held: false,
+                    is_held,
                     prefer_character_input: false,
                 }));
             }
@@ -1127,6 +1130,12 @@ impl X11Client {
 
                 let modifiers = modifiers_from_state(event.state);
                 state.modifiers = modifiers;
+                // GPUI-ELIXIR PATCH: the key is up (see `held_keys`).
+                if state.xim_connected() {
+                    state.held_keys.release_returned(&event);
+                } else {
+                    state.held_keys.release(&event);
+                }
                 let key_event_state = xkb_state_for_key_event(&state.xkb, event.state);
 
                 let keystroke = {
@@ -1437,6 +1446,9 @@ impl X11Client {
     }
 
     fn xim_handle_event(&self, event: Event) -> Option<()> {
+        // GPUI-ELIXIR PATCH: the keys down change as a key event is read, in order with
+        // KeymapNotify, not as the input method sends it back (see `HeldKeys`).
+        self.0.borrow_mut().held_keys.forward(&event);
         match event {
             Event::KeyPress(event) | Event::KeyRelease(event) => {
                 let mut state = self.0.borrow_mut();
@@ -1877,6 +1889,15 @@ impl LinuxClient for X11Client {
 impl X11ClientState {
     fn has_xim(&self) -> bool {
         self.ximc.is_some() && self.xim_handler.is_some()
+    }
+
+    // GPUI-ELIXIR PATCH: whether an input method is connected, so every key event read is
+    // forwarded to it (`xim_handle_event`), and one handled is the input method sending it
+    // back (see `HeldKeys`).
+    fn xim_connected(&self) -> bool {
+        self.xim_handler
+            .as_ref()
+            .is_some_and(|xim_handler| xim_handler.connected)
     }
 
     fn take_xim(&mut self) -> Option<(X11rbClient<Rc<XCBConnection>>, XimHandler)> {
@@ -2810,9 +2831,412 @@ fn xkb_state_for_key_event(xkb: &xkbc::State, event_state: xproto::KeyButMask) -
     key_event_state
 }
 
+// GPUI-ELIXIR PATCH: upstream's coalescing of a batch of events read in one go, out of
+// `process_x11_events`: a key release waits for the next event, a press of the same key
+// dropping it as an auto-repeat's (`is_auto_repeat_release`), and keymap changes are
+// deduplicated, their handlers rereading the keymap without the event's details. Unlike
+// upstream, a release never replaces the one waiting, which is real, as it isn't followed
+// by a press (upstream lost it, and its key stayed down in `held_keys`), and with
+// detectable auto-repeat on, where every release is real, none waits.
+struct KeyEventCoalescer {
+    detectable_auto_repeat: bool,
+    events: Vec<Event>,
+    last_key_release: Option<Event>,
+    last_keymap_change_event: Option<Event>,
+}
+
+impl KeyEventCoalescer {
+    fn new(detectable_auto_repeat: bool) -> Self {
+        Self {
+            detectable_auto_repeat,
+            events: Vec::new(),
+            last_key_release: None,
+            last_keymap_change_event: None,
+        }
+    }
+
+    fn push(&mut self, event: Event) {
+        match event {
+            Event::KeyRelease(_) => {
+                self.flush_keymap_change();
+                self.flush_key_release();
+                if self.detectable_auto_repeat {
+                    self.events.push(event);
+                } else {
+                    self.last_key_release = Some(event);
+                }
+            }
+            Event::KeyPress(key_press) => {
+                self.flush_keymap_change();
+                if let Some(Event::KeyRelease(key_release)) = self.last_key_release.take() {
+                    // We ignore that last KeyRelease if it's too close to this KeyPress,
+                    // suggesting that it's auto-generated by X11 as a key-repeat event.
+                    if !is_auto_repeat_release(&key_release, &key_press) {
+                        self.events.push(Event::KeyRelease(key_release));
+                    }
+                }
+                self.events.push(Event::KeyPress(key_press));
+            }
+            Event::XkbNewKeyboardNotify(_) | Event::XkbMapNotify(_) => {
+                self.flush_key_release();
+                self.last_keymap_change_event = Some(event);
+            }
+            _ => {
+                self.flush_key_release();
+                self.events.push(event);
+            }
+        }
+    }
+
+    fn flush_key_release(&mut self) {
+        if let Some(release_event) = self.last_key_release.take() {
+            self.events.push(release_event);
+        }
+    }
+
+    fn flush_keymap_change(&mut self) {
+        if let Some(keymap_change_event) = self.last_keymap_change_event.take() {
+            self.flush_key_release();
+            self.events.push(keymap_change_event);
+        }
+    }
+
+    fn finish(mut self) -> Vec<Event> {
+        self.flush_key_release();
+        if let Some(keymap_change_event) = self.last_keymap_change_event.take() {
+            self.events.push(keymap_change_event);
+        }
+        self.events
+    }
+}
+
+// GPUI-ELIXIR PATCH: whether a release queued just before a press of the same key is the
+// X server's auto-repeat (upstream's heuristic: at most 20 ms before it), to be dropped.
+// Only without detectable auto-repeat: with it on, the server sends no release for a
+// repeat, so every release is real, however close the next press, and none waits for
+// one (`KeyEventCoalescer`): a quick second press is a new press.
+fn is_auto_repeat_release(
+    release: &xproto::KeyReleaseEvent,
+    press: &xproto::KeyPressEvent,
+) -> bool {
+    release.detail == press.detail && press.time.saturating_sub(release.time) <= 20
+}
+
+// GPUI-ELIXIR PATCH: the keys held down (keycodes), changing in the order the client
+// reads key events and KeymapNotify. With an input method connected (XIM) every key
+// event goes to it (`forward`), and those it doesn't consume come back later
+// (`press_returned`, `release_returned`), possibly after a KeymapNotify read meanwhile,
+// which already lists a key pressed. So the keys down change as an event is forwarded,
+// and a press keeps the `is_held` it had then when it comes back (matched by keycode,
+// time and kind, which the input method returns unchanged): that snapshot doesn't make a
+// first press look held. A returned event is never read as new input: one that matches
+// nothing (forgotten, see below) leaves the keys down alone, a press being held if its
+// key is down.
+//
+// The input method answers the events forwarded to it in order, so one coming back also
+// accounts for those forwarded before it that haven't: it consumed them. The rest wait,
+// however many (a key held through a slow input method), until it answers them or goes
+// away (`forget_forwarded`); the protocol (xim's client) says nothing when it consumes
+// one. The window losing the focus (`clear`) doesn't forget them: a busy input method
+// still sends back a repeat forwarded before, which is still held.
+#[derive(Default)]
+pub(crate) struct HeldKeys {
+    down: HashSet<xproto::Keycode>,
+    // The key events forwarded and not answered yet, oldest first: keycode, time, and for
+    // a press (`Some`) whether it was held.
+    forwarded: VecDeque<(xproto::Keycode, xproto::Timestamp, Option<bool>)>,
+}
+
+impl HeldKeys {
+    // Whether a key press read directly (no input method) is held, its key already down;
+    // the key is down now.
+    fn press(&mut self, event: &xproto::KeyPressEvent) -> bool {
+        !self.down.insert(event.detail)
+    }
+
+    fn release(&mut self, event: &xproto::KeyReleaseEvent) {
+        self.down.remove(&event.detail);
+    }
+
+    // A key event going to the input method.
+    fn forward(&mut self, event: &Event) {
+        let forwarded = match event {
+            Event::KeyPress(event) => (event.detail, event.time, Some(self.press(event))),
+            Event::KeyRelease(event) => {
+                self.release(event);
+                (event.detail, event.time, None)
+            }
+            _ => return,
+        };
+        self.forwarded.push_back(forwarded);
+    }
+
+    // Whether a key press the input method sent back is held: as it was when forwarded.
+    fn press_returned(&mut self, event: &xproto::KeyPressEvent) -> bool {
+        match self.answered(event, true) {
+            Some(Some(is_held)) => is_held,
+            _ => self.down.contains(&event.detail),
+        }
+    }
+
+    fn release_returned(&mut self, event: &xproto::KeyReleaseEvent) {
+        self.answered(event, false);
+    }
+
+    // The forwarded event that came back, forgotten with those before it (consumed).
+    fn answered(&mut self, event: &xproto::KeyPressEvent, press: bool) -> Option<Option<bool>> {
+        let index = self
+            .forwarded
+            .iter()
+            .position(|&(keycode, time, is_held)| {
+                keycode == event.detail && time == event.time && is_held.is_some() == press
+            })?;
+        self.forwarded
+            .drain(..=index)
+            .last()
+            .map(|(_, _, is_held)| is_held)
+    }
+
+    // No key down: the keys that come up next go unheard. The events still with the
+    // input method keep their held state.
+    fn clear(&mut self) {
+        self.down.clear();
+    }
+
+    // No event is with the input method (it went away).
+    fn forget_forwarded(&mut self) {
+        self.forwarded.clear();
+    }
+
+    // The keys down are these (a KeymapNotify).
+    fn set(&mut self, keys: impl IntoIterator<Item = xproto::Keycode>) {
+        self.down.clear();
+        self.down.extend(keys);
+    }
+}
+
+// GPUI-ELIXIR PATCH: the keycodes a KeymapNotify says are down: bit `n` of byte `i` is
+// keycode `8 * (i + 1) + n` (the event leaves out keycodes 0-7, which no key has).
+fn keymap_keycodes(keys: &[u8; 31]) -> impl Iterator<Item = xproto::Keycode> + '_ {
+    (1u8..=31)
+        .zip(keys.iter().copied())
+        .flat_map(|(byte, bits)| {
+            (0u8..8)
+                .filter(move |bit| bits & (1 << bit) != 0)
+                .map(move |bit| byte * 8 + bit)
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // GPUI-ELIXIR PATCH: see `KeyEventCoalescer` and `is_auto_repeat_release`.
+    fn key(detail: xproto::Keycode, time: xproto::Timestamp) -> xproto::KeyPressEvent {
+        xproto::KeyPressEvent {
+            detail,
+            time,
+            ..Default::default()
+        }
+    }
+
+    // The key events a batch coalesces to, as (`down` | `up`, keycode).
+    fn coalesce(
+        detectable_auto_repeat: bool,
+        events: impl IntoIterator<Item = Event>,
+    ) -> Vec<(&'static str, xproto::Keycode)> {
+        let mut coalescer = KeyEventCoalescer::new(detectable_auto_repeat);
+        events.into_iter().for_each(|event| coalescer.push(event));
+        coalescer
+            .finish()
+            .into_iter()
+            .map(|event| match event {
+                Event::KeyPress(event) => ("down", event.detail),
+                Event::KeyRelease(event) => ("up", event.detail),
+                event => panic!("unexpected {event:?}"),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_release_close_to_a_press_is_auto_repeat_only_without_detectable_auto_repeat() {
+        let quick = |press| [Event::KeyRelease(key(65, 1_000)), Event::KeyPress(press)];
+
+        assert_eq!(coalesce(false, quick(key(65, 1_005))), [("down", 65)]);
+        assert_eq!(
+            coalesce(true, quick(key(65, 1_005))),
+            [("up", 65), ("down", 65)]
+        );
+        assert_eq!(
+            coalesce(false, quick(key(65, 1_021))),
+            [("up", 65), ("down", 65)]
+        );
+        assert_eq!(
+            coalesce(false, quick(key(66, 1_005))),
+            [("up", 65), ("down", 66)]
+        );
+    }
+
+    // GPUI-ELIXIR PATCH: see `keymap_keycodes`.
+    #[test]
+    fn a_keymap_notify_lists_keycodes_from_8() {
+        let mut keys = [0u8; 31];
+        keys[0] = 0b0000_0001;
+        keys[7] = 0b0000_0010;
+        keys[30] = 0b1000_0000;
+        assert_eq!(keymap_keycodes(&keys).collect::<Vec<_>>(), vec![8, 65, 255]);
+    }
+
+    // GPUI-ELIXIR PATCH: see `KeyEventCoalescer`.
+    #[test]
+    fn back_to_back_releases_are_both_kept() {
+        let (right, space) = (114, 65);
+        let events = [
+            Event::KeyPress(key(right, 1_000)),
+            Event::KeyPress(key(space, 1_100)),
+            Event::KeyRelease(key(space, 1_200)),
+            Event::KeyRelease(key(right, 1_300)),
+        ];
+
+        for detectable_auto_repeat in [true, false] {
+            assert_eq!(
+                coalesce(detectable_auto_repeat, events.clone()),
+                [
+                    ("down", right),
+                    ("down", space),
+                    ("up", space),
+                    ("up", right)
+                ],
+                "detectable auto-repeat {detectable_auto_repeat}"
+            );
+        }
+    }
+
+    // GPUI-ELIXIR PATCH: see `HeldKeys`. A press forwarded to the input method, then a
+    // KeymapNotify listing its key (the window got the focus), then the press back.
+    #[test]
+    fn a_keymap_notify_read_while_a_press_is_with_the_input_method_leaves_it_a_press() {
+        let mut held_keys = HeldKeys::default();
+        let press = key(65, 1_000);
+
+        held_keys.forward(&Event::KeyPress(press));
+        held_keys.set([65]);
+        assert!(!held_keys.press_returned(&press));
+
+        // Its auto-repeat, forwarded and back, is held; its release, forwarded, lets the
+        // next press be a press, also with a snapshot read before the release is back.
+        let repeat = key(65, 1_500);
+        held_keys.forward(&Event::KeyPress(repeat));
+        assert!(held_keys.press_returned(&repeat));
+        let (release, next) = (key(65, 1_600), key(65, 1_700));
+        held_keys.forward(&Event::KeyRelease(release));
+        held_keys.forward(&Event::KeyPress(next));
+        held_keys.set([65]);
+        held_keys.release_returned(&release);
+        assert!(!held_keys.press_returned(&next));
+        assert!(held_keys.forwarded.is_empty());
+
+        // Key events read directly (no input method) change the keys down as read.
+        held_keys.release(&key(65, 1_800));
+        assert!(!held_keys.press(&key(65, 1_900)));
+        assert!(held_keys.press(&key(65, 1_950)));
+    }
+
+    // GPUI-ELIXIR PATCH: see `HeldKeys`. A key held while a slow input method has yet to
+    // send any of its events back: however many repeats wait, the first press stays a
+    // press.
+    #[test]
+    fn presses_waiting_on_the_input_method_keep_their_held_state_however_many() {
+        let left = 113;
+        let mut held_keys = HeldKeys::default();
+        let repeats = (1..=100)
+            .map(|n| key(left, 1_000 + 33 * n))
+            .collect::<Vec<_>>();
+
+        held_keys.forward(&Event::KeyPress(key(left, 1_000)));
+        for &repeat in &repeats {
+            held_keys.forward(&Event::KeyPress(repeat));
+        }
+        held_keys.set([left]);
+        assert!(!held_keys.press_returned(&key(left, 1_000)));
+        assert!(
+            repeats
+                .iter()
+                .all(|repeat| held_keys.press_returned(repeat))
+        );
+        assert!(held_keys.forwarded.is_empty());
+    }
+
+    // GPUI-ELIXIR PATCH: see `HeldKeys`. A release coming back late, after many other
+    // events, doesn't release its key pressed again since.
+    #[test]
+    fn a_release_coming_back_late_leaves_the_key_pressed_since_down() {
+        let (left, right) = (113, 114);
+        let mut held_keys = HeldKeys::default();
+
+        held_keys.forward(&Event::KeyRelease(key(left, 5_000)));
+        for n in 0..100 {
+            held_keys.forward(&Event::KeyPress(key(right, 5_100 + 33 * n)));
+        }
+        held_keys.forward(&Event::KeyPress(key(left, 9_000)));
+        held_keys.release_returned(&key(left, 5_000));
+        assert!(held_keys.forward_press_is_held(key(left, 9_033)));
+    }
+
+    // GPUI-ELIXIR PATCH: see `HeldKeys`. Events the input method consumed (composing)
+    // never come back; the next it sends back accounts for them, as does the input
+    // method going away. One sent back that matches nothing is no new input.
+    #[test]
+    fn events_the_input_method_consumed_are_forgotten() {
+        let (a, b) = (38, 56);
+        let mut held_keys = HeldKeys::default();
+
+        held_keys.forward(&Event::KeyPress(key(a, 1_000)));
+        held_keys.forward(&Event::KeyRelease(key(a, 1_100)));
+        held_keys.forward(&Event::KeyPress(key(b, 1_200)));
+        assert!(!held_keys.press_returned(&key(b, 1_200)));
+        assert!(held_keys.forwarded.is_empty());
+
+        held_keys.forward(&Event::KeyRelease(key(b, 2_000)));
+        held_keys.forward(&Event::KeyPress(key(a, 3_000)));
+        held_keys.forget_forwarded();
+        assert!(held_keys.forwarded.is_empty());
+
+        // `a` is down (pressed at 3_000), `b` isn't: unmatched, they don't change that.
+        assert!(held_keys.press_returned(&key(a, 2_000)));
+        assert!(!held_keys.press_returned(&key(b, 2_100)));
+        held_keys.release_returned(&key(a, 2_200));
+        assert!(held_keys.forward_press_is_held(key(a, 3_033)));
+        assert!(!held_keys.forward_press_is_held(key(b, 3_100)));
+    }
+
+    // GPUI-ELIXIR PATCH: see `HeldKeys`. A held key's repeat forwarded to a busy input
+    // method, the focus moving away, then the repeat coming back: still held, not a new
+    // press (nor one after the focus returns, its KeymapNotify listing no key).
+    #[test]
+    fn a_repeat_coming_back_after_the_focus_left_is_still_held() {
+        let left = 113;
+        let mut held_keys = HeldKeys::default();
+        let (press, repeat, later) = (key(left, 1_000), key(left, 1_500), key(left, 1_533));
+
+        held_keys.forward(&Event::KeyPress(press));
+        assert!(!held_keys.press_returned(&press));
+        held_keys.forward(&Event::KeyPress(repeat));
+        held_keys.forward(&Event::KeyPress(later));
+        held_keys.clear();
+        assert!(held_keys.press_returned(&repeat));
+        held_keys.set([]);
+        assert!(held_keys.press_returned(&later));
+        assert!(held_keys.forwarded.is_empty());
+    }
+
+    impl HeldKeys {
+        // Whether a press forwarded now is held, as it will come back.
+        fn forward_press_is_held(&mut self, press: xproto::KeyPressEvent) -> bool {
+            self.forward(&Event::KeyPress(press));
+            self.forwarded.back().and_then(|&(_, _, is_held)| is_held) == Some(true)
+        }
+    }
 
     fn test_keymap(layouts: &str) -> xkbc::Keymap {
         test_keymap_with_variant(layouts, "")
