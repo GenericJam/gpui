@@ -44,6 +44,11 @@ pub(crate) struct ElementRenderContext<'a, 'cx> {
     /// The element id the `<scroll>` being rendered was asked to scroll into view
     /// (`scroll_to`), and that scroll container.
     pub(crate) scroll_reveal: Option<(String, scroll::SharedScroll)>,
+    /// While a screen reader is connected, what the name of the nearest accessibility node
+    /// around what renders now says (a button named by its text, a heading, a status): a
+    /// text run whose text it says gets no node of its own, so it isn't read twice (as
+    /// the inspector's `aria_snapshot` leaves it out). `None` outside any named node.
+    pub(crate) said: Option<String>,
 }
 
 #[cfg(feature = "real-gpui")]
@@ -76,9 +81,17 @@ impl ElementNode {
         match self {
             Self::Viewport(node) => render_viewport_primitive(node.children, context),
             Self::Text(node) => {
+                let displayed = node.style.display.as_deref() != Some("none");
                 let mut element = apply_generated_render_styles(gpui::div(), node.style);
-                let full_text = inspecting.then(|| node.text.clone());
-                let text = gpui::StyledText::new(node.text);
+                let text = gpui::SharedString::from(node.text);
+                let full_text = inspecting.then(|| text.to_string());
+                // An accessibility node of its own while a screen reader is connected,
+                // unless the node around it already says its text.
+                let accessible = (displayed && context.window.is_a11y_active())
+                    .then(|| accessible_text(&text, context.said.as_deref()))
+                    .flatten()
+                    .map(|value| (format!("{}-text-{element_id}", context.id_namespace), value));
+                let styled_text = gpui::StyledText::new(text);
                 let observer = full_text.map(|full_text| {
                     use gpui::Styled;
 
@@ -92,10 +105,10 @@ impl ElementNode {
                     meta.background =
                         crate::inspect::background_of(element.style().background.as_ref());
                     // What it draws of its text: shorter when `truncate` cut it.
-                    meta.drawn = Some(text.layout().clone());
+                    meta.drawn = Some(styled_text.layout().clone());
                     observe(meta)
                 });
-                render_text_primitive(element, text, observer)
+                render_text_primitive(element, styled_text, observer, accessible)
             }
             Self::Image(node) => {
                 let observer = inspecting.then(|| {
@@ -249,6 +262,29 @@ impl ElementRenderContext<'_, '_> {
     pub(crate) fn render_at(&mut self, index: usize, node: ElementNode) -> gpui::AnyElement {
         self.next_element_id = index;
         node.render(self)
+    }
+
+    /// Renders `children`, which a control component (a button, a checkbox) draws inside
+    /// its accessibility node, named by `label` (gpui-component names it so even when the
+    /// label is empty): the text runs that label says get no nodes of their own (`said`).
+    #[cfg(feature = "components")]
+    pub(crate) fn render_inside_control(
+        &mut self,
+        label: &str,
+        children: Vec<ElementNode>,
+    ) -> Vec<gpui::AnyElement> {
+        let outer = self
+            .window
+            .is_a11y_active()
+            .then(|| self.said.replace(label.to_string()));
+        let rendered = children
+            .into_iter()
+            .map(|child| child.render(self))
+            .collect();
+        if let Some(outer) = outer {
+            self.said = outer;
+        }
+        rendered
     }
 }
 
@@ -625,15 +661,50 @@ pub(crate) fn render_viewport_primitive(
 }
 
 /// A text run; `observer` (layout inspection) is added inside it, so layout is unchanged.
+/// `accessible` is the id and text of its accessibility node: a label whose value is the
+/// text, as GPUI's own text elements are (AccessKit's adapters name a label by its value).
 #[cfg(feature = "real-gpui")]
 pub(crate) fn render_text_primitive(
     styled: gpui::Div,
     text: gpui::StyledText,
     observer: Option<gpui::AnyElement>,
+    accessible: Option<(String, gpui::SharedString)>,
 ) -> gpui::AnyElement {
-    use gpui::{IntoElement, ParentElement};
+    use gpui::{InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement};
 
-    styled.child(text).children(observer).into_any_element()
+    let styled = styled.child(text).children(observer);
+    match accessible {
+        Some((id, value)) => styled
+            .id(id)
+            .role(gpui::Role::Label)
+            .aria_value(value)
+            .into_any_element(),
+        None => styled.into_any_element(),
+    }
+}
+
+/// What a text run's accessibility node reads: its text with runs of whitespace as one
+/// space (as `content_text` and the inspector read it); `None` for a blank run and for
+/// one whose text `said`, the name of the node around it, already says. A run that needs
+/// no tidying shares its text rather than copying it.
+#[cfg(feature = "real-gpui")]
+fn accessible_text(text: &gpui::SharedString, said: Option<&str>) -> Option<gpui::SharedString> {
+    let (mut words, mut bytes) = (0, 0);
+    for word in text.split_whitespace() {
+        words += 1;
+        bytes += word.len();
+    }
+    if words == 0 {
+        return None;
+    }
+    let tidy =
+        bytes + words - 1 == text.len() && !text.contains(|c: char| c.is_whitespace() && c != ' ');
+    let value = if tidy {
+        text.clone()
+    } else {
+        text.split_whitespace().collect::<Vec<_>>().join(" ").into()
+    };
+    (!said.is_some_and(|said| said.contains(value.as_ref()))).then_some(value)
 }
 
 #[cfg(feature = "real-gpui")]
@@ -1182,8 +1253,9 @@ mod motion_tests {
 
 #[cfg(all(test, feature = "real-gpui"))]
 mod accessibility_tests {
-    use super::write_accessibility_info;
+    use super::{accessible_text, write_accessibility_info};
     use crate::gpui::accesskit::{Live, Node, Role};
+    use crate::gpui::SharedString;
     use crate::{AccessibilityLive, AccessibilityRole, AccessibilitySemantics};
 
     #[test]
@@ -1214,6 +1286,154 @@ mod accessibility_tests {
         let mut quiet = Node::new(Role::Group);
         write_accessibility_info(&mut quiet, &AccessibilitySemantics::default());
         assert_eq!(quiet.live(), None);
+    }
+
+    #[test]
+    fn a_text_run_reads_its_text_with_whitespace_collapsed() {
+        let tidy = SharedString::from("Saved to Documents at 10:42".to_string());
+        let value = accessible_text(&tidy, None).expect("a text run has a node");
+        assert_eq!(value.as_ref(), "Saved to Documents at 10:42");
+        // Already tidy: the node shares the run's text, no copy (a text this long is on
+        // the heap; a short one is kept inline and copied with its handle).
+        assert!(std::ptr::eq(value.as_ptr(), tidy.as_ptr()));
+
+        let untidy = SharedString::from("  Display name\n  (required) ".to_string());
+        assert_eq!(
+            accessible_text(&untidy, None).as_deref(),
+            Some("Display name (required)")
+        );
+        let tab = SharedString::from("Name:\tAda".to_string());
+        assert_eq!(accessible_text(&tab, None).as_deref(), Some("Name: Ada"));
+
+        for blank in ["", "   ", "\n\t"] {
+            assert_eq!(accessible_text(&SharedString::from(blank), None), None);
+        }
+    }
+
+    #[test]
+    fn a_text_run_the_node_around_it_says_gets_no_node_of_its_own() {
+        let save = SharedString::from("Save");
+        // A button named "Save as PDF" says "Save"; a heading "Invoice March" says both
+        // of its runs.
+        assert_eq!(accessible_text(&save, Some("Save as PDF")), None);
+        assert_eq!(
+            accessible_text(&SharedString::from(" March "), Some("Invoice March")),
+            None
+        );
+        // A name that doesn't say it, or a node without a name, leaves it its own node.
+        assert_eq!(
+            accessible_text(&save, Some("Close")).as_deref(),
+            Some("Save")
+        );
+        assert_eq!(accessible_text(&save, Some("")).as_deref(), Some("Save"));
+    }
+}
+
+/// Text runs as a screen reader gets them, rendered by the view into a test window with
+/// a simulated screen reader connected (a debug build: GPUI's duplicate-node check
+/// panics on two nodes with one id).
+#[cfg(all(test, feature = "real-gpui"))]
+mod text_node_tests {
+    use crate::gpui;
+    use crate::gpui::accesskit::{NodeId, Role, TreeUpdate};
+    use crate::{AccessibilityRole, ContainerNode, ElementNode, StyleAttrs, TextNode};
+
+    fn text(text: &str) -> ElementNode {
+        ElementNode::Text(TextNode {
+            text: text.to_string(),
+            style: StyleAttrs::default(),
+        })
+    }
+
+    fn div(children: Vec<ElementNode>) -> ElementNode {
+        ElementNode::Div(ContainerNode::plain_div(StyleAttrs::default(), children))
+    }
+
+    fn with_role(id: &str, role: AccessibilityRole, children: Vec<ElementNode>) -> ElementNode {
+        let mut node = ContainerNode::plain_div(StyleAttrs::default(), children);
+        node.id = Some(id.to_string());
+        node.accessibility.role = Some(role);
+        ElementNode::Div(node)
+    }
+
+    /// A heading and a status named by their text, a text run, and rows of the same
+    /// `action` text.
+    fn tree(action: &str) -> ElementNode {
+        let mut children = vec![
+            with_role(
+                "title",
+                AccessibilityRole::Heading,
+                vec![text("Invoice "), div(vec![text("March")])],
+            ),
+            with_role("status", AccessibilityRole::Status, vec![text("Saved")]),
+            text("Profile"),
+        ];
+        children.extend((1..=12).map(|row| div(vec![text(&format!("Row {row}")), text(action)])));
+        div(children)
+    }
+
+    /// The text nodes in tree order: id and text.
+    fn labels(update: &TreeUpdate) -> Vec<(NodeId, String)> {
+        update
+            .nodes
+            .iter()
+            .filter(|(_id, node)| node.role() == Role::Label)
+            .map(|(id, node)| (*id, node.value().unwrap_or_default().to_string()))
+            .collect()
+    }
+
+    #[gpui::test]
+    fn text_runs_are_labels_whose_ids_stay_across_renders(cx: &mut gpui::TestAppContext) {
+        let runtime = std::sync::Arc::new(crate::runtime::RuntimeState::new());
+        let state = std::sync::Arc::new(crate::WindowState::new(tree("Delete"), Vec::new()));
+        let state_for_view = state.clone();
+        let (_view, cx) = cx.add_window_view(move |_window, _cx| {
+            crate::ElixirRoot::new(state_for_view, runtime, 7, false, false, false)
+        });
+        assert!(cx.simulate_a11y_activation());
+        cx.update(|window, _cx| window.refresh());
+        cx.run_until_parked();
+
+        let update = cx
+            .a11y_tree()
+            .expect("a frame with a screen reader connected");
+        let first = labels(&update);
+        let texts: Vec<&str> = first.iter().map(|(_id, text)| text.as_str()).collect();
+        let mut expected = vec!["Profile".to_string()];
+        for row in 1..=12 {
+            expected.extend([format!("Row {row}"), "Delete".to_string()]);
+        }
+        // The heading's and the status's text is their name, not nodes of its own.
+        assert_eq!(texts, expected);
+        for role in [Role::Heading, Role::Status] {
+            let (_id, node) = update
+                .nodes
+                .iter()
+                .find(|(_id, node)| node.role() == role)
+                .expect("the named node");
+            assert!(node.children().is_empty(), "{role:?} holds no text nodes");
+        }
+        assert_eq!(
+            update
+                .nodes
+                .iter()
+                .find(|(_id, node)| node.role() == Role::Heading)
+                .and_then(|(_id, node)| node.label()),
+            Some("Invoice March")
+        );
+
+        // Another text in the same places: the same nodes, with the new text.
+        state.replace_tree(tree("Remove"), 0);
+        cx.update(|window, _cx| window.refresh());
+        cx.run_until_parked();
+        let second = labels(&cx.a11y_tree().expect("the next frame"));
+        let ids =
+            |labels: &[(NodeId, String)]| labels.iter().map(|(id, _)| *id).collect::<Vec<_>>();
+        assert_eq!(ids(&second), ids(&first));
+        assert_eq!(
+            second.iter().filter(|(_id, text)| text == "Remove").count(),
+            12
+        );
     }
 }
 
@@ -1296,7 +1516,7 @@ fn named_by_content(role: &AccessibilityRole) -> bool {
 /// The text runs inside `children`, in order, with runs of whitespace as one space. Text
 /// that isn't displayed (`display: none`, itself or a container around it) says nothing.
 #[cfg(feature = "real-gpui")]
-fn content_text(children: &[ElementNode]) -> String {
+pub(crate) fn content_text(children: &[ElementNode]) -> String {
     fn displayed(style: &StyleAttrs) -> bool {
         style.display.as_deref() != Some("none")
     }
@@ -1410,8 +1630,8 @@ pub(crate) fn render_container_primitive(
         accessibility.role = Some(AccessibilityRole::Button);
     }
     // A button, link, heading… without a label is named by the text inside it, as screen
-    // readers expect (and the inspector reads it): its text runs aren't accessibility
-    // nodes of their own, so the name goes on the element.
+    // readers expect (and the inspector reads it): the name goes on the element, and the
+    // text runs it says get no nodes of their own (`said`, below).
     if accessibility.label.is_none() && accessibility.role.as_ref().is_some_and(named_by_content) {
         let text = content_text(&children);
         if !text.is_empty() {
@@ -1604,6 +1824,10 @@ pub(crate) fn render_container_primitive(
         }
         _ => None,
     };
+    // Inside a node, its name speaks for the text runs it says; a role-less wrapper has no
+    // node, so the node around it still does.
+    let outer_said = (accessibility.role.is_some() && context.window.is_a11y_active())
+        .then(|| std::mem::replace(&mut context.said, accessibility.label.clone()));
     let mut component_metas = Vec::new();
     for (position, child) in children.into_iter().enumerate() {
         if inspecting {
@@ -1620,6 +1844,9 @@ pub(crate) fn render_container_primitive(
     }
     if let Some(outer) = outer_radio_group {
         context.radio_group = outer;
+    }
+    if let Some(outer) = outer_said {
+        context.said = outer;
     }
     if let Some(outer) = outer_scroll_reveal {
         context.scroll_reveal = outer;

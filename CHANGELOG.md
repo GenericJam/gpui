@@ -88,6 +88,12 @@
   and a sidebar's `scroll` and bounds are read after the list has laid out its items in
   the frame, not before (when a scroll to an item near the end could still read past
   `max`).
+- Plain text reaches screen readers (#102): each text run is an accessibility node
+  (AccessKit static text: Text in UI Automation, a label in AT-SPI, static text on
+  macOS) while a screen reader is connected, so headings, status lines, field labels
+  and validation messages are read, as the inspector's `aria_snapshot` already showed
+  them. Text a button's, heading's or status's name already says isn't read twice, and
+  virtual list, tree and virtual collection items are named by their text.
 
 ## 0.2.0-carascan.1 - 2026-12-19
 

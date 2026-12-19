@@ -79,10 +79,8 @@ pub(crate) fn render_button_component(
     if node.compact {
         button = button.compact();
     }
-    button = button.label(node.label);
-    for child in node.children {
-        button = button.child(child.render(context));
-    }
+    let children = context.render_inside_control(&node.label, node.children);
+    button = button.label(node.label).children(children);
     if click_event.is_some()
         || clipboard_event.is_some()
         || clipboard_write_event.is_some()
@@ -167,10 +165,8 @@ pub(crate) fn render_checkbox_component(
         _ => checkbox,
     };
 
-    checkbox = checkbox.label(node.label);
-    for child in node.children {
-        checkbox = checkbox.child(child.render(context));
-    }
+    let children = context.render_inside_control(&node.label, node.children);
+    checkbox = checkbox.label(node.label).children(children);
     if let Some(event) = node.change {
         checkbox = checkbox.on_click(move |checked, _window, _cx| {
             let _ = push_event(

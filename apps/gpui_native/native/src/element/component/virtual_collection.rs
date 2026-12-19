@@ -267,6 +267,12 @@ fn render_variable_item(
         &runtime,
         window_id,
     );
+    // Named by the text inside it, as the inspector names it, while a screen reader is
+    // connected; the text runs it says then get no nodes of their own.
+    let name = window
+        .is_a11y_active()
+        .then(|| crate::element::content_text(&item.children))
+        .filter(|name| !name.is_empty());
     let children = {
         let mut item_context = ElementRenderContext {
             runtime: runtime.clone(),
@@ -281,6 +287,7 @@ fn render_variable_item(
             cx,
             radio_group: None,
             scroll_reveal: None,
+            said: name.clone(),
         };
         item.children
             .clone()
@@ -293,15 +300,18 @@ fn render_variable_item(
         .retain(|input_id, _entity| active_input_ids.contains(input_id));
     item_state.components.finish_render(window, cx);
 
-    apply_generated_render_styles(gpui::div(), item.style.clone())
+    let mut element = apply_generated_render_styles(gpui::div(), item.style.clone())
         .id(format!(
             "gpui-elixir-variable-item-{window_id}-{collection_id}-{}",
             item.id
         ))
         .role(Role::ListItem)
         .children(observer)
-        .children(children)
-        .into_any_element()
+        .children(children);
+    if let Some(name) = name {
+        element = element.aria_label(name);
+    }
+    element.into_any_element()
 }
 
 #[cfg(feature = "components")]

@@ -534,6 +534,7 @@ fn render_visible_rows(
                     cx,
                     radio_group: None,
                     scroll_reveal: None,
+                    said: None,
                 };
                 cell.render(&mut cell_context)
             };

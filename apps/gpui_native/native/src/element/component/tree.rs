@@ -327,6 +327,12 @@ fn render_visible(
             &runtime,
             window_id,
         );
+        // Named by the text inside it, as the inspector names it, while a screen reader is
+        // connected; the text runs it says then get no nodes of their own.
+        let name = window
+            .is_a11y_active()
+            .then(|| crate::element::content_text(&item.children))
+            .filter(|name| !name.is_empty());
         let children = {
             let mut item_context = ElementRenderContext {
                 runtime: runtime.clone(),
@@ -341,6 +347,7 @@ fn render_visible(
                 cx,
                 radio_group: None,
                 scroll_reveal: None,
+                said: name.clone(),
             };
             item.children
                 .into_iter()
@@ -355,6 +362,9 @@ fn render_visible(
             .aria_selected(selected)
             .children(observer)
             .children(children);
+        if let Some(name) = name {
+            element = element.aria_label(name);
+        }
         if let Some(position) = item.position {
             element = element.aria_position_in_set(position);
         }

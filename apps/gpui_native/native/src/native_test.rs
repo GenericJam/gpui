@@ -146,6 +146,10 @@ pub(crate) struct TestA11yNode {
     pub(crate) multiline: bool,
     /// `"polite"` or `"assertive"` on a live region itself.
     pub(crate) live: Option<String>,
+    /// The node's AccessKit id, which GPUI derives from the element's id path: the same
+    /// from frame to frame while the element stays where it is, and unique in the window.
+    /// (`GPUI.Test.Accessible` leaves it out; tests of node identity read it.)
+    pub(crate) node_id: u64,
 }
 
 #[cfg(feature = "native-test")]
@@ -319,6 +323,7 @@ fn push_accessibility_node(
             Some(Live::Assertive) => Some("assertive".to_string()),
             _ => None,
         },
+        node_id: node.locate().0 .0,
     });
     for child in node.children() {
         push_accessibility_node(child, Some(index), nodes);
