@@ -288,6 +288,8 @@ struct StreamState {
     decoding: Option<u64>,
     ready: Option<DecodedFrame>,
     current: Option<DecodedFrame>,
+    /// The newest frame a window took for a draw that isn't complete yet (`frame_shown`).
+    drawing: Option<u64>,
     /// The image each window drew last, freed from its texture atlas once it draws another.
     drawn: HashMap<u64, Arc<gpui::RenderImage>>,
     /// Windows that drew the stream since its last redraw request: the next ready frame
@@ -431,6 +433,7 @@ impl Stream {
                 width: size.width.0 as u32,
                 height: size.height.0 as u32,
             });
+            state.drawing = Some(frame.seq);
             state.current = Some(frame);
         }
         let Some(image) = state.current.as_ref().map(|frame| frame.image.clone()) else {
@@ -451,11 +454,13 @@ impl Stream {
     /// later one already is).
     fn frame_shown(&self, frame: ShownFrame) {
         let mut state = self.lock();
-        if state.stats.shown.is_some_and(|shown| shown >= frame.seq) {
-            return;
+        if state.drawing.is_some_and(|drawing| drawing <= frame.seq) {
+            state.drawing = None;
         }
-        state.stats.shown = Some(frame.seq);
-        (state.stats.width, state.stats.height) = (frame.width, frame.height);
+        if state.stats.shown.is_none_or(|shown| shown < frame.seq) {
+            state.stats.shown = Some(frame.seq);
+            (state.stats.width, state.stats.height) = (frame.width, frame.height);
+        }
         drop(state);
         self.changed.notify_all();
     }
@@ -511,12 +516,14 @@ impl Stream {
             if seq > state.next_seq {
                 return Err("unknown_frame".to_string());
             }
-            // The frame failed and nothing newer is on its way.
+            // The frame failed and nothing newer is on its way: none waiting, decoding,
+            // ready or in a window's draw.
             if let Some((failed, reason)) = &state.failure {
                 if *failed >= seq
                     && state.pending.is_none()
                     && state.decoding.is_none()
                     && state.ready.is_none()
+                    && state.drawing.is_none_or(|drawing| drawing < seq)
                 {
                     return Err(reason.clone());
                 }
@@ -555,8 +562,8 @@ fn render_image(width: u32, height: u32, bgra: Vec<u8>) -> Arc<gpui::RenderImage
 /// The image an `img` showing resource `id` draws in window `window_id`, if a stream by
 /// that id has a frame; `Some(None)` for an open stream without one yet. The image the
 /// window drew before is freed once this frame is on screen. A stream frame this draw is
-/// the first to draw is shown (`GPUI.Stream.await_presented/3`) once the draw is
-/// complete: the window's layout is then that of a frame showing it.
+/// the first to draw is shown (`GPUI.Stream.await_presented/3`) once GPUI's draw is
+/// complete: the window's layout and scene are then those of a frame showing it.
 pub(crate) fn frame_for_window(
     runtime: &SharedRuntime,
     id: &str,
@@ -581,8 +588,11 @@ pub(crate) fn frame_for_window(
             let _ = window.drop_image(previous);
         });
     }
-    // The draw renders, lays out, paints and presents in one update of the app: what it
-    // defers runs after all of that, before the next frame.
+    // A draw (render, layout, prepaint, paint) runs within one update of the app, and
+    // what it defers runs when that update ends: after the draw is complete. Whether the
+    // frame is presented by then depends on the draw (a frame request presents it in the
+    // same update; a window's first draw and draws during input dispatch present later),
+    // and the compositor puts it on screen after that.
     if let Some(first) = first {
         cx.defer(move |_cx| stream.frame_shown(first));
     }
@@ -933,6 +943,34 @@ mod tests {
         stream.frame_shown(later);
         stream.frame_shown(first);
         assert_eq!(stream.stats().shown, Some(2));
+    }
+
+    #[test]
+    fn a_frame_in_a_draw_is_waited_for_though_a_later_one_failed() {
+        let (stream, _commands) = stream();
+        push(&stream, 1);
+        decode(&stream);
+
+        // A window takes frame 1 for a draw; before the draw is complete, frame 2 fails
+        // to decode.
+        let first = stream.frame_for(4).first.unwrap();
+        let jpeg = layout(FrameFormat::Jpeg, 0, 0);
+        let failed = stream
+            .push(jpeg, FrameBytes::Owned(vec![0xFF, 0xD8, 0xFF, 0]))
+            .unwrap();
+        decode(&stream);
+
+        // Frame 1 is still on its way to the display: waiting for it isn't answered with
+        // frame 2's failure.
+        assert_eq!(stream.await_shown(1, Duration::ZERO), Err("timeout".into()));
+        stream.frame_shown(first);
+        assert!(stream.await_shown(1, Duration::ZERO).is_ok());
+
+        // Waiting for frame 2 is, now that nothing else is on its way.
+        assert_eq!(
+            stream.await_shown(failed, Duration::ZERO),
+            Err("invalid_jpeg".into())
+        );
     }
 
     #[test]
