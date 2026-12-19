@@ -54,6 +54,12 @@
 
 ### Added
 
+- `GPUI.Native.NIF` loads the carascan fork's precompiled NIFs, from GenericJam/gpui
+  releases, when the checksum manifest has this version's archive for the target and
+  variant (`-inspect` outside `MIX_ENV=prod`/`release`) and the native sources match
+  `native-sources.sha256`; a source checkout or `GPUI_BUILD_FROM_SOURCE=1` builds from
+  source. `GPUI.Native.NIF.precompiled/0` names the artifact it loaded. The upstream
+  v0.2.0 checksum manifest is gone: the fork has published no release yet.
 - The `native_build` NIF describes the loaded library: its `GPUI.Native.NIF` variant,
   cargo features and profile, the crate directory it was built in, the commit of the
   gpui checkout it was built in (`git describe --always --dirty`, passed in by

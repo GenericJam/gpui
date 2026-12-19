@@ -6,23 +6,28 @@ defmodule GPUI.Native.Target do
   `gpui_native` public API reference.
   """
 
-  @doc "Returns whether an Erlang system architecture has a published native archive."
-  @spec precompiled?(String.t()) :: boolean()
-  def precompiled?(architecture) when is_binary(architecture) do
+  @doc """
+  The Rust target triple of the published native archives for an Erlang system
+  architecture (`:erlang.system_info(:system_architecture)`), or `nil` when none is
+  published for it.
+  """
+  @spec triple(String.t()) :: String.t() | nil
+  def triple(architecture) when is_binary(architecture) do
     cond do
       String.contains?(architecture, "linux") ->
-        String.starts_with?(architecture, "x86_64-") and
-          String.ends_with?(architecture, "-linux-gnu") and
-          not String.contains?(architecture, "musl")
+        if String.starts_with?(architecture, "x86_64-") and
+             String.ends_with?(architecture, "-linux-gnu") and
+             not String.contains?(architecture, "musl"),
+           do: "x86_64-unknown-linux-gnu"
 
       String.contains?(architecture, "apple-darwin") ->
-        String.starts_with?(architecture, "aarch64-")
+        if String.starts_with?(architecture, "aarch64-"), do: "aarch64-apple-darwin"
 
       String.contains?(architecture, "windows") ->
-        String.starts_with?(architecture, "x86_64-")
+        if String.starts_with?(architecture, "x86_64-"), do: "x86_64-pc-windows-msvc"
 
       true ->
-        false
+        nil
     end
   end
 

@@ -4,6 +4,18 @@
 
 ### Added
 
+- Precompiled NIFs for the carascan fork (#41). Fork versions are `0.2.0-carascan.N`,
+  tagged `v<version>`; the tag's `precompiled-nif.yml` run publishes `vanilla`,
+  `gpui-component` and their `-inspect` development builds for x86-64 Linux, Apple
+  silicon and x86-64 Windows on GenericJam/gpui's release, with the checksum manifest and
+  `native-sources.sha256`. Hex and git dependencies load them (development builds the
+  `-inspect` ones) and build from source for `GPUI_BUILD_FROM_SOURCE=1`, a source
+  checkout (a `../gpui` path dependency), or when the release has no archive for the
+  version, target and variant or the native sources changed since it. A manual run with
+  `dry_run` builds the archives as workflow artifacts only. `mix gpui.doctor` reports a
+  precompiled NIF as such (its release instead of a stale-build warning), and the
+  inspector's `health.native.precompiled` names its release, target, variant, archive and
+  checksum.
 - Add the `gpui_dev` package with `mix gpui.server`: a local development server
   that agents connect to over MCP to launch, stop and restart GPUI apps, read their
   output, and drive and inspect their windows (screenshots arrive as images), plus

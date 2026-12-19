@@ -32,27 +32,50 @@ and the event loop never cross a Rust shared-library ABI.
 
 ## Consumer compilation
 
-On a supported precompiled target, compilation proceeds as follows:
+An application that depends on `gpui_native` as a Hex package or a git dependency
+(fetched into its `deps/`) loads a precompiled NIF when one is published for it, and
+compiles from source otherwise. With a precompiled NIF:
 
 1. Mix resolves `gpui_native` and its exact matching `gpui` release.
 2. `gpui` compiles the generated backend-neutral `GPUI.Native` facade.
 3. `gpui_native` reads the configured host at compile time.
-4. `RustlerPrecompiled` selects the host variant, NIF ABI, and target triple.
+4. `RustlerPrecompiled` selects the variant (the host, with `-inspect` for development
+   builds), NIF ABI, and target triple.
 5. It downloads the release archive, verifies its compressed SHA-256 against
    `checksum-Elixir.GPUI.Native.NIF.exs`, extracts it, and loads the NIF.
 6. No RustQ, Cargo, Rust compiler, Node runtime, or source checkout is required.
+
+`GPUI.Native.NIF` builds from source instead when any of these holds (for the last
+three, a dependency's build prints which):
+
+- `GPUI_BUILD_FROM_SOURCE=1` is set;
+- `gpui_native` is a source checkout: a git working tree outside the project's `deps/`,
+  as the repository itself or an application's path dependency on it (`../gpui`) is;
+- nothing is published for the machine (see the targets below) or the build
+  (`MIX_TARGET=native_test`, `MIX_ENV=e2e`, `ZED_HEADLESS=1`);
+- the checksum manifest has no archive for this version, target and variant (a version
+  that isn't released yet);
+- the native sources aren't the ones the release was built from: their digest differs
+  from `native-sources.sha256`, which the release publishes with the checksums. A git
+  dependency on a branch whose native code changed after the release builds from source
+  rather than load a library without its new NIFs.
+
+`mix gpui.doctor` says which one an application has (its Build section names a
+precompiled library's release), and the inspector's `health` reports a precompiled
+library's release, target, variant, archive and checksum.
 
 RustQ runs only in the source umbrella. Its generated Rust decoders and Elixir
 stubs/facade are committed before release.
 
 ## Development and production builds
 
-A source build for any `MIX_ENV` except `prod` and `release` adds the `inspect` cargo
+A build for any `MIX_ENV` except `prod` and `release` adds the `inspect` cargo
 feature: window capture for `GPUI.Inspector.screenshot/3`, which needs gpui's
 test-support features (they make gpui draw every change as it happens and track entity
-leaks). It is written to its own `priv/native/gpui_nif_<host>-inspect` library, so
-development and production builds don't overwrite each other. Production builds,
-releases and the precompiled archives leave the feature out. See the
+leaks). A source build writes it to its own `priv/native/gpui_nif_<host>-inspect`
+library, so development and production builds don't overwrite each other; releases
+publish it as its own archive (variant `<host>-inspect`), which development builds
+download. Production builds and releases leave the feature out. See the
 [inspector guide](../testing/inspector.md) for turning inspection on.
 
 ## Current platform status
@@ -204,26 +227,58 @@ that backend cannot open a platform window.
 
 ## Precompiled release flow
 
-The coordinated package tag `vVERSION` builds both host variants through
-`.github/workflows/precompiled-nif.yml`. Release archives include the host in
-the RustlerPrecompiled variant suffix: `--vanilla` or `--gpui-component`.
-Checksums cover compressed `.tar.gz` bytes.
+A fork version tag `v0.2.0-carascan.N` builds every variant through
+`.github/workflows/precompiled-nif.yml`: `vanilla`, `gpui-component`,
+`vanilla-inspect` and `gpui-component-inspect` for each target, named by the
+RustlerPrecompiled variant suffix (`--vanilla`, ...). Checksums cover compressed
+`.tar.gz` bytes. A manual run (`dry_run`, the default) builds and checks the same
+archives and keeps them as workflow artifacts, without attesting or publishing anything:
 
-The release sequence is:
+```bash
+gh workflow run precompiled-nif.yml -R GenericJam/gpui --ref BRANCH -f dry_run=true
+```
 
-1. run `mix ci` from the umbrella root;
-2. run native desktop ExUnit under Xvfb/Lavapipe on Linux;
-3. run `RUST_FONTCONFIG_DLOPEN=1 mix gpui.release.check`;
-4. tag the coordinated release and build both native hosts;
-5. attest and publish the GitHub release archives;
-6. generate `apps/gpui_native/checksum-Elixir.GPUI.Native.NIF.exs` from the
-   published bytes;
-7. validate a clean consumer with Cargo and Rust absent from `PATH`;
-8. publish `gpui`, then `gpui_components`, then `gpui_native` to Hex.
+### Fork releases
 
-The public packages initially use one coordinated version and exact sibling
-requirements. Package versions remain distinct from versioned presentation
-contracts such as `paint@1`.
+The fork's coordinated version is the upstream release it is based on, then
+`-carascan.N` (`0.2.0-carascan.1`), in the umbrella's and each app's `mix.exs`.
+`GPUI.Native.NIF` downloads from `https://github.com/GenericJam/gpui/releases/download/v<version>`.
+To publish one:
+
+1. on `carascan`, set the version (raise `N` past the last tag) in `mix.exs` and
+   `apps/*/mix.exs`, rename `CHANGELOG.md`'s `## Unreleased` to `## <version>` (the
+   release notes), commit and push;
+2. tag that commit and push the tag:
+   `git tag v<version> && git push origin v<version>`. The workflow checks the tag names
+   the version, builds, attests and publishes the 12 variant archives and the 3 default
+   (vanilla) ones on the release, then generates `checksum-Elixir.GPUI.Native.NIF.exs`
+   (`mix rustler_precompiled.download GPUI.Native.NIF --all --print`, from the
+   published bytes) and `native-sources.sha256` (`mix gpui.release.native_sources
+   --write`, the tagged sources) and attaches them to the release;
+3. commit both to `carascan` in a follow-up commit, not tagged:
+
+   ```bash
+   gh release download v<version> -R GenericJam/gpui -D apps/gpui_native --clobber \
+     -p checksum-Elixir.GPUI.Native.NIF.exs -p native-sources.sha256
+   git add apps/gpui_native/checksum-Elixir.GPUI.Native.NIF.exs apps/gpui_native/native-sources.sha256
+   git commit -m "Checksums for v<version>"
+   ```
+
+From that commit on, dependencies on `carascan` load the precompiled NIFs until the
+native sources change again. A tag is never moved or recreated: a broken release is
+abandoned for the next `N`.
+
+Upstream's release checks apply before tagging too:
+
+1. `mix ci` from the umbrella root;
+2. native desktop ExUnit under Xvfb/Lavapipe on Linux;
+3. `RUST_FONTCONFIG_DLOPEN=1 mix gpui.release.check`;
+
+and after the checksums are committed, a clean consumer with Cargo and Rust absent from
+`PATH` (`mix gpui.test.precompiled --host vanilla`). The fork publishes no Hex packages.
+
+The packages use one coordinated version and exact sibling requirements. Package
+versions remain distinct from versioned presentation contracts such as `paint@1`.
 
 ## Release validation
 

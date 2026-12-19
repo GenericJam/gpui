@@ -63,6 +63,7 @@ defmodule Mix.Tasks.Gpui.DoctorTest do
       native_dir: native_dir,
       nif_dir: nif_dir,
       native_status: fn -> {:loaded, :vanilla} end,
+      precompiled: fn -> nil end,
       native_host: :vanilla,
       app: :doctor_app,
       application_modules: fn :doctor_app -> {:ok, [WithIdentity]} end,
@@ -458,6 +459,55 @@ defmodule Mix.Tasks.Gpui.DoctorTest do
 
       assert [{:warn, "native library", "not built yet" <> _, "mix compile" <> _}] =
                checks(probes, "Build")
+    end
+
+    test "a precompiled release artifact is the library this build loads, not a stale one",
+         %{probes: probes, native_dir: native_dir, nif_dir: nif_dir} do
+      artifact =
+        "libgpui_nif-v0.2.0-carascan.1-nif-2.15-x86_64-unknown-linux-gnu--vanilla-inspect"
+
+      library = "#{artifact}.so"
+
+      loads =
+        "precompiled release 0.2.0-carascan.1 (x86_64-unknown-linux-gnu, vanilla-inspect); " <>
+          "this build loads it"
+
+      # Extracted with the release build's time, older than the checkout's sources.
+      hour_ago = System.os_time(:second) - 3600
+      File.touch!(Path.join(nif_dir, library), hour_ago)
+      File.touch!(Path.join(native_dir, "native/src/lib.rs"), hour_ago + 60)
+
+      precompiled =
+        Keyword.put(probes, :precompiled, fn ->
+          %{
+            version: "0.2.0-carascan.1",
+            target: "x86_64-unknown-linux-gnu",
+            variant: "vanilla-inspect",
+            artifact: "#{artifact}.so.tar.gz",
+            checksum: "sha256:abc"
+          }
+        end)
+
+      assert [
+               {:ok, "gpui_nif_vanilla-inspect.so", "present, built " <> _, nil},
+               {:ok, ^library, ^loads, nil},
+               {:ok, "loads", "GPUI.Native.NIF (vanilla host)", nil}
+             ] = checks(precompiled, "Build")
+
+      # Without cargo nothing fails: it is needed only to build from source.
+      no_cargo =
+        Keyword.merge(precompiled,
+          find_executable: fn _name -> nil end,
+          missing_build_tools: fn _opts -> "Install Rust with rustup." end
+        )
+
+      assert {:warn, "cargo", detail, _fix} = check(no_cargo, "Tools", "cargo")
+      assert detail =~ "this build uses a precompiled NIF"
+
+      File.rm!(Path.join(nif_dir, library))
+
+      assert {:warn, ^artifact, "not downloaded yet; this build loads it", "mix compile"} =
+               check(precompiled, "Build", artifact)
     end
   end
 

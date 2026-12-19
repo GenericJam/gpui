@@ -68,6 +68,17 @@ defmodule GPUI.Native.Backend do
   @doc "Describes the loaded native library: build variant, features, source, commit, path."
   def native_build, do: call(:native_build, [])
 
+  @doc """
+  The precompiled release artifact the backend loads (`version`, `target`, `variant`,
+  `artifact`, `checksum`; see `GPUI.Native.NIF.precompiled/0`), or `nil` when it was
+  built from source or has no native code.
+  """
+  @spec precompiled() :: map() | nil
+  def precompiled do
+    backend = module()
+    if available?() and function_exported?(backend, :precompiled, 0), do: backend.precompiled()
+  end
+
   @doc "Sets the process-global native application identity."
   def set_app_identity(identifier, name), do: call(:set_app_identity, [identifier, name])
 

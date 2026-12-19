@@ -120,6 +120,9 @@ defmodule Mix.Tasks.Gpui.Test.Precompiled do
         test "loads the selected precompiled host" do
           assert GPUI.Native.available?()
           assert GPUI.Native.Backend.host_info() == {:ok, unquote(host)}
+
+          assert %{artifact: _artifact, checksum: "sha256:" <> _} =
+                   GPUI.Native.Backend.precompiled()
         end
       end
     end

@@ -1,9 +1,22 @@
+# The carascan fork's precompiled NIFs: every published variant (`vanilla`,
+# `gpui-component` and their development `-inspect` builds) for each target, built from
+# the fork's sources. A `v<version>` tag of a fork version (`0.2.0-carascan.N`) publishes
+# them on its GitHub release with their checksum manifest; a manual run builds them as
+# workflow artifacts only. The publish procedure is in
+# apps/gpui/guides/deployment/native-builds.md, "Fork releases".
 name: Build precompiled NIFs
 
 on:
   push:
-    tags: ["v*"]
+    tags: ["v*-carascan.*"]
   workflow_dispatch:
+    inputs:
+      dry_run:
+        description: >-
+          Build and upload the archives as workflow artifacts only: no attestation, no
+          release, no checksum manifest. A run for a tag publishes only without it.
+        type: boolean
+        default: true
 
 permissions:
   contents: write
@@ -11,10 +24,14 @@ permissions:
   attestations: write
   artifact-metadata: write
 
+env:
+  # A tag push, or a manual run for a tag without `dry_run`.
+  PUBLISH: ${{ startsWith(github.ref, 'refs/tags/') && !inputs.dry_run }}
+
 jobs:
   build_release:
-    name: NIF 2.15 - ${{ matrix.target }} (${{ matrix.host }})
-    runs-on: ${{ matrix.os }}
+    name: NIF 2.15 - ${{ matrix.build.target }} (${{ matrix.variant.name }})
+    runs-on: ${{ matrix.build.os }}
     timeout-minutes: 60
     outputs:
       version: ${{ steps.version.outputs.version }}
@@ -22,37 +39,31 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
+        build:
           - target: x86_64-unknown-linux-gnu
             os: ubuntu-22.04
-            host: vanilla
-            cargo_features: vanilla-host
-          - target: x86_64-unknown-linux-gnu
-            os: ubuntu-22.04
-            host: gpui-component
-            cargo_features: gpui-component-host
           - target: aarch64-apple-darwin
-            os: macos-14
-            host: vanilla
-            cargo_features: vanilla-host
-          - target: aarch64-apple-darwin
-            os: macos-14
-            host: gpui-component
-            cargo_features: gpui-component-host
+            # macos-14 runners are gone ("configuration not supported").
+            os: macos-15
           - target: x86_64-pc-windows-msvc
             os: windows-2022
-            host: vanilla
+        # GPUI.Native.Precompiled.variants/0, with the cargo features GPUI.Native.NIF
+        # builds each with.
+        variant:
+          - name: vanilla
             cargo_features: vanilla-host
-          - target: x86_64-pc-windows-msvc
-            os: windows-2022
-            host: gpui-component
+          - name: gpui-component
             cargo_features: gpui-component-host
+          - name: vanilla-inspect
+            cargo_features: vanilla-host,inspect
+          - name: gpui-component-inspect
+            cargo_features: gpui-component-host,inspect
     steps:
       - uses: actions/checkout@v4
 
       - uses: dtolnay/rust-toolchain@1.95.0
         with:
-          target: ${{ matrix.target }}
+          target: ${{ matrix.build.target }}
 
       - name: Install native dependencies
         if: runner.os == 'Linux'
@@ -63,7 +74,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           prefix-key: rustler-precompiled
-          shared-key: ${{ matrix.target }}-2.15-${{ matrix.host }}
+          shared-key: ${{ matrix.build.target }}-2.15-${{ matrix.variant.name }}
 
       - name: Set up Elixir for release metadata
         uses: elixir-vibe/actions/setup-elixir@v1
@@ -78,23 +89,40 @@ jobs:
         working-directory: dev/release_tools
         run: mix gpui.release.version.show --package gpui_native --github-output
 
-      - name: Build host archive
+      - name: Check the tag names this version
+        if: env.PUBLISH == 'true'
+        shell: bash
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          if [ "$GITHUB_REF_NAME" != "v$VERSION" ] || [[ "$VERSION" != *-carascan.* ]]; then
+            echo "::error::tag $GITHUB_REF_NAME must be v<fork version>; gpui_native is $VERSION"
+            exit 1
+          fi
+
+      - name: Build variant archive
         id: build
         uses: philss/rustler-precompiled-action@v1.1.4
         env:
           RUST_FONTCONFIG_DLOPEN: "1"
+          # What the library reports as its build (`native_build`, the inspector's
+          # `health`), as GPUI.Native.NIF passes them to a source build.
+          GPUI_NIF_VARIANT: ${{ matrix.variant.name }}
+          GPUI_NIF_COMMIT: ${{ github.sha }}
         with:
           project-name: gpui_nif
           project-version: ${{ steps.version.outputs.version }}
           project-dir: .
-          target: ${{ matrix.target }}
+          # Empty, not false: the action reads its composite input "false" as true and
+          # installs cross (a Linux tarball, which Windows' tar can't extract).
+          use-cross: ""
+          target: ${{ matrix.build.target }}
           nif-version: "2.15"
-          use-cross: ${{ matrix.use-cross }}
-          variant: ${{ matrix.host }}
+          variant: ${{ matrix.variant.name }}
           cargo-args: >-
             --locked --manifest-path Cargo.toml
             --package gpui_nif --no-default-features
-            --features ${{ matrix.cargo_features }}
+            --features ${{ matrix.variant.cargo_features }}
 
       - name: Verify release archive
         working-directory: dev/release_tools
@@ -102,24 +130,26 @@ jobs:
           ARCHIVE: ${{ github.workspace }}/${{ steps.build.outputs.file-path }}
         run: >-
           mix gpui.release.archive.check
-          --target "${{ matrix.target }}"
-          --host "${{ matrix.host }}"
+          --target "${{ matrix.build.target }}"
+          --variant "${{ matrix.variant.name }}"
           --version "${{ steps.version.outputs.version }}"
 
-      - name: Attest host archive
-        if: ${{ !github.event.repository.private }}
+      - name: Attest variant archive
+        if: env.PUBLISH == 'true' && !github.event.repository.private
         uses: actions/attest@v4
         with:
           subject-path: ${{ steps.build.outputs.file-path }}
 
-      - name: Upload host archive
+      - name: Upload variant archive
         uses: actions/upload-artifact@v4
         with:
           name: ${{ steps.build.outputs.file-name }}
           path: ${{ steps.build.outputs.file-path }}
 
+      # RustlerPrecompiled also lists each target's archive without a variant suffix
+      # (`mix rustler_precompiled.download --all`): the vanilla release build.
       - name: Prepare default archive
-        if: matrix.host == 'vanilla'
+        if: matrix.variant.name == 'vanilla'
         shell: bash
         env:
           ARCHIVE: ${{ steps.build.outputs.file-path }}
@@ -129,7 +159,7 @@ jobs:
           cp "$ARCHIVE" "default-archives/${name/--vanilla/}"
 
       - name: Publish default archive
-        if: startsWith(github.ref, 'refs/tags/') && matrix.host == 'vanilla'
+        if: env.PUBLISH == 'true' && matrix.variant.name == 'vanilla'
         uses: softprops/action-gh-release@v2
         with:
           prerelease: ${{ steps.version.outputs.prerelease }}
@@ -137,8 +167,8 @@ jobs:
           tag_name: ${{ github.ref_name }}
           files: default-archives/*
 
-      - name: Publish host archive
-        if: startsWith(github.ref, 'refs/tags/')
+      - name: Publish variant archive
+        if: env.PUBLISH == 'true'
         uses: softprops/action-gh-release@v2
         with:
           prerelease: ${{ steps.version.outputs.prerelease }}
@@ -149,7 +179,7 @@ jobs:
 
   checksum:
     name: Generate RustlerPrecompiled checksums
-    if: startsWith(github.ref, 'refs/tags/')
+    if: startsWith(github.ref, 'refs/tags/') && !inputs.dry_run
     needs: build_release
     runs-on: ubuntu-22.04
     timeout-minutes: 30
@@ -183,11 +213,18 @@ jobs:
           mix rustler_precompiled.download GPUI.Native.NIF --all --print
           mv checksum-Elixir.GPUI.Native.NIF.exs apps/gpui_native/
 
+      # The tagged sources' digest: GPUI.Native.NIF loads these archives only for them.
+      - name: Record the native sources
+        working-directory: dev/release_tools
+        run: mix gpui.release.native_sources --write
+
       - name: Upload checksum manifest
         uses: actions/upload-artifact@v4
         with:
           name: rustler-precompiled-checksum
-          path: apps/gpui_native/checksum-Elixir.GPUI.Native.NIF.exs
+          path: |
+            apps/gpui_native/checksum-Elixir.GPUI.Native.NIF.exs
+            apps/gpui_native/native-sources.sha256
 
       - name: Prepare canonical release notes
         working-directory: dev/release_tools
@@ -205,4 +242,6 @@ jobs:
           prerelease: ${{ needs.build_release.outputs.prerelease }}
           make_latest: false
           body_path: release-notes.md
-          files: apps/gpui_native/checksum-Elixir.GPUI.Native.NIF.exs
+          files: |
+            apps/gpui_native/checksum-Elixir.GPUI.Native.NIF.exs
+            apps/gpui_native/native-sources.sha256

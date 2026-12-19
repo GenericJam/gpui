@@ -1,7 +1,10 @@
 defmodule GPUI.Umbrella.MixProject do
   use Mix.Project
 
-  @version "0.2.0"
+  # The carascan fork's coordinated version: the upstream release it is based on, then
+  # `-carascan.N`, raised for each fork release (tag `v<version>`; see
+  # apps/gpui/guides/deployment/native-builds.md, "Fork releases").
+  @version "0.2.0-carascan.1"
 
   def project do
     [

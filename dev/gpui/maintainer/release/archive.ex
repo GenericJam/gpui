@@ -1,26 +1,25 @@
 defmodule GPUI.Maintainer.Release.Archive do
-  @moduledoc "Validates one RustlerPrecompiled host archive and its native library."
+  @moduledoc "Validates one RustlerPrecompiled variant archive and its native library."
 
   @glibc_maximum {2, 35}
+  # psapi.dll: the process's memory for `perf` (src/perf.rs, GetProcessMemoryInfo).
   @windows_system_libraries ~w(
     advapi32.dll bcryptprimitives.dll combase.dll comctl32.dll d3d11.dll dcomp.dll
     dwrite.dll dwmapi.dll dxgi.dll gdi32.dll gdiplus.dll icuuc.dll imm32.dll
-    kernel32.dll ntdll.dll ole32.dll oleaut32.dll shell32.dll uiautomationcore.dll
-    user32.dll userenv.dll vcruntime140.dll winmm.dll
+    kernel32.dll ntdll.dll ole32.dll oleaut32.dll psapi.dll shell32.dll
+    uiautomationcore.dll user32.dll userenv.dll vcruntime140.dll winmm.dll
   )
-
-  @type host :: :vanilla | :gpui_component
 
   @spec check!(Path.t(), keyword()) :: :ok
   def check!(archive, options) do
     version = options |> Keyword.fetch!(:version) |> Version.parse!() |> to_string()
     target = Keyword.fetch!(options, :target)
-    host = Keyword.fetch!(options, :host)
+    variant = Keyword.fetch!(options, :variant)
     tools = Keyword.get(options, :tools, %{})
 
     unless File.regular?(archive), do: Mix.raise("native archive does not exist: #{archive}")
 
-    expected = archive_name(version, target, host)
+    expected = archive_name(version, target, variant)
 
     if Path.basename(archive) != expected do
       Mix.raise("native archive name must be #{expected}, got #{Path.basename(archive)}")
@@ -33,11 +32,18 @@ defmodule GPUI.Maintainer.Release.Archive do
     end)
   end
 
-  @spec archive_name(String.t(), String.t(), host()) :: String.t()
-  def archive_name(version, target, host) do
-    {prefix, extension} = library_name_parts(target)
-    variant = if host == :gpui_component, do: "gpui-component", else: "vanilla"
-    "#{prefix}gpui_nif-v#{version}-nif-2.15-#{target}--#{variant}.#{extension}.tar.gz"
+  @doc """
+  The archive name of one published variant (`GPUI.Native.Precompiled.variants/0`),
+  as `GPUI.Native.NIF` downloads it.
+  """
+  @spec archive_name(String.t(), String.t(), String.t()) :: String.t()
+  def archive_name(version, target, variant) do
+    _supported = library_name_parts(target)
+
+    unless variant in GPUI.Native.Precompiled.variants(),
+      do: Mix.raise("unsupported native variant: #{variant}")
+
+    GPUI.Native.Precompiled.artifact(version, target, variant)
   end
 
   defp check_platform!(archive, library, "x86_64-unknown-linux-gnu", tools) do

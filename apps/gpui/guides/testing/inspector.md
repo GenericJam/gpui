@@ -205,10 +205,11 @@ Two switches, both meant for development only:
 
 1. **A development build of the native library.** Any `MIX_ENV` except `prod` and
    `release` builds it with window capture (gpui's test-support features), into its own
-   `priv/native/gpui_nif_*-inspect` library next to the production one. That is what
-   `mix run`, `iex -S mix` and `mix test` give you; nothing to configure. A production
-   build (`MIX_ENV=prod`, a release, a precompiled archive) leaves capture out:
-   everything below still works there except `screenshot` and the live view.
+   `priv/native/gpui_nif_*-inspect` library next to the production one (a precompiled
+   install downloads the `-inspect` release archive). That is what `mix run`,
+   `iex -S mix` and `mix test` give you; nothing to configure. A production build
+   (`MIX_ENV=prod`, a release) leaves capture out: everything below still works there
+   except `screenshot` and the live view.
 2. **Inspection at run time:** `GPUI_INSPECT=1`, or for every development run
    `config :gpui, inspect: true` in `config/dev.exs`. Never turn it on in production:
    the endpoint runs `eval`.
@@ -394,7 +395,9 @@ page behind it doesn't take input: an action aimed there fails, naming the dialo
   uncommitted changes; `nil` when unknown), the `path` the operating system loaded it
   from and `built_at` (that file's time when it loaded: a rebuild while the app runs
   doesn't change it). With a main checkout and a worktree both built and running, it says
-  which one an app runs.
+  which one an app runs. `precompiled` is `nil` for a source build; for a downloaded
+  precompiled release it names the release `version`, the Rust `target`, the `variant`,
+  the `artifact` (archive) and its `checksum`, and `commit` is the release's commit.
 - `windows`: each window's id, title, size, platform, screen bounds, scale and focus, and
   what the operating system knows it by: `handle` (the `HWND`, X11 window, Wayland
   surface or `NSView`, in hex), the process's `pid`, `dpi` (Windows: the window's;

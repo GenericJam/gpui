@@ -8,8 +8,9 @@ use crate::*;
 /// The loaded library's build, as the `native_build` NIF returns it.
 #[derive(Clone, Debug, NifMap)]
 pub(crate) struct NativeBuild {
-    /// `GPUI.Native.NIF`'s name for the build (`gpui-component-inspect`, `vanilla`, ...);
-    /// `nil` for a library cargo built without it (a precompiled artifact, `cargo test`).
+    /// `GPUI.Native.NIF`'s name for the build (`gpui-component-inspect`, `vanilla`, ...),
+    /// passed in by `GPUI.Native.NIF` or the precompiled-NIF workflow; `nil` for a library
+    /// cargo built without it (`cargo test`).
     pub(crate) variant: Option<String>,
     /// The cargo features it was compiled with.
     pub(crate) features: Vec<String>,
@@ -17,9 +18,9 @@ pub(crate) struct NativeBuild {
     pub(crate) profile: String,
     /// The crate's directory when it was built: which checkout it came from.
     pub(crate) source: String,
-    /// The checkout's `git describe --always --dirty` when `GPUI.Native.NIF` built it;
-    /// `nil` when unknown (no git, a repository that doesn't track the crate, built
-    /// without it).
+    /// The checkout's `git describe --always --dirty` when `GPUI.Native.NIF` built it, or
+    /// the release commit for a precompiled artifact; `nil` when unknown (no git, a
+    /// repository that doesn't track the crate, built without it).
     pub(crate) commit: Option<String>,
     /// The file the library was loaded from, as the operating system reported it then.
     pub(crate) path: Option<String>,

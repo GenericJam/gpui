@@ -18,7 +18,9 @@ defmodule GPUI.Inspector.Diagnostics do
   (`nil` without one): its `variant` (`GPUI.Native.NIF`'s build name, e.g.
   `gpui-component-inspect`), cargo `features`, `profile`, the `source` checkout it was
   built in and its `commit` then (`nil` when unknown), the `path` the operating system
-  loaded it from and `built_at` (that file's modification time).
+  loaded it from, `built_at` (that file's modification time) and `precompiled`: for a
+  precompiled release artifact its `version`, Rust `target`, `variant`, `artifact` (the
+  archive's name) and `checksum`, `nil` for a build from source.
   """
   @spec health(GenServer.server()) :: map()
   def health(runtime) do
@@ -53,6 +55,7 @@ defmodule GPUI.Inspector.Diagnostics do
         build
         |> Map.delete(:modified)
         |> Map.put(:built_at, modified && DateTime.to_iso8601(DateTime.from_unix!(modified)))
+        |> Map.put(:precompiled, GPUI.Native.Backend.precompiled())
 
       _unavailable ->
         nil

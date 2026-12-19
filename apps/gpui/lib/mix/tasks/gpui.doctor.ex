@@ -17,8 +17,9 @@ defmodule Mix.Tasks.Gpui.Doctor do
     2. **Repository** — in a git checkout, whether files are checked out with CRLF line
        endings (`core.autocrlf`), which `mix format --check-formatted` and generated-file
        checks report as changes; on Windows, whether Developer Mode is on (information).
-    3. **Build** — the `gpui_native` libraries in `_build`, whether one is older than the
-       native sources, and whether it loads.
+    3. **Build** — the `gpui_native` libraries in `_build` (a source build's or a
+       downloaded precompiled release's), whether the one this build loads is older than
+       the native sources (source builds), and whether it loads.
     4. **Project** — the application module (`use GPUI.Application`), its identity and its
        icon, `priv/branding/icon.png`, checked as `mix gpui.icon` checks it.
 
@@ -62,9 +63,11 @@ defmodule Mix.Tasks.Gpui.Doctor do
   # `:missing_build_tools` (`nil` when gpui_native isn't compiled), `:root` (the project
   # directory), `:native_dir` (`gpui_native`'s directory, `nil` when it isn't a
   # dependency), `:nif_dir` (its `priv/native` in `_build`), `:native_status`
-  # (`{:loaded, host}`, `:not_compiled` or `:not_loaded`), `:native_build` (`:source`,
-  # `:skipped` or `:precompiled`; see `native_build/1`), `:native_host` (the configured
-  # host), `:app` (`nil` in an umbrella), `:application_modules`
+  # (`{:loaded, host}`, `:not_compiled` or `:not_loaded`), `:precompiled`
+  # (`GPUI.Native.Backend.precompiled/0`: the precompiled artifact loaded, or `nil`),
+  # `:native_build` (`:source`, `:skipped` or `:precompiled`; see `native_build/1`),
+  # `:native_host` (the configured host), `:app` (`nil` in an umbrella),
+  # `:application_modules`
   # (`GPUI.Application.modules/1`: the app's `GPUI.Application` modules or
   # `:not_compiled`), `:icon_files` (`GPUI.Application.Icon.files/2`), `:decode_icon`
   # (`GPUI.Native.Backend.check_app_icon/1`) and `:check_icon` (`mix gpui.icon`'s check).
@@ -139,6 +142,7 @@ defmodule Mix.Tasks.Gpui.Doctor do
       Path.join([Mix.Project.build_path(), "lib", "gpui_native", "priv", "native"])
     end)
     |> Map.put_new(:native_status, &native_status/0)
+    |> Map.put_new(:precompiled, &GPUI.Native.Backend.precompiled/0)
     |> Map.put_new_lazy(:native_host, fn ->
       Keyword.get(Application.get_env(:gpui_native, GPUI.Native, []), :host, :vanilla)
     end)
@@ -149,12 +153,17 @@ defmodule Mix.Tasks.Gpui.Doctor do
     |> Map.put_new(:check_icon, &Mix.Tasks.Gpui.Icon.check/1)
   end
 
-  # How this build gets its NIF: built from source, or not at all (`build_native: false`
-  # or `GPUI_SKIP_NATIVE=1`, so GPUI.Native.NIF has no native code). Precompiled NIFs
-  # (#41) are `:precompiled`: the build tools are then needed only to build from source.
+  # How this build gets its NIF: built from source, downloaded as a precompiled release
+  # artifact (`GPUI.Native.NIF.precompiled/0`; the build tools are then needed only to
+  # build from source), or not at all (`build_native: false` or `GPUI_SKIP_NATIVE=1`, so
+  # GPUI.Native.NIF has no native code).
   defp native_build(probes) do
     Map.get_lazy(probes, :native_build, fn ->
-      if probes.native_status.() == :not_compiled, do: :skipped, else: :source
+      cond do
+        probes.native_status.() == :not_compiled -> :skipped
+        probes.precompiled.() -> :precompiled
+        true -> :source
+      end
     end)
   end
 
@@ -548,11 +557,27 @@ defmodule Mix.Tasks.Gpui.Doctor do
         ]
 
       libraries ->
-        newest = newest_source(Path.join(probes.native_dir, "native"))
-        loaded = if native_build(probes) == :source, do: "gpui_nif_#{nif_variant(probes)}"
+        {loaded, newest} = loaded_library(probes)
 
         Enum.map(libraries, &library_check(&1, loaded, newest, probes)) ++
-          unbuilt(libraries, loaded) ++ [load_check(probes)]
+          unbuilt(libraries, loaded, probes) ++ [load_check(probes)]
+    end
+  end
+
+  # The library this build loads (its name without the extension) and the newest native
+  # source it is compared with: a source build's `gpui_nif_<variant>` against the crate's
+  # sources; a precompiled release artifact, built elsewhere from the release's sources,
+  # against none.
+  defp loaded_library(probes) do
+    case {native_build(probes), probes.precompiled.()} do
+      {:source, _precompiled} ->
+        {"gpui_nif_#{nif_variant(probes)}", newest_source(Path.join(probes.native_dir, "native"))}
+
+      {:precompiled, %{artifact: artifact}} ->
+        {artifact |> String.replace_suffix(".tar.gz", "") |> Path.rootname(), {nil, nil}}
+
+      _none ->
+        {nil, {nil, nil}}
     end
   end
 
@@ -581,10 +606,13 @@ defmodule Mix.Tasks.Gpui.Doctor do
   defp native_host(%{env: env, native_host: host}),
     do: env.("GPUI_NATIVE_HOST") || to_string(host)
 
+  # Source builds' `gpui_nif_<variant>` and RustlerPrecompiled's
+  # `[lib]gpui_nif-v<version>-nif-<nif>-<target>--<variant>`; not Rustler's own copy,
+  # `gpui_nif`, which the source build renames per variant.
   defp libraries(nif_dir) do
     case File.ls(nif_dir) do
       {:ok, names} ->
-        for name <- Enum.sort(names), name =~ ~r/^gpui_nif_.+\.(dll|so)$/ do
+        for name <- Enum.sort(names), name =~ ~r/^(lib)?gpui_nif[_-].+\.(dll|so)$/ do
           {name, File.stat!(Path.join(nif_dir, name), time: :local).mtime}
         end
 
@@ -606,24 +634,40 @@ defmodule Mix.Tasks.Gpui.Doctor do
     end
   end
 
-  defp library_check({name, built}, loaded, _newest, _probes) do
+  defp library_check({name, built}, loaded, _newest, probes) do
     if Path.rootname(name) == loaded,
-      do: {:ok, name, "built #{format_time(built)}; this build loads it", nil},
+      do: {:ok, name, "#{origin(built, probes)}; this build loads it", nil},
       else: other_library(name, built)
+  end
+
+  defp origin(built, probes) do
+    with :precompiled <- native_build(probes),
+         %{version: version, target: target, variant: variant} <- probes.precompiled.() do
+      "precompiled release #{version} (#{target}, #{variant})"
+    else
+      _source -> "built #{format_time(built)}"
+    end
   end
 
   defp other_library(name, built),
     do: {:ok, name, "present, built #{format_time(built)}; another build's library", nil}
 
-  defp unbuilt(_libraries, nil = _loaded), do: []
+  defp unbuilt(_libraries, nil = _loaded, _probes), do: []
 
-  defp unbuilt(libraries, loaded) do
-    if Enum.any?(libraries, fn {name, _built} -> Path.rootname(name) == loaded end),
-      do: [],
-      else: [
-        {:warn, loaded, "not built yet; this build loads it",
-         "mix compile   (builds it; several minutes)"}
-      ]
+  defp unbuilt(libraries, loaded, probes) do
+    cond do
+      Enum.any?(libraries, fn {name, _built} -> Path.rootname(name) == loaded end) ->
+        []
+
+      native_build(probes) == :precompiled ->
+        [{:warn, loaded, "not downloaded yet; this build loads it", "mix compile"}]
+
+      true ->
+        [
+          {:warn, loaded, "not built yet; this build loads it",
+           "mix compile   (builds it; several minutes)"}
+        ]
+    end
   end
 
   defp format_time(datetime), do: datetime |> NaiveDateTime.from_erl!() |> to_string()

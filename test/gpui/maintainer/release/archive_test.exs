@@ -4,18 +4,18 @@ defmodule GPUI.Maintainer.Release.ArchiveTest do
   alias GPUI.Maintainer.Release.Archive
 
   test "derives exact RustlerPrecompiled names for each platform" do
-    assert Archive.archive_name("0.2.0-rc.2", "x86_64-unknown-linux-gnu", :vanilla) ==
+    assert Archive.archive_name("0.2.0-rc.2", "x86_64-unknown-linux-gnu", "vanilla") ==
              "libgpui_nif-v0.2.0-rc.2-nif-2.15-x86_64-unknown-linux-gnu--vanilla.so.tar.gz"
 
-    assert Archive.archive_name("0.2.0-rc.2", "aarch64-apple-darwin", :gpui_component) ==
+    assert Archive.archive_name("0.2.0-rc.2", "aarch64-apple-darwin", "gpui-component") ==
              "libgpui_nif-v0.2.0-rc.2-nif-2.15-aarch64-apple-darwin--gpui-component.so.tar.gz"
 
-    assert Archive.archive_name("0.2.0-rc.2", "x86_64-pc-windows-msvc", :vanilla) ==
-             "gpui_nif-v0.2.0-rc.2-nif-2.15-x86_64-pc-windows-msvc--vanilla.dll.tar.gz"
+    assert Archive.archive_name("0.2.0-rc.2", "x86_64-pc-windows-msvc", "vanilla-inspect") ==
+             "gpui_nif-v0.2.0-rc.2-nif-2.15-x86_64-pc-windows-msvc--vanilla-inspect.dll.tar.gz"
   end
 
   test "validates Linux archive architecture and GLIBC ceiling" do
-    archive = archive!("0.2.0-rc.2", "x86_64-unknown-linux-gnu", :vanilla, "native")
+    archive = archive!("0.2.0-rc.2", "x86_64-unknown-linux-gnu", "vanilla", "native")
     on_exit(fn -> File.rm_rf!(Path.dirname(archive)) end)
 
     objdump = executable!("objdump", "#!/bin/sh\necho '000 GLIBC_2.35'\n")
@@ -25,13 +25,13 @@ defmodule GPUI.Maintainer.Release.ArchiveTest do
              Archive.check!(archive,
                version: "0.2.0-rc.2",
                target: "x86_64-unknown-linux-gnu",
-               host: :vanilla,
+               variant: "vanilla",
                tools: %{objdump: objdump, file: file}
              )
   end
 
   test "validates macOS system linkage" do
-    archive = archive!("0.2.0-rc.2", "aarch64-apple-darwin", :gpui_component, "native")
+    archive = archive!("0.2.0-rc.2", "aarch64-apple-darwin", "gpui-component", "native")
     on_exit(fn -> File.rm_rf!(Path.dirname(archive)) end)
 
     file =
@@ -52,13 +52,13 @@ defmodule GPUI.Maintainer.Release.ArchiveTest do
              Archive.check!(archive,
                version: "0.2.0-rc.2",
                target: "aarch64-apple-darwin",
-               host: :gpui_component,
+               variant: "gpui-component",
                tools: %{file: file, otool: otool}
              )
   end
 
   test "validates Windows PE architecture and system dependencies" do
-    archive = archive!("0.2.0-rc.2", "x86_64-pc-windows-msvc", :vanilla, "native")
+    archive = archive!("0.2.0-rc.2", "x86_64-pc-windows-msvc", "vanilla", "native")
     on_exit(fn -> File.rm_rf!(Path.dirname(archive)) end)
 
     dumpbin =
@@ -66,7 +66,7 @@ defmodule GPUI.Maintainer.Release.ArchiveTest do
       #!/bin/sh
       case "$1" in
         /headers) echo '8664 machine (x64)' ;;
-        /dependents) printf 'kernel32.dll\\nVCRUNTIME140.dll\\napi-ms-win-crt-runtime-l1-1-0.dll\\n' ;;
+        /dependents) printf 'kernel32.dll\\nVCRUNTIME140.dll\\nPSAPI.DLL\\napi-ms-win-crt-runtime-l1-1-0.dll\\n' ;;
       esac
       """)
 
@@ -74,14 +74,14 @@ defmodule GPUI.Maintainer.Release.ArchiveTest do
              Archive.check!(archive,
                version: "0.2.0-rc.2",
                target: "x86_64-pc-windows-msvc",
-               host: :vanilla,
+               variant: "vanilla",
                tools: %{dumpbin: dumpbin}
              )
   end
 
-  defp archive!(version, target, host, contents) do
+  defp archive!(version, target, variant, contents) do
     directory = temp_dir!("archive")
-    name = Archive.archive_name(version, target, host)
+    name = Archive.archive_name(version, target, variant)
     extension = name |> String.trim_trailing(".tar.gz") |> Path.extname()
     library = Path.join(directory, "gpui_nif#{extension}")
     File.write!(library, contents)

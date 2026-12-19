@@ -200,16 +200,20 @@ mix ci
 
 ## Precompiled release invariants
 
+- Fork releases are tagged `v<upstream version>-carascan.N`, the coordinated version in
+  every `mix.exs`; `GPUI.Native.NIF` downloads them from GenericJam/gpui releases. Steps:
+  `apps/gpui/guides/deployment/native-builds.md`, "Fork releases".
 - A release tag is immutable. Never delete, recreate, move, or force-push a
   release tag.
 - The tag points to the validated release source commit before generated
   RustlerPrecompiled checksums are committed.
-- The tagged workflow builds and publishes both complete native hosts:
-  `vanilla` and `gpui-component`.
-- Generate `checksum-Elixir.GPUI.Native.NIF.exs` only after both tagged archives
+- The tagged workflow builds and publishes every variant: `vanilla`,
+  `gpui-component` and their `-inspect` development builds.
+- Generate `checksum-Elixir.GPUI.Native.NIF.exs` only after the tagged archives
   have been published successfully.
-- Commit the checksum manifest as a follow-up commit on `main`. Do not retag
-  that commit; it does not need a release tag.
+- Commit the checksum manifest and `native-sources.sha256` (both release assets) as a
+  follow-up commit on `carascan`. Do not retag that commit; it does not need a release
+  tag. Precompiled NIFs load only while the native sources match that digest.
 - Generate the manifest with the official
   `mix rustler_precompiled.download GPUI.Native.NIF --all --print` flow. If that
   command fails, stop and fix the package compilation or metadata path; do not

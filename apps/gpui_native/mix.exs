@@ -1,7 +1,8 @@
 defmodule GPUI.Native.MixProject do
   use Mix.Project
 
-  @version "0.2.0"
+  # The precompiled NIFs' version too: GPUI.Native.NIF downloads release v<version>.
+  @version "0.2.0-carascan.1"
   @source_url "https://github.com/elixir-crab/gpui"
   @umbrella_root __DIR__ |> Path.dirname() |> Path.dirname()
   # False when the package is fetched as a dependency (parent directory is not `apps`).
@@ -97,12 +98,12 @@ defmodule GPUI.Native.MixProject do
   end
 
   defp package do
-    files = ~w(lib native mix.exs README.md CHANGELOG.md LICENSE)
-
+    # The release's checksum manifest and native sources' digest, once it has them.
     files =
-      if File.exists?("checksum-Elixir.GPUI.Native.NIF.exs"),
-        do: ["checksum-Elixir.GPUI.Native.NIF.exs" | files],
-        else: files
+      Enum.filter(
+        ["checksum-Elixir.GPUI.Native.NIF.exs", "native-sources.sha256"],
+        &File.exists?/1
+      ) ++ ~w(lib native mix.exs README.md CHANGELOG.md LICENSE)
 
     [
       name: "gpui_native",

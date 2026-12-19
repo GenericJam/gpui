@@ -1168,7 +1168,8 @@ defmodule GPUI.Inspector.Server do
       description:
         "Whether runtime, session and display are alive, their queues and memory, logged errors and " <>
           "warnings, and whether the display is in step; native: the native library loaded " <>
-          "(variant, features, profile, source checkout, commit, path, built_at).",
+          "(variant, features, profile, source checkout, commit, path, built_at, and for a " <>
+          "precompiled release its version, target, artifact and checksum).",
       args: %{}
     },
     %{

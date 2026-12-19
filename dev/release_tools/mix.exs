@@ -28,12 +28,16 @@ defmodule GPUI.ReleaseTools.MixProject do
       elixirc_paths: [
         Path.join(@maintainer_root, "release"),
         Path.join(@maintainer_root, "paths.ex"),
+        Path.join(@workspace_root, "apps/gpui_native/lib/gpui/native/precompiled.ex"),
         Path.join(@release_tasks_root, "archive"),
         Path.join(@release_tasks_root, "changelog"),
         Path.join(@release_tasks_root, "glibc"),
+        Path.join(@release_tasks_root, "native_sources.ex"),
         Path.join(@release_tasks_root, "version")
       ],
       deps: []
     ]
   end
+
+  def application, do: [extra_applications: [:crypto]]
 end
