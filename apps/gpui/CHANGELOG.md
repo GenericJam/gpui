@@ -91,7 +91,12 @@
   each rendered view bound against those it handled, elements with handlers never acted
   on and view modules never rendered, since a named start, with optional Erlang `:cover`
   line coverage of the app's modules. Traces write it to `coverage.json`; `mix
-  gpui.inspect coverage start|stop [NAME] [--cover] [--out FILE]`. (#61)
+  gpui.inspect coverage start|stop [NAME] [--cover] [--out FILE]`. (#61) With `cover`,
+  the modules stay cover-compiled until the app stops (stopping a collection never
+  unloads code a process may run, nor stops a `:cover` already running, such as
+  `mix test --cover`'s); collections with `cover` run side by side and restart, each
+  counting the lines that ran since its start. A view keeps at most 1000 distinct
+  elements and bound events (`capped`). (#96)
 - `GPUI.Inspector.minimize/2`, `restore/2`, `maximize/2`, `unmaximize/2`,
   `fullscreen/3` and `move_window/3` (and on the endpoint, `mix gpui.inspect`): the
   window's state changed through the platform window, waiting until the window system

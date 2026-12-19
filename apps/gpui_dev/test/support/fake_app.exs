@@ -3,6 +3,8 @@
 # `eval` stops the VM (what the dev server asks for to stop an app); with
 # FAKE_APP_SIGNAL_GROUP=1 it first sends SIGTERM to its whole process group, as some
 # teardown code does. `echo` returns its arguments; `getenv` an environment variable.
+# `coverage` start/stop collects the names of the flows run in between: each a handled
+# event of a view "Fake.View" in the report.
 
 {:ok, socket} =
   :gen_tcp.listen(0, [:binary, packet: :line, active: false, reuseaddr: true, ip: {127, 0, 0, 1}])
@@ -52,12 +54,34 @@ defmodule FakeApp do
   def reply(%{"token" => token, "cmd" => "getenv", "args" => %{"name" => name}}, token),
     do: %{ok: true, result: %{value: System.get_env(name)}}
 
+  def reply(%{"token" => token, "cmd" => "coverage", "args" => %{"start" => name}}, token) do
+    :persistent_term.put(:fake_coverage, [])
+    %{ok: true, result: %{name: name, cover: false}}
+  end
+
+  def reply(%{"token" => token, "cmd" => "coverage", "args" => %{"stop" => name}}, token) do
+    case :persistent_term.get(:fake_coverage, nil) do
+      nil ->
+        %{ok: false, error: "no coverage collection #{inspect(name)}"}
+
+      flows ->
+        :persistent_term.erase(:fake_coverage)
+        %{ok: true, result: coverage_report(name, Enum.reverse(flows))}
+    end
+  end
+
   # `run_flow` as GPUI.Inspector.Server answers it. A step fails when its args carry
   # "fake_error" (always) or "fake_error_once" (the first time this app sees it), or
-  # "fake_headless" while GPUI_HEADLESS isn't 1; "fake_log_error" fails the health check.
-  # A trace directory gets a trace.jsonl.
+  # "fake_headless" while GPUI_HEADLESS isn't 1; "fake_log_error" fails the health check;
+  # "fake_crash" stops the app before it answers. A trace directory gets a trace.jsonl.
   def reply(%{"token" => token, "cmd" => "run_flow", "args" => args}, token) do
     steps = args["steps"]
+    if Enum.any?(steps, &(&1["args"]["fake_crash"] == true)), do: System.halt(3)
+
+    case :persistent_term.get(:fake_coverage, nil) do
+      nil -> :ok
+      flows -> :persistent_term.put(:fake_coverage, [args["name"] | flows])
+    end
 
     if dir = args["trace"] do
       File.mkdir_p!(dir)
@@ -95,6 +119,28 @@ defmodule FakeApp do
   end
 
   def reply(_request, _token), do: %{ok: false, error: "unknown command"}
+
+  def coverage_report(name, flows) do
+    %{
+      name: name,
+      started_at: DateTime.to_iso8601(DateTime.utc_now()),
+      elapsed_ms: 1,
+      ended: nil,
+      instances: 1,
+      known_views: ["Fake.View"],
+      views: [
+        %{
+          module: "Fake.View",
+          windows: [],
+          elements: [],
+          events:
+            for flow <- flows do
+              %{event: flow, bindings: ["click"], handled: 1, types: ["click"], errors: 0}
+            end
+        }
+      ]
+    }
+  end
 
   def fake_error(%{"fake_error" => error}), do: error
 

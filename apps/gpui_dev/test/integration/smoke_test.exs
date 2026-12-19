@@ -56,6 +56,14 @@ defmodule Mix.Tasks.Gpui.SmokeTest do
     xml
   end
 
+  defp coverage!(tmp),
+    do: Path.join([tmp, "artifacts", "coverage.json"]) |> File.read!() |> JSON.decode!()
+
+  # The fake app's coverage: each flow it ran while collecting is a handled event.
+  defp covered_flows(report) do
+    for %{"events" => events} <- report["views"], %{"event" => flow} <- events, do: flow
+  end
+
   defp attr(xml, xpath), do: xpath |> String.to_charlist() |> :xmerl_xpath.string(xml)
 
   defp value([{:xmlAttribute, _, _, _, _, _, _, _, value, _}]), do: to_string(value)
@@ -185,10 +193,32 @@ defmodule Mix.Tasks.Gpui.SmokeTest do
     for job <- 1..2,
         do: assert(File.dir?(Path.join([tmp, "artifacts", "jobs", "#{job}", "data"])))
 
+    # Both instances' coverage, merged.
+    report = coverage!(tmp)
+    assert report["instances"] == 2
+    assert Enum.sort(covered_flows(report)) == ~w(a b c d)
+
     flow!(flows, "e", [%{cmd: "click", args: %{target: "x", fake_error: "broke"}}])
     error = assert_raise Mix.Error, fn -> smoke(["--jobs", "2", flows], tmp) end
     assert error.message =~ ~s(e: step 1 (click)
     refute error.message =~ "a:"
+  end
+
+  test "an app restarted after it died collects coverage for the flows after it",
+       %{tmp: tmp, flows: flows} do
+    flow!(flows, "a_crash", [%{cmd: "settle", args: %{fake_crash: true}}])
+    for name <- ~w(b_after c_after), do: flow!(flows, name, [%{cmd: "settle", args: %{}}])
+
+    assert_raise Mix.Error, ~r/a_crash/, fn -> smoke([flows], tmp) end
+    out = output()
+    assert out =~ "restarting it"
+    refute out =~ "coverage not collected"
+
+    report = coverage!(tmp)
+    assert report["instances"] == 1
+    # What the instance that died collected died with it.
+    assert "c_after" in covered_flows(report)
+    refute "a_crash" in covered_flows(report)
   end
 
   test "drives an app that is already running, leaving it running", %{tmp: tmp, flows: flows} do
@@ -211,12 +241,18 @@ defmodule Mix.Tasks.Gpui.SmokeTest do
 
     on_exit(fn -> FakeInspector.stop(fake) end)
     flow = flow!(flows, "attached", [%{cmd: "settle", args: %{}}])
+    # A previous run's report, where this run's would go.
+    stale = Path.join([tmp, "artifacts", "coverage.json"])
+    File.mkdir_p!(Path.dirname(stale))
+    File.write!(stale, ~s({"summary_line": "stale"}))
 
     Mix.Tasks.Gpui.Smoke.run([
       "--endpoint",
       fake.file,
       "--no-health",
       "--update-screenshots",
+      "--artifacts-dir",
+      Path.join(tmp, "artifacts"),
       flow
     ])
 
@@ -224,8 +260,11 @@ defmodule Mix.Tasks.Gpui.SmokeTest do
                      %{"health" => false, "name" => "attached", "update_screenshots" => true}}
 
     refute_received {:inspector_request, "eval", _}
-    assert output() =~ "app health not checked for: attached"
-    _ = tmp
+    out = output()
+    assert out =~ "app health not checked for: attached"
+    # The app collects no coverage: no report, not the stale one.
+    assert out =~ "Coverage: not collected (unknown command)"
+    refute File.exists?(stale)
   end
 
   test "flows are found and checked before anything launches", %{tmp: tmp, flows: flows} do

@@ -302,19 +302,11 @@ defmodule Mix.Tasks.Gpui.Monkey do
       health = with {:ok, health} <- health, do: health
 
       # An app that can't be reached may be exiting: give the launcher a moment to see it.
-      if match?({:error, _}, health) and exited_within?(loop.target, 3_000),
+      if match?({:error, _}, health) and Targets.exited_within?(loop.target, 3_000),
         do: exited(loop, cmd, reply),
         else: %{cmd: cmd, reply: reply, health: health, errors: errors, exited: nil}
     else
       exited(loop, cmd, reply)
-    end
-  end
-
-  defp exited_within?(target, ms) do
-    cond do
-      not Targets.running?(target) -> true
-      ms <= 0 -> false
-      true -> then(Process.sleep(100), fn :ok -> exited_within?(target, ms - 100) end)
     end
   end
 

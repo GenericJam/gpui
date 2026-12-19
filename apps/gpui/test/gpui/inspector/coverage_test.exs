@@ -126,6 +126,23 @@ defmodule GPUI.Inspector.CoverageTest do
       assert ["#row-1", "#row-3"] =
                for(e <- editor["never_acted"], e["id"] =~ "row", do: e["target"])
     end
+
+    test "a view keeps a bounded number of elements and event names, and says so" do
+      rows = for n <- 1..1_200, do: node(:div, %{"phx-click": "open-#{n}"}, ["Row #{n}"])
+
+      report =
+        Coverage.new("run", [editor()])
+        |> Coverage.observe([], Coverage.scan([editor(rows)]))
+        |> Coverage.build([])
+
+      editor = view(report, "Demo.Editor")
+      assert editor["capped"]
+      assert length(editor["elements"]) == 1_000
+      assert length(editor["events"]) == 1_000
+      # What it saw first stays.
+      assert Enum.find(editor["elements"], &(&1["id"] == "save"))
+      refute view(Coverage.build(Coverage.new("run", [editor()]), []), "Demo.Editor")["capped"]
+    end
   end
 
   describe "merge" do
@@ -323,28 +340,184 @@ defmodule GPUI.Inspector.CoverageTest do
         Coverage.report(runtime, "unowned")
       end
     end
+  end
 
-    test "cover: true reports the lines of the application's compiled modules" do
-      assert {:ok, cover} = Coverage.Cover.start([GPUI.Inspector.Perf.Marks, __MODULE__.HelpView])
-      assert cover.modules == [GPUI.Inspector.Perf.Marks]
-      assert cover.skipped == [inspect(__MODULE__.HelpView)]
+  ## With Erlang's :cover, in a VM of its own: `:cover` is one per VM, and this one's may
+  ## be the suite's (`mix test --cover`).
 
-      try do
-        assert {:error, message} = Coverage.Cover.start([GPUI.Inspector.Perf.Marks])
-        assert message =~ "already covering"
-
-        [%{"module" => "GPUI.Inspector.Perf.Marks", "lines" => lines} = marks] =
-          Coverage.Cover.analyse(cover)
-
-        assert lines > 0 and marks["covered"] < lines
-        assert "put/3" in marks["functions_never_called"]
-      after
-        Coverage.Cover.stop(cover)
+  # An app of compiled modules (`:cover` covers those with a beam file), its own OTP
+  # application's.
+  @probe """
+  defmodule CoverProbe.Wait do
+    def wait do
+      receive do
+        :stop -> :ok
       end
+    end
+  end
 
-      # Its own compiled code again, not the cover-compiled one.
-      assert {:file, path} = :code.is_loaded(GPUI.Inspector.Perf.Marks)
-      assert is_list(path)
+  defmodule CoverProbe.Counted do
+    def touch, do: :touched
+  end
+
+  defmodule CoverProbe.View do
+    use GPUI.View
+
+    @impl GPUI.View
+    def render(_assigns) do
+      ~GPUI\"\"\"
+      <div>
+        <div id="ping" phx-click="ping"><text>Ping</text></div>
+        <div id="pong" phx-click="pong"><text>Pong</text></div>
+      </div>
+      \"\"\"
+    end
+
+    @impl GPUI.View
+    def handle_event("ping", _event, assigns), do: ping(assigns)
+    def handle_event("pong", _event, assigns), do: pong(assigns)
+
+    def ping(assigns), do: {:noreply, assigns}
+    def pong(assigns), do: {:noreply, assigns}
+  end
+
+  defmodule CoverProbe.App do
+    use GPUI.Application
+
+    @impl GPUI.Application
+    def mount(_args) do
+      {:ok,
+       [
+         window "Probe" do
+           root(CoverProbe.View, %{})
+         end
+       ]}
+    end
+  end
+  """
+
+  # Compiles the probe app into `dir`, starts a runtime of it and runs `scenario` (code
+  # with `runtime` bound); returns its value.
+  defp in_peer(scenario) do
+    dir = Path.join(System.tmp_dir!(), "gpui-cover-#{System.unique_integer([:positive])}")
+    File.mkdir_p!(dir)
+    source = Path.join(dir, "probe.ex")
+    File.write!(source, @probe)
+
+    {:ok, peer, _node} = :peer.start_link(%{connection: :standard_io})
+
+    try do
+      :ok = :peer.call(peer, :code, :add_paths, [:code.get_path()])
+
+      setup = """
+      {:ok, _} = Application.ensure_all_started(:gpui)
+
+      {:ok, modules, _} =
+        Kernel.ParallelCompiler.compile_to_path([source], dir, return_diagnostics: true)
+
+      :ok =
+        :application.load(
+          {:application, :cover_probe,
+           [description: ~c"probe", vsn: ~c"1", modules: modules, registered: [],
+            applications: [:kernel, :stdlib]]}
+        )
+
+      {:ok, runtime} =
+        GPUI.Runtime.start_link(app: CoverProbe.App, display: GPUI.Test.Display, poll_interval: nil)
+      """
+
+      {result, _binding} =
+        :peer.call(
+          peer,
+          Code,
+          :eval_string,
+          [setup <> scenario, [source: source, dir: dir]],
+          120_000
+        )
+
+      result
+    after
+      :peer.stop(peer)
+      File.rm_rf(dir)
+    end
+  end
+
+  defp cover_module(report, module),
+    do: Enum.find(report["cover"]["modules"], &(&1["module"] == module))
+
+  describe "cover: true" do
+    test "stopping leaves the app's processes running and a :cover already running as it was" do
+      result =
+        in_peer("""
+        # A :cover someone else started (mix test --cover) has counted one of the app's
+        # modules already.
+        {:ok, _} = :cover.start()
+        {:ok, CoverProbe.Counted} = :cover.compile_beam(CoverProbe.Counted)
+        CoverProbe.Counted.touch()
+
+        # Waiting in the module's code as loaded from its file, and as cover-compiled.
+        before = spawn(fn -> CoverProbe.Wait.wait() end)
+        started = GPUI.Inspector.Coverage.start(runtime, name: "s", cover: true)
+        during = spawn(fn -> CoverProbe.Wait.wait() end)
+        GPUI.Test.click(runtime, "ping")
+        report = GPUI.Inspector.Coverage.stop(runtime, "s")
+
+        %{
+          started: started,
+          report: report,
+          alive: Enum.map([before, during], &Process.alive?/1),
+          loaded: :code.which(CoverProbe.Wait),
+          cover_server: is_pid(Process.whereis(:cover_server)),
+          counted: :cover.analyse(CoverProbe.Counted, :calls, :function)
+        }
+        """)
+
+      assert %{cover: %{modules: 4, skipped: []}} = result.started
+      assert result.alive == [true, true]
+      # Still cover-compiled: loading its file again would purge what processes run.
+      assert result.loaded == :cover_compiled
+      assert result.cover_server
+      # The other user's count is untouched; the collection counts from its start.
+      assert {:ok, [_ | _] = calls} = result.counted
+      assert {{CoverProbe.Counted, :touch, 0}, 1} in calls
+
+      assert "touch/0" in cover_module(result.report, "CoverProbe.Counted")[
+               "functions_never_called"
+             ]
+
+      view = cover_module(result.report, "CoverProbe.View")
+      assert "pong/1" in view["functions_never_called"]
+      refute "ping/1" in view["functions_never_called"]
+      assert view["lines"] > 0 and view["covered"] < view["lines"]
+    end
+
+    test "a collection with cover restarts, and runs alongside another one" do
+      result =
+        in_peer("""
+        alias GPUI.Inspector.Coverage
+        Coverage.start(runtime, name: "s", cover: true)
+        GPUI.Test.click(runtime, "pong")
+
+        # At once: "s" again (counting from now) and another.
+        started =
+          Task.await_many([
+            Task.async(fn -> Coverage.start(runtime, name: "s", cover: true) end),
+            Task.async(fn -> Coverage.start(runtime, name: "other", cover: true) end)
+          ])
+
+        GPUI.Test.click(runtime, "ping")
+        %{started: started, s: Coverage.stop(runtime, "s"), other: Coverage.stop(runtime, "other")}
+        """)
+
+      assert [%{name: "s", cover: %{modules: 4}}, %{name: "other", cover: %{modules: 4}}] =
+               result.started
+
+      for report <- [result.s, result.other] do
+        never = cover_module(report, "CoverProbe.View")["functions_never_called"]
+        # pong ran before the restart: not counted.
+        assert "pong/1" in never
+        refute "ping/1" in never
+      end
     end
   end
 end
