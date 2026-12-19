@@ -211,9 +211,11 @@ mix ci
   `gpui-component` and their `-inspect` development builds.
 - Generate `checksum-Elixir.GPUI.Native.NIF.exs` only after the tagged archives
   have been published successfully.
-- Commit the checksum manifest and `native-sources.sha256` (both release assets) as a
-  follow-up commit on `carascan`. Do not retag that commit; it does not need a release
-  tag. Precompiled NIFs load only while the native sources match that digest.
+- Once the tag run's checksum job has succeeded, commit the checksum manifest and
+  `native-sources.sha256` (both release assets) as a follow-up commit on `carascan` and
+  push it. Do not retag that commit; it does not need a release tag (consumers pinned to
+  the tag build from source). Precompiled NIFs load only while the native sources match
+  that digest.
 - Generate the manifest with the official
   `mix rustler_precompiled.download GPUI.Native.NIF --all --print` flow. If that
   command fails, stop and fix the package compilation or metadata path; do not

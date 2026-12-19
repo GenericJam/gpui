@@ -72,6 +72,33 @@ defmodule GPUI.Native.PrecompiledTest do
       assert Precompiled.select(released(target: nil)) == {:source, :target}
       assert Precompiled.select(released(variant: "desktop-inspect")) == {:source, :variant}
     end
+
+    test "a headless build (ZED_HEADLESS=1, real GPUI without a host) builds from source" do
+      headless = Precompiled.variant(env(%{"ZED_HEADLESS" => "1", "MIX_ENV" => "prod"}), :vanilla)
+      # Even a manifest naming its archive doesn't make it a published variant.
+      checksums = %{Precompiled.artifact(@version, @target, headless) => "sha256:abc"}
+
+      assert Precompiled.select(released(variant: headless, checksums: checksums)) ==
+               {:source, :variant}
+    end
+
+    test "GPUI_BUILD_FROM_SOURCE and RustlerPrecompiled's force-build settings build from source" do
+      requested? = &Precompiled.source_requested?(env(&1), &2)
+
+      refute requested?.(%{}, [])
+      assert requested?.(%{"GPUI_BUILD_FROM_SOURCE" => "1"}, [])
+      assert requested?.(%{"RUSTLER_PRECOMPILED_FORCE_BUILD_ALL" => "true"}, [])
+      assert requested?.(%{}, force_build_all: true)
+      assert requested?.(%{}, force_build: [gpui_native: true])
+      refute requested?.(%{}, force_build: [other_app: true])
+      # The application setting wins over the variable, as in RustlerPrecompiled.
+      refute requested?.(%{"RUSTLER_PRECOMPILED_FORCE_BUILD_ALL" => "1"}, force_build_all: false)
+
+      assert Precompiled.select(
+               released(build_from_source?: requested?.(%{}, force_build_all: true))
+             ) ==
+               {:source, :requested}
+    end
   end
 
   test "development builds select the -inspect variant, production and releases don't" do
@@ -95,7 +122,7 @@ defmodule GPUI.Native.PrecompiledTest do
            ) ==
              "native_test-inspect"
 
-    assert Precompiled.variant(env(%{"ZED_HEADLESS" => "1"}), :vanilla) == "vanilla"
+    assert Precompiled.variant(env(%{"ZED_HEADLESS" => "1"}), :vanilla) == "headless"
 
     published = Precompiled.variants()
 
@@ -140,8 +167,15 @@ defmodule GPUI.Native.PrecompiledTest do
   end
 
   describe "sources_digest/1" do
+    @workspace %{
+      "Cargo.lock" => "# lock\n",
+      "Cargo.toml" => "[workspace]\n",
+      ".cargo/config.toml" => "[build]\nincremental = false\n",
+      "rust-toolchain.toml" => "[toolchain]\nchannel = \"1.95.0\"\n"
+    }
+
     # gpui_native beside gpui and gpui_components, as in `apps/` or unpacked packages.
-    defp layout!(parent, lock) do
+    defp crates!(parent) do
       for {path, contents} <- [
             {"gpui_native/native/src/lib.rs", "fn nif() {}\n"},
             {"gpui_native/native/Cargo.toml", "[package]\nname = \"gpui_nif\"\n"},
@@ -151,8 +185,25 @@ defmodule GPUI.Native.PrecompiledTest do
         write!(Path.join(parent, path), contents)
       end
 
-      write!(lock, "# lock\n")
       Path.join(parent, "gpui_native")
+    end
+
+    # The repository (or a git dependency): the workspace's files at its root.
+    defp repository!(tmp) do
+      for {name, contents} <- @workspace, do: write!(Path.join([tmp, "repo", name]), contents)
+      crates!(Path.join(tmp, "repo/apps"))
+    end
+
+    # Unpacked Hex packages: the lockfile in native/, the rest in build-inputs/.
+    defp packages!(tmp) do
+      root = crates!(Path.join(tmp, "packages"))
+
+      for {name, contents} <- @workspace do
+        dir = if name == "Cargo.lock", do: "native", else: "build-inputs"
+        write!(Path.join([root, dir, name]), contents)
+      end
+
+      root
     end
 
     defp write!(path, contents) do
@@ -162,17 +213,10 @@ defmodule GPUI.Native.PrecompiledTest do
 
     test "is the same for the same sources in the repository and in packages",
          %{tmp_dir: tmp} do
-      repository = layout!(Path.join(tmp, "repo/apps"), Path.join(tmp, "repo/Cargo.lock"))
-
-      packages =
-        layout!(
-          Path.join(tmp, "packages"),
-          Path.join(tmp, "packages/gpui_native/native/Cargo.lock")
-        )
-
+      repository = repository!(tmp)
       digest = Precompiled.sources_digest(repository)
       assert digest =~ ~r/^[0-9a-f]{64}$/
-      assert Precompiled.sources_digest(packages) == digest
+      assert Precompiled.sources_digest(packages!(tmp)) == digest
 
       # Build output and CRLF checkouts are the same sources.
       write!(Path.join(repository, "native/target/release/gpui_nif.dll"), "binary")
@@ -180,16 +224,27 @@ defmodule GPUI.Native.PrecompiledTest do
       assert Precompiled.sources_digest(repository) == digest
     end
 
-    test "changes with any native source or the lockfile", %{tmp_dir: tmp} do
-      root = layout!(Path.join(tmp, "repo/apps"), Path.join(tmp, "repo/Cargo.lock"))
-      digest = Precompiled.sources_digest(root)
+    test "changes with any native source or workspace build input", %{tmp_dir: tmp} do
+      root = repository!(tmp)
 
-      write!(Path.join(tmp, "repo/apps/gpui_components/native/src/lib.rs"), "pub fn new() {}\n")
-      changed = Precompiled.sources_digest(root)
-      refute changed == digest
+      assert ["workspace/.cargo/config.toml", "workspace/Cargo.lock", "workspace/Cargo.toml"] ++
+               ["workspace/rust-toolchain.toml"] ==
+               for({"workspace/" <> _ = name, _path} <- Precompiled.source_files(root), do: name)
 
-      write!(Path.join(tmp, "repo/Cargo.lock"), "# lock 2\n")
-      refute Precompiled.sources_digest(root) == changed
+      original = Precompiled.sources_digest(root)
+
+      changes =
+        [Path.join(tmp, "repo/apps/gpui_components/native/src/lib.rs")] ++
+          for name <- Map.keys(@workspace), do: Path.join([tmp, "repo", name])
+
+      digests =
+        Enum.map(changes, fn file ->
+          File.write!(file, File.read!(file) <> "# changed\n")
+          Precompiled.sources_digest(root)
+        end)
+
+      # Each change gives a new digest.
+      assert length(Enum.uniq([original | digests])) == length(changes) + 1
     end
   end
 end

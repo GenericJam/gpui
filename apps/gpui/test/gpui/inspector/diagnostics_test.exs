@@ -70,4 +70,42 @@ defmodule GPUI.Inspector.DiagnosticsTest do
     :persistent_term.put({Backend, :precompiled}, nil)
     assert %{variant: "vanilla-inspect", precompiled: nil} = Diagnostics.health(runtime).native
   end
+
+  @tag :tmp_dir
+  test "a changed native source of a precompiled NIF module needs a restart, not a reload",
+       %{runtime: runtime, tmp_dir: tmp} do
+    # A module as RustlerPrecompiled generates it for a downloaded library (its on-load
+    # hook) with GPUI.Native.NIF's native sources as external resources, loaded from its
+    # .beam file.
+    module = GPUI.Inspector.DiagnosticsTest.PrecompiledNIF
+    native_source = Path.join(tmp, "lib.rs")
+    File.write!(native_source, "")
+    source = Path.join(tmp, "precompiled_nif.ex")
+
+    File.write!(source, """
+    defmodule #{inspect(module)} do
+      @external_resource #{inspect(native_source)}
+      def load_rustler_precompiled, do: :ok
+    end
+    """)
+
+    {:ok, [^module], _diagnostics} =
+      Kernel.ParallelCompiler.compile_to_path([source], tmp, return_diagnostics: true)
+
+    beam = Path.join(tmp, "#{module}.beam")
+    :code.purge(module)
+    {:module, ^module} = :code.load_abs(String.to_charlist(Path.rootname(beam)))
+
+    on_exit(fn ->
+      :code.purge(module)
+      :code.delete(module)
+    end)
+
+    File.touch!(native_source, File.stat!(beam, time: :posix).mtime + 60)
+
+    assert %{restart_required: true, native_changed: changed, reloaded: []} =
+             Diagnostics.reload(runtime)
+
+    assert Enum.any?(changed, &(Path.basename(&1) == "lib.rs"))
+  end
 end

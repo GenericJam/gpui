@@ -40,8 +40,8 @@ defmodule GPUI.Native.MixProject do
   defp aliases do
     if @in_umbrella,
       do: [
-        "hex.build": [&write_native_lockfile/1, "hex.build"],
-        "hex.publish": [&write_native_lockfile/1, "hex.publish"],
+        "hex.build": [&write_native_build_inputs/1, "hex.build"],
+        "hex.publish": [&write_native_build_inputs/1, "hex.publish"],
         "gpui.test.native": &test_native_from_root/1
       ],
       else: []
@@ -67,9 +67,17 @@ defmodule GPUI.Native.MixProject do
   # build without a lockfile resolves Zed's current main branch, whose crates no longer
   # match. The package carries a copy of the workspace Cargo.lock (generated, ignored by
   # git; inside the repository Cargo reads only the workspace lockfile), which pins
-  # every Zed crate to the revision GPUI is tested against.
-  defp write_native_lockfile(_args) do
+  # every Zed crate to the revision GPUI is tested against. It also carries copies of the
+  # workspace's other build inputs in build-inputs/, the files the native sources' digest
+  # (GPUI.Native.Precompiled.source_files/1) reads there, so it matches the repository's.
+  defp write_native_build_inputs(_args) do
     File.cp!(Path.join(@umbrella_root, "Cargo.lock"), Path.join(__DIR__, "native/Cargo.lock"))
+
+    for name <- ["Cargo.toml", ".cargo/config.toml", "rust-toolchain.toml"] do
+      destination = Path.join([__DIR__, "build-inputs", name])
+      File.mkdir_p!(Path.dirname(destination))
+      File.cp!(Path.join(@umbrella_root, name), destination)
+    end
   end
 
   def application, do: []
@@ -103,7 +111,7 @@ defmodule GPUI.Native.MixProject do
       Enum.filter(
         ["checksum-Elixir.GPUI.Native.NIF.exs", "native-sources.sha256"],
         &File.exists?/1
-      ) ++ ~w(lib native mix.exs README.md CHANGELOG.md LICENSE)
+      ) ++ ~w(lib native build-inputs mix.exs README.md CHANGELOG.md LICENSE)
 
     [
       name: "gpui_native",

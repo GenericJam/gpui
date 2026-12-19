@@ -48,21 +48,36 @@ compiles from source otherwise. With a precompiled NIF:
 `GPUI.Native.NIF` builds from source instead when any of these holds (for the last
 three, a dependency's build prints which):
 
-- `GPUI_BUILD_FROM_SOURCE=1` is set;
+- `GPUI_BUILD_FROM_SOURCE=1` is set, or RustlerPrecompiled's own
+  `RUSTLER_PRECOMPILED_FORCE_BUILD_ALL=1`, `config :rustler_precompiled,
+  force_build_all: true` or `config :rustler_precompiled, :force_build, gpui_native: true`;
 - `gpui_native` is a source checkout: a git working tree outside the project's `deps/`,
   as the repository itself or an application's path dependency on it (`../gpui`) is;
 - nothing is published for the machine (see the targets below) or the build
-  (`MIX_TARGET=native_test`, `MIX_ENV=e2e`, `ZED_HEADLESS=1`);
+  (`MIX_TARGET=native_test`, `MIX_ENV=e2e`, and `ZED_HEADLESS=1`, whose variant is
+  `headless`);
 - the checksum manifest has no archive for this version, target and variant (a version
   that isn't released yet);
 - the native sources aren't the ones the release was built from: their digest differs
-  from `native-sources.sha256`, which the release publishes with the checksums. A git
-  dependency on a branch whose native code changed after the release builds from source
-  rather than load a library without its new NIFs.
+  from `native-sources.sha256`, which the release publishes with the checksums. The
+  digest covers the three crates, the workspace's `Cargo.lock`, `Cargo.toml`,
+  `.cargo/config.toml` and `rust-toolchain.toml` (a Hex package carries copies in
+  `build-inputs/`). A git dependency on a branch whose native code changed after the
+  release builds from source rather than load a library without its new NIFs.
 
 `mix gpui.doctor` says which one an application has (its Build section names a
 precompiled library's release), and the inspector's `health` reports a precompiled
 library's release, target, variant, archive and checksum.
+
+A precompiled build downloads its archive once, into RustlerPrecompiled's cache
+(`RUSTLER_PRECOMPILED_GLOBAL_CACHE_PATH` moves it). Without the network and without a
+cached archive, compilation stops with RustlerPrecompiled's download error. Build from
+source then, with Rust installed (or set the `:force_build` configuration the error
+suggests):
+
+```bash
+GPUI_BUILD_FROM_SOURCE=1 mix deps.compile gpui_native --force
+```
 
 RustQ runs only in the source umbrella. Its generated Rust decoders and Elixir
 stubs/facade are committed before release.
@@ -255,18 +270,22 @@ To publish one:
    (`mix rustler_precompiled.download GPUI.Native.NIF --all --print`, from the
    published bytes) and `native-sources.sha256` (`mix gpui.release.native_sources
    --write`, the tagged sources) and attaches them to the release;
-3. commit both to `carascan` in a follow-up commit, not tagged:
+3. wait for the run's checksum job to succeed (the release then lists both files), then
+   commit them to `carascan` in a follow-up commit, not tagged, and push it:
 
    ```bash
    gh release download v<version> -R GenericJam/gpui -D apps/gpui_native --clobber \
      -p checksum-Elixir.GPUI.Native.NIF.exs -p native-sources.sha256
    git add apps/gpui_native/checksum-Elixir.GPUI.Native.NIF.exs apps/gpui_native/native-sources.sha256
    git commit -m "Checksums for v<version>"
+   git push origin carascan
    ```
 
-From that commit on, dependencies on `carascan` load the precompiled NIFs until the
-native sources change again. A tag is never moved or recreated: a broken release is
-abandoned for the next `N`.
+Dependencies on the `carascan` branch, or on that commit or a later one, load the
+precompiled NIFs until the native sources change again. A dependency pinned to the tag
+itself (`tag: "v<version>"`) always builds from source: the tagged commit predates its
+checksums. A tag is never moved or recreated: a broken release is abandoned for the
+next `N`.
 
 Upstream's release checks apply before tagging too:
 

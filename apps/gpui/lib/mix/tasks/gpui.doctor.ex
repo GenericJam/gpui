@@ -583,7 +583,7 @@ defmodule Mix.Tasks.Gpui.Doctor do
 
   # The library this build loads, named as gpui_native's NIF module
   # (apps/gpui_native/lib/gpui/native/nif.ex) names it: the host, or `native_test` /
-  # `desktop` for those builds, then `-inspect` for development builds.
+  # `desktop` / `headless` for those builds, then `-inspect` for development builds.
   defp nif_variant(%{env: env} = probes) do
     target = env.("MIX_TARGET")
     mix_env = env.("MIX_ENV") || "dev"
@@ -596,6 +596,7 @@ defmodule Mix.Tasks.Gpui.Doctor do
       cond do
         target == "native_test" -> "native_test"
         mix_env == "e2e" -> "desktop"
+        env.("ZED_HEADLESS") == "1" -> "headless"
         native_host(probes) == "gpui_component" -> "gpui-component"
         true -> "vanilla"
       end

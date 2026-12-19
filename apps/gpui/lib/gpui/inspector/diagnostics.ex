@@ -115,7 +115,8 @@ defmodule GPUI.Inspector.Diagnostics do
   Returns the compile status and the modules that changed.
 
   A native library can't be replaced in a running VM. When a loaded NIF module (a
-  Rustler module) was rebuilt on disk, or its sources (`@external_resource`s) are newer
+  Rustler or RustlerPrecompiled module) was rebuilt on disk, or its sources
+  (`@external_resource`s; a precompiled one lists its native sources) are newer
   than it, nothing is compiled and the result says `restart_required: true` with what
   changed: restart the application instead.
   """
@@ -177,7 +178,11 @@ defmodule GPUI.Inspector.Diagnostics do
     |> Enum.find(source, &File.exists?(Path.join(&1, "mix.exs")))
   end
 
-  defp nif?(module), do: function_exported?(module, :rustler_init, 0)
+  # Rustler's on-load hook, or RustlerPrecompiled's for a downloaded library.
+  defp nif?(module),
+    do:
+      function_exported?(module, :rustler_init, 0) or
+        function_exported?(module, :load_rustler_precompiled, 0)
 
   defp mtime(path) do
     case File.stat(path, time: :posix) do

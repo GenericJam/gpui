@@ -5,11 +5,14 @@ defmodule GPUI.Native.Precompiled do
 
   A precompiled artifact is used only when all of these hold:
 
-    * `GPUI_BUILD_FROM_SOURCE` isn't `1`/`true`;
+    * nothing asks for a source build: `GPUI_BUILD_FROM_SOURCE`, or RustlerPrecompiled's
+      own `RUSTLER_PRECOMPILED_FORCE_BUILD_ALL` / `:force_build_all` /
+      `:force_build, gpui_native: true` (`source_requested?/2`);
     * gpui_native isn't a source checkout: a git working tree outside the project's
       `deps/` (the GPUI repository, or an application's path dependency on it);
     * the machine is a published target and the build a published variant (`vanilla`,
-      `gpui-component`, each with `-inspect` for development builds);
+      `gpui-component`, each with `-inspect` for development builds; not `headless`,
+      `desktop` or `native_test`);
     * `checksum-Elixir.GPUI.Native.NIF.exs` has the artifact for this version, target and
       variant;
     * the native sources are the ones the release was built from: their digest
@@ -27,6 +30,11 @@ defmodule GPUI.Native.Precompiled do
   # The crate and the path dependencies it builds with, relative to gpui_native's
   # directory: the same in the repository, a git dependency and unpacked Hex packages.
   @source_dirs ["native", "../gpui/native", "../gpui_components/native"]
+
+  # The workspace files that shape a build besides the crates: the manifest (members,
+  # [patch]), Cargo's configuration and the pinned toolchain. A Hex package carries
+  # copies in `build-inputs/` (gpui_native's `hex.build` alias writes them).
+  @workspace_inputs ["Cargo.toml", ".cargo/config.toml", "rust-toolchain.toml"]
 
   @typedoc "Why a build compiles the NIF from source."
   @type source_reason ::
@@ -65,8 +73,9 @@ defmodule GPUI.Native.Precompiled do
   end
 
   @doc """
-  The build's name (`GPUI_NIF_VARIANT`): the host, or `native_test` / `desktop` for those
-  builds, then `-inspect` when it carries window capture.
+  The build's name (`GPUI_NIF_VARIANT`): the host, or `native_test` / `desktop` /
+  `headless` (`ZED_HEADLESS=1`, real GPUI without a desktop host) for those builds, then
+  `-inspect` when it carries window capture. Only host builds are published.
   """
   @spec variant((String.t() -> String.t() | nil), :vanilla | :gpui_component) :: String.t()
   def variant(env, host) do
@@ -74,12 +83,31 @@ defmodule GPUI.Native.Precompiled do
       cond do
         env.("MIX_TARGET") == "native_test" -> "native_test"
         env.("MIX_ENV") == "e2e" -> "desktop"
+        env.("ZED_HEADLESS") == "1" -> "headless"
         host == :vanilla -> "vanilla"
         host == :gpui_component -> "gpui-component"
         true -> raise ArgumentError, "unsupported GPUI native host: #{inspect(host)}"
       end
 
     if inspect?(env), do: base <> "-inspect", else: base
+  end
+
+  @doc """
+  Whether the build asks for the NIF from source: `GPUI_BUILD_FROM_SOURCE=1`, or what
+  makes RustlerPrecompiled itself build from source, read as it reads them:
+  `:force_build_all` in `config` (the `:rustler_precompiled` application's), else
+  `RUSTLER_PRECOMPILED_FORCE_BUILD_ALL=1`, or `:force_build` naming `gpui_native`.
+  """
+  @spec source_requested?((String.t() -> String.t() | nil), keyword()) :: boolean()
+  def source_requested?(env, config) do
+    force_all =
+      case Keyword.get(config, :force_build_all) do
+        nil -> env.("RUSTLER_PRECOMPILED_FORCE_BUILD_ALL") in ["1", "true"]
+        configured -> configured != false
+      end
+
+    env.("GPUI_BUILD_FROM_SOURCE") in ["1", "true"] or force_all or
+      Keyword.get(Keyword.get(config, :force_build) || [], :gpui_native) not in [nil, false]
   end
 
   @doc """
@@ -184,9 +212,12 @@ defmodule GPUI.Native.Precompiled do
   @doc """
   The files a native build of gpui_native at `root` compiles from, as `{name, path}`:
   the crate and its path dependencies (gpui's and gpui_components' crates), named
-  relative to gpui_native's parent directory, and the Cargo lockfile as `Cargo.lock`:
-  the workspace's in the repository or a git dependency (gpui_native in an `apps`
-  directory), the copy in `native/` in a Hex package. `target` directories are left out.
+  relative to gpui_native's parent directory, and the workspace's build inputs, named
+  `workspace/<file>`: the Cargo lockfile, the workspace manifest, `.cargo/config.toml`
+  and `rust-toolchain.toml`. In the repository or a git dependency (gpui_native in an
+  `apps` directory) they are the workspace root's; a Hex package has the lockfile in
+  `native/` and copies of the others in `build-inputs/`. `target` directories are left
+  out.
   """
   @spec source_files(Path.t()) :: [{String.t(), Path.t()}]
   def source_files(root) do
@@ -194,10 +225,16 @@ defmodule GPUI.Native.Precompiled do
     apps = Path.dirname(root)
     package_lock = Path.join(root, "native/Cargo.lock")
 
-    lock =
-      if Path.basename(apps) == "apps",
-        do: Path.join(Path.dirname(apps), "Cargo.lock"),
-        else: package_lock
+    inputs =
+      if Path.basename(apps) == "apps" do
+        workspace = Path.dirname(apps)
+        for name <- ["Cargo.lock" | @workspace_inputs], do: {name, Path.join(workspace, name)}
+      else
+        [
+          {"Cargo.lock", package_lock}
+          | for(name <- @workspace_inputs, do: {name, Path.join([root, "build-inputs", name])})
+        ]
+      end
 
     sources =
       for dir <- @source_dirs,
@@ -205,8 +242,8 @@ defmodule GPUI.Native.Precompiled do
           file != package_lock,
           do: {Path.relative_to(file, apps), file}
 
-    locks = if File.regular?(lock), do: [{"Cargo.lock", lock}], else: []
-    Enum.sort(locks ++ sources)
+    workspace = for {name, file} <- inputs, File.regular?(file), do: {"workspace/" <> name, file}
+    Enum.sort(workspace ++ sources)
   end
 
   @doc """

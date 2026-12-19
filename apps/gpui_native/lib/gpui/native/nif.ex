@@ -44,12 +44,19 @@ defmodule GPUI.Native.NIF do
     variant = Precompiled.variant(env, host)
     checksums = Precompiled.read_checksums(checksum)
 
+    # RustlerPrecompiled's own force-build settings count as asking for a source build, so
+    # this module builds, names and installs the library as for any source build.
+    rustler_precompiled = [
+      force_build_all: Application.compile_env(:rustler_precompiled, :force_build_all),
+      force_build: Application.compile_env(:rustler_precompiled, :force_build)
+    ]
+
     # The carascan fork adds NIFs (set_fonts, set_menus, drag and drop…) that upstream's
     # artifacts lack, so it loads only its own releases (base_url below) and only for the
     # native sources they were built from (native-sources.sha256).
     selection =
       Precompiled.select(
-        build_from_source?: System.get_env("GPUI_BUILD_FROM_SOURCE") in ["1", "true"],
+        build_from_source?: Precompiled.source_requested?(env, rustler_precompiled),
         checkout?: source_checkout? and not release_metadata?,
         target: target,
         variant: variant,
