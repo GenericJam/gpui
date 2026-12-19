@@ -264,6 +264,15 @@ defmodule GPUI.InspectorTest do
     end
   end
 
+  # The kinds and keys of input injected since the last look, in order.
+  defp injected_keys do
+    receive do
+      {:injected, %{kind: kind} = input} -> [{kind, input[:key]} | injected_keys()]
+    after
+      0 -> []
+    end
+  end
+
   test "typing sends one character at a time", %{runtime: runtime} do
     Inspector.type(runtime, "ab")
     assert_received {:injected, %{kind: "text", key: "a"}}
@@ -1221,6 +1230,31 @@ defmodule GPUI.InspectorTest do
       # One key down: a repeat: false shortcut runs once; the click comes during the hold.
       assert injected_kinds() ==
                ~w(key_down key_repeat key_repeat move down up key_repeat key_repeat key_up)
+    end
+
+    test "a recorded hold whose modifiers change replays as one key down",
+         %{runtime: runtime} do
+      right = %{kind: :key, key: "right", text: nil, modifiers: [], focused: nil, held: true}
+      shift_right = %{right | modifiers: ["shift"]}
+
+      recording =
+        Enum.reduce(
+          [%{right | held: false}, right, shift_right],
+          Inspector.Recording.new(),
+          &Inspector.Recording.add(&2, &1)
+        )
+
+      assert {:ok, flow} =
+               Inspector.Flow.parse(Inspector.Recording.flow(recording, "held"), "held")
+
+      assert %{passed: true} = Inspector.Flow.run(runtime, flow, health: false)
+
+      assert injected_keys() == [
+               {"key_down", "right"},
+               {"key_repeat", "right"},
+               {"key_repeat", "shift-right"},
+               {"key_up", "shift-right"}
+             ]
     end
   end
 

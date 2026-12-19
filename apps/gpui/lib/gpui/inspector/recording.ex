@@ -5,10 +5,10 @@ defmodule GPUI.Inspector.Recording do
   into an input becomes one `fill` with the text it ended up showing, typing elsewhere one
   `type`, other keys `press` (a key held down one `press` with the `repeat` count of its
   auto-repeats; one with `release: false` and its continuation with `held: true` when
-  other steps came during the hold or it outlasted one press), wheel turns over one area
-  one `scroll`, choosing in a select `select_option`, files dragged in `drop_files`, and
-  a system file dialog's answer a `file_chooser` step queued before the action that
-  opened it.
+  other steps came during the hold, its modifiers or window changed or it outlasted one
+  press), wheel turns over one area one `scroll`, choosing in a select `select_option`,
+  files dragged in `drop_files`, and a system file dialog's answer a `file_chooser` step
+  queued before the action that opened it.
 
   `GPUI.Inspector.Recorder` feeds it observations, each an input already resolved against
   the window the person saw (pure data, so the conversion is testable on its own):
@@ -50,13 +50,14 @@ defmodule GPUI.Inspector.Recording do
   @type step :: %{required(String.t()) => term()}
 
   # `steps` newest first. `held` is the key that went down last, and so is the one
-  # auto-repeating: its `press` args and, typed where no input has focus, its `text`.
+  # auto-repeating: its name, the `press` args of its newest step and, typed where no
+  # input has focus, its `text`.
   @opaque t :: %{
             steps: [step()],
             pending: nil | map(),
             files: nil | [String.t()],
             select: nil | map(),
-            held: nil | %{press: map(), text: nil | String.t()},
+            held: nil | %{key: String.t(), press: map(), text: nil | String.t()},
             primary: String.t()
           }
 
@@ -251,7 +252,9 @@ defmodule GPUI.Inspector.Recording do
 
   defp unwatch_select(state), do: %{state | select: nil}
 
-  # The select shows another value: the steps since it was clicked chose it.
+  # The select shows another value: the steps since it was clicked chose it. A key held
+  # through them goes on holding after it: its `held: true` presses stay, so the press
+  # left down before the click is released. A key put down since is gone with them.
   defp note_selected(
          %{select: %{target: target, window: window} = select} = state,
          target,
@@ -259,28 +262,50 @@ defmodule GPUI.Inspector.Recording do
          value
        )
        when value != select.value and not is_nil(value) do
-    kept = Enum.drop(state.steps, length(state.steps) - select.before)
+    {chose, kept} = Enum.split(state.steps, length(state.steps) - select.before)
     option = step("select_option", with_window(%{"target" => target, "option" => value}, select))
-    # The held key's press may be among the steps it replaced.
-    %{state | steps: [option | kept], select: nil, held: nil}
+
+    # Oldest first, the held presses before any key went down are the hold going on.
+    going_on =
+      chose
+      |> Enum.reverse()
+      |> Enum.take_while(&(not key_down?(&1)))
+      |> Enum.filter(&match?(%{"cmd" => "press", "args" => %{"held" => true}}, &1))
+
+    held =
+      if Enum.any?(chose, &key_down?/1) and not typing?(state), do: nil, else: state.held
+
+    %{state | steps: Enum.reverse(going_on, [option | kept]), select: nil, held: held}
   end
 
   defp note_selected(state, _target, _window, _value), do: state
+
+  # A step a key going down wrote (rather than one held down going on).
+  defp key_down?(%{"cmd" => "type"}), do: true
+  defp key_down?(%{"cmd" => "press", "args" => args}), do: not Map.has_key?(args, "held")
+  defp key_down?(_step), do: false
 
   ## Keys
 
   # The auto-repeat of a held key: one more `repeat` of the press that put it down, so the
   # replay holds the key as long and a command that runs once per press runs once. When
-  # other steps came since (a click during the hold) or the press holds as long as one
-  # can, the press leaves the key down (`release: false`) and a `held: true` press goes
-  # on with the hold. Typed into an input, the repeats are text the `fill` takes; without
-  # its press (held before the recording started) it is a press of its own.
+  # other steps came since (a click during the hold), the repeat comes with other
+  # modifiers or in another window, or the press holds as long as one can, the press
+  # leaves the key down (`release: false`) and a `held: true` press with the repeat's
+  # keystroke and window goes on with the hold. Typed into an input, the repeats are text
+  # the `fill` takes; without its press (held before the recording started) it is a press
+  # of its own.
   defp keystroke(state, %{held: true} = key) do
+    focused = key[:focused]
     press = with_window(%{"key" => keystroke_name(key, state.primary)}, key)
 
-    case repeat_press(state, key, press) do
-      {:ok, state} -> state
-      :error -> keystroke(state, %{key | held: false})
+    editing? =
+      focused != nil and focused.editable == true and editing?(key, typed(key), state.primary)
+
+    with false <- editing?, {:ok, state} <- repeat_press(state, key, press) do
+      state
+    else
+      _typed_or_unknown -> keystroke(state, %{key | held: false})
     end
   end
 
@@ -295,16 +320,20 @@ defmodule GPUI.Inspector.Recording do
         %{typing(state, key, focused, true, typed) | held: nil}
 
       typed != nil and not editable? ->
-        %{typing(state, key, focused, false, typed) | held: %{press: press, text: typed}}
+        %{typing(state, key, focused, false, typed) | held: held(key, press, typed)}
 
       true ->
         state
         |> take_field_value(key)
         |> flush()
         |> push(step("press", press))
-        |> Map.put(:held, %{press: press, text: nil})
+        |> Map.put(:held, held(key, press, nil))
     end
   end
+
+  # The key that went down last, the one the OS repeats: its name (whatever the
+  # modifiers), the keystroke and window its last step has, and the text it typed.
+  defp held(key, press, text), do: %{key: key.key, press: press, text: text}
 
   # The text the field being typed into had when an input ending the typing arrived in
   # its window.
@@ -314,22 +343,21 @@ defmodule GPUI.Inspector.Recording do
       else: state
   end
 
-  # Typed where no input has focus: the last character typed went down with the key.
+  # Typed where no input has focus: the last character typed went down with the key, a
+  # press of its own now.
   defp repeat_press(
-         %{pending: %{kind: :typing, editable: false, keys: [{:text, text} | typed]} = run} =
-           state,
-         key,
+         %{
+           pending: %{kind: :typing, editable: false, keys: [{:text, text} | typed]} = run,
+           held: %{key: name, text: text} = held
+         } = state,
+         %{key: name} = key,
          press
        ) do
-    if typed(key) == text and run.window == key[:window] do
-      state = flush(%{state | pending: %{run | keys: typed}})
-      {:ok, push(state, step("press", Map.put(press, "repeat", 1)))}
-    else
-      :error
-    end
+    state = flush(%{state | pending: %{run | keys: typed}})
+    repeat_press(push(state, step("press", held.press)), key, press)
   end
 
-  defp repeat_press(%{held: %{press: press} = held} = state, _key, press) do
+  defp repeat_press(%{held: %{key: name} = held} = state, %{key: name}, press) do
     state = flush(state)
 
     # The newest step a key put down (only keys write `press` and `type` steps) is where
@@ -337,18 +365,27 @@ defmodule GPUI.Inspector.Recording do
     with {later, [key_step | earlier]} <-
            Enum.split_while(state.steps, &(&1["cmd"] not in ~w(press type))),
          {:ok, args, older} <- put_down(key_step, held) do
+      select = select_after_split(state.select, length(earlier), length(older))
+      state = %{state | held: %{held | press: press}, select: select}
       earlier = older ++ earlier
 
-      if later == [],
+      if later == [] and Map.drop(args, ~w(repeat held)) == press,
         do: {:ok, repeat(state, args, earlier)},
         else:
-          {:ok, continue_hold(%{state | steps: later ++ [release_later(args) | earlier]}, args)}
+          {:ok, continue_hold(%{state | steps: later ++ [release_later(args) | earlier]}, press)}
     else
       _other -> :error
     end
   end
 
   defp repeat_press(_state, _key, _press), do: :error
+
+  # A `type` step split at `at` (from the oldest step) into `steps` before the select
+  # being watched was clicked: the click has as many more steps before it.
+  defp select_after_split(%{before: before} = select, at, steps) when at < before,
+    do: %{select | before: before + steps}
+
+  defp select_after_split(select, _at, _steps), do: select
 
   # The press that put the held key down: a press step, or the last character of a
   # `type` (with the steps it leaves before it).

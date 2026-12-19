@@ -23,10 +23,12 @@
 - The recorder writes a key held down as one `press` with the `repeat` count of its
   auto-repeats, so the flow replays the hold as the person did it: a `repeat: false`
   shortcut runs once, not once per repeat, and a repeating one gets its repeats. A
-  click or other input during the hold, or a hold longer than one `press` replays
-  (60 s), splits it into a `press` with `release: false` and `held: true` presses
-  going on with it, the input in between in its place. Displays mark a held key's
-  repeats `held` in observed input (`c:GPUI.Display.observe_input/2`). (#38)
+  click or other input during the hold, a modifier pressed or another window focused
+  while the key stays down, or a hold longer than one `press` replays (60 s), splits it
+  into a `press` with `release: false` and `held: true` presses going on with it, the
+  input in between in its place; choosing in a select during the hold keeps them.
+  Displays mark a held key's repeats `held` in observed input
+  (`c:GPUI.Display.observe_input/2`). (#38)
 - `expect assigns` (flows, MCP, CLI): a `MapSet` equals a JSON list of its elements in
   any order (`[]` for an empty one) and a tuple a list; tuples inside sets, lists and map
   keys no longer crash. `assigns`, `expect`'s `observed` and traces write sets as lists.

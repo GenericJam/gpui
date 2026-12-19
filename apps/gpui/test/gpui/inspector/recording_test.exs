@@ -334,6 +334,42 @@ defmodule GPUI.Inspector.RecordingTest do
                %{"cmd" => "press", "args" => %{"key" => "right", "held" => true, "repeat" => 5}}
              ]
     end
+
+    test "a held key going on with other modifiers or in another window is the same hold" do
+      held = fn key -> Map.put(key, :held, true) end
+      left = key("left", nil, nil)
+      shift_left = key("left", nil, nil, ["shift"])
+      in_second = Map.put(left, :window, 2)
+
+      assert record([left, held.(left), held.(shift_left), held.(shift_left)]) == [
+               %{
+                 "cmd" => "press",
+                 "args" => %{"key" => "left", "repeat" => 1, "release" => false}
+               },
+               %{
+                 "cmd" => "press",
+                 "args" => %{"key" => "shift-left", "held" => true, "repeat" => 2}
+               }
+             ]
+
+      assert record([left, held.(in_second), held.(in_second), in_second]) == [
+               %{"cmd" => "press", "args" => %{"key" => "left", "release" => false}},
+               %{
+                 "cmd" => "press",
+                 "args" => %{"key" => "left", "held" => true, "repeat" => 2, "window" => 2}
+               },
+               %{"cmd" => "press", "args" => %{"key" => "left", "window" => 2}}
+             ]
+
+      # Typed where no input has focus, then held with Shift: the typed key goes on.
+      b = key("b", "b", nil)
+
+      assert record([key("a", "a", nil), b, held.(key("b", "B", nil, ["shift"]))]) == [
+               %{"cmd" => "type", "args" => %{"text" => "a"}},
+               %{"cmd" => "press", "args" => %{"key" => "b", "release" => false}},
+               %{"cmd" => "press", "args" => %{"key" => "shift-b", "held" => true, "repeat" => 1}}
+             ]
+    end
   end
 
   describe "scrolling" do
@@ -402,6 +438,62 @@ defmodule GPUI.Inspector.RecordingTest do
           [%{kind: :value, target: "color", value: "red"}]
 
       assert [%{"cmd" => "click"}] = record(observed)
+    end
+
+    test "a key held through choosing in a select goes on after the select_option" do
+      select = %{type: :ui_select, value: "red", precise: false}
+      held = fn key -> Map.put(key, :held, true) end
+      right = key("right", nil, nil)
+      chose = [%{kind: :value, target: "color", value: "blue"}]
+
+      observed =
+        [right, held.(right)] ++
+          press("color", {5, 30}, element: select) ++ [held.(right)] ++ chose ++ [held.(right)]
+
+      assert record(observed) == [
+               %{
+                 "cmd" => "press",
+                 "args" => %{"key" => "right", "repeat" => 1, "release" => false}
+               },
+               %{"cmd" => "select_option", "args" => %{"target" => "color", "option" => "blue"}},
+               %{"cmd" => "press", "args" => %{"key" => "right", "held" => true, "repeat" => 2}}
+             ]
+
+      # Held while the select was clicked, no repeat until it chose: the press goes on.
+      observed = [right] ++ press("color", {5, 30}, element: select) ++ chose ++ [held.(right)]
+
+      assert record(observed) == [
+               %{"cmd" => "press", "args" => %{"key" => "right", "release" => false}},
+               %{"cmd" => "select_option", "args" => %{"target" => "color", "option" => "blue"}},
+               %{"cmd" => "press", "args" => %{"key" => "right", "held" => true, "repeat" => 1}}
+             ]
+
+      # A key put down after the click went with the steps that chose.
+      observed =
+        [right] ++ press("color", {5, 30}, element: select) ++ [key("down", nil, nil)] ++ chose
+
+      assert record(observed ++ [held.(key("down", nil, nil))]) == [
+               %{"cmd" => "press", "args" => %{"key" => "right"}},
+               %{"cmd" => "select_option", "args" => %{"target" => "color", "option" => "blue"}},
+               %{"cmd" => "press", "args" => %{"key" => "down"}}
+             ]
+    end
+
+    test "a key typed before a select was clicked and held through it keeps its press" do
+      select = %{type: :ui_select, value: "red", precise: false}
+      chose = [%{kind: :value, target: "color", value: "blue"}]
+      b = key("b", "b", nil)
+
+      observed =
+        keys("ab", nil) ++
+          press("color", {5, 30}, element: select) ++ [Map.put(b, :held, true)] ++ chose
+
+      assert record(observed) == [
+               %{"cmd" => "type", "args" => %{"text" => "a"}},
+               %{"cmd" => "press", "args" => %{"key" => "b", "release" => false}},
+               %{"cmd" => "select_option", "args" => %{"target" => "color", "option" => "blue"}},
+               %{"cmd" => "press", "args" => %{"key" => "b", "held" => true, "repeat" => 1}}
+             ]
     end
 
     test "a file dialog's answer is queued before the action that opened it" do
