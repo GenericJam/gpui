@@ -130,8 +130,24 @@ defmodule GPUI.Inspector.Model do
       %{visible: false} -> []
       %{role: "text"} = element -> text_node(element)
       %{role: nil} -> inner.()
+      %{type: :ui_dialog} = element -> dialog_nodes(element, index, children, by_index, nodes)
       element -> [aria_node(element, unsaid(inner.(), element.name || ""))]
     end
+  end
+
+  # An open dialog: its content and its close button are inside it, its trigger stays
+  # where it is in the page, and it is modal (the rest of the window takes no input while
+  # it is open).
+  defp dialog_nodes(dialog, index, children, by_index, nodes) do
+    {triggers, inside} =
+      Enum.split_with(children[index] || [], &(nodes[&1].type == :ui_dialog_trigger))
+
+    under = fn indices ->
+      Enum.flat_map(indices, &aria_nodes(&1, children, by_index, nodes))
+    end
+
+    node = dialog |> aria_node(unsaid(under.(inside), dialog.name || "")) |> Map.put(:modal, true)
+    under.(triggers) ++ [node]
   end
 
   defp text_node(element) do
@@ -479,6 +495,12 @@ defmodule GPUI.Inspector.Model do
           # Its menu wasn't recorded (cut off): an item of no menu.
           node = tree_node(:popup_menu_item, %{}, root, item.label)
           {%{item | index: index, owner: nil}, {Map.put(nodes, index, node), index + 1}}
+
+        # A dialog's close button, which the dialog draws itself: a part of the dialog.
+        %{tag: "dialog_close", owner: owner} = close, {nodes, index}
+        when is_map_key(nodes, owner) ->
+          node = tree_node(:dialog_close, %{id: close.id}, [owner | nodes[owner].ancestors], "")
+          {%{close | index: index, owner: nil}, {Map.put(nodes, index, node), index + 1}}
 
         %{owner: owner} = part, {nodes, index} when is_map_key(nodes, owner) ->
           select = nodes[owner]

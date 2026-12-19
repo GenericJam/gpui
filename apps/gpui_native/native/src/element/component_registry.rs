@@ -319,6 +319,11 @@ pub(crate) struct DialogConfig {
     pub(crate) keyboard: bool,
     pub(crate) close_button: bool,
     pub(crate) style: crate::StyleAttrs,
+    /// The dialog's `id`, tree position and inspector layer as of its last render: the
+    /// inspector records its panel and close button there.
+    pub(crate) id: String,
+    pub(crate) tree_index: usize,
+    pub(crate) layer: u8,
 }
 
 pub(crate) struct ComponentOverlayState {
@@ -336,6 +341,8 @@ pub(crate) struct ComponentDialog {
     pub(crate) config: Arc<Mutex<DialogConfig>>,
     pub(crate) content: gpui::Entity<crate::ElixirRoot>,
     pub(crate) content_state: crate::SharedWindow,
+    /// The close button's focus, registered under `<id>-close`.
+    pub(crate) close_focus: gpui::FocusHandle,
 }
 
 pub(crate) struct ComponentPopover {

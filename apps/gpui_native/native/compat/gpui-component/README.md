@@ -29,7 +29,12 @@ Changes from upstream (each marked `// GPUI-ELIXIR PATCH:`):
   group can move the focus with the check.
 - `src/button/button.rs`: `Button::focus_handle` makes the button track a handle the app
   keeps (registered under the button's id), so the inspector can focus it and identify it
-  as a Tab stop; `Button::accessibility_id` sets its accessibility id.
+  as a Tab stop; `Button::accessibility_id` sets its accessibility id; `Button::observer`
+  draws an element over the button that isn't its content (an icon button stays one).
+- `src/dialog/dialog.rs`: `Dialog::close_button_identity` gives the close button an
+  accessibility id and a focus handle the app keeps; `Dialog::observers` draws elements
+  over the dialog's panel and its close button, where `gpui_nif` records them for the
+  inspector (the dialog as a node of its own, the close button as `<id>-close`).
 - `src/list/delegate.rs`, `src/list/list.rs`, `src/searchable_list/adapter.rs`:
   `ListDelegate::is_item_enabled` (the searchable list's answer is its item's
   `disabled()`): the arrow keys pass over a disabled item, Enter and a click don't

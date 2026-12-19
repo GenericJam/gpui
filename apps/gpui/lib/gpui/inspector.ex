@@ -1146,6 +1146,10 @@ defmodule GPUI.Inspector do
   A shortcut (a keystroke with Ctrl, Cmd or the platform's primary modifier) that changed
   the clipboard says so in its effect: a text field copies without telling the app, so
   its verdict is `"copied to the clipboard"` rather than `"no effect: nothing handled"`.
+
+  Tab and Shift+Tab say where focus went: `focused` is the element that has it
+  (`button "Save" #save`), `"nothing"`, or `"unrecorded"` for something the layout
+  doesn't record.
   """
   @spec press(GenServer.server(), String.t(), keyword()) :: map()
   def press(runtime, keystroke, opts \\ []) when is_binary(keystroke) do
@@ -1156,13 +1160,26 @@ defmodule GPUI.Inspector do
 
     clipboard? = keystroke =~ ~r/(^|-)(ctrl|cmd|super|secondary|platform)-/
 
-    act(
-      runtime,
-      window_id,
-      %{key: keystroke},
-      fn -> press_key(runtime, window_id, keystroke, held) end,
-      clipboard: clipboard?
-    )
+    result =
+      act(
+        runtime,
+        window_id,
+        %{key: keystroke},
+        fn -> press_key(runtime, window_id, keystroke, held) end,
+        clipboard: clipboard?
+      )
+
+    if keystroke |> String.split("-") |> List.last() == "tab",
+      do: Map.put(result, :focused, focused_name(model(runtime, window_id))),
+      else: result
+  end
+
+  defp focused_name(model) do
+    case A11y.focused(model) do
+      {:element, element} -> Model.describe(element)
+      :unidentified -> "unrecorded"
+      :none -> "nothing"
+    end
   end
 
   # Plain: pressed and released. Held: down, the OS's auto-repeat, up.

@@ -212,11 +212,9 @@ defmodule GPUI.Native.A11yE2ETest do
 
     order = Inspector.tab_order(runtime)
     assert %{complete: true, modal: %{id: "ask-dialog", title: "Sure?"}} = order
-    # The dialog's own controls (its close button) have no id: the walk can't name them.
-    ids = Enum.map(order.stops, & &1[:id])
-    assert Enum.take(ids, 2) == ~w(ask-no ask-yes)
-    assert Enum.all?(Enum.drop(ids, 2), &is_nil/1)
-    refute Enum.any?(order.problems, &(&1.kind in ~w(trap incomplete)))
+    # The dialog's own close button has an id of its own: every stop is named.
+    assert Enum.map(order.stops, & &1[:id]) == ~w(ask-no ask-yes ask-dialog-close)
+    assert order.problems == []
 
     assert %{findings: []} =
              Inspector.a11y_audit(runtime, rules: ~w(keyboard focus_trap focus_hidden))

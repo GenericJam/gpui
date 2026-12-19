@@ -811,7 +811,9 @@ impl gpui::Render for ElixirRoot {
 
             let element = gpui::div()
                 .id("gpui-elixir-dialog-content")
-                .track_focus(&focus.tab_stop(true))
+                // Focused when the dialog opens (the dialog, as the inspector reads it),
+                // but no Tab stop: Tab goes from it to the dialog's first control.
+                .track_focus(&focus.tab_stop(false))
                 .on_key_down(move |event, window, cx| key_handler(event, window, cx))
                 .child(element)
                 .into_any_element();
