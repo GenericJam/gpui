@@ -126,6 +126,9 @@ defmodule GPUI.TestSupport.Desktop do
   # the window with the keyboard focus, all at once (Linux only).
   def keys!(%__MODULE__{} = desktop, keys) when is_list(keys), do: call(desktop, {:keys, keys})
 
+  # Moves the pointer off the windows, to the screen's far corner (Linux only).
+  def park_pointer!(%__MODULE__{} = desktop), do: call(desktop, :park_pointer)
+
   def close_window!(%__MODULE__{} = desktop, %Window{} = window),
     do: call(desktop, {:close_window, window})
 
@@ -265,6 +268,7 @@ defmodule GPUI.TestSupport.Desktop do
     do: backend_reply(state, window, :hold_key!, [key, ms])
 
   defp command({:keys, keys}, state), do: {:reply, state.backend.keys!(keys), state}
+  defp command(:park_pointer, state), do: {:reply, state.backend.park_pointer!(), state}
 
   defp command({:close_window, window}, state),
     do: backend_reply(state, window, :close_window!, [])

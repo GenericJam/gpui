@@ -78,6 +78,15 @@ defmodule GPUI.TestSupport.Desktop.Linux do
     |> command!()
   end
 
+  # The pointer to the screen's far corner, off the windows the tests open: without a
+  # focused window the X server gives keys, and focus, to the window under the pointer.
+  def park_pointer! do
+    [width, height] =
+      command!(["getdisplaygeometry"]) |> String.split() |> Enum.map(&String.to_integer/1)
+
+    command!(["mousemove", "--sync", to_string(width - 1), to_string(height - 1)])
+  end
+
   def close_window!(window_id), do: driver!("close-window", [window_id])
   def capture!(window_id, path), do: driver!("capture-window", [window_id, path])
 

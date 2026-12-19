@@ -46,6 +46,28 @@ defmodule GPUI.Native.KeyRepeatE2ETest do
     end
   end
 
+  defmodule TwoWindowsApp do
+    use GPUI.Application
+
+    @impl GPUI.Application
+    def mount(%{title: title, test: test}) do
+      {:ok,
+       [
+         window "first", title <> " first" do
+           size(320, 140)
+           shortcut("next_page", "right")
+           shortcut("close", "escape")
+           root(PagesView, test: test)
+         end,
+         window "second", title <> " second" do
+           size(320, 140)
+           shortcut("dismiss", "escape")
+           root(PagesView, test: test)
+         end
+       ]}
+    end
+  end
+
   # The X server's own auto-repeat of a key held down (XTest), not simulated repeats: X11
   # reported every repeat as a new press, so a held Space scanned once per repeat.
   @tag skip: not match?({:unix, :linux}, :os.type()) && "X11 key auto-repeat"
@@ -82,6 +104,39 @@ defmodule GPUI.Native.KeyRepeatE2ETest do
     Desktop.keys!(desktop, down: "space", up: "space", down: "space", up: "space")
     assert_receive {:command, "scan", nil}, 3_000
     assert_receive {:command, "scan", nil}, 3_000
+  end
+
+  # A shortcut closes its window while its key is down; the key comes up with no window
+  # of the app focused, so the app never hears that release. The next press, in the
+  # other window, is a press.
+  @tag skip: not match?({:unix, :linux}, :os.type()) && "X11 key events"
+  test "a key down as its window closes is up for the next window", %{desktop: desktop} do
+    %{runtime: runtime, first: first, second: second} = start_two_windows!(desktop)
+    Desktop.park_pointer!(desktop)
+    Desktop.focus!(desktop, first)
+
+    Desktop.keys!(desktop, down: "Escape")
+    assert_receive {:command, "close", nil}, 3_000
+    assert {:ok, _snapshot} = GPUI.Runtime.close_window(runtime, "first")
+    Desktop.keys!(desktop, up: "Escape")
+
+    Desktop.focus!(desktop, second)
+    Desktop.keys!(desktop, down: "Escape", up: "Escape")
+    assert_receive {:command, "dismiss", nil}, 3_000
+  end
+
+  defp start_two_windows!(desktop) do
+    title = "GPUI Key Repeat E2E #{System.unique_integer([:positive])}"
+    runtime = start_runtime!(desktop, app: TwoWindowsApp, args: %{title: title, test: self()})
+
+    ids = Map.new(GPUI.Inspector.windows(runtime), &{&1.title, &1.id})
+
+    for name <- [:first, :second], into: %{runtime: runtime} do
+      window_title = "#{title} #{name}"
+      window = Desktop.window!(desktop, window_title)
+      Desktop.await_frame!(desktop, runtime, Map.fetch!(ids, window_title), window)
+      {name, window}
+    end
   end
 
   defp flush_next_pages do

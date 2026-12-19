@@ -8,7 +8,8 @@
   macOS, Windows and Wayland do, so a window shortcut with `repeat: false` runs once per
   physical press and a repeating one is flagged `repeat: true`; before, one held Space
   sent a new press per repeat (47 scans in 2 s). A quick second press of a key, its
-  release and press under 20 ms apart, is a press too, not read as the key held. (#38)
+  release and press under 20 ms apart, is a press too, not read as the key held, and so
+  is the next press of a key that was down when a shortcut closed its window. (#38)
 - Under X11 with no window manager (Xvfb), a newly shown window gets the input focus
   as a window manager would give it, so it is active and its focus events fire without
   the inspector's `activate`. Headless windows are never shown and never get it. (#37)

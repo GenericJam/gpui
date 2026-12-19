@@ -256,6 +256,9 @@ impl X11ClientStatePtr {
         }
         if state.keyboard_focused_window == Some(x_window) {
             state.keyboard_focused_window = None;
+            // GPUI-ELIXIR PATCH: the FocusOut of a destroyed window is ignored (see
+            // `get_window`), and a key it had down comes up unheard: forget the keys down.
+            state.held_keys.clear();
         }
         if state.cursor_hidden_window == Some(x_window) {
             state.cursor_hidden_window = None;

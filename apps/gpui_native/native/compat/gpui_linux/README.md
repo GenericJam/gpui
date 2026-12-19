@@ -31,8 +31,9 @@ Changes from upstream:
   on macOS, Windows and Wayland (upstream always said `false` on X11). The client turns
   on XKB's detectable auto-repeat, so the server sends a held key's repeats as presses
   without the release before each, and `held_keys` tracks the keys down: a press of a
-  key already down is a repeat; a release, or the window losing the keyboard focus,
-  forgets it. A server without detectable auto-repeat keeps reporting repeats as new
+  key already down is a repeat; a release, the window losing the keyboard focus, or the
+  window with it closing (its FocusOut comes once it is destroyed, and is ignored), forgets
+  it. A server without detectable auto-repeat keeps reporting repeats as new
   presses (logged once at start). With it on (`detectable_auto_repeat`),
   `process_x11_events` no longer drops a release queued at most 20 ms before a press of
   the same key as a repeat's (`is_auto_repeat_release`, upstream's heuristic, kept
