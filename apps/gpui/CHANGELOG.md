@@ -9,7 +9,10 @@
   runtime synchronized, see what the view rendered: they wait for the window to draw
   the display's latest tree. Before, a read could get the frame before it, so an
   element the message had just added was missing about one time in four (#33).
-  `send_view/3`'s documentation says what it waits for and what it doesn't.
+  `send_view/3`'s documentation says what it waits for and what it doesn't. A window
+  that doesn't draw (minimized, or hidden where the system stops drawing it) fails such
+  a read with a message saying so once the action's, `expect`'s or `wait_for`'s
+  `timeout` passes (5000 ms for other reads), instead of returning the frame before.
 - The recorder (`record_start`/`record_stop`, `mix gpui.record`) writes a `fill` with
   the text the field held when Enter, Tab or a click ended the typing, also when that
   key comes right after the last keystroke or the field goes away with it; before, it

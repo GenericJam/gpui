@@ -5,7 +5,8 @@ defmodule GPUI.Inspector.FrameSyncTest do
 
   # Plays a renderer whose window draws the tree it was given on its next frame (the one
   # `await_frame` waits for), as the native display's does: its layout is that of the
-  # last frame drawn, which can be a tree behind the display's.
+  # last frame drawn, which can be a tree behind the display's. After `stop_drawing/1` it
+  # is a window the system stopped drawing (minimized): no frame comes.
   defmodule NextFrameDisplay do
     @behaviour GPUI.Display
 
@@ -20,6 +21,8 @@ defmodule GPUI.Inspector.FrameSyncTest do
     @impl GPUI.Display
     defdelegate frame_token(display, window_id), to: GPUI.Test.Display
 
+    def stop_drawing(display), do: Agent.update(display, &Map.put(&1, :stopped, true))
+
     # A window opens showing its first tree.
     @impl GPUI.Display
     def sync(display, snapshot) do
@@ -28,22 +31,36 @@ defmodule GPUI.Inspector.FrameSyncTest do
     end
 
     @impl GPUI.Display
-    def await_frame(display, _window_id, _timeout),
-      do: Agent.update(display, &Map.put(&1, :drawn, hd(&1.snapshots)))
+    def await_frame(display, _window_id, timeout) do
+      %{drawn: drawn, snapshots: [latest | _earlier]} = state = Agent.get(display, & &1)
+
+      cond do
+        drawn == latest ->
+          :ok
+
+        state[:stopped] ->
+          Process.sleep(timeout)
+          {:error, :timeout}
+
+        true ->
+          Agent.update(display, &Map.put(&1, :drawn, latest))
+      end
+    end
 
     @impl GPUI.Display
-    def inspect_layout(display, window_id) do
-      %{windows: [%{root: %{tree: tree}}]} = Agent.get(display, & &1.drawn)
+    def inspect_layout(display, window_id),
+      do: {:ok, layout(window_id, Agent.get(display, & &1.drawn))}
 
-      {:ok,
-       %{
-         window_id: window_id,
-         frame: System.unique_integer([:positive, :monotonic]),
-         newly_enabled: false,
-         width: 200.0,
-         height: 100.0,
-         elements: if(has_id?(tree, "live"), do: [live()], else: [])
-       }}
+    # The layout of a window showing `snapshot`'s tree.
+    def layout(window_id, %{windows: [%{root: %{tree: tree}}]}) do
+      %{
+        window_id: window_id,
+        frame: System.unique_integer([:positive, :monotonic]),
+        newly_enabled: false,
+        width: 200.0,
+        height: 100.0,
+        elements: if(has_id?(tree, "live"), do: [live()], else: [])
+      }
     end
 
     defp has_id?(%{attrs: attrs, children: children}, id),
@@ -66,6 +83,24 @@ defmodule GPUI.Inspector.FrameSyncTest do
         label: nil,
         text: nil
       }
+  end
+
+  # A display without frame barriers: the layout of its latest tree, as it stands.
+  defmodule StillDisplay do
+    @behaviour GPUI.Display
+
+    @impl GPUI.Display
+    defdelegate start_link(opts), to: GPUI.Test.Display
+    @impl GPUI.Display
+    defdelegate sync(display, snapshot), to: GPUI.Test.Display
+    @impl GPUI.Display
+    defdelegate drain_events(display), to: GPUI.Test.Display
+    @impl GPUI.Display
+    defdelegate inject_event(display, event), to: GPUI.Test.Display
+
+    @impl GPUI.Display
+    def inspect_layout(display, window_id),
+      do: {:ok, NextFrameDisplay.layout(window_id, GPUI.Test.Display.latest_snapshot(display))}
   end
 
   defmodule CameraView do
@@ -110,5 +145,42 @@ defmodule GPUI.Inspector.FrameSyncTest do
 
     {:ok, _snapshot} = GPUI.Runtime.send_view(runtime, window_id, :camera)
     assert [%{id: "live", width: 96.0}] = Inspector.find(runtime, "#live")
+  end
+
+  test "a window that stopped drawing fails a read once its timeout passes, not reading the frame before" do
+    display = :"frame_sync_display_#{System.unique_integer([:positive])}"
+
+    runtime =
+      start_runtime!(CameraApp, display: NextFrameDisplay, display_opts: [name: display])
+
+    [%{id: window_id}] = GPUI.Runtime.snapshot!(runtime).windows
+    assert [%{id: "live"}] = Inspector.find(runtime, "#live")
+
+    # Minimized: the window keeps its last frame, which reads as before while the
+    # application changes nothing.
+    NextFrameDisplay.stop_drawing(display)
+    assert [%{id: "live"}] = Inspector.find(runtime, "#live")
+
+    # Its next change isn't drawn: what the window shows would be the frame before.
+    {:ok, _snapshot} = GPUI.Runtime.send_view(runtime, window_id, :blocked)
+    started = System.monotonic_time(:millisecond)
+
+    error =
+      assert_raise ArgumentError, fn ->
+        Inspector.expect(runtime, "live", %{hidden: true}, timeout: 100)
+      end
+
+    assert (System.monotonic_time(:millisecond) - started) in 100..1_000
+
+    assert error.message =~
+             "window #{window_id} hadn't drawn its latest change when the 100ms timeout ran out"
+  end
+
+  test "a display without frame barriers is read as its layout stands" do
+    runtime = start_runtime!(CameraApp, display: StillDisplay)
+    [%{id: window_id}] = GPUI.Runtime.snapshot!(runtime).windows
+
+    {:ok, _snapshot} = GPUI.Runtime.send_view(runtime, window_id, :blocked)
+    assert Inspector.find(runtime, "#live") == []
   end
 end

@@ -29,7 +29,10 @@ defmodule GPUI.Inspector do
   `GPUI.Runtime.send_view/3` (or anything else the runtime synchronized, an event or a
   resource) returns, they wait for the window to draw what the view rendered, so they
   see it. A change the view makes later (a message sent with `send/2`, a timer, a
-  task's result) isn't there yet: `wait_for/3` or `expect/4` waits for it.
+  task's result) isn't there yet: `wait_for/3` or `expect/4` waits for it. A window that
+  doesn't draw (minimized, or hidden where the system stops drawing it) has only the
+  layout of the frame before: a read raises once the `:timeout` of the action, `expect/4`
+  or `wait_for/3` (5000 ms for other reads) passes without it drawing the latest change.
 
   ## Actions wait until they can act
 
@@ -69,6 +72,7 @@ defmodule GPUI.Inspector do
   @settle_ms 60
   @layout_attempts 20
   @timeout 5_000
+  @frame_grace_ms 100
   @scroll_attempts 20
 
   @pointer_checks [:visible, :stable, :enabled, :receives]
@@ -149,21 +153,32 @@ defmodule GPUI.Inspector do
     }
   end
 
-  defp model(runtime, window_id) do
-    layout = fresh_layout(runtime, window_id)
+  # The window's model, waiting for its latest tree to be drawn until `budget`
+  # (`{deadline, timeout}`, see `budget/1`) runs out.
+  defp model(runtime, window_id, budget \\ budget(@timeout)) do
+    layout = fresh_layout(runtime, window_id, budget)
     Model.build(layout, window(runtime, window: window_id).root.tree)
   end
+
+  # A wait of `timeout` ms from now: its deadline, and the timeout to name when it runs out.
+  defp budget(timeout), do: {System.monotonic_time(:millisecond) + timeout, timeout}
+
+  # How long to wait for a frame within `budget`: what is left of it, but never less than
+  # a frame of a window that is drawing takes, so a read at the deadline of a window that
+  # keeps changing still gets its frame rather than an error saying it doesn't draw.
+  defp frame_wait({deadline, _timeout}),
+    do: max(deadline - System.monotonic_time(:millisecond), @frame_grace_ms)
 
   # A tree the display took just now (a view message, an event, a resource) is drawn on
   # the window's next frame, and the layout is that of the last frame drawn: wait for the
   # frame drawing the display's latest tree, so a read right after `Runtime.send_view/3`
   # (or anything else that synchronized) sees what the view rendered.
-  defp fresh_layout(runtime, window_id) do
-    _ = Runtime.await_frame(runtime, window_id)
-    fresh_layout(runtime, window_id, @layout_attempts)
+  defp fresh_layout(runtime, window_id, budget) do
+    await_drawn!(runtime, window_id, budget)
+    read_layout(runtime, window_id, budget, @layout_attempts)
   end
 
-  defp fresh_layout(runtime, window_id, attempts) do
+  defp read_layout(runtime, window_id, budget, attempts) do
     case Runtime.inspect_layout(runtime, window_id) do
       {:ok, %{frame: frame, newly_enabled: false} = layout} when frame > 0 ->
         layout
@@ -171,9 +186,9 @@ defmodule GPUI.Inspector do
       {:ok, _not_yet} when attempts > 0 ->
         # Recording was just turned on, or no frame has been drawn since: draw one.
         _ = Runtime.request_frame(runtime)
-        _ = Runtime.await_frame(runtime, window_id)
+        await_drawn!(runtime, window_id, budget)
         Process.sleep(16)
-        fresh_layout(runtime, window_id, attempts - 1)
+        read_layout(runtime, window_id, budget, attempts - 1)
 
       {:ok, layout} ->
         layout
@@ -183,6 +198,29 @@ defmodule GPUI.Inspector do
 
       {:error, reason} ->
         raise ArgumentError, "layout unavailable: #{inspect(reason)}"
+    end
+  end
+
+  # Waits until the window drew the display's latest tree. A window that draws nothing
+  # (minimized, or hidden behind others where the system stops its frames) still has the
+  # layout of the frame before: an error, rather than that layout as if it were current.
+  # A display without frame barriers has only the layout as it stands.
+  defp await_drawn!(runtime, window_id, {_deadline, timeout} = budget) do
+    case Runtime.await_frame(runtime, window_id, frame_wait(budget)) do
+      :ok ->
+        :ok
+
+      {:error, :unsupported} ->
+        :ok
+
+      {:error, :timeout} ->
+        raise ArgumentError,
+              "window #{window_id} hadn't drawn its latest change when the #{timeout}ms " <>
+                "timeout ran out, so its layout is out of date (is it minimized, or hidden " <>
+                "where the system stops drawing it?)"
+
+      {:error, reason} ->
+        raise ArgumentError, "layout unavailable: window #{window_id}: #{inspect(reason)}"
     end
   end
 
@@ -2045,13 +2083,12 @@ defmodule GPUI.Inspector do
   # Observes the window each frame until `done?` holds for what `observe` reports, or the
   # timeout passes: `{:ok, observed}` or `{:timeout, last observed}`.
   defp poll(runtime, window_id, opts, observe, done?) do
-    deadline = System.monotonic_time(:millisecond) + Keyword.get(opts, :timeout, @timeout)
-    poll_loop(runtime, window_id, observe, done?, deadline)
+    poll_loop(runtime, window_id, observe, done?, budget(Keyword.get(opts, :timeout, @timeout)))
   end
 
-  defp poll_loop(runtime, window_id, observe, done?, deadline) do
+  defp poll_loop(runtime, window_id, observe, done?, {deadline, _timeout} = budget) do
     # `{:observed, value}`, or `{:missing, why}` when there is nothing to observe yet.
-    observed = observe.(model(runtime, window_id))
+    observed = observe.(model(runtime, window_id, budget))
 
     cond do
       match?({:observed, _}, observed) and done?.(elem(observed, 1)) ->
@@ -2061,8 +2098,8 @@ defmodule GPUI.Inspector do
         {:timeout, elem(observed, 1)}
 
       true ->
-        settle_frame(runtime, window_id, 50)
-        poll_loop(runtime, window_id, observe, done?, deadline)
+        settle_frame(runtime, window_id, 50, budget)
+        poll_loop(runtime, window_id, observe, done?, budget)
     end
   end
 
@@ -2237,7 +2274,7 @@ defmodule GPUI.Inspector do
   end
 
   defp await_actionable(runtime, window_id, locator, checks, deadline, state) do
-    model = model(runtime, window_id)
+    model = model(runtime, window_id, {deadline, state.timeout})
 
     case actionable(model, locator, checks, state.previous) do
       {:ok, element, point} ->
@@ -2287,7 +2324,7 @@ defmodule GPUI.Inspector do
             "timed out after #{state.timeout}ms waiting for #{Locator.describe(state.target)} " <>
               "to be #{check_word(check)}: #{detail}"
     else
-      settle_frame(runtime, window_id, 16)
+      settle_frame(runtime, window_id, 16, {deadline, state.timeout})
       await_actionable(runtime, window_id, locator, checks, deadline, state)
     end
   end
@@ -2570,6 +2607,14 @@ defmodule GPUI.Inspector do
   defp settle_frame(runtime, window_id, ms) do
     Process.sleep(ms)
     _ = Runtime.await_frame(runtime, window_id)
+    :ok
+  end
+
+  # The same within a caller's `budget`: a window that stops drawing meanwhile shows in
+  # the next read (`await_drawn!/3`).
+  defp settle_frame(runtime, window_id, ms, budget) do
+    Process.sleep(ms)
+    _ = Runtime.await_frame(runtime, window_id, frame_wait(budget))
     :ok
   end
 end
