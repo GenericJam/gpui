@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- `mix gpui.release.check` runs `cargo audit` with no ignored advisories (#88): the two it
+  ignored, RUSTSEC-2026-0194 and -0195 in `quick-xml`, are fixed in the locked 0.41.0.
+
 ## 0.2.0-carascan.1 - 2026-12-19
 
 ### Added
