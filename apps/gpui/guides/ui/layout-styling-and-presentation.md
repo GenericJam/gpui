@@ -119,13 +119,17 @@ the default scale of 1 the two are the same.
 
 Neither ever takes a window off the screen. A window opens no larger than the
 work area of the screen it opens on (the screen less taskbars, docks and
-panels, with room for a title bar the system draws), centered in it, and a
-window that grows to its minimum at a new scale grows only as far as its
-screen's work area holds and moves back onto it if it has to (on Wayland,
-where the compositor places windows, it only grows). The minimum the user can
-resize the window to follows the scale on macOS, Windows and X11; on Wayland it
-stays the one the window opened with. `GPUI.Inspector.windows/1` reports each
-window's `size` now, in window points.
+panels), less a margin of 8 points at every edge and 40 points of room for a
+title bar the system draws (none with `:content` chrome), with its frame
+centered in it (on X11 without a window manager, as on a bare Xvfb, there is
+no title bar and the content is centered). A window that grows to its minimum
+at a new scale grows only as far as a window opening there would be, keeping
+the same room, and moves back onto the work area, 8 points in from the edges
+it crossed, if it has to (on Wayland, where the compositor places windows, it
+only grows). The minimum the user can resize the window to follows the scale
+on macOS, Windows and X11; on Wayland it stays the one the window opened with.
+`GPUI.Inspector.windows/1` reports each window's `size` now, in window points,
+and its `screen` position now, after GPUI has moved it.
 
 `ui_scale: :system` follows the operating system's text size setting
 (`GPUI.Display.Native.system_text_scale/0`: Windows' Text size, macOS's
