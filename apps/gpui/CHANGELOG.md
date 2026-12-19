@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.0-carascan.1 - 2026-12-19
 
 ### Fixed
 
