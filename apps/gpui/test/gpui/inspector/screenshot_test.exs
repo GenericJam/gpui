@@ -181,8 +181,10 @@ defmodule GPUI.Inspector.ScreenshotTest do
   defp show(image), do: :persistent_term.put({PictureDisplay, :image}, image)
 
   setup do
+    # Expanded as the assertion reports it (`c:/Users/...` rather than `C:\Users\...` on Windows).
     dir =
       Path.join(System.tmp_dir!(), "gpui-screenshot-test-#{System.unique_integer([:positive])}")
+      |> Path.expand()
 
     on_exit(fn -> File.rm_rf(dir) end)
     :persistent_term.put({PictureDisplay, :counter}, :counters.new(1, []))
@@ -513,7 +515,7 @@ defmodule GPUI.Inspector.ScreenshotTest do
     System.put_env("GPUI_SCREENSHOTS_DIR", "/tmp/shots")
 
     try do
-      assert Screenshot.baseline_path("home") == "/tmp/shots/home-#{platform}.png"
+      assert Screenshot.baseline_path("home") == Path.expand("/tmp/shots/home-#{platform}.png")
       assert Screenshot.baseline_path("home", "ui") == Path.expand("ui/home-#{platform}.png")
     after
       System.delete_env("GPUI_SCREENSHOTS_DIR")

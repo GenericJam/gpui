@@ -222,7 +222,9 @@ defmodule GPUI.InspectorTest do
   end
 
   test "a file drop carries only files that exist", %{runtime: runtime} do
-    missing = Path.join(System.tmp_dir!(), "gpui-no-such-file-#{System.unique_integer()}")
+    missing =
+      Path.join(System.tmp_dir!(), "gpui-no-such-file-#{System.unique_integer()}")
+      |> Path.expand()
 
     assert_raise ArgumentError, ~r/no such file or directory: #{Regex.escape(missing)}/, fn ->
       Inspector.drop_files(runtime, "files", [missing])
@@ -776,12 +778,14 @@ defmodule GPUI.InspectorTest do
 
     test "queued file answers go to the next prompts in order; none queued means the system dialog",
          %{form: form} do
-      assert %{queued: [["/tmp/a.txt"]]} = Inspector.file_chooser(form, ["/tmp/a.txt"])
-      assert %{queued: [["/tmp/a.txt"], nil]} = Inspector.file_chooser(form, :cancel)
-      assert %{queued: [["/tmp/a.txt"], nil]} = Inspector.file_chooser(form)
+      # Answers are absolute paths (`c:/tmp/a.txt` on Windows).
+      a = Path.expand("/tmp/a.txt")
+      assert %{queued: [[^a]]} = Inspector.file_chooser(form, ["/tmp/a.txt"])
+      assert %{queued: [[^a], nil]} = Inspector.file_chooser(form, :cancel)
+      assert %{queued: [[^a], nil]} = Inspector.file_chooser(form)
 
       state = :persistent_term.get({FormDisplay, :native_ui})
-      assert {:answer, ["/tmp/a.txt"], state} = GPUI.Inspector.NativeUI.prompt(state)
+      assert {:answer, [^a], state} = GPUI.Inspector.NativeUI.prompt(state)
       assert {:answer, nil, state} = GPUI.Inspector.NativeUI.prompt(state)
       assert :system_dialog = GPUI.Inspector.NativeUI.prompt(state)
     end

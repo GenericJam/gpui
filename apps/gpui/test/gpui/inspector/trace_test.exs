@@ -136,7 +136,11 @@ defmodule GPUI.Inspector.TraceTest do
     :persistent_term.put({FormDisplay, :png}, @png)
     :persistent_term.erase({FormDisplay, :selected})
 
-    dir = Path.join(System.tmp_dir!(), "gpui-trace-test-#{System.unique_integer([:positive])}")
+    # Expanded as the trace reports it (`c:/Users/...` rather than `C:\Users\...` on Windows).
+    dir =
+      Path.join(System.tmp_dir!(), "gpui-trace-test-#{System.unique_integer([:positive])}")
+      |> Path.expand()
+
     on_exit(fn -> File.rm_rf(dir) end)
 
     if context[:endpoint] do
