@@ -103,14 +103,20 @@ Changes from upstream (each marked `// GPUI-ELIXIR PATCH:`):
   rounding can't follow the clip's circle exactly, so a sliver outside the arc may stay
   visible there, but no content inside the rounded shape is ever cut. A primitive inside
   the rounded shape is untouched. `paint_path` cuts the path's triangles to the clip
-  instead (`RoundedClip::clip_path`), on the CPU so every renderer draws the same: each
-  triangle reaching into a rounded corner is cut (Sutherland–Hodgman) to a polygon
-  circumscribing the clip's arcs, at most a tenth of a device pixel outside them, and
-  fanned into triangles again with its curve coordinates interpolated; the renderers'
-  path anti-aliasing (MSAA) smooths the cut edges. Text, SVGs and a quad or image
-  extending past the clip's edge (more than half a pixel) are still clipped to the
-  rectangle only. `RoundedClip` is public so `gpui_nif` can unit-test it
-  (`src/rounded_clip_tests.rs`); covered end to end by `gpui_native`'s
+  instead (`RoundedClip::clip_path`), on the CPU so every renderer draws the same: a
+  triangle reaching past a rounded corner's arc is cut (Sutherland–Hodgman) by the
+  sides of a polygon circumscribing that arc, at most a tenth of a device pixel outside
+  it, and fanned into triangles again with its curve coordinates interpolated; the
+  renderers' path anti-aliasing (MSAA) smooths the cut edges. Each side is a tangent of
+  the arc, so it cuts nothing inside the (convex) rounded shape, and the arc's ends are
+  exact, so arcs meeting on an edge (pills, circles) leave no sliver of a side; the
+  rectangle is the content mask's to cut. Triangles that don't reach a rounded corner,
+  or whose corners all lie inside the shape, are left alone, and a path that reaches
+  none costs a bounds check. The path keeps its bounds, where renderers place its
+  gradient. Text, SVGs and a quad or image extending past the clip's edge (more than
+  half a pixel) are still clipped to the rectangle only. `RoundedClip` is public so
+  `gpui_nif` can unit-test it (`src/rounded_clip_tests.rs`, with an ignored timing
+  report, `clip_path_timing`); covered end to end by `gpui_native`'s
   `rounded_clip_test.exs` E2E.
 
 Not routed through the clock: input timing (gesture momentum, the input-rate tracker,

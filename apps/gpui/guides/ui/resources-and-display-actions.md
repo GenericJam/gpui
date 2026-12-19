@@ -260,7 +260,9 @@ Resource references avoid copying the complete pixel payload through each later
 snapshot and work across local and remote displays. A reference with neither an
 installed resource nor a streamed frame of its id draws nothing: the `img` keeps
 the size its classes give it and shows what is behind it, so a view may render a
-picture before the picture or its stream exists.
+picture before the picture or its stream exists. The display reports such an image
+as a `%{type: :missing_resource, id: id, window_id: window_id}` event, so a resource
+that should be there but isn't shows in `GPUI.Runtime.events(runtime)`.
 
 ## Live video and camera frames
 

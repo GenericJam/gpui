@@ -1256,49 +1256,69 @@ impl RoundedClip {
 
     /// Cuts `path` to this clip's rounded corners (the content mask cuts it to the
     /// rectangle). A path is triangles, so unlike a quad or an image it is cut exactly:
-    /// each triangle reaching into a rounded corner is cut to a polygon circumscribing
-    /// the clip's arcs, whose vertices lie at most `tolerance` outside them (nothing
+    /// each triangle reaching past a rounded corner's arc is cut by the sides of a polygon
+    /// circumscribing the arc, whose vertices lie at most `tolerance` outside it (nothing
     /// inside the rounded shape is cut), and what is left is split into triangles again,
     /// with the curve coordinates (`st_position`) interpolated as the triangle
-    /// interpolates them. Other triangles stay as they are. The path's bounds shrink to
-    /// what is left; a path cut away entirely is left without vertices.
+    /// interpolates them. Other triangles stay as they are; a path cut away entirely is
+    /// left without vertices. The path's bounds stay: renderers place gradients in them.
     pub fn clip_path(&self, path: &mut crate::Path<Pixels>, tolerance: Pixels) {
-        let radii = self.corner_radii;
-        let clip = self.bounds;
-        let corners = [
-            Bounds::new(clip.origin, size(radii.top_left, radii.top_left)),
-            Bounds::new(
-                point(clip.right() - radii.top_right, clip.top()),
-                size(radii.top_right, radii.top_right),
-            ),
-            Bounds::new(
-                point(
-                    clip.right() - radii.bottom_right,
-                    clip.bottom() - radii.bottom_right,
-                ),
-                size(radii.bottom_right, radii.bottom_right),
-            ),
-            Bounds::new(
-                point(clip.left(), clip.bottom() - radii.bottom_left),
-                size(radii.bottom_left, radii.bottom_left),
-            ),
-        ];
-        let in_a_corner =
-            |bounds: &Bounds<Pixels>| corners.iter().any(|corner| corner.intersects(bounds));
-        if !in_a_corner(&path.bounds) {
+        let tolerance = f32::from(tolerance).max(0.);
+        let corners = self.arc_corners(tolerance);
+        if !corners
+            .iter()
+            .flatten()
+            .any(|corner| corner.square.intersects(&path.bounds))
+        {
             return;
         }
 
-        let outline = self.outline(f32::from(tolerance));
-        let mut vertices = Vec::with_capacity(path.vertices.len());
-        let (mut polygon, mut cut) = (Vec::new(), Vec::new());
-        for triangle in path.vertices.chunks_exact(3) {
-            let positions = triangle.iter().map(|vertex| vertex.xy_position);
-            let (min, max) = positions.fold(
+        // The corners whose arcs cut `triangle` (a bit each), none for a triangle inside
+        // the rounded shape (its corners inside the shape, which is convex).
+        let clip = self.bounds;
+        let cutting = |triangle: &[crate::PathVertex<Pixels>]| -> u8 {
+            let (min, max) = triangle.iter().fold(
                 (triangle[0].xy_position, triangle[0].xy_position),
-                |(min, max), at| (min.min(&at), max.max(&at)),
+                |(min, max), vertex| (min.min(&vertex.xy_position), max.max(&vertex.xy_position)),
             );
-            if !in_a_corner(&Bounds::from_corners(min, max)) {
+            let bounds = Bounds::from_corners(min, max);
+            let mut cutting = 0;
+            for (index, corner) in corners.iter().enumerate() {
+                if let Some(corner) = corner
+                    && corner.square.intersects(&bounds)
+                {
+                    cutting |= 1 << index;
+                }
+            }
+            let inside = |vertex: &crate::PathVertex<Pixels>| {
+                let at = vertex.xy_position;
+                clip.left() <= at.x
+                    && at.x <= clip.right()
+                    && clip.top() <= at.y
+                    && at.y <= clip.bottom()
+                    && corners.iter().flatten().all(|corner| !corner.outside(at))
+            };
+            if cutting != 0 && triangle.iter().all(inside) {
+                0
+            } else {
+                cutting
+            }
+        };
+        let Some(first) = path
+            .vertices
+            .chunks_exact(3)
+            .position(|triangle| cutting(triangle) != 0)
+        else {
+            return;
+        };
+
+        let mut vertices = Vec::with_capacity(path.vertices.len() + 12);
+        vertices.extend_from_slice(&path.vertices[..first * 3]);
+        let mut outlines: [Option<Vec<Point<f32>>>; 4] = Default::default();
+        let (mut polygon, mut cut) = (Vec::new(), Vec::new());
+        for triangle in path.vertices[first * 3..].chunks_exact(3) {
+            let corners_cutting = cutting(triangle);
+            if corners_cutting == 0 {
                 vertices.extend_from_slice(triangle);
                 continue;
             }
@@ -1309,30 +1329,40 @@ impl RoundedClip {
                     .iter()
                     .map(|vertex| (vertex.xy_position.map(f32::from), vertex.st_position)),
             );
-            for (index, &from) in outline.iter().enumerate() {
-                let to = outline[(index + 1) % outline.len()];
-                // Positive on the inner side of the edge from `from` to `to`.
-                let side = |at: Point<f32>| {
-                    (to.x - from.x) * (at.y - from.y) - (to.y - from.y) * (at.x - from.x)
-                };
-                cut.clear();
-                for (corner, &(xy, st)) in polygon.iter().enumerate() {
-                    let (next_xy, next_st) = polygon[(corner + 1) % polygon.len()];
-                    let (here, there) = (side(xy), side(next_xy));
-                    if here >= 0. {
-                        cut.push((xy, st));
-                    }
-                    if (here >= 0.) != (there >= 0.) {
-                        let t = here / (here - there);
-                        let lerp = |a: Point<f32>, b: Point<f32>| {
-                            point(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t)
-                        };
-                        cut.push((lerp(xy, next_xy), lerp(st, next_st)));
-                    }
+            for (index, corner) in corners.iter().enumerate() {
+                let Some(corner) = corner else { continue };
+                if corners_cutting & (1 << index) == 0 || polygon.len() < 3 {
+                    continue;
                 }
-                std::mem::swap(&mut polygon, &mut cut);
-                if polygon.len() < 3 {
-                    break;
+                let centre = corner.centre.map(f32::from);
+                let outline = outlines[index].get_or_insert_with(|| corner.outline(tolerance));
+                for side in outline.windows(2) {
+                    let (from, to) = (side[0], side[1]);
+                    // Positive on the arc's side of the polygon's side from `from` to `to`
+                    // (both from the arc's centre).
+                    let inner = |at: Point<f32>| {
+                        let (x, y) = (at.x - centre.x, at.y - centre.y);
+                        (to.x - from.x) * (y - from.y) - (to.y - from.y) * (x - from.x)
+                    };
+                    cut.clear();
+                    for (vertex, &(xy, st)) in polygon.iter().enumerate() {
+                        let (next_xy, next_st) = polygon[(vertex + 1) % polygon.len()];
+                        let (here, there) = (inner(xy), inner(next_xy));
+                        if here >= 0. {
+                            cut.push((xy, st));
+                        }
+                        if (here >= 0.) != (there >= 0.) {
+                            let t = here / (here - there);
+                            let lerp = |a: Point<f32>, b: Point<f32>| {
+                                point(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t)
+                            };
+                            cut.push((lerp(xy, next_xy), lerp(st, next_st)));
+                        }
+                    }
+                    std::mem::swap(&mut polygon, &mut cut);
+                    if polygon.len() < 3 {
+                        break;
+                    }
                 }
             }
 
@@ -1352,60 +1382,42 @@ impl RoundedClip {
                 ]);
             }
         }
-
-        let bounds = vertices.iter().fold(None, |bounds: Option<(Point<Pixels>, Point<Pixels>)>, vertex| {
-            let at = vertex.xy_position;
-            Some(bounds.map_or((at, at), |(min, max)| (min.min(&at), max.max(&at))))
-        });
-        if let Some((min, max)) = bounds {
-            path.bounds = Bounds::from_corners(min, max);
-        } else {
-            path.bounds.size = Size::default();
-        }
         path.vertices = vertices;
     }
 
-    /// The clip's outline, clockwise on screen from its top-left corner: each rounded
-    /// corner a polygon circumscribing its arc (its sides touch the arc, its vertices are
-    /// at most `tolerance` outside it, or as close as 64 sides allow).
-    fn outline(&self, tolerance: f32) -> Vec<Point<f32>> {
-        use std::f32::consts::{FRAC_PI_2, PI};
-
-        let clip = self.bounds.map(f32::from);
-        let radii = self.corner_radii.map(|radius| f32::from(*radius));
-        let corners = [
-            (radii.top_left, clip.origin, point(1., 1.), PI),
-            (radii.top_right, clip.top_right(), point(-1., 1.), 1.5 * PI),
-            (radii.bottom_right, clip.bottom_right(), point(-1., -1.), 0.),
-            (radii.bottom_left, clip.bottom_left(), point(1., -1.), FRAC_PI_2),
-        ];
-
-        let mut outline = Vec::new();
-        for (radius, corner, inward, start) in corners {
-            if radius <= 0. {
-                outline.push(corner);
-                continue;
-            }
-            let centre = point(corner.x + inward.x * radius, corner.y + inward.y * radius);
-            let at = |angle: f32, distance: f32| {
-                point(
-                    centre.x + distance * angle.cos(),
-                    centre.y + distance * angle.sin(),
-                )
-            };
-            let max_step = 2. * (radius / (radius + tolerance.max(0.))).acos();
-            let steps = (FRAC_PI_2 / max_step).ceil().clamp(1., 64.) as usize;
-            let step = FRAC_PI_2 / steps as f32;
-            outline.push(at(start, radius));
-            for side in 0..steps {
-                outline.push(at(
-                    start + (side as f32 + 0.5) * step,
-                    radius / (step / 2.).cos(),
-                ));
-            }
-            outline.push(at(start + FRAC_PI_2, radius));
-        }
-        outline
+    /// The clip's rounded corners, top-left, top-right, bottom-right, bottom-left; `None`
+    /// for one rounded no more than `tolerance` (the content mask's square corner is
+    /// then within the tolerance of the arc).
+    fn arc_corners(&self, tolerance: f32) -> [Option<ArcCorner>; 4] {
+        let clip = self.bounds;
+        let radii = self.corner_radii;
+        [
+            (radii.top_left, clip.origin, point(-1., 0.)),
+            (radii.top_right, clip.top_right(), point(0., -1.)),
+            (radii.bottom_right, clip.bottom_right(), point(1., 0.)),
+            (radii.bottom_left, clip.bottom_left(), point(0., 1.)),
+        ]
+        .map(
+            |(radius, corner, start): (Pixels, Point<Pixels>, Point<f32>)| {
+                if f32::from(radius) <= tolerance {
+                    return None;
+                }
+                // The arc runs clockwise on screen from `start` to `end`, a quarter turn on;
+                // the clip's corner lies beyond both from the arc's centre.
+                let end = point(-start.y, start.x);
+                let centre = point(
+                    corner.x - radius * (start.x + end.x),
+                    corner.y - radius * (start.y + end.y),
+                );
+                Some(ArcCorner {
+                    square: Bounds::from_corners(corner.min(&centre), corner.max(&centre)),
+                    centre,
+                    radius,
+                    start,
+                    end,
+                })
+            },
+        )
     }
 
     /// The largest radius `r` for a corner inset `x` and `y` (both >= 0) from a clip
@@ -1422,6 +1434,55 @@ impl RoundedClip {
             return 0.;
         }
         u - (clip_radius * clip_radius - v * v).sqrt()
+    }
+}
+
+// GPUI-ELIXIR PATCH: rounded overflow clips.
+/// A rounded corner of a `RoundedClip`.
+#[derive(Clone, Copy, Debug)]
+struct ArcCorner {
+    /// Between the arc's centre and the clip's corner: where the arc cuts.
+    square: Bounds<Pixels>,
+    centre: Point<Pixels>,
+    radius: Pixels,
+    /// The directions from the centre to the arc's ends, clockwise on screen.
+    start: Point<f32>,
+    end: Point<f32>,
+}
+
+impl ArcCorner {
+    /// Whether `at` lies beyond the arc, toward the clip's corner.
+    fn outside(&self, at: Point<Pixels>) -> bool {
+        let (x, y) = (
+            f32::from(at.x - self.centre.x),
+            f32::from(at.y - self.centre.y),
+        );
+        x * (self.start.x + self.end.x) > 0.
+            && y * (self.start.y + self.end.y) > 0.
+            && x.hypot(y) > f32::from(self.radius)
+    }
+
+    /// A polygon circumscribing the arc, from its start to its end and relative to its
+    /// centre: its sides touch the arc, its vertices are at most `tolerance` outside it
+    /// (or as close as 64 sides allow). The ends are exact, so the sides along the clip's
+    /// edges are too.
+    fn outline(&self, tolerance: f32) -> Vec<Point<f32>> {
+        use std::f32::consts::FRAC_PI_2;
+
+        let radius = f32::from(self.radius);
+        let max_step = 2. * (radius / (radius + tolerance)).acos();
+        let steps = (FRAC_PI_2 / max_step).ceil().clamp(1., 64.) as usize;
+        let step = FRAC_PI_2 / steps as f32;
+        let (start, reach) = (self.start.y.atan2(self.start.x), radius / (step / 2.).cos());
+
+        let mut outline = Vec::with_capacity(steps + 2);
+        outline.push(point(self.start.x * radius, self.start.y * radius));
+        outline.extend((0..steps).map(|side| {
+            let angle = start + (side as f32 + 0.5) * step;
+            point(reach * angle.cos(), reach * angle.sin())
+        }));
+        outline.push(point(self.end.x * radius, self.end.y * radius));
+        outline
     }
 }
 
