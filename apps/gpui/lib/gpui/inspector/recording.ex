@@ -51,6 +51,15 @@ defmodule GPUI.Inspector.Recording do
   held down); the auto-repeats of one held into or out of an input are text there and
   held presses elsewhere. The steps that chose in a select become its `select_option`,
   less any release among them of a key that went down before: that release follows it.
+
+  A key's name can change while it is down: platforms name it by its Shift level (on
+  X11, Shift+1 goes down as `!` and, Shift released first, repeats and comes up as `1`;
+  Ctrl+Shift+= goes down as `+` and comes up as `=`), and the input observed says which
+  key, not which physical key. A repeat or release of no key down by its name is of the
+  newest key down at another Shift or Alt level, if any (the OS repeats the key pressed
+  last): it goes on with that key's hold, and the release, under the name it came up
+  as, is a step of its own. A level change no modifier shows (AltGr where the platform
+  reports none) leaves such a release unmatched, and its key down.
   """
 
   @drag_threshold 4
@@ -65,16 +74,17 @@ defmodule GPUI.Inspector.Recording do
   @type step :: %{required(String.t()) => term()}
 
   # `steps` newest first. `open` is the key whose step is the newest, written as pressed
-  # and released until something else comes before its release. `down` is what to do on a
-  # key's release when it comes: write it (`:explicit`, its key step left it down) or not
-  # (`:absorbed`: typed, or chosen in a select).
+  # and released until something else comes before its release. `down` is the keys down,
+  # newest first: their name, what their release writes (`:open`: it ends the newest
+  # step; `:explicit`: a step of its own, as their key step left them down; `:absorbed`:
+  # nothing, they were typed or chosen in a select) and their keystroke as last seen.
   @opaque t :: %{
             steps: [step()],
             pending: nil | map(),
             files: nil | [String.t()],
             select: nil | map(),
             open: nil | %{key: String.t()},
-            down: %{String.t() => :explicit | :absorbed},
+            down: [{String.t(), :open | :explicit | :absorbed, String.t()}],
             primary: String.t()
           }
 
@@ -92,7 +102,7 @@ defmodule GPUI.Inspector.Recording do
       files: nil,
       select: nil,
       open: nil,
-      down: %{},
+      down: [],
       primary: primary
     }
   end
@@ -137,8 +147,8 @@ defmodule GPUI.Inspector.Recording do
   being typed.
   """
   @spec releases?(t(), observation()) :: boolean()
-  def releases?(state, %{kind: :key_up, key: name}),
-    do: state.down[name] == :explicit or match?(%{key: ^name}, state.open)
+  def releases?(state, %{kind: :key_up} = up),
+    do: match?({_name, how, _keystroke} when how in [:open, :explicit], down_key(state, up))
 
   @doc "Adds an observation."
   @spec add(t(), observation()) :: t()
@@ -334,7 +344,7 @@ defmodule GPUI.Inspector.Recording do
 
   defp chosen_key(%{"cmd" => "press", "args" => args}, {releases, down, put}) do
     key = bare_key(args["key"])
-    down = if args["release"] == false, do: Map.put(down, key, :absorbed), else: down
+    down = if args["release"] == false, do: down_mark(down, key, :absorbed), else: down
     {releases, down, MapSet.put(put, key)}
   end
 
@@ -384,15 +394,15 @@ defmodule GPUI.Inspector.Recording do
   # Its release needs no step of its own: it is typed. A key held down through typing is
   # still the key whose release is written.
   defp absorb(state, %{key: name} = key) do
-    if key[:held] == true and state.down[name] == :explicit,
+    if key[:held] == true and match?({_name, :explicit, _}, List.keyfind(state.down, name, 0)),
       do: state,
-      else: %{state | down: Map.put(state.down, name, :absorbed)}
+      else: %{state | down: down_put(state.down, name, :absorbed, press_args(state, key)["key"])}
   end
 
   # A key goes down: the newest step, released by its release if nothing comes between.
   defp put_down(state, name, args) do
     state = push(state, step("press", args))
-    %{state | open: %{key: name}, down: Map.delete(state.down, name)}
+    %{state | open: %{key: name}, down: down_put(state.down, name, :open, args["key"])}
   end
 
   defp repeat(state, key) do
@@ -425,14 +435,30 @@ defmodule GPUI.Inspector.Recording do
       Map.get(newest, "repeat", 0) < Inspector.max_key_repeats(Map.has_key?(newest, "held"))
   end
 
+  # A run of repeats of the key down by that name, or renamed (see the moduledoc), or
+  # held since before the recording started: the newest step, which its release ends.
   defp held_repeats(state, key, args) do
     state = push(state, step("press", Map.merge(args, %{"held" => true, "repeat" => 1})))
-    %{state | open: %{key: key.key}}
+
+    down =
+      case down_key(state, key) do
+        {name, _how, _keystroke} -> List.keydelete(state.down, name, 0)
+        nil -> state.down
+      end
+
+    %{state | open: %{key: key.key}, down: [{key.key, :open, args["key"]} | down]}
   end
 
   # A key comes up: the end of the key step written last, or a release of its own when
-  # its key was left down (`release: false`); a typed key's needs none.
-  defp release(state, %{key: name} = up) do
+  # its key was left down (`release: false`) or came up under another name; a typed
+  # key's needs none.
+  defp release(state, up) do
+    {name, renamed?} =
+      case down_key(state, up) do
+        {name, _how, _keystroke} -> {name, name != up.key}
+        nil -> {up.key, false}
+      end
+
     state =
       case {state.pending, state.open} do
         {%{kind: :typing, last: %{key: ^name}} = run, _open} ->
@@ -446,17 +472,46 @@ defmodule GPUI.Inspector.Recording do
           state
       end
 
-    case {state.open, state.down[name]} do
-      {%{key: ^name}, _down} ->
-        %{state | open: nil, down: Map.delete(state.down, name)}
+    # Replayed under the name it went down as and the one it came up as.
+    state =
+      if renamed? and match?(%{key: ^name}, state.open), do: leave_down(state), else: state
 
-      {_open, :explicit} ->
+    case {state.open, List.keyfind(state.down, name, 0)} do
+      {%{key: ^name}, _down} ->
+        %{state | open: nil, down: List.keydelete(state.down, name, 0)}
+
+      {_open, {^name, :explicit, _keystroke}} ->
         args = with_window(%{"key" => keystroke_name(up, state.primary), "held" => true}, up)
         state = state |> flush() |> push(step("press", args))
-        %{state | down: Map.delete(state.down, name)}
+        %{state | down: List.keydelete(state.down, name, 0)}
 
       {_open, _absorbed_or_unknown} ->
-        %{state | down: Map.delete(state.down, name)}
+        %{state | down: List.keydelete(state.down, name, 0)}
+    end
+  end
+
+  # The key down an auto-repeat or release is of: by its name, else the newest at another
+  # Shift or Alt level (its name changed with the level; see the moduledoc).
+  defp down_key(state, %{key: name} = key) do
+    level = level(keystroke_name(key, state.primary))
+
+    List.keyfind(state.down, name, 0) ||
+      Enum.find(state.down, fn {_name, _how, keystroke} -> level(keystroke) != level end)
+  end
+
+  defp level(keystroke) do
+    modifiers = keystroke |> String.split("-") |> Enum.drop(-1)
+    Enum.filter(~w(alt shift), &(&1 in modifiers))
+  end
+
+  # Newest first: `name` goes down, or repeats.
+  defp down_put(down, name, how, keystroke),
+    do: [{name, how, keystroke} | List.keydelete(down, name, 0)]
+
+  defp down_mark(down, name, how) do
+    case List.keyfind(down, name, 0) do
+      {^name, _how, keystroke} -> List.keyreplace(down, name, 0, {name, how, keystroke})
+      nil -> down
     end
   end
 
@@ -623,11 +678,7 @@ defmodule GPUI.Inspector.Recording do
 
   # A step after the key step written last: that key is down while it runs, and comes up
   # in a step of its own.
-  defp push(%{open: %{key: name}, steps: [%{"args" => args} = newest | earlier]} = state, step) do
-    newest = %{newest | "args" => Map.put(args, "release", false)}
-    down = Map.put(state.down, name, :explicit)
-    push(%{state | open: nil, steps: [newest | earlier], down: down}, step)
-  end
+  defp push(%{open: %{}} = state, step), do: state |> leave_down() |> push(step)
 
   defp push(state, step) do
     select =
@@ -637,6 +688,12 @@ defmodule GPUI.Inspector.Recording do
       end
 
     %{state | steps: [step | state.steps], select: select}
+  end
+
+  # The key step written last leaves its key down: it comes up in a step of its own.
+  defp leave_down(%{open: %{key: name}, steps: [%{"args" => args} = newest | earlier]} = state) do
+    newest = %{newest | "args" => Map.put(args, "release", false)}
+    %{state | open: nil, steps: [newest | earlier], down: down_mark(state.down, name, :explicit)}
   end
 
   defp insert_before_first([], answer), do: [answer]

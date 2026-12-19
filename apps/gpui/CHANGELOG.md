@@ -30,8 +30,11 @@
   release a `held: true` press of its own or the end of the last run. A key held into
   or out of an input is text in the `fill` there; repeats elsewhere stay repeats.
   Choosing in a select drops the repeats that moved its highlight and keeps the
-  release of a key held through it, after the `select_option`. Displays mark a held
-  key's repeats `held` and report key releases (`"key_up"`) in observed input
+  release of a key held through it, after the `select_option`. A key that repeats or
+  comes up under another Shift level's name (X11: Ctrl+Shift+= down as `+`, up as `=`
+  once Shift is released) is matched to the newest key down at another level, so its
+  release is still written, under the name it came up as. Displays mark a held key's
+  repeats `held` and report key releases (`"key_up"`) in observed input
   (`c:GPUI.Display.observe_input/2`). (#38)
 - `expect assigns` (flows, MCP, CLI): a `MapSet` equals a JSON list of its elements in
   any order (`[]` for an empty one) and a tuple a list; tuples inside sets, lists and map

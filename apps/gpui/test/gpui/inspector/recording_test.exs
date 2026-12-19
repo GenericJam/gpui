@@ -384,6 +384,61 @@ defmodule GPUI.Inspector.RecordingTest do
              ]
     end
 
+    test "a key coming up under another Shift level's name still comes up" do
+      # Ctrl+Shift+= goes down as "+"; Shift released first, it comes up as "=".
+      plus = key("+", "+", nil, ["ctrl", "shift"])
+      equals_up = %{kind: :key_up, key: "=", modifiers: ["ctrl"]}
+
+      assert record([plus, equals_up] ++ press("row-1", {10, 10})) == [
+               %{"cmd" => "press", "args" => %{"key" => "ctrl-shift-+", "release" => false}},
+               %{"cmd" => "press", "args" => %{"key" => "ctrl-=", "held" => true}},
+               %{"cmd" => "click", "args" => %{"target" => "row-1"}}
+             ]
+
+      # Shift+1 held as "!", Shift released, 1 comes up: after the click, or right away.
+      bang = key("!", "!", nil, ["shift"])
+      one_up = %{kind: :key_up, key: "1", modifiers: []}
+
+      assert record([bang, held(bang), held(bang)] ++ press("row-1", {10, 10}) ++ [one_up]) ==
+               [
+                 %{
+                   "cmd" => "press",
+                   "args" => %{"key" => "shift-!", "repeat" => 2, "release" => false}
+                 },
+                 %{"cmd" => "click", "args" => %{"target" => "row-1"}},
+                 %{"cmd" => "press", "args" => %{"key" => "1", "held" => true}}
+               ]
+
+      assert record([bang, held(bang), one_up] ++ press("row-1", {10, 10})) == [
+               %{
+                 "cmd" => "press",
+                 "args" => %{"key" => "shift-!", "repeat" => 1, "release" => false}
+               },
+               %{"cmd" => "press", "args" => %{"key" => "1", "held" => true}},
+               %{"cmd" => "click", "args" => %{"target" => "row-1"}}
+             ]
+
+      # Its repeats renamed it: nothing of "!" is left down for a later unmatched release
+      # (Left, down since before the recording started) to end.
+      left_up = %{kind: :key_up, key: "left", modifiers: []}
+      one = key("1", "1", nil)
+
+      assert record([bang, held(one), up(one), left_up]) == [
+               %{"cmd" => "press", "args" => %{"key" => "shift-!", "release" => false}},
+               %{"cmd" => "press", "args" => %{"key" => "1", "held" => true, "repeat" => 1}}
+             ]
+
+      # Of several keys down at another level, the newest comes up.
+      a = key("a", nil, nil, ["ctrl"])
+
+      assert record([a, plus, equals_up, up(a)]) == [
+               %{"cmd" => "press", "args" => %{"key" => "ctrl-a", "release" => false}},
+               %{"cmd" => "press", "args" => %{"key" => "ctrl-shift-+", "release" => false}},
+               %{"cmd" => "press", "args" => %{"key" => "ctrl-=", "held" => true}},
+               %{"cmd" => "press", "args" => %{"key" => "ctrl-a", "held" => true}}
+             ]
+    end
+
     test "a key held into or out of an input: text there, held presses elsewhere" do
       space = key("space", " ", nil)
       in_email = %{space | focused: @email}

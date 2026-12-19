@@ -1343,6 +1343,36 @@ defmodule GPUI.InspectorTest do
 
       assert presses(injected, "1") == live_presses(observed, "1")
     end
+
+    test "a key recorded coming up under another Shift level's name replays its key_up",
+         %{runtime: runtime} do
+      # Ctrl+Shift+= goes down as "+"; Shift released first, it comes up as "=".
+      plus = %{key_observed("+") | modifiers: ["ctrl", "shift"]}
+      equals_up = %{kind: :key_up, key: "=", modifiers: ["ctrl"]}
+      replay!(runtime, pressed([plus, equals_up], "remove-1", {345, 105}))
+
+      assert injected_keys() == [
+               {"key_down", "secondary-shift-+"},
+               {"key_up", "secondary-="},
+               {"move", nil},
+               {"down", nil},
+               {"up", nil}
+             ]
+
+      # Shift+1 held as "!", Shift released, 1 comes up after a click.
+      bang = %{key_observed("!") | text: "!", modifiers: ["shift"]}
+      one_up = %{kind: :key_up, key: "1", modifiers: []}
+      replay!(runtime, pressed([bang, held(bang)], "remove-1", {345, 105}) ++ [one_up])
+
+      assert injected_keys() == [
+               {"key_down", "shift-!"},
+               {"key_repeat", "shift-!"},
+               {"move", nil},
+               {"down", nil},
+               {"up", nil},
+               {"key_up", "1"}
+             ]
+    end
   end
 
   describe "log" do
