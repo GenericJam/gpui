@@ -17,6 +17,17 @@
 
 ### Added
 
+- The `native_build` NIF describes the loaded library: its `GPUI.Native.NIF` variant,
+  cargo features and profile, the crate directory it was built in, the checkout's commit
+  then (passed in by `GPUI.Native.NIF` at build time), and the file the operating system
+  loaded it from with its modification time. The inspector's `health` reports it.
+- `inspect_window` reports the window's native handle, the process id, its DPI (Windows:
+  `GetDpiForWindow`), the application icon it shows (Windows: the big and small icon read
+  back with `WM_GETICON`) and the application id the platform applied (Windows: the
+  process's explicit AppUserModelID read back with
+  `GetCurrentProcessExplicitAppUserModelID`, which `App::set_app_identity` sets before the
+  first window opens; Linux: the identity's `WM_CLASS` / `app_id`; macOS: the bundle
+  identifier).
 - Radios built from generic elements (`accessibility_role="radio"` with an `id` and
   `phx-click`, such as the `<button>`s of a segmented control) inside an
   `accessibility_role="group"` are one radio group: one Tab stop at the checked radio,

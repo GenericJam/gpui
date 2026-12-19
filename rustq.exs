@@ -259,6 +259,7 @@ generate "native-stubs", "apps/gpui/lib/gpui/native/generated.ex" do
           text_buffer_redo:
             MetaAST.function!(GPUI.Codegen.Native.TextBoundary, :text_buffer_redo),
           host_info: MetaAST.function!(GPUI.Codegen.Native.RuntimeBoundary, :host_info),
+          native_build: MetaAST.function!(GPUI.Codegen.Native.RuntimeBoundary, :native_build),
           set_app_identity:
             MetaAST.function!(GPUI.Codegen.Native.RuntimeBoundary, :set_app_identity),
           set_app_icon: MetaAST.function!(GPUI.Codegen.Native.RuntimeBoundary, :set_app_icon),

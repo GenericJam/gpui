@@ -222,6 +222,16 @@ running app, which crashes it; skip the check instead:
 mix do deps.loadpaths --no-deps-check + gpui.inspect layout
 ```
 
+With several apps running, `--app NAME`, `--pid OS_PID` or `--file ENDPOINT_FILE` picks
+one; the most recently started one is driven otherwise. An app that allows one instance
+hands off to the copy already running and exits, so the copy you started may not be the
+one answering: when the `--pid` (or the app that wrote the `--file`) has exited,
+`mix gpui.inspect` fails saying so and names the running copies (`process 123 has exited;
+endpoint …/456-1.json belongs to pid 456 (MyApp), which is running`) instead of driving
+one, and when an app that exited left a newer endpoint than the one it drives, a note on
+stderr says so. An app `mix gpui.server` launched that exits while another copy runs
+reports that copy in the same words (`launch`'s error, the app's `handoff`).
+
 ### What an action did
 
 Every action (`click`, `fill`, `check`, `drag`, `press`, `type`, `menu`, ...) waits for
@@ -293,7 +303,20 @@ page behind it doesn't take input: an action aimed there fails, naming the dialo
 - `logs [--since MARK] [--level warning]`: recent `Logger` messages; `mark` returns a
   mark to read from, so `mark`, act, `logs --since` shows what one action logged.
 - `health`: whether the runtime, session and display are alive, their queues and memory,
-  logged errors and warnings, and whether the display is in step with the runtime.
+  logged errors and warnings, and whether the display is in step with the runtime. Its
+  `native` is the native library the app loaded: `variant` (`GPUI.Native.NIF`'s build,
+  e.g. `gpui-component-inspect`), cargo `features`, `profile`, the `source` checkout it
+  was built in and that checkout's `commit` then (`nil` when unknown), the `path` the
+  operating system loaded it from and `built_at`. With a main checkout and a worktree both
+  built and running, it says which one an app runs.
+- `windows`: each window's id, title, size, platform, screen bounds, scale and focus, and
+  what the operating system knows it by: `handle` (the `HWND`, X11 window, Wayland
+  surface or `NSView`, in hex), the process's `pid`, `dpi` (Windows: the window's;
+  elsewhere 96 × scale), `icon` (`set`: whether it shows the application icon, the Dock
+  on macOS; `sizes`: the pixel sizes of the images showing one, on Windows the big and
+  small icon at its DPI) and `app_id`: on Windows the process's AppUserModelID as Windows
+  reports it (taskbar grouping and pinning), on Linux the X11 `WM_CLASS` / Wayland
+  `app_id` from the identity, on macOS the bundle identifier (`nil` under `mix run`).
 - `attest`: whether every loaded module matches its compiled file (stale code shows up
   in `stale`).
 - `reload`: recompiles edited code into the running app and redraws, reporting compiler

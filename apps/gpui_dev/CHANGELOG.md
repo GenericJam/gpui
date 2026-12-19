@@ -24,6 +24,11 @@
 
 ### Added
 
+- A launched app that exits while another copy of the same app runs (an app that allows
+  one instance hands off to its running copy and exits) says so: `launch` fails with
+  `the launched process … exited; endpoint … belongs to pid …, which is still running`,
+  the app's info carries `handoff` (that copy's pid, app and endpoint file), and tools
+  aimed at the exited app name that copy instead of only saying it exited.
 - `mix gpui.record` launches the app in a visible window (or attaches to a running one)
   and writes what you do in it as a flow, saved as it grows, until Enter, Ctrl-C or
   the app closing; an app it launched stops with it, however it ends. `record_start` /

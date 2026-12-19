@@ -820,7 +820,8 @@ pub(crate) fn inject_input_impl<'a>(
 }
 
 /// Where a window is: its platform, its bounds on screen in points, the size of its
-/// content now (window points) and its scale factor.
+/// content now (window points) and its scale factor; and what the platform knows it by:
+/// its native handle, the process, its DPI, the application icon it shows and the app id.
 #[derive(Clone, Debug, NifMap)]
 pub(crate) struct WindowInfo {
     pub(crate) platform: String,
@@ -832,9 +833,26 @@ pub(crate) struct WindowInfo {
     pub(crate) content_height: f64,
     pub(crate) scale: f64,
     pub(crate) focused: bool,
+    /// The platform's handle for the window in hex: the `HWND`, the X11 window id, the
+    /// Wayland `wl_surface` or the macOS `NSView`; `nil` for a window without one.
+    pub(crate) handle: Option<String>,
+    /// The operating system process the window belongs to.
+    pub(crate) pid: u32,
+    /// Windows: the window's DPI (`GetDpiForWindow`); elsewhere 96 × the scale factor.
+    pub(crate) dpi: u32,
+    pub(crate) icon: crate::app_icon::WindowIcon,
+    /// The id the platform knows the application by (`crate::app_identity::app_id`).
+    pub(crate) app_id: Option<String>,
 }
 
-pub(crate) fn window_info(window: &gpui::Window, cx: &gpui::App) -> WindowInfo {
+/// `identity` is the application identity's id when one was applied; `icon` the
+/// installed application icon.
+pub(crate) fn window_info(
+    window: &gpui::Window,
+    cx: &gpui::App,
+    identity: Option<&str>,
+    icon: &crate::app_icon::SharedIcon,
+) -> WindowInfo {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
     let bounds = window.bounds();
@@ -842,17 +860,20 @@ pub(crate) fn window_info(window: &gpui::Window, cx: &gpui::App) -> WindowInfo {
     // gpui's inherent `Window::window_handle` returns its own handle type; the platform
     // handle comes from the raw-window-handle trait. A window without one is the
     // platform's own (Linux's `headless` with no display to open windows on).
-    let raw = HasWindowHandle::window_handle(window).map(|handle| handle.as_raw());
+    let raw = HasWindowHandle::window_handle(window)
+        .map(|handle| handle.as_raw())
+        .ok();
     let platform = match raw {
-        Ok(RawWindowHandle::Xlib(_) | RawWindowHandle::Xcb(_)) => "x11".to_string(),
-        Ok(RawWindowHandle::Wayland(_)) => "wayland".to_string(),
-        Ok(RawWindowHandle::AppKit(_)) => "macos".to_string(),
-        Ok(RawWindowHandle::Win32(_)) => "windows".to_string(),
+        Some(RawWindowHandle::Xlib(_) | RawWindowHandle::Xcb(_)) => "x11".to_string(),
+        Some(RawWindowHandle::Wayland(_)) => "wayland".to_string(),
+        Some(RawWindowHandle::AppKit(_)) => "macos".to_string(),
+        Some(RawWindowHandle::Win32(_)) => "windows".to_string(),
         _ => match cx.compositor_name() {
             "" => "unknown".to_string(),
             name => name.to_lowercase(),
         },
     };
+    let scale = window.scale_factor() as f64;
     WindowInfo {
         platform,
         x: f32::from(bounds.origin.x) as f64,
@@ -861,9 +882,49 @@ pub(crate) fn window_info(window: &gpui::Window, cx: &gpui::App) -> WindowInfo {
         height: f32::from(bounds.size.height) as f64,
         content_width: f32::from(content.width) as f64,
         content_height: f32::from(content.height) as f64,
-        scale: window.scale_factor() as f64,
+        scale,
         focused: window.is_window_active(),
+        handle: raw.and_then(native_handle),
+        pid: std::process::id(),
+        dpi: raw
+            .and_then(window_dpi)
+            .unwrap_or((scale * 96.0).round() as u32),
+        icon: crate::app_icon::on_window(icon, window),
+        app_id: crate::app_identity::app_id(identity),
     }
+}
+
+/// The platform's handle for a window, in hex.
+fn native_handle(raw: raw_window_handle::RawWindowHandle) -> Option<String> {
+    use raw_window_handle::RawWindowHandle;
+
+    let value = match raw {
+        RawWindowHandle::Win32(handle) => handle.hwnd.get() as u64,
+        RawWindowHandle::Xlib(handle) => handle.window as u64,
+        RawWindowHandle::Xcb(handle) => handle.window.get() as u64,
+        RawWindowHandle::Wayland(handle) => handle.surface.as_ptr() as usize as u64,
+        RawWindowHandle::AppKit(handle) => handle.ns_view.as_ptr() as usize as u64,
+        _ => return None,
+    };
+    Some(format!("0x{value:X}"))
+}
+
+/// The window's DPI as Windows reports it.
+#[cfg(target_os = "windows")]
+fn window_dpi(raw: raw_window_handle::RawWindowHandle) -> Option<u32> {
+    let raw_window_handle::RawWindowHandle::Win32(handle) = raw else {
+        return None;
+    };
+    let hwnd = windows::Win32::Foundation::HWND(handle.hwnd.get() as *mut std::ffi::c_void);
+    match unsafe { windows::Win32::UI::HiDpi::GetDpiForWindow(hwnd) } {
+        0 => None,
+        dpi => Some(dpi),
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn window_dpi(_raw: raw_window_handle::RawWindowHandle) -> Option<u32> {
+    None
 }
 
 /// The window's place on screen.
@@ -1224,5 +1285,22 @@ mod tests {
     fn unknown_kinds_and_keystrokes_are_refused() {
         assert!(platform_inputs(&input("wiggle", "", "", &[])).is_err());
         assert!(platform_inputs(&input("key", "", "", &[])).is_err());
+    }
+
+    #[test]
+    fn native_handles_read_as_hex() {
+        use raw_window_handle::{RawWindowHandle, Win32WindowHandle, XcbWindowHandle};
+        use std::num::{NonZeroIsize, NonZeroU32};
+
+        let hwnd = Win32WindowHandle::new(NonZeroIsize::new(0x1A2B).unwrap());
+        assert_eq!(
+            native_handle(RawWindowHandle::Win32(hwnd)).as_deref(),
+            Some("0x1A2B")
+        );
+        let x11 = XcbWindowHandle::new(NonZeroU32::new(0x0420_0007).unwrap());
+        assert_eq!(
+            native_handle(RawWindowHandle::Xcb(x11)).as_deref(),
+            Some("0x4200007")
+        );
     }
 }

@@ -249,6 +249,65 @@ fn show(shared: &SharedIcon, window: &crate::gpui::Window) {
     }
 }
 
+/// The application icon as one window shows it, for `GPUI.Inspector`'s `windows`.
+#[derive(Clone, Debug, Default, PartialEq, rustler::NifMap)]
+pub(crate) struct WindowIcon {
+    /// Whether the window shows the application icon (macOS: whether the Dock does).
+    pub(crate) set: bool,
+    /// The sizes in pixels of the images showing an icon: Windows' big and small icon on
+    /// the window (whatever set them), X11's `_NET_WM_ICON`, the Dock image's longer edge.
+    pub(crate) sizes: Vec<u32>,
+}
+
+/// What `window` shows of the installed icon. Wayland windows and headless ones show
+/// none: Wayland takes the icon from the desktop entry, headless windows are never seen.
+pub(crate) fn on_window(shared: &SharedIcon, window: &crate::gpui::Window) -> WindowIcon {
+    let Ok(installed) = shared.try_borrow() else {
+        return WindowIcon::default();
+    };
+    let installed = installed.as_ref();
+
+    #[cfg(target_os = "windows")]
+    {
+        let Some(NativeWindow::Win32(hwnd)) = NativeWindow::of(window) else {
+            return WindowIcon::default();
+        };
+        let set = installed
+            .and_then(|installed| installed.per_dpi.get(windows_icon::dpi(hwnd)))
+            .is_some_and(|pair| pair.is_on(hwnd));
+        WindowIcon {
+            set,
+            sizes: windows_icon::shown_sizes(hwnd),
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        match (installed, NativeWindow::of(window)) {
+            (Some(_installed), Some(NativeWindow::X11(_window))) => WindowIcon {
+                set: true,
+                sizes: vec![X11_ICON_SIZE],
+            },
+            _ => WindowIcon::default(),
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = window;
+        installed
+            .and_then(|installed| installed.icon.images.last())
+            .map(|image| WindowIcon {
+                set: true,
+                sizes: vec![edge(image)],
+            })
+            .unwrap_or_default()
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
+    {
+        let _ = (installed, window);
+        WindowIcon::default()
+    }
+}
+
 /// Values made once per DPI, all or nothing for a set of DPIs.
 #[cfg(any(target_os = "windows", test))]
 struct PerDpi<T> {
@@ -428,14 +487,14 @@ mod windows_icon {
     use windows::Win32::{
         Foundation::{HWND, LPARAM, TRUE, WPARAM},
         Graphics::Gdi::{
-            CreateBitmap, CreateDIBSection, DeleteObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
-            DIB_RGB_COLORS,
+            CreateBitmap, CreateDIBSection, DeleteObject, GetObjectW, BITMAP, BITMAPINFO,
+            BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS,
         },
         UI::{
             HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi},
             WindowsAndMessaging::{
-                CreateIconIndirect, DestroyIcon, SendMessageW, HICON, ICONINFO, ICON_BIG,
-                ICON_SMALL, SM_CXICON, SM_CXSMICON, WM_GETICON, WM_SETICON,
+                CreateIconIndirect, DestroyIcon, GetIconInfo, SendMessageW, HICON, ICONINFO,
+                ICON_BIG, ICON_SMALL, SM_CXICON, SM_CXSMICON, WM_GETICON, WM_SETICON,
             },
         },
     };
@@ -446,6 +505,49 @@ mod windows_icon {
             0 => 96,
             dpi => dpi,
         }
+    }
+
+    /// The widths of the big and small icon the window has (`WM_GETICON`), each when set.
+    pub(super) fn shown_sizes(hwnd: HWND) -> Vec<u32> {
+        [ICON_BIG, ICON_SMALL]
+            .into_iter()
+            .filter_map(|kind| {
+                let icon =
+                    unsafe { SendMessageW(hwnd, WM_GETICON, Some(WPARAM(kind as usize)), None) };
+                if icon.0 == 0 {
+                    None
+                } else {
+                    width(HICON(icon.0 as *mut std::ffi::c_void))
+                }
+            })
+            .collect()
+    }
+
+    /// The width of an icon's image in pixels.
+    pub(super) fn width(icon: HICON) -> Option<u32> {
+        let mut info = ICONINFO::default();
+        unsafe { GetIconInfo(icon, &mut info) }.ok()?;
+        // SAFETY: BITMAP is plain data; GetObjectW fills it.
+        let mut bitmap: BITMAP = unsafe { std::mem::zeroed() };
+        // A colour icon's size is its colour bitmap's; a monochrome one's mask holds the
+        // image and its mask stacked, so it is as wide as the icon.
+        let image = if info.hbmColor.is_invalid() {
+            info.hbmMask
+        } else {
+            info.hbmColor
+        };
+        let read = unsafe {
+            GetObjectW(
+                image.into(),
+                std::mem::size_of::<BITMAP>() as i32,
+                Some((&mut bitmap as *mut BITMAP).cast()),
+            )
+        };
+        unsafe {
+            let _ = DeleteObject(info.hbmColor.into());
+            let _ = DeleteObject(info.hbmMask.into());
+        }
+        (read > 0).then_some(bitmap.bmWidth.max(0) as u32)
     }
 
     /// A window's big and small icon at one DPI. Destroyed when dropped.
@@ -553,10 +655,6 @@ mod windows_icon {
     mod tests {
         use super::*;
         use image::Rgba;
-        use windows::Win32::{
-            Graphics::Gdi::{GetObjectW, BITMAP},
-            UI::WindowsAndMessaging::GetIconInfo,
-        };
 
         #[test]
         fn pixels_are_blue_green_red_alpha_with_straight_alpha() {
@@ -595,6 +693,7 @@ mod windows_icon {
             let image = RgbaImage::from_pixel(48, 48, Rgba([0, 128, 255, 255]));
             let icon = Icon::new(&image).expect("icon");
             assert_eq!(bitmap_of(&icon), (48, 48, 32));
+            assert_eq!(width(icon.0), Some(48));
         }
 
         #[test]

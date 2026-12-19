@@ -122,7 +122,20 @@ defmodule GPUI.Native.NIF do
 
     rustler_opts =
       if force_build? do
-        Keyword.put(rustler_opts, :load_from, {:gpui_native, "priv/native/#{source_artifact}"})
+        # The library reports these (`native_build`, the inspector's `health`): this build's
+        # name and the checkout's commit as it builds, empty when that isn't known.
+        commit =
+          with true <- source_checkout?,
+               git when is_binary(git) <- System.find_executable("git"),
+               {rev, 0} <- System.cmd(git, ["rev-parse", "HEAD"], cd: project_root) do
+            String.trim(rev)
+          else
+            _unknown -> ""
+          end
+
+        rustler_opts
+        |> Keyword.put(:load_from, {:gpui_native, "priv/native/#{source_artifact}"})
+        |> Keyword.put(:env, [{"GPUI_NIF_VARIANT", source_variant}, {"GPUI_NIF_COMMIT", commit}])
       else
         rustler_opts
       end

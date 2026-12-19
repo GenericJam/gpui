@@ -5,6 +5,11 @@
 fn host_info<'a>(env: Env<'a>) -> NifResult<Term<'a>> {
     host_info_impl(env)
 }
+#[rustler::nif(schedule = "DirtyIo")]
+#[allow(unused_variables)]
+fn native_build<'a>(env: Env<'a>) -> NifResult<Term<'a>> {
+    native_build_impl(env)
+}
 #[rustler::nif]
 #[allow(unused_variables)]
 fn set_app_identity<'a>(

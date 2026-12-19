@@ -50,6 +50,7 @@ defmodule GPUI.DevServer.Launcher.App do
       status: :starting,
       exit_status: nil,
       crash: nil,
+      handoff: nil,
       start_seq: 0,
       endpoint: nil,
       file: endpoint_file(handle),
@@ -96,6 +97,7 @@ defmodule GPUI.DevServer.Launcher.App do
            | status: :starting,
              exit_status: nil,
              crash: nil,
+             handoff: nil,
              endpoint: nil,
              stopping: false
          }) do
@@ -273,10 +275,48 @@ defmodule GPUI.DevServer.Launcher.App do
       )
 
     state = if exit, do: crashed(state, exit), else: state
+    state = if status == :exited, do: %{state | handoff: handoff(state)}, else: state
     File.rm(state.file)
     Enum.each(state.stop_waiters, &GenServer.reply(&1, {:ok, describe(state)}))
     broadcast(state, :changed)
     reply_ready(%{state | stop_waiters: []})
+  end
+
+  # A running copy of the application when the launched one exited: an application that
+  # allows one instance hands off to its running copy and exits, and driving "the app"
+  # would drive that copy. The same application when its endpoint was seen, else one
+  # started in the same directory.
+  defp handoff(state) do
+    own = state |> app_pids() |> Enum.map(&to_string/1)
+    app = state.endpoint && state.endpoint["app"]
+
+    other =
+      Client.endpoints()
+      |> Enum.reject(&(to_string(&1["os_pid"]) in own))
+      |> Enum.filter(&if(app, do: &1["app"] == app, else: same_dir?(&1["cwd"], state.run.cwd)))
+      |> Enum.max_by(& &1["started_at"], fn -> nil end)
+
+    if other do
+      %{
+        os_pid: other["os_pid"],
+        app: other["app"],
+        endpoint_file: other["file"],
+        message:
+          "the launched process #{state.os_pid} exited; endpoint #{other["file"]} belongs to " <>
+            "pid #{other["os_pid"]} (#{other["app"]}), which is still running: an app that " <>
+            "allows one instance hands off to its running copy and exits. Drive that copy, " <>
+            "or stop it and launch again"
+      }
+    end
+  end
+
+  defp same_dir?(nil, _cwd), do: false
+  defp same_dir?(dir, cwd), do: comparable_path(dir) == comparable_path(cwd)
+
+  # Windows paths differ in case (`c:/` and `C:/`) and separators.
+  defp comparable_path(path) do
+    path = Path.expand(path)
+    if match?({:win32, _}, :os.type()), do: String.downcase(path), else: path
   end
 
   defp crashed(state, exit) do
@@ -344,7 +384,10 @@ defmodule GPUI.DevServer.Launcher.App do
 
   defp ready_reply(state) do
     tail = state.lines |> :queue.to_list() |> Enum.take(-30) |> Enum.map_join("\n", &elem(&1, 1))
-    {:error, "#{state.handle} #{state.status} with status #{state.exit_status}:\n#{tail}"}
+    handoff = if state.handoff, do: "#{state.handoff.message}.\n", else: ""
+
+    {:error,
+     "#{handoff}#{state.handle} #{state.status} with status #{state.exit_status}:\n#{tail}"}
   end
 
   # Kills what the port started and the application process its endpoint names (they
@@ -390,6 +433,7 @@ defmodule GPUI.DevServer.Launcher.App do
       started_at: state.started_at,
       exit_status: state.exit_status,
       crash: state.crash,
+      handoff: state.handoff,
       output_mark: state.seq
     }
   end

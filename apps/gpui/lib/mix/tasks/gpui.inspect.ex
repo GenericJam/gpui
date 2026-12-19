@@ -126,7 +126,11 @@ defmodule Mix.Tasks.Gpui.Inspect do
   written `/pattern/flags` is a regex). Options: `--window ID`, `--timeout MS` (default
   5000), `--force` (skip the actionability checks); `--app NAME`, `--pid OS_PID` or
   `--file ENDPOINT_FILE` to pick among several running apps (the most recently started
-  one otherwise).
+  one otherwise). When that pid, or the app that wrote that file, has exited (an app that
+  allows one instance hands off to its running copy and exits), it fails saying so and
+  naming the running copies' endpoints and pids instead of driving one of them; when a
+  newer endpoint was left by an app that exited, a note on stderr says which one it
+  drives instead.
   """
 
   use Mix.Task
@@ -452,8 +456,12 @@ defmodule Mix.Tasks.Gpui.Inspect do
 
   defp endpoint!(opts) do
     case Client.endpoint(Keyword.take(opts, [:app, :pid, :file])) do
-      {:ok, endpoint} -> Map.put(endpoint, "window", opts[:window])
-      {:error, reason} -> Mix.raise("#{reason} (mix help gpui.inspect)")
+      {:ok, endpoint} ->
+        if notice = endpoint["notice"], do: Mix.shell().error("note: #{notice}")
+        Map.put(endpoint, "window", opts[:window])
+
+      {:error, reason} ->
+        Mix.raise("#{reason} (mix help gpui.inspect)")
     end
   end
 

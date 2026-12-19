@@ -8,7 +8,9 @@ defmodule GPUI.Inspector.Client do
       {:ok, found} = GPUI.Inspector.Client.request(endpoint, "find", %{"query" => "Save"})
 
   An endpoint is the decoded endpoint file (string keys `port`, `token`, `app`, `os_pid`,
-  `cwd`, `started_at`) plus the `file` it was read from.
+  `cwd`, `started_at`) plus the `file` it was read from, and a `notice` when choosing it
+  passed over something the caller should know: a newer endpoint left by an app that
+  exited (as an app that allows one instance does after handing off to its running copy).
   """
 
   alias GPUI.Inspector.Server
@@ -20,7 +22,11 @@ defmodule GPUI.Inspector.Client do
   and `GPUI_INSPECT_FILE` when set. Files left by applications that died are removed.
   """
   @spec endpoints() :: [endpoint()]
-  def endpoints do
+  def endpoints, do: elem(scan(), 0)
+
+  # The endpoint files, as those whose app answers and those left by apps that exited
+  # (whose files are removed).
+  defp scan do
     dir = Server.directory()
 
     listed =
@@ -41,47 +47,160 @@ defmodule GPUI.Inspector.Client do
     paths = Enum.uniq(env ++ listed)
 
     # Checked together: Windows takes about 2 s to report a refused connection.
-    paths
-    |> Task.async_stream(
-      fn path ->
-        with {:ok, endpoint} <- read(path), true <- alive?(endpoint, path), do: endpoint
-      end,
-      max_concurrency: max(length(paths), 1),
-      timeout: :infinity
-    )
-    |> Enum.flat_map(fn
-      {:ok, %{} = endpoint} -> [endpoint]
-      _dead_or_unreadable -> []
-    end)
+    found =
+      paths
+      |> Task.async_stream(
+        fn path ->
+          with {:ok, endpoint} <- read(path) do
+            status = status(endpoint)
+            if status == :exited, do: forget(endpoint, path)
+            {status, endpoint}
+          end
+        end,
+        max_concurrency: max(length(paths), 1),
+        timeout: :infinity
+      )
+      |> Enum.flat_map(fn
+        {:ok, {status, %{} = endpoint}} -> [{status, endpoint}]
+        _unreadable -> []
+      end)
+
+    {for({:running, endpoint} <- found, do: endpoint),
+     for({:exited, endpoint} <- found, do: endpoint)}
+  end
+
+  # Whether the endpoint's app runs: it accepts connections, or nothing listens on its port
+  # any more. One that neither answers nor refuses (a hung app, or a dead one whose port
+  # never reports refusal) has exited when its process is gone.
+  defp status(endpoint) do
+    case listening(endpoint) do
+      :yes -> :running
+      :refused -> :exited
+      :unknown -> if os_process_alive?(endpoint["os_pid"]), do: :unknown, else: :exited
+    end
+  end
+
+  # Removes a dead application's endpoint file unless an application started since (with
+  # the same GPUI_INSPECT_FILE) has written its own endpoint there.
+  defp forget(endpoint, path) do
+    case read(path) do
+      {:ok, current} ->
+        if Map.take(current, ["port", "token"]) == Map.take(endpoint, ["port", "token"]),
+          do: File.rm(path)
+
+      {:error, _gone} ->
+        :ok
+    end
   end
 
   @doc """
   The endpoint to talk to. Options: `:file` (an endpoint file to read), `:app` (part of
   the application module's name), `:pid` (its OS pid). The most recently started match
   wins.
+
+  When the pid, or the application that wrote the file, has exited, the error says so and
+  names the running copies of that application rather than driving one of them. When an
+  application that exited left an endpoint newer than the one chosen, the endpoint's
+  `notice` says so.
   """
   @spec endpoint(keyword()) :: {:ok, endpoint()} | {:error, String.t()}
   def endpoint(opts \\ []) do
     if file = opts[:file] do
-      case read(file) do
-        {:ok, endpoint} -> {:ok, endpoint}
-        {:error, reason} -> {:error, "can't read endpoint file #{file}: #{reason}"}
-      end
+      from_file(file)
     else
-      app = opts[:app]
-      pid = opts[:pid] && to_string(opts[:pid])
-
-      endpoints()
-      |> Enum.filter(&matches?(&1, app, pid))
-      |> case do
-        [] ->
-          {:error,
-           "no running GPUI app to inspect#{filter_note(app, pid)}: start it with GPUI_INSPECT=1"}
-
-        found ->
-          {:ok, Enum.max_by(found, & &1["started_at"])}
-      end
+      {live, stale} = scan()
+      select(live, stale, opts[:app], opts[:pid] && to_string(opts[:pid]))
     end
+  end
+
+  defp from_file(file) do
+    case read(file) do
+      {:ok, endpoint} ->
+        if status(endpoint) == :exited do
+          {live, _stale} = scan()
+
+          {:error,
+           "the app that wrote #{file} (pid #{endpoint["os_pid"]}) has exited" <>
+             running_note(same_app(live, endpoint["app"]))}
+        else
+          {:ok, endpoint}
+        end
+
+      {:error, reason} ->
+        {:error, "can't read endpoint file #{file}: #{reason}"}
+    end
+  end
+
+  defp select(live, stale, app, pid) do
+    case Enum.filter(live, &matches?(&1, app, pid)) do
+      [] when is_binary(pid) ->
+        {:error, missing_pid(pid, live, stale, app)}
+
+      [] ->
+        {:error,
+         "no running GPUI app to inspect#{filter_note(app, pid)}: start it with GPUI_INSPECT=1" <>
+           exited_note(Enum.filter(stale, &matches?(&1, app, nil)))}
+
+      found ->
+        chosen = Enum.max_by(found, & &1["started_at"])
+
+        newer =
+          Enum.filter(
+            stale,
+            &(matches?(&1, app, nil) and &1["started_at"] > chosen["started_at"])
+          )
+
+        {:ok, with_notice(chosen, newer)}
+    end
+  end
+
+  # The app the pid ran when it left an endpoint, else any running app (matching `app`).
+  defp missing_pid(pid, live, stale, app) do
+    known = Enum.find(stale, &(to_string(&1["os_pid"]) == pid))
+    running = same_app(live, if(known, do: known["app"], else: app))
+
+    state =
+      if known || not os_process_alive?(pid),
+        do: "process #{pid} has exited",
+        else: "process #{pid} has no inspector endpoint (start it with GPUI_INSPECT=1)"
+
+    state <> running_note(running)
+  end
+
+  defp with_notice(endpoint, []), do: endpoint
+
+  defp with_notice(endpoint, newer) do
+    exited =
+      Enum.map_join(newer, "; ", fn left ->
+        "endpoint #{left["file"]} (pid #{left["os_pid"]}, started #{left["started_at"]}) " <>
+          "was left by an app that exited"
+      end)
+
+    Map.put(
+      endpoint,
+      "notice",
+      "#{exited}; driving pid #{endpoint["os_pid"]} (#{endpoint["file"]}) instead"
+    )
+  end
+
+  defp same_app(endpoints, nil), do: endpoints
+  defp same_app(endpoints, app), do: Enum.filter(endpoints, &matches?(&1, app, nil))
+
+  defp running_note([]), do: ""
+
+  defp running_note(running) do
+    "; " <>
+      Enum.map_join(running, "; ", fn endpoint ->
+        "endpoint #{endpoint["file"]} belongs to pid #{endpoint["os_pid"]} " <>
+          "(#{endpoint["app"]}), which is running"
+      end)
+  end
+
+  defp exited_note([]), do: ""
+
+  defp exited_note(stale) do
+    exited = Enum.map_join(stale, "; ", &"pid #{&1["os_pid"]} (#{&1["app"]}) exited")
+    " (#{exited})"
   end
 
   defp matches?(endpoint, app, pid) do
@@ -93,6 +212,28 @@ defmodule GPUI.Inspector.Client do
 
   defp filter_note(app, pid),
     do: " matching #{Enum.reject([app, pid], &is_nil/1) |> Enum.join(", ")}"
+
+  # Whether the operating system process `os_pid` runs (`tasklist` on Windows, `kill -0`
+  # elsewhere).
+  defp os_process_alive?(nil), do: false
+
+  defp os_process_alive?(os_pid) do
+    os_pid = to_string(os_pid)
+
+    case :os.type() do
+      {:win32, _} ->
+        {out, _status} =
+          System.cmd("tasklist", ["/FI", "PID eq #{os_pid}", "/NH", "/FO", "CSV"],
+            stderr_to_stdout: true
+          )
+
+        String.contains?(out, ~s("#{os_pid}"))
+
+      _unix ->
+        {_out, status} = System.cmd("kill", ["-0", os_pid], stderr_to_stdout: true)
+        status == 0
+    end
+  end
 
   @doc """
   Sends `cmd` with `args` (a map; `nil` values are dropped) and returns the result, or the
@@ -164,33 +305,20 @@ defmodule GPUI.Inspector.Client do
     end
   end
 
-  # Long enough for a refused connection to be reported as one on Windows (about 2 s; it
-  # retries), so a dead application's endpoint file is removed rather than kept.
-  defp alive?(%{"port" => port} = endpoint, path) do
+  # Whether the endpoint's app accepts connections: `:refused` when nothing listens on its
+  # port any more (the app exited), `:unknown` when the attempt failed otherwise. Long
+  # enough for Windows to report a refusal (about 2 s; it retries).
+  defp listening(%{"port" => port}) do
     case :gen_tcp.connect(~c"127.0.0.1", port, [:binary], 5_000) do
       {:ok, socket} ->
         :gen_tcp.close(socket)
-        true
+        :yes
 
       {:error, :econnrefused} ->
-        forget(endpoint, path)
-        false
+        :refused
 
       {:error, _other} ->
-        false
-    end
-  end
-
-  # Removes a dead application's endpoint file unless an application started since (with
-  # the same GPUI_INSPECT_FILE) has written its own endpoint there.
-  defp forget(endpoint, path) do
-    case read(path) do
-      {:ok, current} ->
-        if Map.take(current, ["port", "token"]) == Map.take(endpoint, ["port", "token"]),
-          do: File.rm(path)
-
-      {:error, _gone} ->
-        :ok
+        :unknown
     end
   end
 end

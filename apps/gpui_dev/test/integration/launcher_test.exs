@@ -148,6 +148,28 @@ defmodule GPUI.DevServer.LauncherTest do
     assert message =~ "boom: missing config"
   end
 
+  # An app that allows one instance hands off to the running copy and exits.
+  test "a launch that exits while a copy of the app runs names that copy" do
+    running = launch!(%{"command" => "elixir #{@fake_app}", "name" => "running-copy"})
+
+    assert {:error, message} =
+             Launcher.launch(%{
+               "command" => ["elixir", "-e", "System.halt"],
+               "name" => "handed-off",
+               "timeout" => 30_000
+             })
+
+    assert message =~
+             "endpoint #{running.endpoint_file} belongs to pid #{running.os_pid} " <>
+               "(FakeLaunchedApp), which is still running"
+
+    assert {:ok, %{handoff: %{os_pid: os_pid}}} = Launcher.info("handed-off")
+    assert to_string(os_pid) == to_string(running.os_pid)
+    assert {:error, reason} = Apps.endpoint("handed-off")
+    assert reason =~ "belongs to pid #{running.os_pid}"
+    Launcher.stop("running-copy")
+  end
+
   test "an app that never opens an endpoint is killed on stop" do
     command = ["elixir", "-e", "IO.puts(\"compiling\"); Process.sleep(:infinity)"]
 

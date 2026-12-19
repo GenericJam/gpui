@@ -65,6 +65,9 @@ defmodule GPUI.Native.Backend do
   @doc "Returns the loaded native host identity."
   def host_info, do: call(:host_info, [])
 
+  @doc "Describes the loaded native library: build variant, features, source, commit, path."
+  def native_build, do: call(:native_build, [])
+
   @doc "Sets the process-global native application identity."
   def set_app_identity(identifier, name), do: call(:set_app_identity, [identifier, name])
 

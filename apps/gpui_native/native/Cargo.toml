@@ -80,8 +80,9 @@ objc = "0.2"
 # for unhandled exceptions and the process's memory (`src/crash.rs`, `src/perf.rs`); a
 # window that grows with the UI scale is kept on its monitor's work area, and its minimum
 # size follows the scale (`src/ui_scale.rs`); the application icon on each window at its
-# DPI (`src/app_icon.rs`). Zed's version.
-windows = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_Diagnostics_Debug", "Win32_System_Kernel", "Win32_System_ProcessStatus", "Win32_System_Registry", "Win32_System_Threading", "Win32_UI_HiDpi", "Win32_UI_WindowsAndMessaging"] }
+# DPI (`src/app_icon.rs`); the process's AppUserModelID read back (`src/app_identity.rs`)
+# and the file the library was loaded from (`src/native_build.rs`). Zed's version.
+windows = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_Com", "Win32_System_Diagnostics_Debug", "Win32_System_Kernel", "Win32_System_LibraryLoader", "Win32_System_ProcessStatus", "Win32_System_Registry", "Win32_System_Threading", "Win32_UI_HiDpi", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
 # The workspace root's [patch] tables apply inside the repository. A source build of the
 # Hex package, where this crate is its own root, gets the same ones from

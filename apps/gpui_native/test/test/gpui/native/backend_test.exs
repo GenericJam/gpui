@@ -11,6 +11,17 @@ defmodule GPUI.Native.BackendTest do
     assert {:ok, :ok} = GPUI.Native.Backend.stop_runtime(runtime)
   end
 
+  test "the loaded library describes its build and the file it was loaded from" do
+    assert {:ok, build} = GPUI.Native.Backend.native_build()
+    # GPUI.Native.NIF built it from source here, so it passed in its variant.
+    assert build.variant =~ ~r/^(vanilla|gpui-component|desktop|native_test)(-inspect)?$/
+    assert build.profile in ["debug", "release"]
+    assert File.regular?(build.path)
+    assert Path.basename(build.path, Path.extname(build.path)) == "gpui_nif_#{build.variant}"
+    assert is_integer(build.modified)
+    assert File.regular?(Path.join(build.source, "Cargo.toml"))
+  end
+
   test "native events cross the boundary as structured maps" do
     assert {:ok, runtime} = GPUI.Native.Backend.start_runtime()
 

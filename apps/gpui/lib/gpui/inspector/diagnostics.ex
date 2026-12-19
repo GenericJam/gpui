@@ -13,8 +13,12 @@ defmodule GPUI.Inspector.Diagnostics do
 
   @doc """
   The runtime's processes (alive, message queue lengths), its revision and whether the
-  display is in sync, the windows, VM memory and process count, and how many warnings and
-  errors were logged since the endpoint started.
+  display is in sync, the windows, VM memory and process count, how many warnings and
+  errors were logged since the endpoint started, and the `native` library the app loaded
+  (`nil` without one): its `variant` (`GPUI.Native.NIF`'s build name, e.g.
+  `gpui-component-inspect`), cargo `features`, `profile`, the `source` checkout it was
+  built in and its `commit` then (`nil` when unknown), the `path` the operating system
+  loaded it from and `built_at` (that file's modification time).
   """
   @spec health(GenServer.server()) :: map()
   def health(runtime) do
@@ -38,8 +42,21 @@ defmodule GPUI.Inspector.Diagnostics do
       logged: %{
         warnings: Enum.count(logs, &(&1.level == :warning)),
         errors: Enum.count(logs, &(Logger.compare_levels(&1.level, :error) != :lt))
-      }
+      },
+      native: native_build()
     }
+  end
+
+  defp native_build do
+    case GPUI.Native.Backend.native_build() do
+      {:ok, %{modified: modified} = build} ->
+        build
+        |> Map.delete(:modified)
+        |> Map.put(:built_at, modified && DateTime.to_iso8601(DateTime.from_unix!(modified)))
+
+      _unavailable ->
+        nil
+    end
   end
 
   defp process(pid) when is_pid(pid) do
