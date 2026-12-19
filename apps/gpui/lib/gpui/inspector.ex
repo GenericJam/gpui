@@ -1902,10 +1902,22 @@ defmodule GPUI.Inspector do
   def display_scale(runtime, nil, opts),
     do: runtime |> window_info!(window_id(runtime, opts)) |> scale_status()
 
-  def display_scale(runtime, scale, opts)
-      when scale == :system or (is_number(scale) and scale > 0) do
+  def display_scale(runtime, :system, opts), do: set_display_scale(runtime, :system, 0, opts)
+
+  def display_scale(runtime, scale, opts) when is_number(scale) and scale > 0,
+    do: set_display_scale(runtime, scale, scale, opts)
+
+  def display_scale(_runtime, scale, _opts),
+    do:
+      raise(
+        ArgumentError,
+        "display_scale must be a positive number or :system, got: #{inspect(scale)}"
+      )
+
+  # `input` is what the display is sent: the scale, or 0 to end the simulation.
+  defp set_display_scale(runtime, scale, input, opts) do
     window_id = window_id(runtime, opts)
-    input!(runtime, window_id, :display_scale, {if(scale == :system, do: 0, else: scale), 0})
+    input!(runtime, window_id, :display_scale, {input, 0})
     deadline = System.monotonic_time(:millisecond) + Keyword.get(opts, :timeout, 5_000)
 
     for %{id: id} <- Runtime.windows(runtime) do
@@ -1917,13 +1929,6 @@ defmodule GPUI.Inspector do
 
     runtime |> window_info!(window_id) |> scale_status()
   end
-
-  def display_scale(_runtime, scale, _opts),
-    do:
-      raise(
-        ArgumentError,
-        "display_scale must be a positive number or :system, got: #{inspect(scale)}"
-      )
 
   defp scale_status(info),
     do: %{scale: info.scale, dpi: info.dpi, simulated: info.scale_simulated}
