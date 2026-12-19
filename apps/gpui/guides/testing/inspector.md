@@ -427,7 +427,8 @@ window is quiet and drawn.
 - **`ui_scale`** sets the app's scale (`GPUI.Display.Native`'s `:ui_scale`): every
   template length is multiplied by it, the windows lay out again and each window's root
   view hears `handle_info({:ui_scale, scale}, assigns)`. A window smaller than its
-  `min_size` at the new scale grows to it.
+  `min_size` at the new scale grows to it, and goes back to its earlier size and place
+  when the scale drops again, unless it was resized or moved since.
 - **`text_scale`** simulates the operating system's text size setting. An app started
   with `ui_scale: :system` reacts exactly as to the user changing the setting: it lays
   out at the new scale and its views hear `{:ui_scale, scale}`; an app with a scale of

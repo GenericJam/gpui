@@ -252,6 +252,44 @@ defmodule GPUI.Native.UIScaleE2ETest do
     assert_inspected_at!(runtime, grown)
   end
 
+  @tag skip: not match?({:unix, :linux}, :os.type()) && "a bare X server's placement"
+  test "a window the UI scale grew goes back when the scale drops, unless the user resized it",
+       %{desktop: desktop} do
+    title = "GPUI UI Scale Back E2E #{System.unique_integer([:positive])}"
+    # Half the window of #48 (1280 x 800, minimum 900 x 600), so its growth fits any screen.
+    args = %{title: title, size: {640, 400}, min_size: {450, 300}}
+    runtime = start_runtime!(desktop, TitledApp, args: args)
+    Inspector.settle(runtime)
+    window = Desktop.window!(desktop, title)
+    %{frame: opened} = Desktop.window_info!(desktop, window)
+    assert %{width: 640, height: 400} = opened
+
+    # At 2 the minimum, 900 x 600, grows it where it is.
+    assert %{ui_scale: 2.0} = Inspector.ui_scale(runtime, 2)
+    Inspector.settle(runtime)
+    grown = %{opened | width: 900, height: 600}
+    assert %{frame: ^grown} = Desktop.window_info!(desktop, window)
+
+    # Back at 1: the size and place it had before.
+    assert %{ui_scale: 1.0} = Inspector.ui_scale(runtime, 1)
+    Inspector.settle(runtime)
+    assert %{frame: ^opened} = Desktop.window_info!(desktop, window)
+    assert %{width: 450, height: 300} = Desktop.minimum_size!(desktop, window)
+    assert_inspected_at!(runtime, opened)
+
+    # Grown again, then resized by the user: back at 1 it keeps the user's size.
+    assert %{ui_scale: 2.0} = Inspector.ui_scale(runtime, 2)
+    Inspector.settle(runtime)
+    assert %{frame: ^grown} = Desktop.window_info!(desktop, window)
+    Desktop.resize!(desktop, window, to: {950, 600})
+    resized = %{grown | width: 950}
+    assert %{frame: ^resized} = Desktop.window_info!(desktop, window)
+
+    assert %{ui_scale: 1.0} = Inspector.ui_scale(runtime, 1)
+    Inspector.settle(runtime)
+    assert %{frame: ^resized} = Desktop.window_info!(desktop, window)
+  end
+
   @tag skip: not match?({:unix, :linux}, :os.type()) && "X11's WM_NORMAL_HINTS"
   test "the minimum size the window manager enforces follows the UI scale",
        %{desktop: desktop} do

@@ -1278,6 +1278,8 @@ struct ManagedWindow {
     min_size: Option<(f32, f32)>,
     /// What the window leaves free of the work area, opening and growing alike.
     allowance: Allowance,
+    /// How the UI scale last made the window larger, while that holds.
+    scale_growth: Option<crate::ui_scale::ScaleGrowth>,
 }
 
 #[cfg(feature = "real-gpui")]
@@ -1443,6 +1445,7 @@ fn handle_window_command(
                         runtime,
                         min_size,
                         allowance: Allowance::new(content_chrome),
+                        scale_growth: None,
                     },
                 );
             });
@@ -1713,22 +1716,30 @@ fn handle_window_command(
         }
         WindowCommand::UiScale { runtime_id, reply } => {
             let result = windows
-                .iter()
+                .iter_mut()
                 .filter(|((owner_id, _window_id), _window)| *owner_id == runtime_id)
                 .try_for_each(|(_key, window)| {
-                    let Some((width, height)) = window.min_size else {
+                    let ManagedWindow {
+                        handle,
+                        runtime,
+                        min_size,
+                        allowance,
+                        scale_growth,
+                        ..
+                    } = window;
+                    let Some((width, height)) = *min_size else {
                         return Ok(());
                     };
-                    let scale = window.runtime.ui_scale();
-                    window
-                        .handle
+                    let scale = runtime.ui_scale();
+                    handle
                         .update(cx, |_root, native_window, cx| {
                             crate::ui_scale::fit_minimum_size(
                                 native_window,
                                 cx,
                                 width * scale,
                                 height * scale,
-                                window.allowance,
+                                *allowance,
+                                scale_growth,
                             )
                         })
                         .map_err(|error| error.to_string())

@@ -61,21 +61,35 @@ struct Screen {
     scale: f32,
 }
 
+/// A window the UI scale made larger: its frame and content before that (in the units of
+/// the `Screen` they were read from) and the frame GPUI gave it. While the window keeps
+/// that frame (the user hasn't resized or moved it since), a smaller scale takes it back
+/// toward the size and place it had before.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct ScaleGrowth {
+    before: Rect,
+    before_content: (f32, f32),
+    placed: Rect,
+}
+
 /// After the display's scale changed: makes `width` × `height` window points the
 /// window's minimum size and grows the window to it if it is smaller. Both are kept to
 /// what fits in the work area of the window's screen with its decorations, leaving it
 /// `allowance` as a window opening there does, and a window that grows moves, if it has
-/// to, so that all of it stays in the work area.
+/// to, so that all of it stays in the work area. `growth` is the window's: a window the
+/// scale grew and the user left alone since goes back to its size and place from before
+/// the growth (inside the work area) once the scale no longer needs it larger.
 ///
 /// The minimum the system enforces while the user resizes the window follows on macOS,
 /// Windows and X11; on Wayland it stays the one the window opened with. Wayland
-/// compositors place windows themselves, so there the window only grows.
+/// compositors place windows themselves, so there the window only changes size.
 pub(crate) fn fit_minimum_size(
     window: &mut crate::gpui::Window,
     cx: &mut crate::gpui::App,
     width: f32,
     height: f32,
     allowance: Allowance,
+    growth: &mut Option<ScaleGrowth>,
 ) {
     let viewport = window.viewport_size();
     let screen = native::screen(window).or_else(|| display_screen(window, cx));
@@ -95,13 +109,16 @@ pub(crate) fn fit_minimum_size(
         allowance,
     );
     native::set_minimum_size(window, min_width / scale, min_height / scale);
-    if let Some((frame, (content_width, content_height))) = grown(
+    let (place, next) = rescaled(
         frame,
         content,
         (min_width, min_height),
         work,
         allowance.margin,
-    ) {
+        *growth,
+    );
+    *growth = next;
+    if let Some((frame, (content_width, content_height))) = place {
         native::place(
             window,
             cx,
@@ -153,6 +170,9 @@ fn fitting_minimum(
     (minimum.0.min(room_width), minimum.1.min(room_height))
 }
 
+/// A window's outer frame and the content inside it, where GPUI puts it.
+type Placement = (Rect, (f32, f32));
+
 /// Where a window with outer frame `frame` around `content` goes when its content must be
 /// at least `minimum` (already `fitting_minimum`): the new frame and content, or `None`
 /// when the content is large enough. The frame keeps its top-left corner unless part of
@@ -164,7 +184,7 @@ fn grown(
     minimum: (f32, f32),
     work: Rect,
     margin: f32,
-) -> Option<(Rect, (f32, f32))> {
+) -> Option<Placement> {
     let target = (content.0.max(minimum.0), content.1.max(minimum.1));
     if target == content {
         return None;
@@ -192,6 +212,58 @@ fn kept_in(start: f32, length: f32, origin: f32, extent: f32, margin: f32) -> f3
     start
         .min(origin + extent - margin - length)
         .max(origin + margin)
+}
+
+/// Where a window with outer frame `frame` around `content` goes at a new scale whose
+/// `minimum` (already `fitting_minimum`) it must be, given the `growth` an earlier scale
+/// gave it: the new frame and content when they change, and the growth to remember. A
+/// window still where the growth put it starts again from before it: back to that size
+/// and place (kept in `work`), or grown from there to `minimum`. Any other window (never
+/// grown, or resized or moved by the user since) grows from where it is, or stays as it is.
+fn rescaled(
+    frame: Rect,
+    content: (f32, f32),
+    minimum: (f32, f32),
+    work: Rect,
+    margin: f32,
+    growth: Option<ScaleGrowth>,
+) -> (Option<Placement>, Option<ScaleGrowth>) {
+    let untouched = growth.filter(|growth| same_place(growth.placed, frame));
+    let (from, from_content) = match untouched {
+        Some(growth) => (growth.before, growth.before_content),
+        None => (frame, content),
+    };
+    let (target, target_content) = match grown(from, from_content, minimum, work, margin) {
+        Some(grown) => grown,
+        None if untouched.is_some() => {
+            let back = Rect {
+                x: kept_in(from.x, from.width, work.x, work.width, margin),
+                y: kept_in(from.y, from.height, work.y, work.height, margin),
+                ..from
+            };
+            (back, from_content)
+        }
+        None => return (None, None),
+    };
+    let growth = (target_content != from_content).then_some(ScaleGrowth {
+        before: from,
+        before_content: from_content,
+        placed: target,
+    });
+    let place = (!same_place(target, frame)).then_some((target, target_content));
+    (place, growth)
+}
+
+/// Whether two frames are the same to within the rounding of the platform's units.
+fn same_place(a: Rect, b: Rect) -> bool {
+    [
+        (a.x, b.x),
+        (a.y, b.y),
+        (a.width, b.width),
+        (a.height, b.height),
+    ]
+    .iter()
+    .all(|(a, b)| (a - b).abs() <= 1.0)
 }
 
 /// Where windows open: the work area of the screen they open on, in window points (the
@@ -817,7 +889,7 @@ mod native {
 
 #[cfg(test)]
 mod tests {
-    use super::{decoding, fitting_minimum, grown, points, valid, Rect};
+    use super::{decoding, fitting_minimum, grown, points, rescaled, valid, Rect};
     use crate::window::Allowance;
 
     /// An 8-point margin and a 40-point title bar, at a scale of 1.
@@ -953,6 +1025,129 @@ mod tests {
         assert_eq!(
             grown(small, (400.0, 300.0), minimum, work, 8.0),
             Some((rect(8.0, 48.0, 1264.0, 744.0), (1264.0, 744.0)))
+        );
+    }
+
+    #[test]
+    fn a_window_the_scale_grew_goes_back_when_the_scale_drops() {
+        // A 2560 x 1392 work area, a 30-point title bar over 1280 x 800 of content and a
+        // 900 x 600 minimum, as on Windows in #48.
+        let work = rect(0.0, 0.0, 2560.0, 1392.0);
+        let before = rect(640.0, 281.0, 1280.0, 830.0);
+
+        // At 2 the minimum, 1800 x 1200, grows it, moving it up to stay in the work area.
+        let placed = rect(640.0, 154.0, 1800.0, 1230.0);
+        let (place, growth) = rescaled(before, (1280.0, 800.0), (1800.0, 1200.0), work, 8.0, None);
+        assert_eq!(place, Some((placed, (1800.0, 1200.0))));
+        let growth = growth.expect("the scale grew it");
+
+        // Setting 2 again changes nothing.
+        assert_eq!(
+            rescaled(
+                placed,
+                (1800.0, 1200.0),
+                (1800.0, 1200.0),
+                work,
+                8.0,
+                Some(growth)
+            ),
+            (None, Some(growth))
+        );
+
+        // Back at 1, left as the scale made it: its size and place from before.
+        assert_eq!(
+            rescaled(
+                placed,
+                (1800.0, 1200.0),
+                (900.0, 600.0),
+                work,
+                8.0,
+                Some(growth)
+            ),
+            (Some((before, (1280.0, 800.0))), None)
+        );
+
+        // At 1.5 it is still larger than before, grown from before to 1350 x 900 where it
+        // was, and goes back from there at 1.
+        let (place, partly) = rescaled(
+            placed,
+            (1800.0, 1200.0),
+            (1350.0, 900.0),
+            work,
+            8.0,
+            Some(growth),
+        );
+        let between = rect(640.0, 281.0, 1350.0, 930.0);
+        assert_eq!(place, Some((between, (1350.0, 900.0))));
+        assert_eq!(
+            rescaled(between, (1350.0, 900.0), (900.0, 600.0), work, 8.0, partly),
+            (Some((before, (1280.0, 800.0))), None)
+        );
+    }
+
+    #[test]
+    fn a_window_the_user_resized_or_moved_since_stays_as_it_is() {
+        let work = rect(0.0, 0.0, 2560.0, 1392.0);
+        let before = rect(640.0, 281.0, 1280.0, 830.0);
+        let (_place, growth) = rescaled(before, (1280.0, 800.0), (1800.0, 1200.0), work, 8.0, None);
+        assert!(growth.is_some());
+
+        // Resized after the growth: back at 1 it keeps the user's size and place, and the
+        // growth is forgotten.
+        let resized = rect(640.0, 154.0, 1500.0, 1100.0);
+        assert_eq!(
+            rescaled(resized, (1500.0, 1070.0), (900.0, 600.0), work, 8.0, growth),
+            (None, None)
+        );
+        // Moved: the same.
+        let moved = rect(100.0, 100.0, 1800.0, 1230.0);
+        assert_eq!(
+            rescaled(moved, (1800.0, 1200.0), (900.0, 600.0), work, 8.0, growth),
+            (None, None)
+        );
+        // A pixel of rounding is no move.
+        let rounded = rect(640.5, 154.0, 1800.0, 1229.0);
+        assert_eq!(
+            rescaled(rounded, (1800.0, 1199.0), (900.0, 600.0), work, 8.0, growth),
+            (Some((before, (1280.0, 800.0))), None)
+        );
+
+        // A window the scale never grew isn't moved, even partly off the work area.
+        let off = rect(-100.0, 50.0, 800.0, 630.0);
+        assert_eq!(
+            rescaled(off, (800.0, 600.0), (400.0, 300.0), work, 8.0, None),
+            (None, None)
+        );
+    }
+
+    #[test]
+    fn a_window_goes_back_inside_the_work_area() {
+        // Grown, then the work area shrank (a taller taskbar): back at 1 its earlier place
+        // is kept inside what is left.
+        let before = rect(640.0, 500.0, 1280.0, 830.0);
+        let (_place, growth) = rescaled(
+            before,
+            (1280.0, 800.0),
+            (1800.0, 1200.0),
+            rect(0.0, 0.0, 2560.0, 1392.0),
+            8.0,
+            None,
+        );
+        let placed = growth.expect("the scale grew it").placed;
+        let smaller = rect(0.0, 0.0, 2560.0, 1200.0);
+        assert_eq!(
+            rescaled(
+                placed,
+                (1800.0, 1200.0),
+                (900.0, 600.0),
+                smaller,
+                8.0,
+                growth
+            ),
+            (
+                Some((rect(640.0, 362.0, 1280.0, 830.0), (1280.0, 800.0))),
+                None
+            )
         );
     }
 
