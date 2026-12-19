@@ -15,6 +15,9 @@ pub(crate) struct CommandBinding {
     /// `priority: :window`: the command wins over a focused control's own use of the key
     /// (a focused button's Space / Enter); a focused text field still types it.
     window_priority: bool,
+    /// `repeat:`: the key's auto-repeat (the shortcut held down) runs the command again,
+    /// reported with `repeat: true`. Off, it runs once per press.
+    repeat: bool,
 }
 
 #[cfg(feature = "real-gpui")]
@@ -37,11 +40,17 @@ impl CommandBinding {
             shortcut: gpui::KeybindingKeystroke::from_keystroke(shortcut),
             plain_key,
             window_priority: false,
+            repeat: true,
         })
     }
 
     pub(crate) fn with_window_priority(mut self, window_priority: bool) -> Self {
         self.window_priority = window_priority;
+        self
+    }
+
+    pub(crate) fn with_repeat(mut self, repeat: bool) -> Self {
+        self.repeat = repeat;
         self
     }
 
@@ -593,13 +602,18 @@ impl ElixirRoot {
             if typed || dialog_open {
                 return;
             }
-            let _ = push_event(
-                &runtime,
-                NativeEvent::Command {
-                    window_id,
-                    event: command.id.clone(),
-                },
-            );
+            // Held down with `repeat: false`: the key is still the command's (the focused
+            // control doesn't get it), but it runs once per press.
+            if !event.is_held || command.repeat {
+                let _ = push_event(
+                    &runtime,
+                    NativeEvent::Command {
+                        window_id,
+                        event: command.id.clone(),
+                        repeat: event.is_held,
+                    },
+                );
+            }
             cx.stop_propagation();
         }));
     }
@@ -660,12 +674,13 @@ impl ElixirRoot {
                 native_editing_shortcut(&event.keystroke) && root.editable_input_focused(window, cx)
             };
 
-            if !reserved {
+            if !reserved && (!event.is_held || command.repeat) {
                 let _ = push_event(
                     &runtime,
                     NativeEvent::Command {
                         window_id,
                         event: command.id.clone(),
+                        repeat: event.is_held,
                     },
                 );
             }
@@ -1685,6 +1700,7 @@ fn handle_window_command(
                     NativeEvent::Command {
                         window_id,
                         event: id,
+                        repeat: false,
                     },
                 );
             }
@@ -2306,6 +2322,11 @@ fn inject_gpui_input(
                                 });
                             })
                             .detach();
+                    }
+                    // A key down without its release, a first press or an auto-repeat of
+                    // the key held down; `key_up` releases it.
+                    InjectedAction::KeyDown { keystroke, is_held } => {
+                        native_window.dispatch_key_down(keystroke, is_held, cx);
                     }
                     InjectedAction::Resize(size) => {
                         let size = window_size_for_content(native_window, size);

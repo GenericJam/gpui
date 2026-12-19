@@ -21,6 +21,9 @@ defmodule GPUI.TestSupport.HeadlessApp.View do
         </div>
       </div>
       <text id="note-status">Saved: {assigns.saved}; Left: {assigns.left}</text>
+      <div class="flex w-[170px]">
+        <GPUI.UI.input id="memo" label="Memo" value={assigns.memo} multiline={true} newlines={false} phx-change="memo_changed" phx-submit="memo_saved" phx-blur="memo_left" />
+      </div>
       <GPUI.UI.checkbox id="copy" label="Send copy" checked={assigns.copy} phx-change="copied" />
       <GPUI.UI.button id="count" label="Count" phx-click="count" />
       <div class="flex gap-3">
@@ -44,6 +47,17 @@ defmodule GPUI.TestSupport.HeadlessApp.View do
 
   def handle_event("note_saved", %{value: note}, assigns),
     do: {:noreply, %{assigns | saved: note}}
+
+  def handle_event("memo_changed", %{value: memo}, assigns),
+    do: {:noreply, %{assigns | memo: memo}}
+
+  # As CaraScan's name field does: Enter saves and lets go of the field.
+  def handle_event("memo_saved", %{window_id: window_id}, assigns) do
+    :ok = GPUI.Runtime.blur(GPUI.TestSupport.HeadlessApp.Runtime, window_id)
+    {:noreply, assigns}
+  end
+
+  def handle_event("memo_left", _event, assigns), do: {:noreply, assigns}
 
   def handle_event("note_left", _event, assigns),
     do: {:noreply, %{assigns | left: assigns.left + 1}}
@@ -85,6 +99,7 @@ defmodule GPUI.TestSupport.HeadlessApp do
          root(GPUI.TestSupport.HeadlessApp.View,
            title: "",
            note: "",
+           memo: "",
            saved: "",
            left: 0,
            copy: false,
@@ -99,7 +114,11 @@ end
 # The supervisor is linked to the process running this script, which must stay alive.
 {:ok, _supervisor} =
   Supervisor.start_link(
-    [{GPUI.TestSupport.HeadlessApp, display_opts: [name: GPUI.TestSupport.HeadlessApp.Display]}],
+    [
+      {GPUI.TestSupport.HeadlessApp,
+       name: GPUI.TestSupport.HeadlessApp.Runtime,
+       display_opts: [name: GPUI.TestSupport.HeadlessApp.Display]}
+    ],
     strategy: :one_for_one
   )
 

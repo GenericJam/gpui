@@ -48,6 +48,46 @@ Command definitions are renderer-independent window metadata. They cross local
 and remote display boundaries with the rest of the snapshot while native GPUI
 performs platform keystroke matching.
 
+## Held keys
+
+A key held down repeats at the system's key-repeat rate (after a delay, about 30
+times a second). Each command says what the repeats do with `repeat:`:
+
+```elixir
+shortcut("scan", "space")                      # once per press (the default for space)
+shortcut("next_page", "right")                 # repeats while held (the default)
+shortcut("previous_page", "left", repeat: false)
+shortcut("confirm_all", "enter", repeat: true)
+```
+
+With `repeat: true` the command runs again for every repeat, and those command
+events carry `value: %{repeat: true}` (the first press has no `value`), so a view
+can tell a held key from a new press:
+
+```elixir
+def handle_event("next_page", %{value: %{repeat: true}}, assigns), do: ...
+def handle_event("next_page", _event, assigns), do: ...
+```
+
+With `repeat: false` it runs once per press however long the key is held; the
+repeats still belong to the command (a focused control doesn't get them).
+
+The default depends on the key. Space, Enter and Escape activate or dismiss, as
+a focused button's Space or Enter activates once per press, so their commands
+run once per press: holding Space must not scan 47 pages, nor holding Escape
+close one panel after another. Every other key repeats: arrows, Page Up/Down,
+Delete/Backspace and letter shortcuts such as `primary-z` are navigation and
+editing that people hold down to repeat, as in a text editor or a list.
+
+Menu items' shortcuts (`set_menus`) are not window commands: they run for every
+key down, repeats included, as menu accelerators do.
+
+Test it without a keyboard: `press(ui, :space, repeat: 5)` in a `GPUI.Test`
+native test sends a press, five auto-repeated key downs and the release; the
+inspector's `press KEY --hold MS` / `--repeat N` (and a flow's
+`{"cmd": "press", "args": {"key": "space", "hold": 2000}}`) does the same in a
+running app.
+
 ## Share command IDs with controls
 
 A button can emit the same ID:
@@ -110,4 +150,6 @@ assert %{scan_status: :scanning} = assigns(runtime)
 ```
 
 Use native E2E tests only for platform shortcut matching and focus-sensitive
-interaction.
+interaction. `GPUI.Test`'s native harness (`use GPUI.Test, native: [commands: ...]`)
+checks shortcuts against the real key handling, held keys included
+(`press(ui, :arrow_right, repeat: 3)`).

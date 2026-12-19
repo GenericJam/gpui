@@ -128,6 +128,14 @@ Changes from upstream (each marked `// GPUI-ELIXIR PATCH:`):
   unequal and nested clips, cached views following an ancestor's radius, and an ignored
   timing report, `clip_path_timing`); covered end to end by `gpui_native`'s
   `rounded_clip_test.exs` E2E.
+- `src/app.rs`, `src/window.rs`: `KeystrokeEvent::is_held`, the key down's
+  `KeyDownEvent::is_held` (an auto-repeat of a key held down), for keystroke observers and
+  interceptors, so a window shortcut can run once per press (`GPUI.Command`'s `repeat:`).
+  `Window::dispatch_key_down(keystroke, is_held, cx)` is `dispatch_keystroke` with the
+  key down's `is_held` (`dispatch_keystroke` calls it with `false`): the inspector's
+  `press --hold` / `--repeat` and `GPUI.Test.press(ui, key, repeat: n)` send auto-repeats
+  through the same path as a typed key. Covered by `gpui_native`'s native
+  `command_repeat_test.exs`.
 
 Not routed through the clock: input timing (gesture momentum, the input-rate tracker,
 double-click detection) and executor timers in general.

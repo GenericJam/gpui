@@ -17,7 +17,7 @@ const QUEUE_LIMIT: usize = 10_000;
 #[derive(Clone, Debug, PartialEq, NifMap)]
 pub(crate) struct ObservedInput {
     pub(crate) window_id: u64,
-    /// `down`, `up`, `scroll`, `key`, `file_enter`, `file_drop` or `file_exit`.
+    /// `down`, `up`, `scroll`, `key`, `key_up`, `file_enter`, `file_drop` or `file_exit`.
     pub(crate) kind: String,
     pub(crate) x: f64,
     pub(crate) y: f64,
@@ -27,10 +27,12 @@ pub(crate) struct ObservedInput {
     pub(crate) clicks: u64,
     /// Held modifiers: `ctrl`, `alt`, `shift`, `cmd`, `fn`.
     pub(crate) modifiers: Vec<String>,
-    /// A keystroke's key (`a`, `enter`, `tab`, `left`, ...).
+    /// A keystroke's (or a released key's) key (`a`, `enter`, `tab`, `left`, ...).
     pub(crate) key: String,
     /// The text the keystroke types, if any.
     pub(crate) text: Option<String>,
+    /// A keystroke that is the auto-repeat of a key held down (`KeyDownEvent::is_held`).
+    pub(crate) held: bool,
     /// A scroll's distance in points, as gpui reports it (positive moves content down/right).
     pub(crate) dx: f64,
     pub(crate) dy: f64,
@@ -207,6 +209,7 @@ fn input(kind: &str, position: gpui::Point<gpui::Pixels>) -> ObservedInput {
         modifiers: Vec::new(),
         key: String::new(),
         text: None,
+        held: false,
         dx: 0.0,
         dy: 0.0,
         paths: Vec::new(),
@@ -216,7 +219,7 @@ fn input(kind: &str, position: gpui::Point<gpui::Pixels>) -> ObservedInput {
 }
 
 /// What `event` is worth recording, at content position (`origin` is where the content
-/// starts in the window); moves, releases of keys and modifier changes are not.
+/// starts in the window); moves and modifier changes are not.
 pub(crate) fn observed(
     event: &gpui::PlatformInput,
     origin: gpui::Point<gpui::Pixels>,
@@ -251,7 +254,13 @@ pub(crate) fn observed(
             modifiers: modifier_names(&event.keystroke.modifiers),
             key: event.keystroke.key.clone(),
             text: event.keystroke.key_char.clone(),
+            held: event.is_held,
             ..input("key", gpui::Point::default())
+        }),
+        PlatformInput::KeyUp(event) => Some(ObservedInput {
+            modifiers: modifier_names(&event.keystroke.modifiers),
+            key: event.keystroke.key.clone(),
+            ..input("key_up", gpui::Point::default())
         }),
         PlatformInput::FileDrop(FileDropEvent::Entered { position, paths }) => {
             Some(ObservedInput {
@@ -345,6 +354,47 @@ mod tests {
         assert_eq!(observed.key, "a");
         assert_eq!(observed.text.as_deref(), Some("A"));
         assert_eq!(observed.modifiers, vec!["shift"]);
+        assert!(!observed.held);
+    }
+
+    #[test]
+    fn a_held_key_down_is_observed_as_an_auto_repeat() {
+        let event = gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
+            keystroke: gpui::Keystroke {
+                modifiers: Default::default(),
+                key: "left".into(),
+                key_char: None,
+            },
+            is_held: true,
+            prefer_character_input: false,
+        });
+        let observed = observed_none(&event).unwrap();
+        assert_eq!(
+            (observed.kind.as_str(), observed.key.as_str()),
+            ("key", "left")
+        );
+        assert!(observed.held);
+    }
+
+    #[test]
+    fn a_key_coming_up_is_observed_with_its_key() {
+        let event = gpui::PlatformInput::KeyUp(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke {
+                modifiers: gpui::Modifiers {
+                    shift: true,
+                    ..Default::default()
+                },
+                key: "1".into(),
+                key_char: None,
+            },
+        });
+        let observed = observed_none(&event).unwrap();
+        assert_eq!(
+            (observed.kind.as_str(), observed.key.as_str()),
+            ("key_up", "1")
+        );
+        assert_eq!(observed.modifiers, vec!["shift"]);
+        assert!(!observed.held);
     }
 
     #[test]

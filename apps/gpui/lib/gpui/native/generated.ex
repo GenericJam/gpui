@@ -242,7 +242,7 @@ defmodule GPUI.Native.Generated do
         :erlang.nif_error(:nif_not_loaded)
       end
 
-      def native_test_key(_session, _key) do
+      def native_test_key(_session, _key, _repeats) do
         :erlang.nif_error(:nif_not_loaded)
       end
 

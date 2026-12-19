@@ -29,7 +29,7 @@ defmodule GPUI.Inspector.A11y do
       slider or progress bar its value, a tab its selected state;
     * `duplicate_id` (4.1.1, error) - element ids are unique in the window;
     * `keyboard` (2.1.1, error) - every enabled control that takes focus is reachable
-      with Tab;
+      with Tab (a radio group's radios from its one Tab stop, with the arrow keys);
     * `focus_trap` (2.1.2, error) - Tab moves on from every stop and comes back to the
       first;
     * `focus_hidden` (2.4.7, error) - every Tab stop is visible in the window;
@@ -330,6 +330,14 @@ defmodule GPUI.Inspector.A11y do
 
     reached = MapSet.new(report.stops, &stop_key/1)
 
+    # A radio group is one Tab stop; the arrow keys reach its other radios from there.
+    reached_groups =
+      for element <- model.elements,
+          MapSet.member?(reached, stop_key(element)),
+          group = radio_group(model, element),
+          into: MapSet.new(),
+          do: group
+
     # Behind an open modal the page is inert: only the dialog's controls should be reached.
     elements =
       case report[:modal] do
@@ -342,6 +350,7 @@ defmodule GPUI.Inspector.A11y do
         for element <- elements,
             focusable?(element),
             not MapSet.member?(reached, stop_key(element)),
+            not MapSet.member?(reached_groups, radio_group(model, element)),
             do:
               finding(
                 "keyboard",
@@ -362,6 +371,26 @@ defmodule GPUI.Inspector.A11y do
     element.enabled and element.visible and
       ("focus" in element.features or element.editable == true)
   end
+
+  # The radio group `element` is in, as the native renderer makes one (`radio_group.rs`): a
+  # radio with an id and a click handler belongs to its nearest `group`-role ancestor, unless
+  # a radio comes between them. `nil` for anything else.
+  defp radio_group(model, %{role: "radio", id: id} = element) when is_binary(id) do
+    if "click" in element.features do
+      Enum.reduce_while(element.ancestors, nil, fn index, nil ->
+        case model.nodes[index] && model.nodes[index].attrs[:accessibility_role] do
+          nil -> {:cont, nil}
+          role -> radio_group_step(role |> to_string() |> String.downcase(), index)
+        end
+      end)
+    end
+  end
+
+  defp radio_group(_model, _element), do: nil
+
+  defp radio_group_step("group", index), do: {:halt, index}
+  defp radio_group_step("radio", _index), do: {:halt, nil}
+  defp radio_group_step(_role, _index), do: {:cont, nil}
 
   defp problem_rule(kind) when kind in ["trap", "incomplete"], do: "focus_trap"
   defp problem_rule("hidden"), do: "focus_hidden"

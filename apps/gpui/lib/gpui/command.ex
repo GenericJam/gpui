@@ -22,33 +22,63 @@ defmodule GPUI.Command do
 
       GPUI.Command.new("scan", "space", priority: :window)
 
+  ## Held keys
+
+  A key held down repeats at the operating system's key-repeat rate. `repeat:` says what
+  the repeats do: `true` runs the command again for each one, with
+  `value: %{repeat: true}` in the command event (the first press has no `value`), so the
+  view can tell a press from a repeat; `false` runs it once per press and ignores the
+  repeats (the key still belongs to the command while it is held).
+
+  The default depends on the key. `space`, `enter` and `escape` activate or dismiss, as
+  a focused button's Space or Enter does once per press however long it is held, so
+  their commands run once per press: holding Space mustn't scan 47 pages, nor holding
+  Escape close a stack of panels. Every other key repeats: arrows, `pageup`/`pagedown`,
+  `delete`/`backspace` and shortcuts such as `primary-z` are navigation and editing that
+  people hold down to repeat, as in a text editor or a list. Pass `repeat:` to choose
+  otherwise:
+
+      GPUI.Command.new("next_page", "right", repeat: false)
+      GPUI.Command.new("zoom_in", "primary-enter", repeat: true)
+
   The key is one lowercase letter or digit, or one of `up`, `down`, `left`,
   `right`, `home`, `end`, `pageup`, `pagedown`, `delete`, `backspace`, `space`,
   `enter`, and `escape`.
   """
 
   @enforce_keys [:id, :shortcut]
-  defstruct [:id, :shortcut, priority: :control]
+  defstruct [:id, :shortcut, priority: :control, repeat: nil]
 
   @type priority :: :control | :window
-  @type t :: %__MODULE__{id: String.t(), shortcut: String.t(), priority: priority()}
+  @typedoc "`repeat: nil` is the key's default (see \"Held keys\")."
+  @type t :: %__MODULE__{
+          id: String.t(),
+          shortcut: String.t(),
+          priority: priority(),
+          repeat: boolean() | nil
+        }
 
   @max_commands 64
   @max_id_bytes 128
   @max_shortcut_bytes 64
   @modifiers ~w(primary ctrl alt shift)
   @named_keys ~w(up down left right home end pageup pagedown delete backspace space enter escape)
+  @once_per_press_keys ~w(space enter escape)
 
-  @doc "Builds and validates one application command. Options: `priority:` (`:control` or `:window`)."
+  @doc """
+  Builds and validates one application command. Options: `priority:` (`:control` or
+  `:window`), `repeat:` (whether a held key runs it again; see "Held keys").
+  """
   @spec new(String.t(), String.t(), keyword()) :: t()
   def new(id, shortcut, opts \\ []) when is_list(opts) do
     {priority, rest} = Keyword.pop(opts, :priority, :control)
+    {repeat, rest} = Keyword.pop(rest, :repeat)
 
     if rest != [] do
       raise ArgumentError, "unknown command options: #{inspect(Keyword.keys(rest))}"
     end
 
-    validate!(%__MODULE__{id: id, shortcut: shortcut, priority: priority})
+    validate!(%__MODULE__{id: id, shortcut: shortcut, priority: priority, repeat: repeat})
   end
 
   @doc "Validates command count, IDs, shortcuts, and uniqueness."
@@ -69,20 +99,38 @@ defmodule GPUI.Command do
   end
 
   @doc """
-  Converts a command into its renderer-independent protocol tuple:
-  `{id, shortcut, window_priority?}`.
+  Whether holding the command's key down runs it again for each of the key's repeats:
+  its `repeat:`, or the key's default (see "Held keys").
   """
-  @spec to_payload(t()) :: {String.t(), String.t(), boolean()}
-  def to_payload(%__MODULE__{} = command),
-    do: {command.id, command.shortcut, command.priority == :window}
+  @spec repeat?(t()) :: boolean()
+  def repeat?(%__MODULE__{repeat: repeat}) when is_boolean(repeat), do: repeat
 
-  defp validate!(%__MODULE__{id: id, shortcut: shortcut, priority: priority} = command) do
+  def repeat?(%__MODULE__{shortcut: shortcut}) do
+    key = shortcut |> String.split("-") |> List.last()
+    key not in @once_per_press_keys
+  end
+
+  @doc """
+  Converts a command into its renderer-independent protocol tuple:
+  `{id, shortcut, window_priority?, repeat?}`.
+  """
+  @spec to_payload(t()) :: {String.t(), String.t(), boolean(), boolean()}
+  def to_payload(%__MODULE__{} = command),
+    do: {command.id, command.shortcut, command.priority == :window, repeat?(command)}
+
+  defp validate!(
+         %__MODULE__{id: id, shortcut: shortcut, priority: priority, repeat: repeat} = command
+       ) do
     validate_id!(id)
     validate_shortcut!(shortcut)
 
     unless priority in [:control, :window] do
       raise ArgumentError,
             "command priority must be :control or :window; got: #{inspect(priority)}"
+    end
+
+    unless repeat in [nil, true, false] do
+      raise ArgumentError, "command repeat must be true or false; got: #{inspect(repeat)}"
     end
 
     command

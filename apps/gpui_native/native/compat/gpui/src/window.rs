@@ -2590,6 +2590,8 @@ impl Window {
                     keystroke: key_down_event.keystroke.clone(),
                     action: action.as_ref().map(|action| action.boxed_clone()),
                     context_stack: context_stack.clone(),
+                    // GPUI-ELIXIR PATCH: is_held (see KeystrokeEvent).
+                    is_held: key_down_event.is_held,
                 },
                 self,
                 cx,
@@ -2615,6 +2617,8 @@ impl Window {
                         keystroke: key_down_event.keystroke.clone(),
                         action: None,
                         context_stack: context_stack.clone(),
+                        // GPUI-ELIXIR PATCH: is_held (see KeystrokeEvent).
+                        is_held: key_down_event.is_held,
                     },
                     self,
                     cx,
@@ -5430,11 +5434,20 @@ impl Window {
     /// Dispatch a given keystroke as though the user had typed it.
     /// You can create a keystroke with Keystroke::parse("").
     pub fn dispatch_keystroke(&mut self, keystroke: Keystroke, cx: &mut App) -> bool {
+        self.dispatch_key_down(keystroke, false, cx)
+    }
+
+    // GPUI-ELIXIR PATCH: `dispatch_keystroke` with the key down's `is_held`, so an
+    // auto-repeated key down (a key held past the repeat delay) can be simulated through
+    // the same path as a typed one: key bindings first, then the focused input.
+    /// Dispatch a keystroke as though the user had typed it; `is_held` makes it an
+    /// auto-repeated key down of a key held down.
+    pub fn dispatch_key_down(&mut self, keystroke: Keystroke, is_held: bool, cx: &mut App) -> bool {
         let keystroke = keystroke.with_simulated_ime();
         let result = self.dispatch_event(
             PlatformInput::KeyDown(KeyDownEvent {
                 keystroke: keystroke.clone(),
-                is_held: false,
+                is_held,
                 prefer_character_input: false,
             }),
             cx,

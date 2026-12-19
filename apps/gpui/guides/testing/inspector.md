@@ -44,7 +44,11 @@ library, the same on macOS, Windows and Linux.
 4. **Expect** the outcome instead of sleeping: `expect status text Saved`,
    `expect '{"role": "button", "name": "Save"}' disabled`,
    `expect assigns document.title '"Invoice 8"'`. It retries until the condition holds
-   or the timeout passes, and fails with what it last observed.
+   or the timeout passes, and fails with what it last observed. An assigns value
+   compares as JSON carries it: a `MapSet` equals a list of its elements in any order
+   (`expect assigns selected '[]'` for an empty one, `'[["a", 1], ["b", 2]]'` for a set
+   of tuples), a tuple the list of its elements, an atom its name. The `assigns`
+   command, `expect`'s `observed` and traces write sets and tuples as lists too.
 5. **Screenshot** when a picture says more: `screenshot /tmp/after.png --target summary`.
 
 Over the endpoint (`mix gpui.server` turns each command into an MCP tool) the same
@@ -52,8 +56,12 @@ commands take JSON arguments; `specs` describes them all with JSON-Schema.
 
 ### Targets
 
-A target is an element `id`, an accessibility label, a text run's exact text, `X,Y`
-window points, or a selector object:
+A target is an element `id`, `#id` (as `aria_snapshot` and errors write an id), an
+accessibility label, a text run's exact text, `X,Y` window points, or a selector object.
+`#id` names the element with exactly that id unless an element's id, label or text is
+the whole string itself (text such as `#1` keeps matching that text); with a shell's
+quotes left on it (`'#save'` or `"#save"`, as Windows' `cmd.exe` passes `'#save'`), it
+is that id as well. Selector keys:
 
 | key        | matches                                                            |
 |------------|--------------------------------------------------------------------|
@@ -270,7 +278,18 @@ A drag also reports an `outcome`, which is usually the diagnosis:
 each, as a person types; `--into TARGET` clicks the target first. `fill TARGET TEXT`
 replaces an input's text and checks it shows it afterwards. `press` sends one keystroke
 (`enter`, `backspace`, `ctrl-a`, `cmd-s`, `primary-s`) through the window's key
-bindings, to `--target` when given.
+bindings, to `--target` when given. `press KEY --hold MS` holds it down for `MS` ms and
+`press KEY --repeat N` for `N` repeats, with the OS's auto-repeat (the first repeat after
+500 ms, then one every 33 ms, as `xset r rate 500 30`): the window sees the key go down,
+its auto-repeated key downs and its release through the same input path as a real held
+key, so "holding Space scans once" is a flow step
+(`{"cmd": "press", "args": {"key": "space", "hold": 2000}}`), with no xdotool or visible
+display. The result gives the `repeats` sent and `held_ms`. One press holds a key for at
+most 60 s. A hold can span presses with other steps between them, as a click while
+holding a key does: `--no-release` (`"release": false`) leaves the key down (the press
+ends at its last repeat), and the next `press KEY --held` (`"held": true`) goes on
+holding it without a new key down, its repeats every 33 ms from its start, then releases
+it (unless it too has `--no-release`); `--held` alone only releases it.
 
 ### Waiting
 
@@ -599,6 +618,12 @@ own background (`<text class="bg-black text-white">`) counts as what it is drawn
 Disabled controls and the text inside them are exempt, as WCAG exempts inactive
 components. Opacity applied to a whole element is not taken into account.
 
+A radio group is one Tab stop, so `keyboard` counts a radio (`accessibility_role="radio"`
+with an id and `phx-click`) as reached when Tab reaches another radio of its nearest
+`accessibility_role="group"` ancestor: the arrow keys take it from there, and unchecked
+options aren't findings. A radio in no group, or in a group none of whose radios Tab
+reaches, still is.
+
 To make a flow fail on new findings, add an `expect` to it:
 `{"cmd": "expect", "args": {"a11y": {"max": 0}}}` (or `"severity": "error"` to count only
 errors, `"rules"`, `"exclude"`, `"within"`). The failure lists the findings, one a line.
@@ -742,7 +767,13 @@ What becomes a step:
   Backspace, arrows and the primary shortcuts inside it included); typed text elsewhere:
   one `type`;
 - other keys: `press`, with the platform's command modifier written `primary`
-  (`primary-s`), so the flow replays on every platform;
+  (`primary-s`), so the flow replays on every platform, as the keyboard sent them: a key
+  pressed and released with nothing in between is one `press`, with the `repeat` count
+  of the auto-repeats right after it; when a click or other input comes while it is
+  down, its `press` has `release: false`, its later repeats are `held: true` presses
+  (one per run with the same keystroke and window, at most 60 s each) and its release a
+  `held: true` press or the end of the last run. A repeat replays as a repeat, so a
+  once-per-press shortcut runs as often as it did;
 - wheel turns over one scrollable area: one `scroll` with their sum;
 - the clicks or keys that chose another option in a select or combobox: one
   `select_option`;
