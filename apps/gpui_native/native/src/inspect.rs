@@ -1138,6 +1138,8 @@ fn native_handle(raw: raw_window_handle::RawWindowHandle) -> Option<String> {
 
     let value = match raw {
         RawWindowHandle::Win32(handle) => handle.hwnd.get() as u64,
+        // `window` is a C `unsigned long`: u64 on Linux and macOS, u32 on Windows.
+        #[allow(clippy::unnecessary_cast)]
         RawWindowHandle::Xlib(handle) => handle.window as u64,
         RawWindowHandle::Xcb(handle) => handle.window.get() as u64,
         RawWindowHandle::Wayland(handle) => handle.surface.as_ptr() as usize as u64,
