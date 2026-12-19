@@ -69,6 +69,7 @@ defmodule GPUI.DevServer.LauncherTest do
     assert {:ok, %{status: :stopped}} = Launcher.stop("group")
     assert {:ok, %{lines: lines}} = Launcher.output("group")
     assert "fake app stopping" in lines
+    assert "fake app signalled its process group" in lines
   end
 
   test "host tools act on the most recent live app when no app is given" do

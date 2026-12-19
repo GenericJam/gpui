@@ -2,7 +2,8 @@
 # serves the inspector protocol on 127.0.0.1 and announces it in GPUI_INSPECT_FILE.
 # `eval` stops the VM (what the dev server asks for to stop an app); with
 # FAKE_APP_SIGNAL_GROUP=1 it first sends SIGTERM to its whole process group, as some
-# teardown code does. `echo` returns its arguments; `getenv` an environment variable.
+# teardown code does, and says so once the signal went out. `echo` returns its arguments;
+# `getenv` an environment variable.
 
 {:ok, socket} =
   :gen_tcp.listen(0, [:binary, packet: :line, active: false, reuseaddr: true, ip: {127, 0, 0, 1}])
@@ -123,9 +124,15 @@ defmodule FakeApp do
 
   def fake_error(_args), do: nil
 
+  # `--` keeps the negative group id an operand, as POSIX asks: procps-ng 4.0.4's kill
+  # (Ubuntu 24.04) reads `-TERM -12345` as the option `-1` and signals every process of the
+  # user, the test VM and a CI runner included. This VM ignores the signal, so that it
+  # stops only when asked, after reporting that the signal went out.
   def signal_own_group do
     {pgid, 0} = System.cmd("ps", ["-o", "pgid=", "-p", System.pid()])
-    System.cmd("kill", ["-TERM", "-" <> String.trim(pgid)])
+    :os.set_signal(:sigterm, :ignore)
+    {_, 0} = System.cmd("kill", ["-s", "TERM", "--", "-" <> String.trim(pgid)])
+    IO.puts("fake app signalled its process group")
   end
 
   def accept(socket, token) do
