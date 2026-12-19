@@ -1143,6 +1143,85 @@ defmodule GPUI.InspectorTest do
       assert %{passed: true} = Inspector.Flow.run(runtime, flow, health: false)
       assert injected_kinds() == ~w(key_down key_repeat key_repeat key_repeat key_up)
     end
+
+    test "a hold spans presses: release: false leaves the key down, held: true goes on",
+         %{runtime: runtime} do
+      started = System.monotonic_time(:millisecond)
+
+      assert %{repeats: 1, held_ms: 533} =
+               GPUI.Inspector.Server.run(runtime, "press", %{
+                 "key" => "right",
+                 "repeat" => 1,
+                 "release" => false
+               })
+
+      assert injected_kinds() == ~w(key_down key_repeat)
+
+      # Repeats every 33 ms from the start, no new key down; up one interval later.
+      assert %{repeats: 2, held_ms: 99} =
+               GPUI.Inspector.Server.run(runtime, "press", %{
+                 "key" => "right",
+                 "held" => true,
+                 "repeat" => 2
+               })
+
+      assert System.monotonic_time(:millisecond) - started >= 533 + 99
+      assert injected_kinds() == ~w(key_repeat key_repeat key_up)
+
+      assert %{repeats: 3, held_ms: 100} =
+               Inspector.press(runtime, "right", held: true, hold: 100)
+
+      assert injected_kinds() == ~w(key_repeat key_repeat key_repeat key_up)
+
+      # At most 60 s a press: 500 + 1803 × 33 ms, or 33 + 1817 × 33 ms going on.
+      for opts <- [[repeat: 1804], [held: true, repeat: 1818], [held: true, hold: 60_001]] do
+        assert_raise ArgumentError, ~r/within 60000 ms/, fn ->
+          Inspector.press(runtime, "right", opts)
+        end
+      end
+
+      assert_raise ArgumentError, ~r/booleans/, fn ->
+        Inspector.press(runtime, "right", release: "no")
+      end
+
+      assert injected_kinds() == []
+    end
+
+    test "a recorded click during a hold replays inside the hold: one key down, then up",
+         %{runtime: runtime} do
+      right = %{kind: :key, key: "right", text: nil, modifiers: [], focused: nil}
+      held = List.duplicate(Map.put(right, :held, true), 2)
+
+      click =
+        for kind <- [:down, :up] do
+          %{
+            kind: kind,
+            point: {345, 105},
+            button: "left",
+            clicks: 1,
+            modifiers: [],
+            target: "remove-1",
+            position: [5, 5],
+            element: %{type: :div, value: nil, precise: false}
+          }
+        end
+
+      recording =
+        Enum.reduce(
+          [right | held] ++ click ++ held,
+          Inspector.Recording.new(),
+          &Inspector.Recording.add(&2, &1)
+        )
+
+      assert {:ok, flow} =
+               Inspector.Flow.parse(Inspector.Recording.flow(recording, "held"), "held")
+
+      assert %{passed: true} = Inspector.Flow.run(runtime, flow, health: false)
+
+      # One key down: a repeat: false shortcut runs once; the click comes during the hold.
+      assert injected_kinds() ==
+               ~w(key_down key_repeat key_repeat move down up key_repeat key_repeat key_up)
+    end
   end
 
   describe "log" do

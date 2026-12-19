@@ -917,7 +917,16 @@ defmodule GPUI.Inspector do
   #{@key_repeat_interval_ms} ms (`xset r rate #{@key_repeat_delay_ms} 30`), and comes up
   `ms` after it went down, or one repeat interval after the `n`th repeat. A window
   shortcut's `repeat:` (`GPUI.Command`) and a view's `phx-keydown` see what they see
-  when a person holds the key. The result gives the `repeats` sent and `held_ms`.
+  when a person holds the key. The result gives the `repeats` sent and `held_ms`. One
+  press holds a key for at most #{div(@max_key_hold_ms, 1000)} s.
+
+  A hold can span several presses of the key, with other steps (a click, more key
+  holds) between them, as when a person clicks while holding a key or holds it longer:
+  `release: false` leaves the key down after its hold, and the next press of it with
+  `held: true` continues the hold without a new key down, its repeats every
+  #{@key_repeat_interval_ms} ms from its start (`repeat: n` and `hold: ms` count from
+  there), releasing it at the end unless it too has `release: false`. A `repeat: false`
+  shortcut runs once for the whole hold.
 
   A shortcut (a keystroke with Ctrl, Cmd or the platform's primary modifier) that changed
   the clipboard says so in its effect: a text field copies without telling the app, so
@@ -945,41 +954,52 @@ defmodule GPUI.Inspector do
   defp press_key(runtime, window_id, keystroke, nil),
     do: input!(runtime, window_id, :key, {0, 0}, key: keystroke)
 
-  defp press_key(runtime, window_id, keystroke, {repeats, held_ms}) do
-    input!(runtime, window_id, :key_down, {0, 0}, key: keystroke)
+  defp press_key(runtime, window_id, keystroke, held) do
+    if held.down, do: input!(runtime, window_id, :key_down, {0, 0}, key: keystroke)
     started = System.monotonic_time(:millisecond)
 
-    for repeat <- 0..(repeats - 1)//1 do
-      sleep_until(started + @key_repeat_delay_ms + repeat * @key_repeat_interval_ms)
+    for repeat <- 0..(held.repeats - 1)//1 do
+      sleep_until(started + held.delay + repeat * @key_repeat_interval_ms)
       input!(runtime, window_id, :key_repeat, {0, 0}, key: keystroke)
     end
 
-    sleep_until(started + held_ms)
-    input!(runtime, window_id, :key_up, {0, 0}, key: keystroke)
-    %{repeats: repeats, held_ms: held_ms}
+    sleep_until(started + held.held_ms)
+    if held.release, do: input!(runtime, window_id, :key_up, {0, 0}, key: keystroke)
+    %{repeats: held.repeats, held_ms: held.held_ms}
   end
 
   defp sleep_until(deadline),
     do: Process.sleep(max(deadline - System.monotonic_time(:millisecond), 0))
 
-  # `{repeats, held_ms}` for a held key, nil for a plain press.
+  # How a held key is pressed, nil for a plain press: whether it goes `down` (not when
+  # `held:` continues an earlier press's hold), its `repeats` the first `delay` ms after
+  # the press starts and then one every interval, how long the press lasts, and whether
+  # the key comes up at its end.
   defp held_key!(opts) do
+    {held, release} = {Keyword.get(opts, :held, false), Keyword.get(opts, :release, true)}
+
+    unless is_boolean(held) and is_boolean(release) do
+      raise ArgumentError,
+            "press takes held: and release: as booleans; " <>
+              "got held: #{inspect(held)}, release: #{inspect(release)}"
+    end
+
+    delay = if held, do: @key_repeat_interval_ms, else: @key_repeat_delay_ms
+    max_repeats = max_key_repeats(held)
+
     case {opts[:hold], opts[:repeat]} do
-      {nil, nil} ->
+      {nil, nil} when not held and release ->
         nil
 
+      {nil, nil} ->
+        held_key(held, release, delay, 0)
+
       {hold, nil} when is_integer(hold) and hold > 0 and hold <= @max_key_hold_ms ->
-        repeats =
-          if hold < @key_repeat_delay_ms,
-            do: 0,
-            else: div(hold - @key_repeat_delay_ms, @key_repeat_interval_ms) + 1
+        repeats = if hold < delay, do: 0, else: div(hold - delay, @key_repeat_interval_ms) + 1
+        %{held_key(held, release, delay, repeats) | held_ms: hold}
 
-        {repeats, hold}
-
-      {nil, repeats}
-      when is_integer(repeats) and repeats >= 0 and
-             @key_repeat_delay_ms + repeats * @key_repeat_interval_ms <= @max_key_hold_ms ->
-        {repeats, @key_repeat_delay_ms + repeats * @key_repeat_interval_ms}
+      {nil, repeats} when is_integer(repeats) and repeats >= 0 and repeats <= max_repeats ->
+        held_key(held, release, delay, repeats)
 
       {hold, repeats} ->
         raise ArgumentError,
@@ -987,6 +1007,25 @@ defmodule GPUI.Inspector do
                 "(auto-repeats, within #{@max_key_hold_ms} ms), not both; " <>
                 "got hold: #{inspect(hold)}, repeat: #{inspect(repeats)}"
     end
+  end
+
+  defp held_key(held, release, delay, repeats) do
+    %{
+      down: not held,
+      delay: delay,
+      repeats: repeats,
+      held_ms: delay + repeats * @key_repeat_interval_ms,
+      release: release
+    }
+  end
+
+  @doc false
+  # The most auto-repeats one press holds a key for: `held` when it continues an earlier
+  # press's hold (`held: true`). The recorder splits longer holds.
+  @spec max_key_repeats(boolean()) :: pos_integer()
+  def max_key_repeats(held) do
+    delay = if held, do: @key_repeat_interval_ms, else: @key_repeat_delay_ms
+    div(@max_key_hold_ms - delay, @key_repeat_interval_ms)
   end
 
   defp keystroke(modifiers, key) do

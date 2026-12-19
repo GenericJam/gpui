@@ -266,6 +266,74 @@ defmodule GPUI.Inspector.RecordingTest do
       # Held since before the recording started: a press of its own.
       assert record([held.(right)]) == [%{"cmd" => "press", "args" => %{"key" => "right"}}]
     end
+
+    test "input during a hold leaves the press holding the key for the repeats after it" do
+      held = fn key -> Map.put(key, :held, true) end
+      right = key("right", nil, nil)
+      repeats = &List.duplicate(held.(right), &1)
+
+      scroll = %{kind: :scroll, target: "list", dx: 0, dy: 40}
+
+      observed =
+        [right] ++
+          repeats.(2) ++
+          press("row-1", {10, 10}) ++ repeats.(2) ++ [scroll] ++ repeats.(1) ++ [right]
+
+      assert record(observed) == [
+               %{
+                 "cmd" => "press",
+                 "args" => %{"key" => "right", "repeat" => 2, "release" => false}
+               },
+               %{"cmd" => "click", "args" => %{"target" => "row-1"}},
+               %{
+                 "cmd" => "press",
+                 "args" => %{"key" => "right", "held" => true, "repeat" => 2, "release" => false}
+               },
+               %{"cmd" => "scroll", "args" => %{"target" => "list", "dx" => 0, "dy" => 40}},
+               %{"cmd" => "press", "args" => %{"key" => "right", "held" => true, "repeat" => 1}},
+               %{"cmd" => "press", "args" => %{"key" => "right"}}
+             ]
+
+      # Clicked right after the key went down, typed where no input has focus.
+      b = key("b", "b", nil)
+
+      assert record(keys("ab", nil) ++ press("row-1", {10, 10}) ++ [held.(b)]) == [
+               %{"cmd" => "type", "args" => %{"text" => "a"}},
+               %{"cmd" => "press", "args" => %{"key" => "b", "release" => false}},
+               %{"cmd" => "click", "args" => %{"target" => "row-1"}},
+               %{"cmd" => "press", "args" => %{"key" => "b", "held" => true, "repeat" => 1}}
+             ]
+
+      # A repeat while the mouse button is down: the click is written after it.
+      [down, up] = press("row-1", {10, 10})
+
+      assert record([right, held.(right), down, held.(right), up]) ==
+               record([right, held.(right), held.(right), down, up])
+    end
+
+    test "a hold longer than one press can replay goes on in held presses" do
+      right = key("right", nil, nil)
+      # 1803 repeats are 500 + 1803 × 33 ms, the most one press holds within 60 s; 1817
+      # when it goes on with a hold (33 + 1817 × 33 ms).
+      observed = [right | List.duplicate(Map.put(right, :held, true), 1803 + 1817 + 5)]
+
+      assert record(observed) == [
+               %{
+                 "cmd" => "press",
+                 "args" => %{"key" => "right", "repeat" => 1803, "release" => false}
+               },
+               %{
+                 "cmd" => "press",
+                 "args" => %{
+                   "key" => "right",
+                   "held" => true,
+                   "repeat" => 1817,
+                   "release" => false
+                 }
+               },
+               %{"cmd" => "press", "args" => %{"key" => "right", "held" => true, "repeat" => 5}}
+             ]
+    end
   end
 
   describe "scrolling" do

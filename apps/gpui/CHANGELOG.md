@@ -22,9 +22,11 @@
   reads a `UI.input`'s value as it shows now rather than as the view last rendered it.
 - The recorder writes a key held down as one `press` with the `repeat` count of its
   auto-repeats, so the flow replays the hold as the person did it: a `repeat: false`
-  shortcut runs once, not once per repeat, and a repeating one gets its repeats.
-  Displays mark a held key's repeats `held` in observed input
-  (`c:GPUI.Display.observe_input/2`). (#38)
+  shortcut runs once, not once per repeat, and a repeating one gets its repeats. A
+  click or other input during the hold, or a hold longer than one `press` replays
+  (60 s), splits it into a `press` with `release: false` and `held: true` presses
+  going on with it, the input in between in its place. Displays mark a held key's
+  repeats `held` in observed input (`c:GPUI.Display.observe_input/2`). (#38)
 - `expect assigns` (flows, MCP, CLI): a `MapSet` equals a JSON list of its elements in
   any order (`[]` for an empty one) and a tuple a list; tuples inside sets, lists and map
   keys no longer crash. `assigns`, `expect`'s `observed` and traces write sets as lists.
@@ -40,7 +42,9 @@
   a repeated command's event carries `value: %{repeat: true}`. `GPUI.Test.press(ui,
   key, repeat: n)` sends `n` auto-repeated key downs before the release, and the
   inspector's `press KEY --hold MS` / `--repeat N` (`hold`/`repeat` in flows and MCP)
-  holds a key with the OS's auto-repeat timing through the same input path. Displays
+  holds a key with the OS's auto-repeat timing through the same input path;
+  `release: false` (`--no-release`) leaves it down and a later press of it with
+  `held: true` (`--held`) goes on holding it, with other steps between. Displays
   get `"key_down"`, `"key_repeat"` and `"key_up"` from `c:GPUI.Display.inject_input/3`.
   (#38)
 - `GPUI.Runtime.announce(runtime, window, text, politeness \\ :polite)`: one-off screen
