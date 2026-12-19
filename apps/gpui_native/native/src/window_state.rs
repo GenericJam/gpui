@@ -626,8 +626,8 @@ mod platform {
     use crate::gpui;
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use x11rb::{
-        connection::Connection,
         protocol::xproto::{self, ConnectionExt as _},
+        wrapper::ConnectionExt as _,
     };
 
     /// ICCCM's `WM_STATE` of a minimized (iconified) window.
