@@ -867,6 +867,8 @@ impl gpui::Render for ElixirRoot {
 
             let element = gpui::div()
                 .id("gpui-elixir-dialog-content")
+                // A Tab stop, so the dialog's focus trap holds even when it has no control
+                // to Tab to; the inspector reads it as the dialog having focus.
                 .track_focus(&focus.tab_stop(true))
                 .on_key_down(move |event, window, cx| key_handler(event, window, cx))
                 .child(element)
@@ -2487,6 +2489,16 @@ fn inject_gpui_input(
                             .request_reveal(key.1, collection, position);
                         view.update(cx, |_root, cx| cx.notify());
                     }
+                    // Through the input handler of the focused element, as the platform's
+                    // input method edits it.
+                    InjectedAction::Compose(composition) => native_window
+                        .with_input_handler(cx, |handler, window, cx| {
+                            composition.apply(handler, window, cx)
+                        })
+                        .ok_or_else(|| {
+                            "no_text_input: nothing focused in the window takes text input"
+                                .to_string()
+                        })??,
                 }
             }
             Ok(())

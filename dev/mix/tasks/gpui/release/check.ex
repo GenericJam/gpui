@@ -3,7 +3,6 @@ defmodule Mix.Tasks.Gpui.Release.Check do
 
   @shortdoc "Validates public packages, docs, and dependency licenses"
 
-  @acknowledged_rust_advisories ["RUSTSEC-2026-0194", "RUSTSEC-2026-0195"]
   @packages ~w(gpui gpui_components gpui_native gpui_dev)
 
   @impl Mix.Task
@@ -24,9 +23,7 @@ defmodule Mix.Tasks.Gpui.Release.Check do
 
     Mix.Task.run("gpui.test.packages")
 
-    GPUI.Maintainer.NativeWorkspace.audit!(
-      Enum.flat_map(@acknowledged_rust_advisories, &["--ignore", &1])
-    )
+    GPUI.Maintainer.NativeWorkspace.audit!()
 
     reject_gpl3_rust_dependencies!()
   end

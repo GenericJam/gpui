@@ -211,6 +211,24 @@ defmodule GPUI.Inspector.Flow.CodegenTest do
              ~S[Inspector.click(runtime, %{"css" => ".save"})]
   end
 
+  test "input method compositions the recorder writes become compose calls" do
+    steps = [
+      {"compose", %{"target" => "name", "text" => "にほん", "selection" => [0, 2]}},
+      {"compose", %{"target" => "name", "text" => "日本", "commit" => true}},
+      {"compose", %{"target" => "name", "commit" => true}},
+      {"compose", %{"target" => "name", "cancel" => true}},
+      {"compose", %{"target" => "name", "text" => "´e", "dead_keys" => true}}
+    ]
+
+    assert body(steps) == """
+           Inspector.compose(runtime, "name", "にほん", selection: [0, 2])
+           Inspector.compose(runtime, "name", "日本", commit: true)
+           Inspector.compose(runtime, "name", nil, commit: true)
+           Inspector.compose(runtime, "name", nil, cancel: true)
+           Inspector.compose(runtime, "name", "´e", dead_keys: true)\
+           """
+  end
+
   test "steps that only look at the app are kept as comments" do
     steps = [
       {"aria_snapshot", %{"format" => "yaml"}},

@@ -324,8 +324,8 @@ defmodule GPUI.DevServer.Monkey do
   The commands that reproduce a run of `mix gpui.monkey` (its parsed `opts`, for the app
   in `app_dir`, from `seed`): replaying the `flow` it wrote with `mix gpui.smoke` (none
   without a flow) and running it again from the same seed. Both launch the app as the run
-  did (`--command`, `--env`); the second also chooses actions as it did (`--exclude`,
-  `--window`, `--jobs`).
+  did (`--command`, `--env`); the second also sets it up (`--setup`; the flow begins
+  with those steps) and chooses actions as it did (`--exclude`, `--window`, `--jobs`).
   """
   @spec reproduce(keyword(), Path.t(), integer(), Path.t() | nil) :: [String.t()]
   def reproduce(opts, app_dir, seed, flow) do
@@ -333,7 +333,9 @@ defmodule GPUI.DevServer.Monkey do
       for {key, value} <- opts, key in [:command, :env], do: ["--#{key}", value]
 
     choice =
-      for {key, value} <- opts, key in [:exclude, :window, :jobs], do: ["--#{key}", value]
+      for {key, value} <- opts,
+          key in [:setup, :exclude, :window, :jobs],
+          do: ["--#{key}", value]
 
     smoke = ["mix", "gpui.smoke", flow, "--headless", "--cwd", app_dir, launch]
     monkey = ["mix", "gpui.monkey", app_dir, "--seed", seed, choice, launch]

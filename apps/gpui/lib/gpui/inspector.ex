@@ -81,7 +81,8 @@ defmodule GPUI.Inspector do
       GPUI.Inspector.expect(runtime, "status", text: "Saved")
   """
 
-  alias GPUI.Inspector.{A11y, Announcements, Drawn, Locator, Model, Perf, PNG, Screenshot}
+  alias GPUI.Inspector.{A11y, Announcements, Drawn, Locator, Model, Perf, PNG, Recorder}
+  alias GPUI.Inspector.Screenshot
   alias GPUI.Runtime
 
   @settle_ms 60
@@ -101,6 +102,7 @@ defmodule GPUI.Inspector do
     :enabled,
     :checked,
     :selected,
+    :expanded,
     :value,
     :focused,
     :editable,
@@ -340,7 +342,8 @@ defmodule GPUI.Inspector do
   text contains it (case-insensitive; `#id` matches ids containing `id`): the element
   with exactly that id first, then those whose label, name or text it is, then the rest,
   each in paint order. A selector (see `GPUI.Inspector.Locator`) matches as it does for
-  actions, every match, in paint order.
+  actions: every match, or with `nth:` only the one actions take, counted among a virtual
+  list's undrawn items too, once it is drawn (`[]` until then, or when there is none).
   """
   @spec find(GenServer.server(), String.t() | target(), keyword()) :: [map()]
   def find(runtime, query, opts \\ []) do
@@ -371,7 +374,23 @@ defmodule GPUI.Inspector do
     end)
   end
 
-  defp matching(model, selector), do: Locator.all(model, selector)
+  # A selector's `nth` counts as actions count it (`resolve/3`): among every item, drawn or
+  # not (a virtual list's items out of view, `Model.offstage/1`), so it names the same
+  # element an action on it takes; that element only when it is drawn.
+  defp matching(model, selector) do
+    case Locator.parse(selector) do
+      {:selector, %{nth: nth}} when is_integer(nth) ->
+        everything = %{model | elements: model.elements ++ Model.offstage(model)}
+
+        case everything |> Locator.all(selector) |> Enum.at(nth) do
+          nil -> []
+          element -> Enum.filter(model.elements, &(&1.index == element.index))
+        end
+
+      _point_or_all ->
+        Locator.all(model, selector)
+    end
+  end
 
   @doc """
   What is under a point: `stack` (every laid-out element containing it, topmost first),
@@ -722,31 +741,208 @@ defmodule GPUI.Inspector do
   Presses at `from`, moves to `to` in `:steps` moves (default 12, a frame apart) and
   releases. Returns an `outcome`: where it dropped, or why not (no drag source under the
   press, never over a drop target, or released over something that is no drop target).
+
+  When `to` is out of view in a scrollable area that also holds `from` (two rows of one
+  list), scrolling it into view first would scroll `from` away. So the drag starts at
+  `from` and, with the button held, the wheel scrolls the area under the pointer until
+  `to` is in view, as a person does (a virtual list first scrolls to an item it doesn't
+  draw yet), before moving there and releasing; `scrolled` gives
+  the area, its new `offset`, `max` and how far it `moved`. Should `from` move anyway
+  while `to` is brought into view, the press aims at where it is now, or the drag fails
+  saying where it went. If anything fails while the button is held, it is released
+  outside the window, so no drag is left behind and nothing takes a drop.
   """
   @spec drag(GenServer.server(), target(), target(), keyword()) :: map()
   def drag(runtime, from, to, opts \\ []) do
     window_id = window_id(runtime, opts)
-    {_source, start, model} = locate!(runtime, window_id, from, @hover_checks, opts)
-    {_target, finish, _model} = locate!(runtime, window_id, to, [:visible, :stable], opts)
-    {x0, y0} = start
-    {x1, y1} = finish
+    {source, start, model} = locate!(runtime, window_id, from, @hover_checks, opts)
     steps = max(Keyword.get(opts, :steps, 12), 1)
-    start_hit = hit(model, start)
+
+    case shared_scroll_area(model, source, to) do
+      nil ->
+        {_target, finish, now} = locate!(runtime, window_id, to, [:visible, :stable], opts)
+        {start, model} = source_now!(now, source, from, to) || {start, model}
+
+        result =
+          act(runtime, window_id, %{from: Tuple.to_list(start), to: Tuple.to_list(finish)}, fn ->
+            input!(runtime, window_id, :move, start)
+            input!(runtime, window_id, :down, start, button: "left")
+            glide(runtime, window_id, start, finish, steps)
+            input!(runtime, window_id, :up, finish, button: "left")
+          end)
+
+        drag_result(runtime, window_id, result, hit(model, start), finish)
+
+      area ->
+        scrolling_drag(runtime, window_id, {source, start, model, area}, to, steps, opts)
+    end
+  end
+
+  # The scrollable area `to` must be scrolled in to come into view (a virtual list's item
+  # it doesn't draw included), when that area holds `source` too (scrolling it moves both).
+  defp shared_scroll_area(_model, nil, _to), do: nil
+
+  defp shared_scroll_area(model, source, to) do
+    with {:scroll, area, _target} <- actionable(model, Locator.parse(to), [:visible], nil),
+         true <- area.index in source.ancestors or Model.scroll_area(model, source) == area do
+      area
+    else
+      _not_shared -> nil
+    end
+  rescue
+    # A malformed `to`: locating it says so.
+    ArgumentError -> nil
+  end
+
+  # Where `source` is in `now`, after `to` was located (scrolled into view, perhaps):
+  # nil when it hasn't moved, `{point, now}` when it moved and still takes the press.
+  defp source_now!(_now, nil, _from, _to), do: nil
+
+  # Tree positions change when the app adds or removes elements before the source: an
+  # element is the same source when it has the source's id, else when `from` still names
+  # it at the same place. Where in it `from` aims (`position`) still holds.
+  defp source_now!(now, source, from, to) do
+    locator = same_source(source, Locator.parse(from))
+    brought = "when #{Locator.describe(Locator.parse(to))} was brought into view"
+
+    case Locator.one(now, locator) do
+      {:ok, %{} = element} ->
+        if same_place?(element, source),
+          do: nil,
+          else: moved_source!(now, locator, source, brought)
+
+      _gone ->
+        raise ArgumentError, "no drag: #{Model.describe(source)} went away #{brought}"
+    end
+  end
+
+  defp same_source(%{id: id}, {:selector, %{position: position}}) when is_binary(id),
+    do: Locator.parse(%{test_id: id, position: position})
+
+  defp same_source(%{id: id}, _from) when is_binary(id), do: Locator.parse(%{test_id: id})
+  defp same_source(_source, from), do: from
+
+  defp same_place?(a, b) do
+    a
+    |> rect()
+    |> Tuple.to_list()
+    |> Enum.zip(Tuple.to_list(rect(b)))
+    |> Enum.all?(fn {p, q} -> abs(p - q) <= 0.5 end)
+  end
+
+  defp moved_source!(now, locator, source, brought) do
+    case actionable(now, locator, [:visible, :receives], nil) do
+      {:ok, _element, point} ->
+        {point, now}
+
+      {:scroll, area, _element} ->
+        raise ArgumentError,
+              "no drag: #{Model.describe(source)} scrolled out of view in " <>
+                "#{Model.describe(area)} #{brought}"
+
+      {:fail, _check, detail} ->
+        raise ArgumentError, "no drag: #{Model.describe(source)} moved #{brought}: #{detail}"
+    end
+  end
+
+  # Presses at `start`, then with the button held scrolls `area` until `to` is in view,
+  # moves to it and releases.
+  defp scrolling_drag(runtime, window_id, {source, start, model, area}, to, steps, opts) do
+    {x0, y0} = start
+    locator = Locator.parse(to)
+    # Past the drag threshold, toward `to`, so the source has taken the drag before
+    # anything under the pointer scrolls.
+    nudge = {x0, y0 + if(target_below?(model, locator, source), do: 6, else: -6)}
 
     result =
-      act(runtime, window_id, %{from: Tuple.to_list(start), to: Tuple.to_list(finish)}, fn ->
+      act(runtime, window_id, %{from: Tuple.to_list(start)}, fn ->
         input!(runtime, window_id, :move, start)
         input!(runtime, window_id, :down, start, button: "left")
 
-        for step <- 1..steps do
-          point = {x0 + (x1 - x0) * step / steps, y0 + (y1 - y0) * step / steps}
-          input!(runtime, window_id, :move, point, button: "left")
-          settle_frame(runtime, window_id, 16)
-        end
+        holding(runtime, window_id, fn ->
+          glide(runtime, window_id, start, nudge, 2)
+          {pointer, now} = scroll_held(runtime, window_id, locator, nudge, 0)
+          {_target, finish, _model} = locate!(runtime, window_id, to, [:visible, :stable], opts)
+          glide(runtime, window_id, pointer, finish, steps)
+          input!(runtime, window_id, :up, finish, button: "left")
+          moved = Enum.find(now.elements, &(&1.index == area.index))
 
-        input!(runtime, window_id, :up, finish, button: "left")
+          if area[:scroll] && moved[:scroll],
+            do: %{to: Tuple.to_list(finish), scrolled: scrolled(area, moved.scroll)},
+            else: %{to: Tuple.to_list(finish)}
+        end)
       end)
 
+    drag_result(runtime, window_id, result, hit(model, start), List.to_tuple(result.to))
+  end
+
+  # An item a virtual list doesn't draw has no place yet: its position in the tree says.
+  defp target_below?(model, locator, source) do
+    case resolve(model, locator, [:visible]) do
+      {:ok, %{reveal: _} = target} -> target.index > source.index
+      {:ok, target} -> target.y > source.y
+      _unknown -> true
+    end
+  end
+
+  # Scrolls with the button held until the element `locator` names needs no scrolling:
+  # the wheel turns at `pointer` (over the area, else at its centre); a virtual list's
+  # item it doesn't draw is scrolled to first. `{pointer, model}` then.
+  defp scroll_held(runtime, window_id, locator, pointer, turns) do
+    model = model(runtime, window_id)
+
+    case actionable(model, locator, [:visible], nil) do
+      {:scroll, area, target} when turns >= @scroll_attempts ->
+        raise ArgumentError,
+              "#{Model.describe(target)} won't scroll into view in #{Model.describe(area)} " <>
+                "while the drag holds the button (#{turns} turns)"
+
+      {:scroll, area, %{reveal: _} = target} ->
+        scroll_step(runtime, window_id, model, area, target)
+        scroll_held(runtime, window_id, locator, pointer, turns + 1)
+
+      {:scroll, area, target} ->
+        at = if within_area?(pointer, area), do: pointer, else: Model.center(area)
+        if at != pointer, do: input!(runtime, window_id, :move, at, button: "left")
+        {dx, dy} = scroll_delta(area, target)
+        input!(runtime, window_id, :scroll, at, delta_x: -dx, delta_y: -dy)
+        settle_frame(runtime, window_id, @settle_ms)
+        scroll_held(runtime, window_id, locator, at, turns + 1)
+
+      # In view, or not to be had (locating it says why).
+      _scrolled ->
+        {pointer, model}
+    end
+  end
+
+  # Runs `fun` with the button held; if it fails, the button is released outside the
+  # window, where nothing takes a drop, before the error goes on.
+  defp holding(runtime, window_id, fun) do
+    fun.()
+  catch
+    kind, reason ->
+      release_outside(runtime, window_id)
+      :erlang.raise(kind, reason, __STACKTRACE__)
+  end
+
+  defp release_outside(runtime, window_id) do
+    for kind <- ["move", "up"],
+        do: Runtime.inject_input(runtime, window_id, %{kind: kind, x: -1, y: -1, button: "left"})
+  catch
+    # The runtime is gone with its display.
+    :exit, _reason -> :ok
+  end
+
+  # Moves with the button held from `from` to `to` in `steps` moves, a frame apart.
+  defp glide(runtime, window_id, {x0, y0}, {x1, y1}, steps) do
+    for step <- 1..steps do
+      point = {x0 + (x1 - x0) * step / steps, y0 + (y1 - y0) * step / steps}
+      input!(runtime, window_id, :move, point, button: "left")
+      settle_frame(runtime, window_id, 16)
+    end
+  end
+
+  defp drag_result(runtime, window_id, result, start_hit, finish) do
     end_hit = hit(model(runtime, window_id), finish)
 
     Map.merge(result, %{
@@ -1294,6 +1490,10 @@ defmodule GPUI.Inspector do
   A shortcut (a keystroke with Ctrl, Cmd or the platform's primary modifier) that changed
   the clipboard says so in its effect: a text field copies without telling the app, so
   its verdict is `"copied to the clipboard"` rather than `"no effect: nothing handled"`.
+
+  Tab and Shift+Tab say where focus went: `focused` is the element that has it
+  (`button "Save" #save`), `"nothing"`, or `"unrecorded"` for something the layout
+  doesn't record.
   """
   @spec press(GenServer.server(), String.t(), keyword()) :: map()
   def press(runtime, keystroke, opts \\ []) when is_binary(keystroke) do
@@ -1304,13 +1504,26 @@ defmodule GPUI.Inspector do
 
     clipboard? = keystroke =~ ~r/(^|-)(ctrl|cmd|super|secondary|platform)-/
 
-    act(
-      runtime,
-      window_id,
-      %{key: keystroke},
-      fn -> press_key(runtime, window_id, keystroke, held) end,
-      clipboard: clipboard?
-    )
+    result =
+      act(
+        runtime,
+        window_id,
+        %{key: keystroke},
+        fn -> press_key(runtime, window_id, keystroke, held) end,
+        clipboard: clipboard?
+      )
+
+    if keystroke |> String.split("-") |> List.last() == "tab",
+      do: Map.put(result, :focused, focused_name(model(runtime, window_id))),
+      else: result
+  end
+
+  defp focused_name(model) do
+    case A11y.focused(model) do
+      {:element, element} -> Model.describe(element)
+      :unidentified -> "unrecorded"
+      :none -> "nothing"
+    end
   end
 
   # Plain: pressed and released. Held: down, the OS's auto-repeat, up.
@@ -1468,6 +1681,171 @@ defmodule GPUI.Inspector do
   @doc "Empties the input `target`; as `fill(runtime, target, \"\")`."
   @spec clear(GenServer.server(), target(), keyword()) :: map()
   def clear(runtime, target, opts \\ []), do: fill(runtime, target, "", opts)
+
+  @dead_keys %{
+    "´" => "\u0301",
+    "`" => "\u0300",
+    "^" => "\u0302",
+    "¨" => "\u0308",
+    "~" => "\u0303",
+    "˚" => "\u030A",
+    "¸" => "\u0327",
+    "ˇ" => "\u030C",
+    "¯" => "\u0304",
+    "˘" => "\u0306",
+    "˙" => "\u0307",
+    "˝" => "\u030B",
+    "˛" => "\u0328"
+  }
+
+  @doc ~S"""
+  Composes text in the input `target` as a platform's input method (IME) does while a
+  person types Japanese, Chinese or Korean, or an accent with a dead key: through the
+  input handler of the focused input the operating system's input method edits, the same
+  on macOS, Windows and Linux and headless. No input method of the system is involved.
+
+    * `compose(runtime, target, "にほん")` shows `text` marked (being composed, drawn
+      underlined) in place of the text marked so far, or of the selection when nothing is
+      marked; again with other text updates it. `selection: {start, end}` (graphemes of
+      `text`) selects part of it, as an input method shows the clause it converts; the
+      caret is at its end otherwise.
+    * `compose(runtime, target, "日本", commit: true)` puts `text` in place of the marked
+      text, ending the composition, as choosing a candidate does (with nothing marked it
+      is inserted at the selection, as an input method committing at once).
+      `compose(runtime, target, nil, commit: true)` commits the marked text as it is.
+    * `compose(runtime, target, nil, cancel: true)` removes the marked text and ends the
+      composition, as Escape in an input method does.
+    * `compose(runtime, target, "´e", dead_keys: true)` presses `text`'s characters as
+      keys, each accent among them (`´` `` ` `` `^` `¨` `~` `˚` `¸` `ˇ` `¯` `˘` `˙` `˝`
+      `˛`) a dead key: it shows marked until the next key, which commits the character
+      they compose (`é`). A space commits the accent alone; a key the accent doesn't
+      compose with commits both (`´q`); other keys are typed. An accent last stays marked.
+
+  The input shows the marked text while it is composed and its `value` includes it, but
+  the view isn't told: `phx-change` fires when the composition ends, with the text it
+  left, as LiveView does in a browser; a cancelled one sends none. A view that re-renders
+  meanwhile with the value it last had keeps the composition. Waits until the target is
+  visible and enabled, focusing it first (an element without a text input, such as a
+  `text_surface`, is checked by the window: with nothing focused that takes text it
+  fails with `no_text_input`); returns the result of an action with the input's `value`
+  afterwards, when it reports one.
+  """
+  @spec compose(GenServer.server(), target(), String.t() | nil, keyword()) :: map()
+  def compose(runtime, target, text, opts \\ []) do
+    edits = composition!(text, opts)
+    window_id = window_id(runtime, opts)
+    {element, point, model} = locate!(runtime, window_id, target, [:visible, :enabled], opts)
+
+    result =
+      act(runtime, window_id, Map.put(aimed(element, point, model), :composed, text), fn ->
+        focus_for_typing(runtime, window_id, element, point)
+        # The input method reaches the input focused when the window last drew.
+        settle_frame(runtime, window_id, 30)
+
+        for {kind, edit} <- edits do
+          input!(runtime, window_id, kind, {0, 0}, edit)
+          settle_frame(runtime, window_id, 30)
+        end
+      end)
+
+    case element.value && same(model(runtime, window_id), element) do
+      %{value: value} -> Map.put(result, :value, value)
+      _no_value -> result
+    end
+  end
+
+  # The input method's edits `compose/4` makes, as injected inputs.
+  defp composition!(text, opts) do
+    modes = for mode <- [:commit, :cancel, :dead_keys], Keyword.get(opts, mode) == true, do: mode
+
+    case {text, modes, opts[:selection]} do
+      {text, [], selection} when is_binary(text) ->
+        [{:compose_mark, marked(text, selection)}]
+
+      {text, [:commit], nil} when is_binary(text) ->
+        [{:compose_commit, key: text}]
+
+      {nil, [:commit], nil} ->
+        [{:compose_keep, []}]
+
+      {nil, [:cancel], nil} ->
+        [{:compose_cancel, []}]
+
+      {text, [:dead_keys], nil} when is_binary(text) ->
+        dead_key_edits(text)
+
+      _other ->
+        raise ArgumentError,
+              "compose takes text to mark (with an optional selection:), text or nil with " <>
+                "commit: true, nil with cancel: true, or keys with dead_keys: true; got " <>
+                "#{inspect(text)} with #{inspect(Keyword.take(opts, [:commit, :cancel, :dead_keys, :selection]))}"
+    end
+  end
+
+  # Marked text with its selection (graphemes of `text`, the caret at its end by default)
+  # in the UTF-16 code units input methods count.
+  defp marked(text, selection) do
+    length = String.length(text)
+
+    {first, last} =
+      case selection do
+        nil ->
+          {length, length}
+
+        [first, last] ->
+          {first, last}
+
+        {first, last} ->
+          {first, last}
+
+        other ->
+          raise ArgumentError, "compose's selection is {start, end}, got: #{inspect(other)}"
+      end
+
+    unless is_integer(first) and is_integer(last) and 0 <= first and first <= last and
+             last <= length do
+      raise ArgumentError,
+            "compose's selection #{inspect({first, last})} is not within " <>
+              "#{inspect(text)} (0..#{length})"
+    end
+
+    units = &(text |> String.slice(0, &1) |> utf16_length())
+    [key: text, delta_x: units.(first), delta_y: units.(last)]
+  end
+
+  defp utf16_length(text),
+    do: text |> :unicode.characters_to_binary(:utf8, :utf16) |> byte_size() |> div(2)
+
+  # Keys pressed in turn, accents among them dead keys (see `compose/4`). An accent last
+  # stays marked.
+  defp dead_key_edits(text) do
+    text
+    |> String.graphemes()
+    |> Enum.reduce({[], nil}, fn key, {edits, accent} ->
+      dead? = Map.has_key?(@dead_keys, key)
+
+      cond do
+        accent == nil and dead? -> {[mark_edit(key) | edits], key}
+        accent == nil -> {[{:text, key: key} | edits], nil}
+        key == " " -> {[commit_edit(accent) | edits], nil}
+        dead? -> {[mark_edit(key), commit_edit(accent) | edits], key}
+        true -> {[commit_edit(accented(key, accent)) | edits], nil}
+      end
+    end)
+    |> elem(0)
+    |> Enum.reverse()
+  end
+
+  defp mark_edit(accent), do: {:compose_mark, marked(accent, nil)}
+  defp commit_edit(text), do: {:compose_commit, key: text}
+
+  # The one character `accent`'s dead key composes with `key`, else both.
+  defp accented(key, accent) do
+    case :unicode.characters_to_nfc_binary(key <> Map.fetch!(@dead_keys, accent)) do
+      <<_one::utf8>> = composed -> composed
+      _none -> accent <> key
+    end
+  end
 
   defp focus_for_typing(_runtime, _window_id, %{focused: true}, _point), do: :ok
 
@@ -2209,17 +2587,26 @@ defmodule GPUI.Inspector do
   simulation is the native application's, so every display in it that follows the system
   sees it. Returns `%{text_scale:, simulated:, ui_scale:, system:}` (the last two are
   this app's UI scale, as `ui_scale/2`), after a change once the app is quiet and drawn.
+
+  An app whose UI scale doesn't follow the system (`system: false`, a fixed `ui_scale`)
+  draws nothing differently at any text size, so the result then has a
+  `note` saying so: change its own scale with `ui_scale/2` instead.
   """
   @spec text_scale(GenServer.server(), number() | :system | nil) :: %{
-          text_scale: float(),
-          simulated: boolean(),
-          ui_scale: float(),
-          system: boolean()
+          required(:text_scale) => float(),
+          required(:simulated) => boolean(),
+          required(:ui_scale) => float(),
+          required(:system) => boolean(),
+          optional(:note) => String.t()
         }
   def text_scale(runtime, scale \\ nil)
 
-  def text_scale(runtime, nil),
-    do: Map.merge(environment!(runtime, :text_scale), environment!(runtime, :ui_scale))
+  def text_scale(runtime, nil) do
+    runtime
+    |> environment!(:text_scale)
+    |> Map.merge(environment!(runtime, :ui_scale))
+    |> text_scale_note()
+  end
 
   def text_scale(runtime, :system) do
     change_environment!(runtime, {:text_scale, :system})
@@ -2237,6 +2624,17 @@ defmodule GPUI.Inspector do
         ArgumentError,
         "text_scale must be a positive number or :system, got: #{inspect(scale)}"
       )
+
+  defp text_scale_note(%{system: false} = result),
+    do:
+      Map.put(
+        result,
+        :note,
+        "this app's ui_scale isn't :system, so it doesn't follow the system's text size: " <>
+          "text_scale changes nothing it draws; use ui_scale to change its scale"
+      )
+
+  defp text_scale_note(result), do: result
 
   @doc """
   The light or dark appearance the app's windows report. Without `mode`, reads it.
@@ -2322,8 +2720,10 @@ defmodule GPUI.Inspector do
   role and name, else its text. Input the inspector itself sends is not recorded.
 
   Options: `:path` (the flow is written there as it grows, and on `record_stop/1`),
-  `:name` (the flow's), `:window` (only this window). Returns the recorder; fails when
-  the app runs headless (its windows get no real input).
+  `:name` (the flow's), `:window` (only this window), `:stable_targets` (an element whose
+  id looks generated, `GPUI.Inspector.Locator.generated_id?/1`, is named by its role and
+  name, text or their `nth` instead, for an app whose ids change from run to run).
+  Returns the recorder; fails when the app runs headless (its windows get no real input).
   """
   @spec record_start(GenServer.server(), keyword()) :: {:ok, pid()} | {:error, String.t()}
   def record_start(runtime, opts \\ []), do: GPUI.Inspector.Recorder.start(runtime, opts)
@@ -2397,7 +2797,11 @@ defmodule GPUI.Inspector do
 
   @doc """
   Waits until an element matching `query` (as `find/3`) is laid out, or with
-  `gone: true` until none is; `:timeout` in ms (default 5000). Returns the matches.
+  `gone: true` until none is; `:timeout` in ms (default 5000). Returns `%{query:, found:
+  [element, ...]}`, or `%{query:, gone: true}`. A string query matches as a
+  case-insensitive part of an id, label, name or text (`"Saved"` finds "changes saved as
+  a new version"); when none of the matches is exactly it, `note` says so. Use a selector
+  with `exact: true` (`[text: "Saved", exact: true]`) to wait for the whole text.
   """
   @spec wait_for(GenServer.server(), String.t() | target(), keyword()) :: map()
   def wait_for(runtime, query, opts \\ []) do
@@ -2413,12 +2817,38 @@ defmodule GPUI.Inspector do
 
       {:ok, found} ->
         %{query: query, found: Enum.map(found, &Model.public/1)}
+        |> with_note(substring_note(query, found))
 
       {:timeout, _found} ->
         raise ArgumentError,
               "timed out waiting for #{Locator.describe(query)} to #{if gone?, do: "disappear", else: "appear"}"
     end
   end
+
+  defp with_note(result, nil), do: result
+  defp with_note(result, note), do: Map.put(result, :note, note)
+
+  # A string query found only as part of longer text ("Saved" in "changes saved as a new
+  # version") is often not what was meant: say so, and how to ask for the whole text.
+  defp substring_note(query, found) when is_binary(query) do
+    needle = query |> String.replace_prefix("#", "") |> String.downcase()
+
+    whole? =
+      Enum.any?(found, fn element ->
+        Enum.any?(
+          [element.id, element.label, element.name, element[:text]],
+          &(is_binary(&1) and String.downcase(&1) == needle)
+        )
+      end)
+
+    unless whole? do
+      "#{inspect(query)} matched #{length(found)} element(s) as a case-insensitive part of " <>
+        "their id, label, name or text, none exactly (first: #{Model.describe(hd(found))}); " <>
+        "for the whole text use the selector {\"text\": #{inspect(query)}, \"exact\": true}"
+    end
+  end
+
+  defp substring_note(_selector, _found), do: nil
 
   @a11y_assertions ~w(tab_order a11y announced)a
 
@@ -2428,12 +2858,16 @@ defmodule GPUI.Inspector do
 
     * `text: pattern` - its text (a text run's, else the text inside it, else its label)
       contains `pattern` (case-insensitive), equals it with `exact: true`, or matches a
-      `/regex/`;
+      `/regex/`. Prefer `exact: true`: `"Saved"` passes on "changes saved as a new
+      version", and a pass on a part of the text carries a `note` saying so;
     * `value: value` - an input's or select's value, a pan/zoom viewport's zoom
       (`"150%"`);
     * `visible: boolean`, `hidden: true` (absent counts as hidden);
     * `enabled: boolean`, `disabled: true`;
     * `checked: boolean`, `focused: boolean`;
+    * `selected: boolean`, `expanded: boolean` - its selected state (a tab, a list
+      item, a grid row, an option) or expanded state (`accessibility_expanded`), as
+      `find` and `aria_snapshot` report them; one that says nothing reads `false`;
     * `interaction: state` - the element's state `state` holds now (`"hover"`,
       `"active"`, `"focus-visible"`, `"group-hover/row"`...; see `interaction` in
       "Elements and their state"), or a list of states that all hold; `[]` for none;
@@ -2441,7 +2875,7 @@ defmodule GPUI.Inspector do
     * `assigns: path, equals: value` - the root assigns at `path` (a list of keys)
       equal `value` (`target` is ignored; pass nil), compared as JSON carries it: a
       `MapSet` equals a list of its elements in any order, a tuple the list of its
-      elements;
+      elements, a `DateTime` (or `Date`, `Time`, `NaiveDateTime`) its ISO 8601 text;
     * `screenshot: name` - the window, or `target` when given, looks like the baseline
       image `name`, with `max_diff_pixels`, `max_diff_pixel_ratio`, `threshold`, `mask`,
       `animations`, `caret`, `update` and `dir` (see `GPUI.Inspector.Screenshot`);
@@ -2458,8 +2892,8 @@ defmodule GPUI.Inspector do
       once (`GPUI.Inspector.Perf.expect/3`; `target` is ignored, `:window` checks one
       window).
 
-  Returns `%{pass: true, observed: value}`; raises with the last observed value when it
-  never held.
+  Returns `%{pass: true, assertion:, observed: value}` (with a `note` when `text:` held on
+  a part of the text only); raises with the last observed value when it never held.
   """
   @spec expect(GenServer.server(), target() | nil, keyword() | map(), keyword()) :: map()
   def expect(runtime, target, assertion, opts \\ []) do
@@ -2583,6 +3017,7 @@ defmodule GPUI.Inspector do
     case poll(runtime, window_id, opts, observe, holds?) do
       {:ok, observed} ->
         passed(kind, expected, observed)
+        |> with_note(text_note(kind, expected, observed, exact))
 
       {:timeout, observed} ->
         subject = if kind == :assigns, do: "assigns", else: Locator.describe(target)
@@ -2593,8 +3028,20 @@ defmodule GPUI.Inspector do
     end
   end
 
-  @assertions ~w(text value visible hidden enabled disabled checked focused interaction count
-                 assigns tab_order a11y announced perf)a
+  # A text assertion that held on part of the text only (or ignoring case) says so, as
+  # "Saved" passing on "changes saved as a new version" rarely means what it should.
+  defp text_note(:text, pattern, observed, false)
+       when is_binary(pattern) and is_binary(observed) do
+    unless Locator.regex(pattern) || Locator.text?(observed, pattern, true) do
+      "#{inspect(pattern)} passed as a case-insensitive part of #{inspect(observed)}; " <>
+        "exact: true (--exact) asserts the whole text"
+    end
+  end
+
+  defp text_note(_kind, _expected, _observed, _exact), do: nil
+
+  @assertions ~w(text value visible hidden enabled disabled checked focused selected expanded
+                 interaction count assigns tab_order a11y announced perf)a
   @screenshot_options ~w(screenshot max_diff_pixels max_diff_pixel_ratio threshold mask
                          animations caret update dir)a
 
@@ -2656,6 +3103,10 @@ defmodule GPUI.Inspector do
 
   defp holds(key, value, target, _exact) when key in [:enabled, :checked, :focused],
     do: {state(target, key), &(&1 == value)}
+
+  # Left out of the tree when false: not saying so reads as not selected or expanded.
+  defp holds(key, value, target, _exact) when key in [:selected, :expanded] and is_boolean(value),
+    do: {state(target, key), &(&1 == true == value)}
 
   defp holds(kind, expected, _target, _exact),
     do: raise(ArgumentError, "expect #{kind}: #{inspect(expected)} is no assertion")
@@ -2744,6 +3195,11 @@ defmodule GPUI.Inspector do
     do:
       length(observed) == length(expected) and
         Enum.all?(Enum.zip_with(observed, expected, &same?/2))
+
+  # A date or time equals its ISO 8601 text, as the endpoint writes it.
+  defp same?(%type{} = observed, expected)
+       when type in [DateTime, NaiveDateTime, Date, Time] and is_binary(expected),
+       do: type.to_iso8601(observed) == expected
 
   defp same?(%_{} = observed, expected), do: same?(Map.from_struct(observed), expected)
   defp same?(observed, %_{} = expected), do: same?(observed, Map.from_struct(expected))
@@ -2971,6 +3427,49 @@ defmodule GPUI.Inspector do
 
   defp bounds(element), do: Map.take(element, [:x, :y, :width, :height])
 
+  @doc false
+  # For a trace's flow: what names the element `target` names now without its
+  # generated-looking id (its role and name, text, ... as `GPUI.Inspector.Recorder` picks
+  # with `stable: true`), keeping the target's `position`; nil when `target` names nothing
+  # now or only the id names it. `same_set: true` (a `count` assertion) also needs the
+  # replacement to match exactly the elements `target` matches, an `nth` not counting.
+  @spec steady_target(GenServer.server(), target(), keyword()) :: String.t() | map() | nil
+  def steady_target(runtime, target, opts \\ []) do
+    model = model(runtime, window_id(runtime, opts))
+    locator = Locator.parse(target)
+    matches = Locator.all(model, locator)
+
+    element =
+      case Locator.one(model, locator) do
+        {:ok, element} -> element
+        _many_or_none -> List.first(matches)
+      end
+
+    with %{} <- element,
+         steady when steady != nil <- Recorder.locator(model, element, stable: true),
+         false <- steady == element.id,
+         true <- !opts[:same_set] or same_matches?(model, steady, matches) do
+      case target do
+        %{"position" => position} -> steady |> steady_selector() |> Map.put("position", position)
+        _other -> steady
+      end
+    else
+      _none -> nil
+    end
+  rescue
+    ArgumentError -> nil
+  catch
+    :exit, _gone -> nil
+  end
+
+  defp same_matches?(model, locator, matches) do
+    indices = &(&1 |> Enum.map(fn element -> element.index end) |> Enum.sort())
+    indices.(Locator.all(model, locator)) == indices.(matches)
+  end
+
+  defp steady_selector(id) when is_binary(id), do: %{"test_id" => id}
+  defp steady_selector(selector), do: selector
+
   # Waits until `target` passes `checks` (with `force: true`, until it exists) and returns
   # `{element | nil, point, model}`: the element, where to aim at it, and the window then.
   defp locate!(runtime, window_id, target, checks, opts) do
@@ -3173,35 +3672,29 @@ defmodule GPUI.Inspector do
   end
 
   defp scroll_step(runtime, window_id, _model, area, element) do
-    dy =
-      cond do
-        element.y < area.y ->
-          element.y - area.y - 8
-
-        element.y + element.height > area.y + area.height ->
-          element.y + element.height - (area.y + area.height) + 8
-
-        true ->
-          0
-      end
-
-    dx =
-      cond do
-        element.x < area.x ->
-          element.x - area.x - 8
-
-        element.x + element.width > area.x + area.width ->
-          element.x + element.width - (area.x + area.width) + 8
-
-        true ->
-          0
-      end
-
+    {dx, dy} = scroll_delta(area, element)
     center = {area.x + area.width / 2, area.y + area.height / 2}
     input!(runtime, window_id, :move, center)
     input!(runtime, window_id, :scroll, center, delta_x: -dx, delta_y: -dy)
     settle_frame(runtime, window_id, @settle_ms)
   end
+
+  # How far `area` scrolls to show `element` whole, with a margin of 8 points.
+  defp scroll_delta(area, element) do
+    {past(element.x, element.width, area.x, area.width),
+     past(element.y, element.height, area.y, area.height)}
+  end
+
+  defp past(start, _size, area_start, _area_size) when start < area_start,
+    do: start - area_start - 8
+
+  defp past(start, size, area_start, area_size) when start + size > area_start + area_size,
+    do: start + size - (area_start + area_size) + 8
+
+  defp past(_start, _size, _area_start, _area_size), do: 0
+
+  defp within_area?({x, y}, area),
+    do: x >= area.x and x < area.x + area.width and y >= area.y and y < area.y + area.height
 
   defp input!(runtime, window_id, kind, {x, y}, opts \\ []) do
     input =

@@ -35,6 +35,18 @@ pub(crate) fn render_dialog(
     };
     let content_tree = dialog_content_tree(content);
     let width = context.points(node.width.clamp(1.0, 4096.0));
+    let current_config = DialogConfig {
+        title: node.title.clone(),
+        width,
+        overlay: node.overlay,
+        closable: node.closable,
+        keyboard: node.keyboard,
+        close_button: node.close_button,
+        style: node.style.clone(),
+        id: node.id.clone(),
+        tree_index: element_id,
+        layer: crate::inspect::current_layer(),
+    };
 
     if context.components.dialog_mut(&node.id).is_none() {
         let content_state = Arc::new(crate::WindowState::new(content_tree.clone(), Vec::new()));
@@ -48,15 +60,8 @@ pub(crate) fn render_dialog(
         let trigger_present = Arc::new(Mutex::new(trigger.is_some()));
         let trigger_focus = context.cx.focus_handle();
         let content_focus = context.cx.focus_handle();
-        let config = Arc::new(Mutex::new(DialogConfig {
-            title: node.title.clone(),
-            width,
-            overlay: node.overlay,
-            closable: node.closable,
-            keyboard: node.keyboard,
-            close_button: node.close_button,
-            style: node.style.clone(),
-        }));
+        let close_focus = context.cx.focus_handle();
+        let config = Arc::new(Mutex::new(current_config.clone()));
         let key_runtime = context.runtime.clone();
         let key_binding = binding.clone();
         let key_effective_open = effective_open.clone();
@@ -123,6 +128,7 @@ pub(crate) fn render_dialog(
                 config,
                 content: content_view,
                 content_state,
+                close_focus,
             },
         );
     }
@@ -143,15 +149,7 @@ pub(crate) fn render_dialog(
         *trigger_present = trigger.is_some();
     }
     if let Ok(mut config) = dialog.config.lock() {
-        *config = DialogConfig {
-            title: node.title.clone(),
-            width,
-            overlay: node.overlay,
-            closable: node.closable,
-            keyboard: node.keyboard,
-            close_button: node.close_button,
-            style: node.style.clone(),
-        };
+        *config = current_config;
     }
     let force_open = dialog
         .overlay
@@ -181,10 +179,18 @@ pub(crate) fn render_dialog(
     let trigger_focus = dialog.overlay.trigger_focus.clone();
     let trigger_present = dialog.trigger_present.clone();
     let content_focus = dialog.overlay.content_focus.clone();
+    let opened_focus = content_focus.clone();
+    let close_focus = dialog.close_focus.clone();
     let content_view = dialog.content.clone();
     let config = dialog.config.clone();
     let runtime = context.runtime.clone();
     let window_id = context.window_id;
+    // Its close button, found and focused by `<id>-close` (`GPUI.Inspector`).
+    if node.close_button {
+        if let Ok(mut handles) = runtime.focus_handles.lock() {
+            handles.insert((window_id, close_button_id(&node.id)), close_focus.clone());
+        }
+    }
 
     if open && !was_open {
         if let Ok(mut state) = opened.lock() {
@@ -203,25 +209,40 @@ pub(crate) fn render_dialog(
             let callback_effective_open = callback_effective_open.clone();
             let callback_opened = callback_opened.clone();
             let config = config.clone();
+            let observed_runtime = callback_runtime.clone();
+            let panel_focus = content_focus.clone();
             window.open_dialog(cx, move |dialog, _window, _cx| {
-                let config = config
-                    .lock()
-                    .map(|config| config.clone())
-                    .unwrap_or(DialogConfig {
-                        title: "Dialog".to_string(),
-                        width: 448.0,
-                        overlay: true,
-                        closable: true,
-                        keyboard: true,
-                        close_button: true,
-                        style: crate::StyleAttrs::default(),
-                    });
+                let config =
+                    config
+                        .lock()
+                        .map(|config| config.clone())
+                        .unwrap_or_else(|_poisoned| DialogConfig {
+                            title: "Dialog".to_string(),
+                            width: 448.0,
+                            overlay: true,
+                            closable: true,
+                            keyboard: true,
+                            close_button: true,
+                            style: crate::StyleAttrs::default(),
+                            id: String::new(),
+                            tree_index: 0,
+                            layer: crate::inspect::CONTENT_LAYER,
+                        });
+                let (panel_observer, close_observer) = dialog_observers(
+                    &observed_runtime,
+                    window_id,
+                    &config,
+                    &panel_focus,
+                    &close_focus,
+                );
                 let dialog = super::super::apply_component_styles(dialog, config.style)
                     .width(gpui::px(config.width))
                     .overlay(config.overlay)
                     .overlay_closable(config.closable)
                     .keyboard(config.keyboard && config.closable)
                     .close_button(config.close_button)
+                    .close_button_identity(close_button_id(&config.id), close_focus.clone())
+                    .observers(panel_observer, close_observer)
                     // Enter belongs to the content (an input's submit, a focused
                     // button); the app owns the open state and closes the dialog.
                     // Escape and the close button still dismiss it.
@@ -320,8 +341,77 @@ pub(crate) fn render_dialog(
         );
     }
 
-    crate::element::register_test_target(element, dialog_id, Some(trigger_focus), context)
-        .into_any_element()
+    let element = crate::element::register_test_target(
+        element,
+        dialog_id.clone(),
+        Some(trigger_focus),
+        context,
+    );
+    // Open, its id stands for the dialog (`GPUI.Inspector` focuses it there, as when it
+    // opened) rather than its trigger in the page behind, which would let go of its focus
+    // trap.
+    if open {
+        if let Ok(mut handles) = context.runtime.focus_handles.lock() {
+            handles.insert((window_id, dialog_id), opened_focus);
+        }
+    }
+    element.into_any_element()
+}
+
+/// The id of dialog `id`'s close button (×), which the dialog draws itself.
+#[cfg(feature = "components")]
+fn close_button_id(id: &str) -> String {
+    format!("{id}-close")
+}
+
+/// What the inspector records of an open dialog, which gpui-component draws outside the
+/// rendered tree: its panel, at the dialog's tree position (role `dialog`, named by its
+/// title, focused while its content is, as when it opens), and its close button, a part of
+/// it (`owner`) with its own id.
+#[cfg(feature = "components")]
+fn dialog_observers(
+    runtime: &crate::SharedRuntime,
+    window_id: u64,
+    config: &crate::element::component_registry::DialogConfig,
+    content_focus: &gpui::FocusHandle,
+    close_focus: &gpui::FocusHandle,
+) -> (Option<gpui::AnyElement>, Option<gpui::AnyElement>) {
+    use crate::inspect::{layer_observer, InspectMeta};
+
+    if !runtime.inspector.enabled() {
+        return (None, None);
+    }
+    let key = (window_id, config.layer);
+    let panel = layer_observer(
+        InspectMeta {
+            id: Some(config.id.clone()),
+            role: Some("dialog".to_string()),
+            focus: Some(content_focus.clone()),
+            ..InspectMeta::leaf(
+                config.tree_index,
+                "ui_dialog",
+                Some(config.title.clone()),
+                None,
+            )
+        },
+        runtime.clone(),
+        key,
+    );
+    let close = config.close_button.then(|| {
+        layer_observer(
+            InspectMeta {
+                id: Some(close_button_id(&config.id)),
+                owner: Some(config.tree_index as u32),
+                features: vec!["click".to_string(), "focus".to_string()],
+                role: Some("button".to_string()),
+                focus: Some(close_focus.clone()),
+                ..InspectMeta::leaf(0, "dialog_close", Some("Close".to_string()), None)
+            },
+            runtime.clone(),
+            key,
+        )
+    });
+    (Some(panel), close)
 }
 
 #[cfg(feature = "components")]

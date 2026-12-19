@@ -23,9 +23,10 @@ defmodule GPUI.Inspector.Server do
       `assigns`, `events`, `screenshot` (without a `path` the reply carries the PNG
       base64-encoded);
     * acting (waiting until the target is actionable): `click`, `dblclick`, `hover`,
-      `fill`, `clear`, `check`, `uncheck`, `select_option`, `press`, `type`, `focus`,
-      `blur`, `drag`, `drop_files`, `scroll`, `pinch`, `swipe`, `long_press`, `touch`,
-      `scroll_to`, and low-level `move` / `down` / `up`;
+      `fill`, `clear`, `check`, `uncheck`, `select_option`, `press`, `type`, `compose`
+      (input method composition), `focus`, `blur`, `drag`, `drop_files`, `scroll`,
+      `pinch`, `swipe`, `long_press`, `touch`, `scroll_to`, and low-level `move` /
+      `down` / `up`;
     * the window and the OS-drawn UI: `resize`, `activate`, `close`, `minimize`,
       `restore`, `maximize`, `unmaximize`, `fullscreen`, `move_window`, `displays`,
       `menus`, `menu`, `file_chooser`, `opened`;
@@ -138,6 +139,8 @@ defmodule GPUI.Inspector.Server do
       ]
       |> Keyword.merge(if args["name"], do: [name: args["name"]], else: [])
       |> Keyword.merge(if args["video"] == true, do: [video: video_opts(args)], else: [])
+      |> Keyword.merge(if args["keep_eval"] == true, do: [keep_eval: true], else: [])
+      |> Keyword.merge(if args["stable_targets"] == true, do: [stable_targets: true], else: [])
 
     case Trace.start(state.runtime, opts) do
       {:ok, trace} ->
@@ -159,7 +162,12 @@ defmodule GPUI.Inspector.Server do
 
   def handle_call({:record_start, args}, _from, state) do
     opts =
-      for {key, arg} <- [path: "path", name: "name", window: "window"],
+      for {key, arg} <- [
+            path: "path",
+            name: "name",
+            window: "window",
+            stable_targets: "stable_targets"
+          ],
           args[arg],
           do: {key, args[arg]}
 
@@ -280,7 +288,7 @@ defmodule GPUI.Inspector.Server do
   defp serve(client, runtime, token, server) do
     case :gen_tcp.recv(client, 0) do
       {:ok, line} ->
-        reply = line |> handle_line(runtime, token, server) |> JSON.encode!()
+        reply = line |> handle_line(runtime, token, server) |> encode!()
         :gen_tcp.send(client, [reply, "\n"])
         serve(client, runtime, token, server)
 
@@ -496,8 +504,10 @@ defmodule GPUI.Inspector.Server do
           "duplicate_id, keyboard (focusable but Tab never reaches it), focus_trap, " <>
           "focus_hidden, focus_order (warnings), contrast (below WCAG AA 4.5:1, 3:1 for " <>
           "large text; source style = resolved colors, pixels = measured in a capture " <>
-          "where styles can't tell). Walks the Tab order for the keyboard rules. Run it " <>
-          "after a UI change; expect {\"a11y\": {\"max\": 0}} fails a flow on findings.",
+          "where styles can't tell; with a modal dialog open only text in it is measured, " <>
+          "the page behind it being inert and dimmed: contrast.behind_modal counts what was " <>
+          "left out and modal names the dialog). Walks the Tab order for the keyboard rules. " <>
+          "Run it after a UI change; expect {\"a11y\": {\"max\": 0}} fails a flow on findings.",
       args: %{
         "rules" => %{
           "type" => "array",
@@ -537,15 +547,16 @@ defmodule GPUI.Inspector.Server do
         "Elements matching query, in paint order, each with id, index, tag, x, y, width, height " <>
           "(window points), features (click, drag_source, drop_target, file_drop, pointer, " <>
           "focus, scroll), role, name, label, text and state: visible, enabled, checked, " <>
-          "selected, value, focused, editable. An element with state styles lists them in " <>
+          "selected, expanded, value, focused, editable. An element with state styles lists them in " <>
           "states (Tailwind variant => paint, e.g. {\"hover\": {\"background\": \"#f1f5f9\"}}), " <>
           "and it and a group list the states holding now in interaction (hover, active, " <>
           "focus, focus-visible, focus-within, group-hover[/name], group-active[/name]); one a " <>
           "state hides is not visible. A scrollable area has scroll: offset and max " <>
           "([x, y] points) and its scrollbar's thumb [x, y, width, height] (drag it to " <>
           "scroll). A string query matches id, label, name or " <>
-          "text by case-insensitive substring; a selector object matches as targets do (all " <>
-          "matches).",
+          "text by case-insensitive substring; a selector object matches as targets do: every " <>
+          "match, or with nth only that one ([] when there is no nth match). Returns the " <>
+          "array of elements itself, not an object.",
       args: %{
         "query" => Map.put(@target, "description", "String or selector object."),
         "window" => @window
@@ -599,7 +610,9 @@ defmodule GPUI.Inspector.Server do
     },
     %{
       name: "assigns",
-      description: "The window's root view assigns.",
+      description:
+        "The window's root view assigns, returned as the map itself (not wrapped in an " <>
+          "object). Dates and times are ISO 8601 strings.",
       args: %{"window" => @window}
     },
     %{
@@ -750,6 +763,40 @@ defmodule GPUI.Inspector.Server do
           "target first. Prefer fill to replace a field's text. #{@action_result}",
       args: %{"text" => %{"type" => "string"}, "into" => @target, "window" => @window},
       required: ["text"]
+    },
+    %{
+      name: "compose",
+      description:
+        "Compose text in an input as an input method (IME) does, through the focused input's " <>
+          "input handler (no system IME): text alone shows it marked (being composed, " <>
+          "underlined) in place of the marked text, again updates it (selection [start, end] " <>
+          "in graphemes selects part of it); commit: true puts text in place of the marked " <>
+          "text (without text: keeps the marked text), ending the composition; cancel: true " <>
+          "removes the marked text. dead_keys: true presses text's characters as keys with " <>
+          "accents (´ ` ^ ¨ ~ ˚ ¸ ˇ ¯ ˘ ˙ ˝ ˛) as dead keys: \"´e\" marks ´, then commits é. " <>
+          "The input's value includes marked text but phx-change fires only when the " <>
+          "composition ends (none when cancelled), as LiveView in a browser. #{@waits} is " <>
+          "visible and enabled; focuses it (fails with no_text_input when nothing focused " <>
+          "takes text). Returns the input's value. " <>
+          @action_result,
+      args: %{
+        "target" => @target,
+        "text" => %{"type" => "string"},
+        "commit" => %{"type" => "boolean"},
+        "cancel" => %{"type" => "boolean"},
+        "dead_keys" => %{"type" => "boolean"},
+        "selection" => %{
+          "type" => "array",
+          "items" => %{"type" => "integer", "minimum" => 0},
+          "minItems" => 2,
+          "maxItems" => 2,
+          "description" => "[start, end] in graphemes of text: the part an input method converts."
+        },
+        "timeout" => @timeout,
+        "force" => @force,
+        "window" => @window
+      },
+      required: ["target"]
     },
     %{
       name: "focus",
@@ -1194,8 +1241,10 @@ defmodule GPUI.Inspector.Server do
         "The system's text size setting as the app reads it (1.0 = default). scale simulates " <>
           "the user changing it (a number); \"system\" ends the simulation; none reads it. " <>
           "An app with ui_scale: :system reacts exactly as to a real change (lays out at the " <>
-          "new scale, root views hear {:ui_scale, scale}). The OS setting is never touched. " <>
-          "Returns {text_scale, simulated, ui_scale, system} once the app is quiet and drawn.",
+          "new scale, root views hear {:ui_scale, scale}); any other app doesn't follow the " <>
+          "text size, so nothing changes on screen: system is false and a note says so (use " <>
+          "ui_scale there). The OS setting is never touched. Returns {text_scale, simulated, " <>
+          "ui_scale, system, note?} once the app is quiet and drawn.",
       args: %{"scale" => @environment_scale}
     },
     %{
@@ -1232,12 +1281,15 @@ defmodule GPUI.Inspector.Server do
       name: "expect",
       description:
         "Assert, retrying each frame until it holds or timeout (default 5000 ms). Give one of: " <>
-          "text (contains, case-insensitive; exact: true for whole-string; /regex/), value, visible, " <>
-          "hidden (absent counts), enabled, disabled, checked, focused, interaction (a state " <>
+          "text (contains, case-insensitive: \"Saved\" passes on \"changes saved\", so prefer " <>
+          "exact: true for the whole string, or a /regex/), value, visible, " <>
+          "hidden (absent counts), enabled, disabled, checked, focused, selected, expanded " <>
+          "(an element not saying so is false), interaction (a state " <>
           "such as hover, active, focus-visible or group-hover/row, or a list that must all " <>
           "hold; [] for none), count (matches of target), " <>
           "assigns (a key path) with equals (no target), or screenshot. Returns {pass: true, " <>
-          "observed}; fails with the last observed value. screenshot NAME compares the window " <>
+          "assertion, observed} (and a note when text passed on a part of the text only); " <>
+          "fails with the last observed value. screenshot NAME compares the window " <>
           "(or target) with the baseline image <app cwd>/test/screenshots/NAME-<darwin|linux|" <>
           "windows>.png (GPUI_SCREENSHOTS_DIR or dir overrides) once it stops changing, " <>
           "with animations finished and the caret hidden: pixels differ when their color " <>
@@ -1302,6 +1354,8 @@ defmodule GPUI.Inspector.Server do
         "disabled" => %{"type" => "boolean"},
         "checked" => %{"type" => "boolean"},
         "focused" => %{"type" => "boolean"},
+        "selected" => %{"type" => "boolean"},
+        "expanded" => %{"type" => "boolean"},
         "interaction" => %{
           "type" => ["string", "array"],
           "items" => %{"type" => "string"},
@@ -1359,7 +1413,11 @@ defmodule GPUI.Inspector.Server do
     %{
       name: "wait_for",
       description:
-        "Wait until something matching query (as find) is laid out, or with gone until nothing is. Returns the matches.",
+        "Wait until something matching query (as find) is laid out, or with gone until " <>
+          "nothing is. Returns {query, found: [elements]}, or {query, gone: true}. A string " <>
+          "query matches by case-insensitive substring (\"Saved\" finds \"changes saved\"): " <>
+          "the reply's note says when none of the matches is exactly it; use a selector " <>
+          "such as {\"text\": \"Saved\", \"exact\": true} to wait for the whole text.",
       args: %{
         "query" => Map.put(@target, "description", "String or selector object."),
         "gone" => %{"type" => "boolean"},
@@ -1407,8 +1465,17 @@ defmodule GPUI.Inspector.Server do
     },
     %{
       name: "eval",
-      description: "Evaluate Elixir in the app with `runtime` bound; returns the value.",
-      args: %{"code" => %{"type" => "string"}},
+      description:
+        "Evaluate Elixir in the app with `runtime` bound; returns the value. With timeout, " <>
+          "code that hasn't returned in that many ms is stopped and the command fails " <>
+          "saying so; without one it may run as long as it takes.",
+      args: %{
+        "code" => %{"type" => "string"},
+        "timeout" => %{
+          "type" => "integer",
+          "description" => "Milliseconds to let the code run before stopping it (no limit)."
+        }
+      },
       required: ["code"]
     },
     %{
@@ -1460,6 +1527,21 @@ defmodule GPUI.Inspector.Server do
           "minimum" => 1,
           "description" => "Stop recording video after this many seconds (default 120)."
         },
+        "keep_eval" => %{
+          "type" => "boolean",
+          "description" =>
+            "Keep the eval steps that succeeded in flow.json (default false: they are left " <>
+              "out, and trace_stop's notes count them). Use it when an eval puts the test " <>
+              "data in place that the steps after it need."
+        },
+        "stable_targets" => %{
+          "type" => "boolean",
+          "description" =>
+            "Write a target by an id that looks generated (draft-9f3c..., a UUID) to " <>
+              "flow.json as the element's role and name, text or their nth when the step " <>
+              "ran (default false: kept as sent, and trace_stop's notes suggest that " <>
+              "target). For an app whose ids change from run to run."
+        },
         "cover" => %{
           "type" => "boolean",
           "description" =>
@@ -1475,7 +1557,10 @@ defmodule GPUI.Inspector.Server do
           "browser: each step with its screenshots, args, result or error and logs) and " <>
           "flow.json (the actions, expects, waits and file_chooser answers that succeeded, " <>
           "replayable with run_flow or mix gpui.smoke; save it as a regression test). Returns " <>
-          "{dir, steps, failed, screenshots, files, index, flow}.",
+          "{dir, steps, failed, screenshots, files, index, flow, notes}: notes say what the " <>
+          "flow leaves out (eval steps, unless keep_eval) and which targets use ids that look " <>
+          "generated, with a steadier target to use if they change between runs (used " <>
+          "already with stable_targets); read them before saving it.",
       args: %{}
     },
     %{
@@ -1496,7 +1581,14 @@ defmodule GPUI.Inspector.Server do
             "Absolute path of the flow JSON to write; it is rewritten as the recording grows."
         },
         "name" => %{"type" => "string", "description" => "The flow's name (default recording)."},
-        "window" => %{"type" => "integer", "description" => "Record only this window."}
+        "window" => %{"type" => "integer", "description" => "Record only this window."},
+        "stable_targets" => %{
+          "type" => "boolean",
+          "description" =>
+            "Name an element whose id looks generated (draft-9f3c..., a UUID) by its role " <>
+              "and name, text or their nth instead of the id (default false: ids first). " <>
+              "For an app whose ids change from run to run."
+        }
       }
     },
     %{
@@ -1541,6 +1633,13 @@ defmodule GPUI.Inspector.Server do
           "type" => "boolean",
           "description" =>
             "Write screenshot expectations' captures as their baselines where they don't match."
+        },
+        "step_timeout" => %{
+          "type" => "integer",
+          "description" =>
+            "Milliseconds a step may take (no limit); a step with a longer timeout of its " <>
+              "own gets that plus 5000. A step still running then is stopped and the flow " <>
+              "fails at it."
         }
       }
     }
@@ -1574,8 +1673,10 @@ defmodule GPUI.Inspector.Server do
 
   @doc false
   # `context` is options from the caller rather than the request: where a trace keeps a
-  # failed screenshot comparison's images (`results_dir`) and a flow's update mode
-  # (`update_screenshots`).
+  # failed screenshot comparison's images (`results_dir`), a flow's update mode
+  # (`update_screenshots`) and how long a flow's step may take (`step_timeout`, ms): the
+  # command then runs in a process of its own, killed when the time is up, and this
+  # raises saying so. A trace records that as the step's failure.
   def run(runtime, cmd, args, context \\ []) do
     if cmd not in @commands,
       do:
@@ -1584,7 +1685,17 @@ defmodule GPUI.Inspector.Server do
           "unknown command #{inspect(cmd)} (commands: #{Enum.join(@commands, ", ")})"
         )
 
-    command(runtime, cmd, args, opts(args) ++ context)
+    {limit, context} = Keyword.pop(context, :step_timeout)
+    within_step(limit, fn -> command(runtime, cmd, args, opts(args) ++ context) end)
+  end
+
+  defp within_step(nil, run), do: run.()
+
+  defp within_step(limit, run) do
+    case Diagnostics.within(limit, run) do
+      {:ok, result} -> result
+      :timeout -> raise "the step didn't finish within #{limit} ms (step timeout); it was stopped"
+    end
   end
 
   defp swipe_direction(direction) when direction in ~w(left right up down),
@@ -1693,6 +1804,15 @@ defmodule GPUI.Inspector.Server do
     into = if args["into"], do: [into: args["into"]], else: []
     Inspector.type(runtime, fetch!(args, "text"), into ++ opts)
   end
+
+  defp command(runtime, "compose", args, opts),
+    do:
+      Inspector.compose(
+        runtime,
+        fetch!(args, "target"),
+        args["text"],
+        given(args, ~w(commit cancel dead_keys selection)a) ++ opts
+      )
 
   defp command(runtime, "blur", _args, opts), do: Inspector.blur(runtime, opts)
 
@@ -1867,7 +1987,10 @@ defmodule GPUI.Inspector.Server do
   defp command(runtime, "health", _args, _opts), do: Diagnostics.health(runtime)
   defp command(_runtime, "attest", _args, _opts), do: Diagnostics.attest()
   defp command(runtime, "reload", _args, _opts), do: Diagnostics.reload(runtime)
-  defp command(runtime, "eval", args, _opts), do: Diagnostics.eval(runtime, fetch!(args, "code"))
+
+  defp command(runtime, "eval", args, opts),
+    do: Diagnostics.eval(runtime, fetch!(args, "code"), Keyword.get(opts, :timeout, :infinity))
+
   defp command(runtime, "capabilities", _args, _opts), do: Diagnostics.capabilities(runtime)
 
   defp command(_runtime, cmd, _args, _opts) when cmd in ~w(trace_start trace_stop),
@@ -1898,7 +2021,8 @@ defmodule GPUI.Inspector.Server do
           health: args["health"] != false,
           trace: args["trace"],
           screenshots: args["screenshots"] != false,
-          update_screenshots: args["update_screenshots"] == true
+          update_screenshots: args["update_screenshots"] == true,
+          step_timeout: args["step_timeout"]
         )
 
       {:error, message} ->
@@ -1937,8 +2061,12 @@ defmodule GPUI.Inspector.Server do
     end
   end
 
+  @calendar_types [DateTime, NaiveDateTime, Date, Time]
+
   @doc false
   def jsonable(%MapSet{} = set), do: Enum.map(set, &jsonable/1)
+  # Dates and times as ISO 8601, as JSON writes them, not as their struct fields.
+  def jsonable(%type{} = value) when type in @calendar_types, do: type.to_iso8601(value)
   def jsonable(%_{} = struct), do: struct |> Map.from_struct() |> jsonable()
   def jsonable(map) when is_map(map), do: Map.new(map, fn {k, v} -> {key(k), jsonable(v)} end)
   def jsonable(list) when is_list(list), do: Enum.map(list, &jsonable/1)
@@ -1958,4 +2086,47 @@ defmodule GPUI.Inspector.Server do
 
   defp key(k) when is_atom(k) or is_binary(k) or is_number(k), do: k
   defp key(k), do: inspect(k)
+
+  @doc false
+  # JSON as replies are written: floats in decimal notation (`2000.0`, not `2.0e3`).
+  @spec encode!(term()) :: String.t()
+  def encode!(term), do: JSON.encode!(term, &encode_value/2)
+
+  defp encode_value(float, _encoder) when is_float(float), do: float_json(float)
+  defp encode_value(term, encoder), do: JSON.protocol_encode(term, encoder)
+
+  @doc false
+  # The shortest text that reads back as `float`, in decimal notation: Erlang's shortest
+  # form, with an exponent moved into the digits (`2.0e3` is `2000.0`, `1.5e-7`
+  # `0.00000015`). Exponents beyond ±20 stay, as no one reads those digits.
+  @spec float_json(float()) :: String.t()
+  def float_json(float) when is_float(float) do
+    short = Float.to_string(float)
+
+    with [mantissa, exponent] <- String.split(short, "e"),
+         exponent = String.to_integer(exponent),
+         true <- abs(exponent) <= 20 do
+      {sign, mantissa} = String.split_at(mantissa, if(float < 0, do: 1, else: 0))
+      IO.iodata_to_binary([sign | decimal(mantissa, exponent)])
+    else
+      _plain_or_huge -> short
+    end
+  end
+
+  # The digits of `mantissa` (unsigned) times ten to `exponent`, as `[whole, ".", fraction]`.
+  defp decimal(mantissa, exponent) do
+    [whole, fraction] = String.split(mantissa, ".")
+    digits = whole <> fraction
+    point = byte_size(whole) + exponent
+    padded = digits <> String.duplicate("0", max(point - byte_size(digits), 0))
+
+    {whole, fraction} =
+      if point <= 0,
+        do: {"0", String.duplicate("0", -point) <> digits},
+        else: String.split_at(padded, point)
+
+    whole = String.trim_leading(whole, "0")
+    fraction = String.trim_trailing(fraction, "0")
+    [if(whole == "", do: "0", else: whole), ".", if(fraction == "", do: "0", else: fraction)]
+  end
 end

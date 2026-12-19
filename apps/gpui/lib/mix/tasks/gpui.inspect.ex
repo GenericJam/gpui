@@ -9,11 +9,27 @@ defmodule Mix.Tasks.Gpui.Inspect do
 
   Start the application with `GPUI_INSPECT=1`, e.g. `GPUI_INSPECT=1 mix run --no-halt`.
 
+  In an application project Mix compiles changed dependencies before it runs this task,
+  a GPUI path dependency's native library included (minutes, with the build's output on
+  stdout). This alias in the app's `mix.exs` runs the GPUI the app was last built with
+  and compiles nothing (it builds the dependencies only where they never were built; see
+  "From a terminal" in the inspector guide):
+
+      aliases: ["gpui.inspect": &gpui_inspect/1]
+
+      defp gpui_inspect(args) do
+        Mix.Task.run("deps.loadpaths", ["--no-deps-check"])
+        if !Code.ensure_loaded?(Mix.Tasks.Gpui.Inspect), do: Mix.Task.rerun("deps.loadpaths")
+        Mix.Task.run("gpui.inspect", args)
+      end
+
   Looking:
 
       mix gpui.inspect list                      # running inspectable apps
-      mix gpui.inspect aria_snapshot [--within TARGET] [--format tree]
-      mix gpui.inspect find QUERY                # by id, label, name or text (or a selector)
+      mix gpui.inspect aria_snapshot [--within TARGET] [--format tree] [--json]
+                                                 # the outline as text; --json: {"snapshot": ...}
+      mix gpui.inspect find QUERY                # by id, label, name or text (or a selector;
+                                                 # with "nth" only that match)
       mix gpui.inspect layout | tree [--all]     # every element with bounds and state
       mix gpui.inspect at X Y                    # what a press / drag / drop at a point reaches
       mix gpui.inspect windows | displays | dialogs | assigns | events [N]
@@ -32,6 +48,13 @@ defmodule Mix.Tasks.Gpui.Inspect do
          [--hold MS | --repeat N]                # held down: the OS's auto-repeat
          [--no-release] [--held]                 # left down / still down from the last press
       mix gpui.inspect type TEXT [--into TARGET] # typed into the focused (or clicked) input
+      mix gpui.inspect compose TARGET TEXT [--selection START,END]
+                                                 # input method (IME): TEXT marked, being
+                                                 # composed (again: updated)
+      mix gpui.inspect compose TARGET [TEXT] --commit  # TEXT (or the marked text) put in
+                                                 # its place, ending the composition
+      mix gpui.inspect compose TARGET --cancel   # the marked text removed
+      mix gpui.inspect compose TARGET "´e" --dead-keys  # accents are dead keys: é
       mix gpui.inspect drag FROM TO [--steps 12] # reports where it dropped, or why not
       mix gpui.inspect drop_files TARGET PATH... [--steps 12] [--cancel]
                                                  # files dragged in from outside the app
@@ -73,8 +96,11 @@ defmodule Mix.Tasks.Gpui.Inspect do
   Asserting, waiting and the application:
 
       mix gpui.inspect expect TARGET text Saved [--exact]  # also value, visible, hidden,
-                                                 # enabled, disabled, checked, focused, count,
+                                                 # enabled, disabled, checked, focused,
+                                                 # selected, expanded, count,
                                                  # interaction (e.g. hover, focus-visible)
+                                                 # (text matches a part, case-insensitive:
+                                                 # pass --exact for the whole text)
       mix gpui.inspect expect assigns PATH VALUE # e.g. expect assigns user.name '"Ada"'
       mix gpui.inspect expect screenshot NAME [--target TARGET] [--mask TARGET]...
                                                  # the window looks like its baseline
@@ -105,7 +131,9 @@ defmodule Mix.Tasks.Gpui.Inspect do
       mix gpui.inspect logs [--since N] [--level LEVEL]
       mix gpui.inspect health | attest | capabilities | specs
       mix gpui.inspect reload                    # recompile edited code into the running app
-      mix gpui.inspect eval 'CODE'               # Elixir in the app; `runtime` is bound
+      mix gpui.inspect eval 'CODE' [--timeout MS]
+                                                 # Elixir in the app; `runtime` is bound;
+                                                 # stopped after MS (no limit without it)
 
   The app's environment (each without an argument reads it):
 
@@ -128,15 +156,20 @@ defmodule Mix.Tasks.Gpui.Inspect do
   Recording and replaying (`GPUI.Inspector.Trace`, `GPUI.Inspector.Flow`):
 
       mix gpui.inspect trace_start [DIR] [--name NAME] [--no-screenshots] [--video [--fps 10]]
+                                                 # [--keep-eval]: evals stay in flow.json;
+                                                 # [--stable-targets]: generated-looking ids
+                                                 # become role and name in flow.json;
                                                  # --video: DIR/video.png, an animated PNG
                                                  # [--cover]: :cover lines in coverage.json
       mix gpui.inspect trace_stop                # writes DIR/index.html, DIR/flow.json and
-                                                 # DIR/coverage.json
-      mix gpui.inspect record_start [FLOW.json] [--name NAME] [--window ID]
+                                                 # DIR/coverage.json; its notes: evals left
+                                                 # out, generated ids
+      mix gpui.inspect record_start [FLOW.json] [--name NAME] [--window ID] [--stable-targets]
                                                  # a person's clicks and typing become a
       mix gpui.inspect record_stop               # flow, written as it grows (needs a
                                                  # visible window; or `mix gpui.record`)
       mix gpui.inspect run_flow FLOW.json [--trace DIR] [--no-health] [--update-screenshots]
+         [--step-timeout MS]                     # a step still running after MS fails it
 
   Every command between `trace_start` and `trace_stop` is a step of the trace; open its
   `index.html` to see them with screenshots, and keep its `flow.json` as a smoke test
@@ -163,6 +196,9 @@ defmodule Mix.Tasks.Gpui.Inspect do
   naming the running copies' endpoints and pids instead of driving one of them; when a
   newer endpoint was left by an app that exited, a note on stderr says which one it
   drives instead.
+
+  Output is JSON (floats written out, `2000.0`), except `aria_snapshot`, which prints its
+  outline as text (`--json` for the JSON object, `{"snapshot": "..."}`).
   """
 
   use Mix.Task
@@ -189,10 +225,14 @@ defmodule Mix.Tasks.Gpui.Inspect do
     format: :string,
     gone: :boolean,
     cancel: :boolean,
+    commit: :boolean,
+    dead_keys: :boolean,
+    selection: :string,
     clear: :boolean,
     exact: :boolean,
     force: :boolean,
     timeout: :integer,
+    step_timeout: :integer,
     since: :integer,
     level: :string,
     name: :string,
@@ -218,6 +258,9 @@ defmodule Mix.Tasks.Gpui.Inspect do
     gc: :boolean,
     video: :boolean,
     fps: :integer,
+    json: :boolean,
+    keep_eval: :boolean,
+    stable_targets: :boolean,
     cover: :boolean,
     out: :string,
     distance: :float,
@@ -235,7 +278,7 @@ defmodule Mix.Tasks.Gpui.Inspect do
     case args do
       ["list"] -> print(Enum.map(Client.endpoints(), &Map.drop(&1, ["token"])))
       [] -> Mix.shell().info(@moduledoc)
-      [cmd | rest] -> print(request(endpoint!(opts), cmd, args(cmd, rest, opts)))
+      [cmd | rest] -> print(request(endpoint!(opts), cmd, args(cmd, rest, opts)), cmd, opts)
     end
   end
 
@@ -342,6 +385,16 @@ defmodule Mix.Tasks.Gpui.Inspect do
   defp command_args("type", [text], opts),
     do: %{text: text, into: opts[:into] && target(opts[:into])}
 
+  defp command_args("compose", [target | text], opts) when length(text) <= 1,
+    do: %{
+      target: target(target),
+      text: List.first(text),
+      commit: opts[:commit],
+      cancel: opts[:cancel],
+      dead_keys: opts[:dead_keys],
+      selection: opts[:selection] && selection(opts[:selection])
+    }
+
   defp command_args("resize", [width, height], _opts),
     do: %{width: number(width), height: number(height)}
 
@@ -412,7 +465,7 @@ defmodule Mix.Tasks.Gpui.Inspect do
     do: %{announced: text, since: opts[:since]}
 
   defp command_args("expect", [target, kind], _opts)
-       when kind in ~w(visible hidden enabled disabled checked focused),
+       when kind in ~w(visible hidden enabled disabled checked focused selected expanded),
        do: %{:target => target(target), kind => true}
 
   defp command_args("expect", ["screenshot", name], opts),
@@ -469,6 +522,8 @@ defmodule Mix.Tasks.Gpui.Inspect do
       screenshots: opts[:screenshots],
       video: opts[:video],
       fps: opts[:fps],
+      keep_eval: opts[:keep_eval],
+      stable_targets: opts[:stable_targets],
       cover: opts[:cover]
     }
 
@@ -477,7 +532,8 @@ defmodule Mix.Tasks.Gpui.Inspect do
 
   defp command_args("trace_stop", [], _opts), do: %{}
 
-  defp command_args("record_start", [], opts), do: %{name: opts[:name]}
+  defp command_args("record_start", [], opts),
+    do: %{name: opts[:name], stable_targets: opts[:stable_targets]}
 
   defp command_args("record_start", [path], opts),
     do: Map.put(command_args("record_start", [], opts), :path, Path.expand(path))
@@ -489,7 +545,8 @@ defmodule Mix.Tasks.Gpui.Inspect do
       path: Path.expand(path),
       trace: opts[:trace] && Path.expand(opts[:trace]),
       health: opts[:health],
-      update_screenshots: opts[:update_screenshots]
+      update_screenshots: opts[:update_screenshots],
+      step_timeout: opts[:step_timeout]
     }
 
   defp command_args(cmd, [], _opts)
@@ -544,6 +601,17 @@ defmodule Mix.Tasks.Gpui.Inspect do
     end
   end
 
+  # `START,END`: grapheme offsets.
+  defp selection(text) do
+    with [first, last] <- String.split(text, ","),
+         {first, ""} <- Integer.parse(first),
+         {last, ""} <- Integer.parse(last) do
+      [first, last]
+    else
+      _ -> Mix.raise("not a selection START,END: #{text}")
+    end
+  end
+
   defp request(endpoint, cmd, args) do
     args = if endpoint["window"], do: Map.put(args, :window, endpoint["window"]), else: args
     args = Map.reject(args, fn {_key, value} -> is_nil(value) end)
@@ -565,11 +633,24 @@ defmodule Mix.Tasks.Gpui.Inspect do
     end
   end
 
-  defp print(value), do: Mix.shell().info(JSON.encode!(value) |> pretty())
+  # An outline is text to read: printed as it is, not as one escaped JSON string.
+  defp print(%{"snapshot" => snapshot} = result, "aria_snapshot", opts)
+       when map_size(result) == 1 and is_binary(snapshot) do
+    if opts[:json], do: print(result), else: Mix.shell().info(String.trim_trailing(snapshot))
+  end
+
+  defp print(result, _cmd, _opts), do: print(result)
+
+  defp print(value), do: Mix.shell().info(GPUI.Inspector.Server.encode!(value) |> pretty())
 
   defp pretty(json) do
-    if function_exported?(:json, :format, 1),
-      do: json |> :json.decode() |> :json.format() |> IO.iodata_to_binary(),
+    if Code.ensure_loaded?(:json) and function_exported?(:json, :format, 2),
+      do: json |> :json.decode() |> :json.format(&format_value/3) |> IO.iodata_to_binary(),
       else: json
   end
+
+  defp format_value(float, _encoder, _state) when is_float(float),
+    do: GPUI.Inspector.Server.float_json(float)
+
+  defp format_value(value, encoder, state), do: :json.format_value(value, encoder, state)
 end

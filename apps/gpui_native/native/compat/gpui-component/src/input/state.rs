@@ -3044,10 +3044,26 @@ impl EntityInputHandler for InputState {
             self.ime_marked_range = None;
         } else {
             self.ime_marked_range = Some((range.start..range.start + new_text.len()).into());
+            // GPUI-ELIXIR PATCH: the selection is in UTF-16 code units of `new_text` (as
+            // macOS and Windows input methods give it), so it is converted within the
+            // marked text and placed from where it starts. Upstream converted it against the
+            // whole document and added the replaced range's end to its end.
+            let in_marked = |utf16: usize| {
+                let mut units = 0;
+                new_text
+                    .char_indices()
+                    .find(|(_, ch)| {
+                        units += ch.len_utf16();
+                        units > utf16
+                    })
+                    .map_or(new_text.len(), |(offset, _)| offset)
+            };
             self.selected_range = new_selected_range_utf16
                 .as_ref()
-                .map(|range_utf16| self.range_from_utf16(range_utf16))
-                .map(|new_range| new_range.start + range.start..new_range.end + range.end)
+                .map(|range_utf16| {
+                    let end = range_utf16.end.max(range_utf16.start);
+                    range.start + in_marked(range_utf16.start)..range.start + in_marked(end)
+                })
                 .unwrap_or_else(|| range.start + new_text.len()..range.start + new_text.len())
                 .into();
         }

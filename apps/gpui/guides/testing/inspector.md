@@ -32,8 +32,10 @@ library, the same on macOS, Windows and Linux.
    list items with one name.
 
    `find` returns the matching elements with bounds and state (`visible`, `enabled`,
-   `checked`, `selected`, `value`, `focused`, `editable`), the one whose id is exactly
-   the text first.
+   `checked`, `selected`, `expanded`, `value`, `focused`, `editable`), the one whose id
+   is exactly the text first. A selector with `nth` gives only the match an action
+   would take (counting a virtual list's items out of view too), once it is drawn (`[]`
+   until then, or when there is none).
 3. **Act** on a target taken from what you saw, preferably a selector:
    `fill '{"role": "textbox", "name": "Title"}' "Invoice 8"`, `check "Send copy"`,
    `click language --option Zig`, `click '{"role": "button", "name": "Save"}'`,
@@ -41,14 +43,21 @@ library, the same on macOS, Windows and Linux.
    visible (scrolled into view), stable, enabled and would itself receive the input,
    then reports the events the app handled and an `effect`. When it can't, the error
    says which check failed and what covers the target.
-4. **Expect** the outcome instead of sleeping: `expect status text Saved`,
+4. **Expect** the outcome instead of sleeping: `expect status text Saved --exact`,
    `expect '{"role": "button", "name": "Save"}' disabled`,
+   `expect '{"role": "listitem", "within": "inbox", "nth": 3}' selected` (also
+   `expanded`; an element that doesn't say so reads `false`),
    `expect assigns document.title '"Invoice 8"'`. It retries until the condition holds
-   or the timeout passes, and fails with what it last observed. An assigns value
+   or the timeout passes, and fails with what it last observed. `text` (and `wait_for`
+   a string) matches a case-insensitive part of the text unless `exact`: `Saved` passes
+   on "changes saved as a new version". Such a pass carries a `note` saying so; use
+   `--exact` (`"exact": true`) for the whole text, or a `/regex/`. An assigns value
    compares as JSON carries it: a `MapSet` equals a list of its elements in any order
    (`expect assigns selected '[]'` for an empty one, `'[["a", 1], ["b", 2]]'` for a set
-   of tuples), a tuple the list of its elements, an atom its name. The `assigns`
-   command, `expect`'s `observed` and traces write sets and tuples as lists too.
+   of tuples), a tuple the list of its elements, an atom its name, a `DateTime` (or
+   `Date`, `Time`, `NaiveDateTime`) its ISO 8601 text. The `assigns` command,
+   `expect`'s `observed` and traces write sets and tuples as lists and dates and times
+   as ISO 8601 too.
 5. **Screenshot** when a picture says more: `screenshot /tmp/after.png --target summary`.
 
 Over the endpoint (`mix gpui.server` turns each command into an MCP tool) the same
@@ -145,6 +154,44 @@ no phx-drop handler`; `rejected: drop target attachments took no drop` (over 64 
 or paths too long); or `cancelled: ...`. In layouts and `at`, a drop target for files
 has the feature `file_drop`. The same on macOS, Linux X11 and Wayland and Windows,
 headless too.
+
+### Input methods and dead keys
+
+`compose` drives text composition as an input method (IME) does while a person types
+Japanese, Chinese or Korean, or an accent with a dead key: marked text (being composed,
+drawn underlined), its commit and cancelling it. The edits go through the focused
+input's input handler, the one the operating system's input method edits
+(`replace_and_mark_text_in_range`, `replace_text_in_range`), the same on macOS, Windows,
+Linux X11 and Wayland and headless; no input method of the system is involved or needs
+installing.
+
+```sh
+mix gpui.inspect compose title にほん                # marked: the field shows にほん
+mix gpui.inspect compose title にほん --selection 0,2  # the part being converted
+mix gpui.inspect compose title 日本 --commit          # the candidate replaces it
+mix gpui.inspect compose title --commit               # or the marked text stays as it is
+mix gpui.inspect compose title か                     # marked again, then
+mix gpui.inspect compose title --cancel               # removed: Escape in the IME
+mix gpui.inspect compose title "´e" --dead-keys       # ´ marked until e: é
+```
+
+Text alone marks it, in place of the text marked so far (or of the selection when
+nothing is marked); composing again updates it. `--selection START,END` (graphemes of
+the text) selects part of it, as an input method shows the clause it converts. With
+`--dead-keys` the text's characters are keys and each accent among them (`´` `` ` ``
+`^` `¨` `~` `˚` `¸` `ˇ` `¯` `˘` `˙` `˝` `˛`) a dead key: it shows marked until the next
+key, which commits the character they compose; a space commits the accent alone, a key
+it doesn't compose with commits both (`´q`), and other keys are typed. An accent last
+stays marked, for a later `compose` to commit or cancel.
+
+While text is marked the input shows it and its `value` (in `find`, `expect value` and
+the result) includes it, but the view isn't told: `phx-change` (a `text_surface`'s
+`phx-transaction`) comes when the composition ends, with the text it left, and a
+cancelled one sends none, as LiveView does in a browser. A view that renders meanwhile
+with the value it last had keeps the composition; one that sets another value replaces
+it. `compose` waits until the target is visible and enabled and focuses it; with
+nothing focused that takes text it fails with `no_text_input`, and a commit of the
+marked text or a cancel with nothing marked fails with `nothing_composed`.
 
 ### Scrolling
 
@@ -424,15 +471,43 @@ mix gpui.inspect tree                       # rendered tree with bounds and even
 mix gpui.inspect events 20                  # the last events the app handled
 ```
 
-Output is JSON. `mix help gpui.inspect` lists every command.
+Output is JSON, floats written out (`2000.0`, not `2.0e3`), except `aria_snapshot`,
+which prints its outline as text (`--json` for `{"snapshot": ...}`). The shapes differ by
+command, as the endpoint replies: `find` is an array of elements, `wait_for`
+`{"query", "found": [...]}` (or `"gone": true`), `assigns` the assigns map itself.
+`mix help gpui.inspect` lists every command.
 
-`mix gpui.inspect` loads the project's dependencies like any Mix task, compiling stale
-ones first. While you are editing GPUI itself that rebuilds the native library under the
-running app, which crashes it; skip the check instead:
+Before Mix can find a dependency's task it compiles the dependencies that changed. With
+GPUI a path dependency that you (or another agent) are editing, the next
+`mix gpui.inspect` in the app first rebuilds GPUI, its native library included: minutes
+before the command runs, the compiler's output on stdout ahead of the JSON (piped into a
+command that stops reading early, such as `head`, the build itself fails), and a
+rebuilt native library under the running app crashes it. The command only talks to the
+running app, so give the app's `mix.exs` this alias and it runs the GPUI the app was
+last built with, compiling nothing:
 
-```sh
-mix do deps.loadpaths --no-deps-check + gpui.inspect layout
+```elixir
+def project do
+  [
+    # ...
+    aliases: ["gpui.inspect": &gpui_inspect/1]
+  ]
+end
+
+# mix gpui.inspect only talks to the running app: run the GPUI it was built with,
+# without compiling changed dependencies first (they are built if they never were).
+defp gpui_inspect(args) do
+  Mix.Task.run("deps.loadpaths", ["--no-deps-check"])
+  if !Code.ensure_loaded?(Mix.Tasks.Gpui.Inspect), do: Mix.Task.rerun("deps.loadpaths")
+  Mix.Task.run("gpui.inspect", args)
+end
 ```
+
+The app was built when it started (and by `reload`), so that is the client that matches
+it. In a project where GPUI was never built (a fresh checkout) the alias builds the
+dependencies first, as Mix would without it. For one command without the alias,
+`mix do deps.loadpaths --no-deps-check + gpui.inspect layout` skips the compile, but
+only once GPUI has been built: before that it says the task could not be found.
 
 With several apps running, `--app NAME`, `--pid OS_PID` or `--file ENDPOINT_FILE` picks
 one; the most recently started one is driven otherwise. An app that allows one instance
@@ -488,6 +563,18 @@ A drag also reports an `outcome`, which is usually the diagnosis:
   (the release landed in a gap between targets);
 - `no drag started: nothing under the press is a drag source (top: row-3)`.
 
+A drag to a target out of view in the scrollable area that also holds the source (two
+rows of one long list) can't scroll the target into view first: that would scroll the
+source away. So it presses on the source and, with the button held, turns the wheel
+over the list until the target shows, as a person does (a virtual list first scrolls to
+an item it doesn't draw yet), then moves there and releases; its `scrolled` gives the
+list's new `offset` and how far it `moved`. A source that moves anyway while the target
+is brought into view is pressed where it is now, or the drag fails saying so (`no drag:
+div #grip-1 scrolled out of view in div #pane when "row-9" was brought into view`). To
+do it step by step, `down` on the source, `move` with
+`button: "left"`, `scroll` the list and `up` on the target: the press holds through the
+wheel turns.
+
 `at` answers per interaction (`click`, `drag_source`, `drop_target`, `file_drop`,
 `pointer`, `focus`, `scroll`) which element a press, drag or drop at that point reaches.
 
@@ -518,7 +605,10 @@ element that would receive the input. Don't sleep before an action; `expect` aft
 
 `settle` returns once the app has no queued work and has drawn its last change.
 `wait_for QUERY` polls the layout until something matching appears (`--gone`:
-disappears), failing after `--timeout` milliseconds (default 5000).
+disappears), failing after `--timeout` milliseconds (default 5000). A string QUERY
+matches as `find` does, by a case-insensitive part of an id, label, name or text: when
+none of the matches is exactly it, the reply's `note` says so. Wait for a whole text
+with a selector: `wait_for '{"text": "Saved", "exact": true}'`.
 
 Reads (`find`, `layout`, `tree`, `aria_snapshot`, `at`, `expect`) look at the frame that
 drew the window's latest tree: a change the runtime has synchronized when they start
@@ -549,8 +639,19 @@ from it.
 ### Dialogs
 
 The content of an open `GPUI.UI.Overlay.dialog` is part of the window's layout and its
-accessibility outline; its buttons are targets like any other. While it is open, the
-page behind it doesn't take input: an action aimed there fails, naming the dialog.
+accessibility outline, inside a `dialog` node marked `modal` and named by its title:
+
+    - dialog "Rename" #rename [modal]:
+      - textbox "Name" #rename-name: Draft
+      - button "Save" #rename-save
+      - button "Close" #rename-close
+
+The dialog's id is a target (`aria_snapshot --within rename`); its buttons are targets
+like any other, and its close button (×) is `#<dialog id>-close`. While it is open, the
+page behind it doesn't take input: an action aimed there fails, naming the dialog. The
+dialog has focus when it opens and is a Tab stop of its own (so Tab stays in a dialog with
+no control); `focus rename` focuses it while it is open, and `press tab` says where focus
+went (`focused`).
 
 ### The application itself
 
@@ -583,7 +684,9 @@ page behind it doesn't take input: an action aimed there fails, naming the dialo
   into a running app: when a NIF's Rust sources or library changed, `reload` compiles
   nothing and answers `restart_required: true` with the changed files; restart the app.
 - `eval CODE`: evaluates Elixir in the app with `runtime` bound — also the way to put
-  test data in place (call the app's own functions) before driving the UI over it.
+  test data in place (call the app's own functions) before driving the UI over it. It
+  runs as long as the code does; with `--timeout MS` code still running then is stopped
+  and the command fails saying so.
 - `dialogs`: open dialogs with their titles and buttons.
 - `capabilities`: the commands, the platform, and whether screenshots, input, the
   animation clock and frame timing (`frame_times`) work.
@@ -714,9 +817,10 @@ window is quiet and drawn.
 - **`text_scale`** simulates the operating system's text size setting. An app started
   with `ui_scale: :system` reacts exactly as to the user changing the setting: it lays
   out at the new scale and its views hear `{:ui_scale, scale}`; an app with a scale of
-  its own doesn't. `text_scale system` reads as a change back to the real setting. The
-  simulation is the native application's, so every display in the app that follows the
-  system sees it; end it when you are done.
+  its own doesn't, so nothing it draws changes: the result's `system` is `false` and
+  its `note` says so (use `ui_scale` on such an app). `text_scale system` reads as a
+  change back to the real setting. The simulation is the native application's, so every
+  display in the app that follows the system sees it; end it when you are done.
 - **`appearance`** makes every window report light or dark: views exporting
   `handle_window_event/3` hear `:appearance` with the new value, as for a change of the
   system's setting, and whatever they derive from it (their theme) follows. The window
@@ -859,6 +963,12 @@ own background (`<text class="bg-black text-white">`) counts as what it is drawn
 Disabled controls and the text inside them are exempt, as WCAG exempts inactive
 components. Opacity applied to a whole element is not taken into account.
 
+With a modal dialog open, the page behind it is inert and drawn dimmed under the
+dialog's overlay, so contrast is measured only in the dialog (and a popup menu open over
+it): `contrast.behind_modal` counts the text left out, and `modal` (`id`, `title`) names
+the dialog, as `tab_order` does. The other rules still look at the whole window. Audit
+the page with the dialog closed.
+
 A radio group is one Tab stop, so `keyboard` counts a radio (`accessibility_role="radio"`
 with an id and `phx-click`) as reached when Tab reaches another radio of its nearest
 `accessibility_role="group"` ancestor: the arrow keys take it from there, and unchecked
@@ -912,9 +1022,9 @@ gpui.inspect`, an agent over `mix gpui.server`): its arguments, result or error,
 duration and the action's verdict, the `Logger` warnings and errors emitted while it ran
 and, for actions and assertions, a screenshot before and after (development builds;
 otherwise the step says capture was unavailable) and the accessibility outline after.
-`trace_start` takes `--name` and `--no-screenshots`; one trace records at a time. Each
-step also records what it cost: the frames each window drew meanwhile with their times,
-and memory (see "Performance").
+`trace_start` takes `--name`, `--no-screenshots` and `--keep-eval` (below); one trace
+records at a time. Each step also records what it cost: the frames each window drew
+meanwhile with their times, and memory (see "Performance").
 
 `trace_start --video` (`{"video": true, "fps": 10}` over the endpoint, `video: true` or
 `[fps: 10, max_s: 120]` to `GPUI.Inspector.Trace.start/2`) also records the window
@@ -964,12 +1074,28 @@ A flow is JSON whose steps are the endpoint's commands with their arguments:
 
 A trace's `flow.json` keeps the steps that changed or checked the app and succeeded:
 actions, `expect`, `settle`, `wait_for`, `menu` and `file_chooser` answers, `clock`
-changes and `perf` marks. Looking
-(`aria_snapshot`, `find`, `screenshot`, ...), failed steps, `eval` and `reload` are left
-out. Edit it freely; to put test data in place first, add an `eval` step by hand.
+changes and `perf` marks. Looking (`aria_snapshot`, `find`, `screenshot`, ...), failed
+steps and `reload` are left out, and so is `eval`, which runs whatever it is given,
+unless the trace was started with `--keep-eval` (`{"keep_eval": true}`): use it when an
+`eval` puts the test data in place that the later steps need. `trace_stop`'s `notes`
+say how many `eval` steps were left out, and which.
+
+A target that names an element by an id that looks generated (`draft-9f3c51d0…`, a UUID,
+a long run of digits or random letters and digits:
+`GPUI.Inspector.Locator.generated_id?/1`) is kept as sent: only the app knows whether
+it changes between runs (a database key doesn't). A note names the step and suggests
+the element's role and exact name, else its exact text, else the `nth` of those, as it
+was when the step ran, to use if the id changes; when nothing else names it alone it
+says to give the element a stable id. `trace_start --stable-targets`
+(`{"stable_targets": true}`) writes the suggested target into `flow.json` instead,
+except for a `count` assertion whose suggestion wouldn't match the same elements. A
+replayed target that names nothing lists the closest elements in its error, an element
+whose id was generated alike among them. Edit the flow freely.
 
 `run_flow` replays one (`--trace DIR` records the replay, `--no-health` skips the health
-check, `--update-screenshots` rewrites screenshot baselines that don't match):
+check, `--update-screenshots` rewrites screenshot baselines that don't match,
+`--step-timeout MS` stops a step still running after that long and fails the flow at
+it; a step whose own `timeout` is longer gets that plus 5 s):
 
 ```sh
 mix gpui.inspect run_flow smoke/save_profile.json
@@ -984,7 +1110,22 @@ warnings are reported. `passed` is the verdict.
 `mix gpui.smoke` (in `gpui_dev`) is the regression runner: it launches the app with
 inspection on, replays every flow in `smoke/` (or the files and directories given),
 stops the app and exits non-zero when a flow failed, with JUnit output, retries and a
-trace of each failing flow. See `mix help gpui.smoke`.
+trace of each failing flow. Its lines and summary name a flow by its `name`, with its
+file when that is named otherwise, so flows that share a name are told apart. A step
+still running after `--step-timeout` (default 60 s) is stopped and fails its flow,
+named like any failing step. See `mix help gpui.smoke`.
+
+`gpui_dev`'s tasks (`gpui.smoke`, `gpui.monkey`, `gpui.record`, `gpui.server`) run in
+the application's directory once the app depends on it, for development only; from a
+GPUI checkout:
+
+```elixir
+{:gpui_dev, path: "../gpui/apps/gpui_dev", only: :dev, runtime: false}
+```
+
+(`{:gpui_dev, "== <version>", only: :dev, runtime: false}` from Hex). Without it they
+run from the GPUI checkout's root, pointed at the app: `mix gpui.smoke APP/smoke --cwd
+APP`, `mix gpui.monkey APP`.
 
 ## Recording a person's session
 
@@ -1006,8 +1147,9 @@ What becomes a step:
   started to where it ended (both with `position`); on a slider the click keeps its
   `position` too;
 - typing into an input: one `fill` with the text the input ended up showing (edits,
-  Backspace, arrows and the primary shortcuts inside it included); typed text elsewhere:
-  one `type`;
+  Backspace, arrows, the primary shortcuts, dead keys and an input method's compositions
+  inside it included; a run that leaves a line break in it replays its keys instead,
+  compositions as `compose` steps); typed text elsewhere: one `type`;
 - other keys: `press`, with the platform's command modifier written `primary`
   (`primary-s`), so the flow replays on every platform, as the keyboard sent them: a key
   pressed and released with nothing in between is one `press`, with the `repeat` count
@@ -1024,7 +1166,10 @@ What becomes a step:
   before the step that opened the dialog.
 
 A step's target is the element's `#id` when that names it alone, else its role and
-exact name, else its exact text, else the `nth` of its role and name, else the point.
+exact name, else its exact text, else the `nth` of its role and name (counting the items
+a virtual list doesn't draw, as replaying it does), else the point. `record_start
+--stable-targets` (`{"stable_targets": true}`) puts an id that looks generated after all
+of those but the point, for an app whose ids change between runs.
 Each input is matched against the window as drawn when it arrived. Input the inspector
 sends (`click`, `fill`, ..., or a flow being replayed) is never recorded, and a
 headless app's windows get no real input, so `record_start` refuses one. The flow file
@@ -1088,10 +1233,13 @@ headless and does random things to it, from its accessibility tree, until the ti
 up or something breaks: an error logged, the app exiting, a dead runtime process or a
 command that never returns. It writes a trace and a `flow.json` of the steps that did
 something up to the failing one, and prints the seed and the failing step; the same
-seed picks the same actions. `--exclude` keeps it away from destructive buttons and
-from select options (it then never types or presses keys into that select), `--window`
-to one window, `--jobs N` runs N instances. `mix gpui.smoke --jobs N` replays
-flows on N headless instances at once, each with its own data directories.
+seed picks the same actions. `--setup FLOW.json` (repeatable) replays flows on each
+instance before the first random step, to put test data in place (`eval` steps calling
+the app's own functions) or start from a screen; the run stops naming one that fails,
+and the `flow.json` begins with their steps. `--exclude` keeps it away from destructive
+buttons and from select options (it then never types or presses keys into that select),
+`--window` to one window, `--jobs N` runs N instances. `mix gpui.smoke --jobs N`
+replays flows on N headless instances at once, each with its own data directories.
 
 ## Coverage: what testing never touched
 
@@ -1165,6 +1313,8 @@ GPUI.Inspector.drag(runtime, "grip-3", {640, 410}, steps: 20)
 GPUI.Inspector.drop_files(runtime, "attachments", ["/tmp/report.pdf"])
 GPUI.Inspector.fill(runtime, [role: "textbox", name: "Title"], "Invoice 8")
 GPUI.Inspector.press(runtime, "primary-s")
+GPUI.Inspector.compose(runtime, "title", "にほん")
+GPUI.Inspector.compose(runtime, "title", "日本", commit: true)
 GPUI.Inspector.expect(runtime, "status", text: "Saved")
 ```
 

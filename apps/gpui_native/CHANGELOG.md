@@ -1,5 +1,46 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- Injected input includes an input method's composition (`GPUI.Inspector.compose/4`):
+  `compose_mark` (text and its selection, UTF-16), `compose_commit`, `compose_keep` and
+  `compose_cancel` make the edits the platform's input method makes in the focused
+  input's input handler (`replace_and_mark_text_in_range`, `replace_text_in_range`),
+  through a vendored-gpui patch (`Window::with_input_handler`), on every platform and
+  headless. Nothing focused that takes text fails with `no_text_input`. Real input
+  methods' edits are observed for the recorder as `compose` inputs
+  (`gpui::observe_platform_ime`); X11's and Wayland's commit of a dead key's character,
+  which the key down ending it already typed, is not recorded twice. `<text_input>`
+  sends no `phx-change` for marked text, as `UI.input` and `text_surface` didn't: the
+  composition's end sends the text it left (a cancelled one, nothing), as LiveView in a
+  browser; it used to send each marked update. While text is being composed, a
+  `<text_input>` or `UI.input` the view renders with the value it last had keeps the
+  composition (a `UI.input` lost it to its next frame), the inspector's `value` of a
+  `UI.input` includes the marked text, and a `text_surface` reports no selection change
+  until it ends; a `text_surface` is in the inspector's layout under its id. (#56)
+- Window states (#57): `inject_input` kinds `minimize`, `restore`, `maximize`,
+  `unmaximize`, `fullscreen`, `exit_fullscreen`, `place` and `display_scale`, through
+  the platform window (macOS AppKit, Windows `ShowWindow` / `SetWindowPos`, X11 the
+  window manager and `ConfigureWindow`, Wayland `xdg_toplevel`), simulated on headless
+  windows; `inspect_window` reports `minimized`, `maximized`, `fullscreen`, `display`,
+  `displays` and `scale_simulated`; a window whose state changes sends `:window_state`
+  to a root view with the `:state` lifecycle. The display scale simulation reaches each
+  window as the platform's own change would: macOS screens answer `backingScaleFactor`
+  with it, Windows windows get `WM_DPICHANGED`, and gpui_linux's X11 and Wayland windows
+  take it (`gpui_linux::simulate_scale_factor`, a patch in `native/compat/gpui_linux`).
+- Gestures (#58): `inject_input` kind `touch` (a finger on a touch screen, which GPUI
+  makes a tap or a pan) and `scroll` steps with a phase (a two-finger trackpad swipe);
+  the recorder observes touches and the time of each input.
+
+### Fixed
+
+- A `UI.input` or `text_surface` places the caret (or selection) an input method gives
+  with marked text within that text, as macOS and Windows input methods mean it; it
+  landed elsewhere in the document, possibly inside a character (gpui-component patch).
+  (#56)
+
 ## 0.2.0-carascan.1 - 2026-12-19
 
 ### Fixed
@@ -114,19 +155,6 @@
 
 ### Added
 
-- Window states (#57): `inject_input` kinds `minimize`, `restore`, `maximize`,
-  `unmaximize`, `fullscreen`, `exit_fullscreen`, `place` and `display_scale`, through
-  the platform window (macOS AppKit, Windows `ShowWindow` / `SetWindowPos`, X11 the
-  window manager and `ConfigureWindow`, Wayland `xdg_toplevel`), simulated on headless
-  windows; `inspect_window` reports `minimized`, `maximized`, `fullscreen`, `display`,
-  `displays` and `scale_simulated`; a window whose state changes sends `:window_state`
-  to a root view with the `:state` lifecycle. The display scale simulation reaches each
-  window as the platform's own change would: macOS screens answer `backingScaleFactor`
-  with it, Windows windows get `WM_DPICHANGED`, and gpui_linux's X11 and Wayland windows
-  take it (`gpui_linux::simulate_scale_factor`, a patch in `native/compat/gpui_linux`).
-- Gestures (#58): `inject_input` kind `touch` (a finger on a touch screen, which GPUI
-  makes a tap or a pan) and `scroll` steps with a phase (a two-finger trackpad swipe);
-  the recorder observes touches and the time of each input.
 - `GPUI.Native.NIF` loads the carascan fork's precompiled NIFs, from GenericJam/gpui
   releases, when the checksum manifest has this version's archive for the target and
   variant (`-inspect` outside `MIX_ENV=prod`/`release`) and the native sources (the

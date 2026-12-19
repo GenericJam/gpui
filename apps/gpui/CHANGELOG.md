@@ -1,5 +1,102 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- `GPUI.Inspector.compose/4` (the endpoint's and MCP's `compose`, `mix gpui.inspect
+  compose TARGET [TEXT] [--commit | --cancel | --dead-keys] [--selection S,E]`, a flow
+  step) composes text in an input as an input method (IME) does, through the focused
+  input's input handler on every platform and headless, without the system's input
+  method: marked text (being composed, with an optional selection in it), its commit
+  (`commit: true`, with the candidate's text or the marked text as it is), cancelling it
+  (`cancel: true`), and dead keys (`dead_keys: true`: `"´e"` marks `´`, then commits
+  `é`). The input's `value` includes marked text; the view hears `phx-change` only when
+  the composition ends, with the text it left, and none for a cancelled one, as LiveView
+  in a browser. The recorder (`record_start`, `mix gpui.record`) takes an input method's
+  compositions and dead keys in an input as typing there: the `fill` writes the text the
+  input ended up showing (a multi-line run replays them as `compose` steps). (#56)
+- `expect` takes `selected` and `expanded` (API, endpoint, MCP, CLI `expect TARGET
+  selected`, flows): what `find` and `aria_snapshot` report for list items, tree items,
+  tabs and options; an element that doesn't say so reads `false`. `tree` reports
+  `expanded` too, as `find` does. (#66)
+- `mix gpui.inspect aria_snapshot --json` for the old JSON output (see Changed).
+- `run_flow`'s `step_timeout` (`mix gpui.inspect run_flow FLOW --step-timeout MS`,
+  `GPUI.Inspector.Flow.run/3`'s `:step_timeout`): a step still running after that long
+  is stopped and fails the flow at it, saying how long it had (a traced flow records it
+  as that failed step); a step whose own `timeout` is longer gets that plus 5 s. No
+  limit without it. (#65)
+- `GPUI.Inspector.Coverage` and the inspector's `coverage` command: the `phx-*` events
+  each rendered view bound against those it handled, elements with handlers never acted
+  on and view modules never rendered, since a named start, with optional Erlang `:cover`
+  line coverage of the app's modules. Traces write it to `coverage.json`; `mix
+  gpui.inspect coverage start|stop [NAME] [--cover] [--out FILE]`. (#61) With `cover`,
+  the modules stay cover-compiled until the app stops (stopping a collection never
+  unloads code a process may run, nor stops a `:cover` already running, such as
+  `mix test --cover`'s); collections with `cover` run side by side and restart, each
+  counting the lines that ran since its start. A view keeps at most 1000 distinct
+  elements and bound events (`capped`). (#96)
+- `GPUI.Inspector.minimize/2`, `restore/2`, `maximize/2`, `unmaximize/2`,
+  `fullscreen/3` and `move_window/3` (and on the endpoint, `mix gpui.inspect`): the
+  window's state changed through the platform window, waiting until the window system
+  reports it and the window stopped moving, returning `minimized`, `maximized`,
+  `fullscreen`, `display`, `scale`, `screen` and `size`. `move_window` takes screen
+  points, or with `display:` a point from that display's corner or none to centre the
+  window on it. `windows/1` reports each window's `minimized` (`nil` on Wayland),
+  `maximized`, `fullscreen` and `display`; `displays/1` lists the displays (`id`,
+  `bounds`, `visible`, `primary`). `display_scale/3` simulates the displays' scale factor
+  as the platform reports one (`:system` ends it) and reads it. Views exporting
+  `handle_window_event/3` hear `:state` with `%{minimized:, maximized:, fullscreen:,
+  display:, scale:}` when it changes (`GPUI.Event` type `:window_state`). (#57)
+- `GPUI.Inspector.swipe/4` (a two-finger trackpad swipe: a scroll gesture the content
+  follows), `long_press/3` (press, hold `:duration` ms, release; `touch: true` with a
+  finger) and `touch/3` (a finger on a touch screen: a tap, or with `by:` a pan), on the
+  endpoint and `mix gpui.inspect` too. The recorder writes a left press held still for
+  500 ms or more as `long_press` and touches as `touch` steps. (#58)
+
+### Changed
+
+- Behaviour change: `find` (and `wait_for`) with a selector's `nth` give that one match,
+  as actions take it: counted among every item, a virtual list's items out of view
+  included, and returned once it is drawn (`[]` before, or when there is no such match).
+  Before, `nth` was ignored and every match came back, so reading `.[0]` silently gave
+  match 0. (#73)
+- Behaviour change: the inspector's JSON (`assigns`, `expect`'s `observed`, traces, the
+  MCP tools, the CLI) writes a `DateTime`, `Date`, `Time` or `NaiveDateTime` as ISO 8601
+  text instead of its struct fields; `expect assigns` compares one with its ISO 8601
+  text. (#73)
+- Behaviour change: `mix gpui.inspect aria_snapshot` prints the outline as text
+  instead of one escaped JSON string; `--json` (or the endpoint) gives `{"snapshot":
+  ...}` as before. (#73)
+
+### Fixed
+
+- `a11y_audit` no longer reports contrast for text behind an open modal dialog: it
+  measured the colours the dialog's overlay dims it to (CaraScan's search field behind
+  the Rename dialog). With a modal open, contrast is measured in the dialog only, the
+  result's `contrast.behind_modal` counts the text left out and `modal` names the
+  dialog. (#70)
+- `text_scale` on an app whose `ui_scale` isn't `:system` says it changes nothing
+  there: the result carries a `note` pointing to `ui_scale`. (#71)
+- Inspector papercuts (#73): `wait_for` with a string that matched only as part of
+  longer text, and an `expect text` that passed that way, carry a `note` saying so and
+  how to match the whole text (`exact`); the endpoint replies, the CLI and the MCP tools
+  write floats out (`2000.0`, not `2.0e3`); the reply shapes of `find` (an array),
+  `wait_for` (`{query, found}`) and `assigns` (the map itself) are documented in their
+  specs and the guide.
+- The inspector's `eval` honours `timeout` (`mix gpui.inspect eval CODE --timeout MS`):
+  code still running then is stopped and the command fails with `eval didn't return
+  within MS ms; it was stopped`. Before, the option was ignored and a stuck `eval`
+  never answered. With a timeout the code runs in a process of its own, killed even if
+  it traps exits; without one it runs as before, in the connection's process, as long
+  as it takes. What the code raises is still the error. (#65)
+- `mix gpui.inspect` in an application project can skip compiling dependencies first:
+  the `gpui.inspect` alias in the inspector guide ("From a terminal"), added to the
+  app's `mix.exs`, runs the GPUI the app was last built with (and builds it only in a
+  project where it never was), so a changed GPUI path dependency no longer rebuilds its
+  NIF before the command, or crashes the build with `:epipe` when stdout is piped to
+  `head`. (#64)
+
 ## 0.2.0-carascan.1 - 2026-12-19
 
 ### Fixed
@@ -87,33 +184,6 @@
 
 ### Added
 
-- `GPUI.Inspector.Coverage` and the inspector's `coverage` command: the `phx-*` events
-  each rendered view bound against those it handled, elements with handlers never acted
-  on and view modules never rendered, since a named start, with optional Erlang `:cover`
-  line coverage of the app's modules. Traces write it to `coverage.json`; `mix
-  gpui.inspect coverage start|stop [NAME] [--cover] [--out FILE]`. (#61) With `cover`,
-  the modules stay cover-compiled until the app stops (stopping a collection never
-  unloads code a process may run, nor stops a `:cover` already running, such as
-  `mix test --cover`'s); collections with `cover` run side by side and restart, each
-  counting the lines that ran since its start. A view keeps at most 1000 distinct
-  elements and bound events (`capped`). (#96)
-- `GPUI.Inspector.minimize/2`, `restore/2`, `maximize/2`, `unmaximize/2`,
-  `fullscreen/3` and `move_window/3` (and on the endpoint, `mix gpui.inspect`): the
-  window's state changed through the platform window, waiting until the window system
-  reports it and the window stopped moving, returning `minimized`, `maximized`,
-  `fullscreen`, `display`, `scale`, `screen` and `size`. `move_window` takes screen
-  points, or with `display:` a point from that display's corner or none to centre the
-  window on it. `windows/1` reports each window's `minimized` (`nil` on Wayland),
-  `maximized`, `fullscreen` and `display`; `displays/1` lists the displays (`id`,
-  `bounds`, `visible`, `primary`). `display_scale/3` simulates the displays' scale factor
-  as the platform reports one (`:system` ends it) and reads it. Views exporting
-  `handle_window_event/3` hear `:state` with `%{minimized:, maximized:, fullscreen:,
-  display:, scale:}` when it changes (`GPUI.Event` type `:window_state`). (#57)
-- `GPUI.Inspector.swipe/4` (a two-finger trackpad swipe: a scroll gesture the content
-  follows), `long_press/3` (press, hold `:duration` ms, release; `touch: true` with a
-  finger) and `touch/3` (a finger on a touch screen: a tap, or with `by:` a pan), on the
-  endpoint and `mix gpui.inspect` too. The recorder writes a left press held still for
-  500 ms or more as `long_press` and touches as `touch` steps. (#58)
 - Held keys: `shortcut(id, key, repeat: true | false)` / `GPUI.Command`'s `repeat:`
   says whether a key held down runs a window command again. By default `space`,
   `enter` and `escape` commands run once per press (activation keys) and others repeat

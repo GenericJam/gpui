@@ -256,11 +256,48 @@ defmodule GPUI.Inspector.Diagnostics do
   @doc """
   Evaluates Elixir `code` in the application with `runtime` bound to the runtime;
   returns the result inspected.
+
+  Without a `timeout` (`:infinity`) the code runs in the calling process for as long as
+  it takes. With one it runs in a process of its own, killed (untrappably) when it
+  hasn't returned within `timeout` ms, and `eval` raises saying so. What the code
+  raises, throws or exits with is raised here as it was.
   """
-  @spec eval(GenServer.server(), String.t()) :: map()
-  def eval(runtime, code) when is_binary(code) do
-    {value, _binding} = Code.eval_string(code, runtime: GenServer.whereis(runtime))
+  @spec eval(GenServer.server(), String.t(), timeout()) :: map()
+  def eval(runtime, code, timeout \\ :infinity) when is_binary(code) do
+    binding = [runtime: GenServer.whereis(runtime)]
+    evaluate = fn -> elem(Code.eval_string(code, binding), 0) end
+
+    value =
+      case timeout == :infinity or within(timeout, evaluate) do
+        true -> evaluate.()
+        {:ok, value} -> value
+        :timeout -> raise "eval didn't return within #{timeout} ms; it was stopped"
+      end
+
     %{result: inspect(value, pretty: true, limit: 200, printable_limit: 4_096)}
+  end
+
+  @doc false
+  # Runs `fun` in a process of its own: `{:ok, value}`, or `:timeout` once it has run
+  # `timeout` ms (it is killed then). What `fun` raises, throws or exits with is raised
+  # here as it was.
+  @spec within(timeout(), (-> value)) :: {:ok, value} | :timeout when value: term()
+  def within(timeout, fun) do
+    task =
+      Task.async(fn ->
+        try do
+          {:returned, fun.()}
+        catch
+          kind, reason -> {:raised, kind, reason, __STACKTRACE__}
+        end
+      end)
+
+    case Task.yield(task, timeout) || Task.shutdown(task, :brutal_kill) do
+      {:ok, {:returned, value}} -> {:ok, value}
+      {:ok, {:raised, kind, reason, stacktrace}} -> :erlang.raise(kind, reason, stacktrace)
+      {:exit, reason} -> exit(reason)
+      nil -> :timeout
+    end
   end
 
   @doc "What this build of the inspector can do here."

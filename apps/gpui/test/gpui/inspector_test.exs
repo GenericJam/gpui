@@ -45,6 +45,28 @@ defmodule GPUI.InspectorTest do
           do: Enum.reject(elements, &(&1.id == "files")),
           else: elements
 
+      # Elements a test adds; what a wheel turn moved (`shift`) is drawn that much higher.
+      shifted = :persistent_term.get({__MODULE__, :shifted}, 0)
+
+      # `fixed` elements stay put, and once it scrolled one with `reindex` stands that much
+      # later in the tree (the app inserted elements before it).
+      elements =
+        for element <- elements ++ :persistent_term.get({__MODULE__, :extra}, []) do
+          cond do
+            "scroll" in element.features ->
+              element
+
+            element[:fixed] && shifted != 0 ->
+              %{element | index: element.index + element[:reindex]}
+
+            element[:fixed] ->
+              element
+
+            true ->
+              %{element | y: element.y - shifted}
+          end
+        end
+
       # Each look is a newly drawn frame, as on a window that keeps drawing.
       {:ok,
        %{
@@ -99,7 +121,8 @@ defmodule GPUI.InspectorTest do
 
     @impl GPUI.Display
     # A test scripts what the window does with input of a kind: `fail` (as when the window
-    # has closed) or `vanish` (the "files" drop target is gone from the next layouts). A
+    # has closed), `vanish` (the "files" drop target is gone from the next layouts) or
+    # `shift` (a wheel turn moves everything but the scrollable areas, by its delta). A
     # window placed somewhere is there at once.
     def inject_input(_display, _window_id, %{kind: "place", x: x, y: y} = input) do
       send(:persistent_term.get({__MODULE__, :owner}), {:injected, input})
@@ -121,12 +144,16 @@ defmodule GPUI.InspectorTest do
         %{scroll: scroll} when input.kind == "scroll" ->
           :persistent_term.put({__MODULE__, :scroll}, scroll)
 
+        %{shift: true} when input.kind == "scroll" ->
+          shifted = :persistent_term.get({__MODULE__, :shifted}, 0)
+          :persistent_term.put({__MODULE__, :shifted}, shifted - input.delta_y)
+
         _script ->
           :ok
       end
     end
 
-    defp element(id, index, tag, {x, y, w, h}, order, features, extra \\ []),
+    def element(id, index, tag, {x, y, w, h}, order, features, extra \\ []),
       do: %{
         id: id,
         index: index,
@@ -180,6 +207,8 @@ defmodule GPUI.InspectorTest do
     :persistent_term.put({LayoutDisplay, :script}, %{})
     :persistent_term.put({LayoutDisplay, :vanished}, false)
     :persistent_term.erase({LayoutDisplay, :scroll})
+    :persistent_term.erase({LayoutDisplay, :extra})
+    :persistent_term.erase({LayoutDisplay, :shifted})
     :persistent_term.erase({LayoutDisplay, :window})
     %{runtime: start_runtime!(ListApp, display: LayoutDisplay)}
   end
@@ -238,6 +267,62 @@ defmodule GPUI.InspectorTest do
 
     assert Inspector.drag(runtime, {200, 200}, {200, 40}).outcome =~
              "nothing under the press is a drag source"
+  end
+
+  # Here the source sits in a pane of its own, but the window moves it anyway when the
+  # list scrolls the target into view: the press can't land where the source was.
+  test "a drag whose source scrolls away as its target comes into view says so",
+       %{runtime: runtime} do
+    :persistent_term.put({LayoutDisplay, :script}, %{shift: true})
+
+    :persistent_term.put({LayoutDisplay, :extra}, [
+      LayoutDisplay.element("pane", 30, "div", {300, 0, 100, 300}, 7, ["scroll"]),
+      LayoutDisplay.element("grip-9", 31, "div", {310, 20, 20, 20}, 8, ["drag_source"]),
+      LayoutDisplay.element("row-9", 32, "div", {10, 320, 280, 30}, 9, ["drop_target"])
+    ])
+
+    error = assert_raise ArgumentError, fn -> Inspector.drag(runtime, "grip-9", "row-9") end
+
+    assert error.message ==
+             ~s(no drag: div #grip-9 scrolled out of view in div #pane when "row-9" was ) <>
+               "brought into view"
+
+    refute_received {:injected, %{kind: "down"}}
+  end
+
+  # The app inserts elements before the source while the target scrolls into view: the
+  # source's tree position changes, but it is the same element, where it was.
+  test "a drag whose source only changed its tree position presses it", %{runtime: runtime} do
+    :persistent_term.put({LayoutDisplay, :script}, %{shift: true})
+
+    :persistent_term.put({LayoutDisplay, :extra}, [
+      LayoutDisplay.element("pane", 30, "div", {300, 0, 100, 300}, 7, ["scroll"]),
+      "grip-9"
+      |> LayoutDisplay.element(31, "div", {310, 20, 20, 20}, 8, ["drag_source"])
+      |> Map.merge(%{fixed: true, reindex: 100}),
+      LayoutDisplay.element("row-9", 32, "div", {10, 320, 280, 30}, 9, ["drop_target"])
+    ])
+
+    result = Inspector.drag(runtime, "grip-9", "row-9")
+    assert result.outcome == "no drag started from grip-9 (no item_drag_start event)"
+    assert_received {:injected, %{kind: "down", x: 320.0, y: 30.0}}
+  end
+
+  # The source moves up with the scroll that brings the target into view, still in view:
+  # the press lands where it is now, at the same place in it the drag asked for.
+  test "a drag whose source moved presses it where it is now, at its position",
+       %{runtime: runtime} do
+    :persistent_term.put({LayoutDisplay, :script}, %{shift: true})
+
+    :persistent_term.put({LayoutDisplay, :extra}, [
+      LayoutDisplay.element("pane", 30, "div", {300, 0, 100, 300}, 7, ["scroll"]),
+      LayoutDisplay.element("grip-9", 31, "div", {310, 200, 20, 20}, 8, ["drag_source"]),
+      LayoutDisplay.element("row-9", 32, "div", {10, 320, 280, 30}, 9, ["drop_target"])
+    ])
+
+    Inspector.drag(runtime, %{test_id: "grip-9", position: [4, 4]}, "row-9")
+    # Scrolled 58 up (the row's bottom past the view, and 8 more): from y 200 to 142.
+    assert_received {:injected, %{kind: "down", x: 314.0, y: 146.0}}
   end
 
   test "a file drop enters at the nearest window edge with the paths, moves, then drops or leaves",
@@ -322,6 +407,19 @@ defmodule GPUI.InspectorTest do
     end
   end
 
+  # The input method edits injected since the last look: kind, text and selection.
+  defp injected_compositions do
+    receive do
+      {:injected, %{kind: "focus"}} ->
+        injected_compositions()
+
+      {:injected, %{kind: kind} = input} ->
+        [{kind, input[:key], input[:delta_x], input[:delta_y]} | injected_compositions()]
+    after
+      0 -> []
+    end
+  end
+
   # The input injected since the last look, in order, with the keys that matter.
   defp injected(keys) do
     receive do
@@ -329,6 +427,53 @@ defmodule GPUI.InspectorTest do
     after
       0 -> []
     end
+  end
+
+  test "compose focuses the input and makes an input method's edits in it",
+       %{runtime: runtime} do
+    compose = &Inspector.compose(runtime, "remove-1", &1, [force: true] ++ &2)
+
+    # Marked, the caret at its end or a selection in it, in UTF-16 code units.
+    assert %{composed: "にほん"} = compose.("にほん", [])
+    compose.("😀かな", selection: {1, 3})
+    compose.("日本", commit: true)
+    compose.(nil, commit: true)
+    compose.(nil, cancel: true)
+
+    assert injected_compositions() == [
+             {"compose_mark", "にほん", 3, 3},
+             {"compose_mark", "😀かな", 2, 4},
+             {"compose_commit", "日本", nil, nil},
+             {"compose_keep", nil, nil, nil},
+             {"compose_cancel", nil, nil, nil}
+           ]
+
+    # Dead keys: an accent is marked until the next key commits what they compose.
+    compose.("´ea´ ¨q^", dead_keys: true)
+
+    assert injected_compositions() == [
+             {"compose_mark", "´", 1, 1},
+             {"compose_commit", "é", nil, nil},
+             {"text", "a", nil, nil},
+             {"compose_mark", "´", 1, 1},
+             {"compose_commit", "´", nil, nil},
+             {"compose_mark", "¨", 1, 1},
+             {"compose_commit", "¨q", nil, nil},
+             {"compose_mark", "^", 1, 1}
+           ]
+
+    for {text, opts} <- [
+          {nil, []},
+          {"x", commit: true, cancel: true},
+          {"x", cancel: true},
+          {"x", selection: {2, 1}},
+          {"x", selection: {0, 2}},
+          {"x", commit: true, selection: {0, 1}}
+        ] do
+      assert_raise ArgumentError, ~r/^compose/, fn -> compose.(text, opts) end
+    end
+
+    refute_received {:injected, _input}
   end
 
   test "a swipe is a scroll gesture that starts, moves the content with the fingers and ends",
@@ -720,6 +865,14 @@ defmodule GPUI.InspectorTest do
 
     # The language select laid out after the form's controls (no status line shown).
     def language_select, do: element("language", 7, "ui_select", {10, 160, 160, 30}, 6, ["click"])
+
+    # The Inbox folder (a tree item) laid out after the form's controls (no status line,
+    # no select).
+    def inbox_tab,
+      do: [
+        element("inbox", 7, "div", {10, 200, 100, 30}, 6, ["click"]),
+        element(nil, 8, "text", {15, 205, 50, 20}, 7, [], text: "Inbox")
+      ]
   end
 
   defmodule FormView do
@@ -743,6 +896,7 @@ defmodule GPUI.InspectorTest do
         <div id="save" accessibility_role="button" accessibility_disabled={assigns.saving} phx-click="save"><text>Save</text></div>
         {status}
         <.language_select :if={assigns[:language]} value={assigns[:language]} />
+        <div :if={assigns[:tab] != nil} id="inbox" accessibility_role="tree_item" accessibility_selected={assigns[:tab]} accessibility_expanded={assigns[:tab]} phx-click="pick"><text>Inbox</text></div>
       </div>
       """
     end
@@ -779,6 +933,8 @@ defmodule GPUI.InspectorTest do
 
     def handle_event("language_changed", %{value: language}, assigns),
       do: {:noreply, Map.put(assigns, :language, language)}
+
+    def handle_event("pick", _event, assigns), do: {:noreply, %{assigns | tab: true}}
 
     def handle_event("open_file", %{value: paths}, assigns),
       do: {:noreply, %{assigns | file: paths}}
@@ -1002,6 +1158,129 @@ defmodule GPUI.InspectorTest do
       assert_raise ArgumentError, ~r/observed .*matches 2 elements/, fn ->
         Inspector.expect(form, [tag: "text"], [hidden: true], timeout: 50)
       end
+    end
+
+    # What `mix gpui.inspect ARGV` prints against `runtime`'s own endpoint.
+    defp cli(runtime, argv) do
+      {:ok, server} = GenServer.start(GPUI.Inspector.Server, runtime: runtime, app: FormApp)
+      file = :sys.get_state(server).file
+      shell = Mix.shell()
+      Mix.shell(Mix.Shell.Process)
+
+      try do
+        Mix.Tasks.Gpui.Inspect.run(["--file", file | argv])
+        assert_received {:mix_shell, :info, [output]}
+        output
+      after
+        Mix.shell(shell)
+        GenServer.stop(server)
+      end
+    end
+
+    @tag form: [tab: false]
+    test "expect selected and expanded, from the API, the endpoint and the CLI; unsaid is false",
+         %{form: form} do
+      :persistent_term.put({FormDisplay, :extra}, FormDisplay.inbox_tab())
+
+      assert %{pass: true, observed: false} = Inspector.expect(form, "inbox", selected: false)
+      # An element that doesn't say whether it is selected isn't.
+      assert %{pass: true, observed: nil} = Inspector.expect(form, "save", selected: false)
+
+      assert %{pass: true} =
+               GPUI.Inspector.Server.run(form, "expect", %{
+                 "target" => %{"role" => "tree_item", "name" => "Inbox"},
+                 "expanded" => false
+               })
+
+      error =
+        assert_raise ArgumentError, fn ->
+          Inspector.expect(form, "inbox", [selected: true], timeout: 50)
+        end
+
+      assert error.message =~ ~s(expect "inbox" selected true failed after 50ms; observed false)
+
+      GPUI.Test.click(form, "pick")
+      assert %{pass: true, observed: true} = Inspector.expect(form, "inbox", selected: true)
+
+      assert [%{id: "inbox", selected: true, expanded: true}] =
+               Inspector.find(form, role: "tree_item")
+
+      assert %{"pass" => true, "assertion" => %{"selected" => true}} =
+               form
+               |> cli(~w(expect {"role":"tree_item","name":"Inbox"} selected))
+               |> JSON.decode!()
+
+      assert %{"pass" => true, "assertion" => %{"expanded" => true}} =
+               form |> cli(~w(expect #inbox expanded true)) |> JSON.decode!()
+
+      # A flow, as a trace's flow.json writes the expect.
+      {:ok, flow} =
+        GPUI.Inspector.Flow.parse(
+          JSON.decode!(~s([{"cmd": "expect", "args": {"target": "#inbox", "selected": true}}])),
+          "selected"
+        )
+
+      assert %{passed: true, executed: 1} = GPUI.Inspector.Flow.run(form, flow, health: false)
+    end
+
+    test "find with nth gives that match only, as actions take it", %{form: form} do
+      texts = &Enum.map(Inspector.find(form, &1), fn element -> element.text end)
+
+      assert texts.(tag: "text") == ["Agree", "Save"]
+      assert texts.(tag: "text", nth: 1) == ["Save"]
+      assert texts.(%{"tag" => "text", "nth" => -1}) == ["Save"]
+      assert texts.(tag: "text", nth: 2) == []
+
+      assert %{found: [%{text: "Agree"}]} = Inspector.wait_for(form, tag: "text", nth: 0)
+    end
+
+    test "text matched as part of longer text says so, and how to match it whole",
+         %{form: form} do
+      assert %{found: [_, _], note: note} = Inspector.wait_for(form, "gree")
+      assert note =~ ~s|"gree" matched 2 element(s) as a case-insensitive part|
+      assert note =~ ~s({"text": "gree", "exact": true})
+      refute Map.has_key?(Inspector.wait_for(form, "Agree"), :note)
+
+      assert %{pass: true, note: note} = Inspector.expect(form, "agree", text: "agr")
+      assert note =~ ~s("agr" passed as a case-insensitive part of "Agree")
+      refute Map.has_key?(Inspector.expect(form, "agree", text: "Agree"), :note)
+      refute Map.has_key?(Inspector.expect(form, "agree", text: "/^agr/i"), :note)
+      refute Map.has_key?(Inspector.expect(form, "agree", text: "Agree", exact: true), :note)
+    end
+
+    @tag form: [saved_at: ~U[2026-12-19 10:30:00Z], due: ~D[2027-01-04]]
+    test "dates and times travel as ISO 8601, and expect assigns compares them so",
+         %{form: form} do
+      assert %{saved_at: "2026-12-19T10:30:00Z", due: "2027-01-04"} =
+               form
+               |> GPUI.Inspector.Server.run("assigns", %{})
+               |> GPUI.Inspector.Server.jsonable()
+
+      assert %{pass: true} =
+               GPUI.Inspector.Server.run(form, "expect", %{
+                 "assigns" => ["saved_at"],
+                 "equals" => "2026-12-19T10:30:00Z"
+               })
+
+      assert %{"saved_at" => "2026-12-19T10:30:00Z"} = form |> cli(["assigns"]) |> JSON.decode!()
+    end
+
+    @tag form: [zoom: 2000.0]
+    test "the CLI writes floats out and prints the outline as text", %{form: form} do
+      assert GPUI.Inspector.Server.encode!([2000.0, 0.0, -1.5e-7, 123.25, 1.0e21, 3]) ==
+               "[2000.0,0.0,-0.00000015,123.25,1.0e21,3]"
+
+      assert cli(form, ["assigns"]) =~ ~s("zoom": 2000.0)
+
+      assert cli(form, ["aria_snapshot"]) ==
+               """
+               - textbox "Name" #name
+               - checkbox "Agree" #agree
+               - button "Save" #save\
+               """
+
+      assert %{"snapshot" => "- textbox" <> _} =
+               form |> cli(~w(aria_snapshot --json)) |> JSON.decode!()
     end
 
     @tag form: [

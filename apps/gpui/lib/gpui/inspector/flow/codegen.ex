@@ -44,7 +44,7 @@ defmodule GPUI.Inspector.Flow.Codegen do
              )
   @options Map.new(
              ~w(button click_count modifiers exact force timeout window option steps cancel
-                hold repeat held release since clear mark slow_ms gc)a,
+                hold repeat held release since clear mark slow_ms gc commit dead_keys selection)a,
              &{Atom.to_string(&1), &1}
            )
   @assertions Map.new(
@@ -227,6 +227,14 @@ defmodule GPUI.Inspector.Flow.Codegen do
     into = if t = args["into"], do: [into: target(t)], else: []
     inspector(:type, [fetch(args, "text")], into ++ opts(args))
   end
+
+  defp call("compose", args),
+    do:
+      inspector(
+        :compose,
+        [target(fetch(args, "target")), args["text"]],
+        given(args, ~w(commit cancel dead_keys selection)) ++ opts(args)
+      )
 
   defp call("drag", args),
     do:

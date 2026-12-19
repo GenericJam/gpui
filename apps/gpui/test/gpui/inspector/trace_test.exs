@@ -2,6 +2,7 @@ defmodule GPUI.Inspector.TraceTest do
   # The display reports to and reads settings from one shared owner.
   use GPUI.Test, async: false
 
+  alias GPUI.Inspector
   alias GPUI.Inspector.{Client, Flow, Trace}
 
   @moduletag :capture_log
@@ -10,7 +11,8 @@ defmodule GPUI.Inspector.TraceTest do
 
   # Plays the native renderer's part for a small form: a fixed layout, typing that changes
   # the controlled input through the app, a click on the checkbox that toggles it, and
-  # window capture when the test turns it on.
+  # window capture when the test turns it on. Its "Discard draft" button has an id the app
+  # generates, different each run (`:draft`).
   defmodule FormDisplay do
     @behaviour GPUI.Display
 
@@ -35,8 +37,25 @@ defmodule GPUI.Inspector.TraceTest do
         element(nil, 1, "div", {0, 0, 400, 300}, 0, []),
         element("name", 2, "input", {10, 10, 200, 30}, 1, ["focus"], role: "textbox"),
         element("agree", 3, "div", {10, 50, 100, 30}, 2, ["click"], label: "Agree"),
-        element(nil, 4, "text", {15, 55, 50, 20}, 3, [], text: "Agree")
+        element(nil, 4, "text", {15, 55, 50, 20}, 3, [], text: "Agree"),
+        element(setting(:draft), 5, "div", {10, 90, 100, 30}, 4, ["click"],
+          label: "Discard draft"
+        ),
+        element(nil, 6, "text", {15, 95, 50, 20}, 5, [], text: "Discard")
       ]
+
+      # With `:twin`, a second "Discard draft" button.
+      elements =
+        if setting(:twin),
+          do:
+            elements ++
+              [
+                element("draft-twin", 7, "div", {10, 130, 100, 30}, 6, ["click"],
+                  label: "Discard draft"
+                ),
+                element(nil, 8, "text", {15, 135, 50, 20}, 7, [], text: "Discard")
+              ],
+          else: elements
 
       {:ok,
        %{
@@ -65,6 +84,10 @@ defmodule GPUI.Inspector.TraceTest do
     defp handle_input(%{kind: "up", x: x, y: y}, runtime)
          when x >= 10 and x < 110 and y >= 50 and y < 80,
          do: GPUI.Test.click(runtime, "toggle")
+
+    defp handle_input(%{kind: "up", x: x, y: y}, runtime)
+         when x >= 10 and x < 110 and y >= 90 and y < 120,
+         do: GPUI.Test.click(runtime, "discard")
 
     defp handle_input(%{kind: "key", key: "secondary-a"}, _runtime),
       do: :persistent_term.put({__MODULE__, :selected}, true)
@@ -106,6 +129,8 @@ defmodule GPUI.Inspector.TraceTest do
       <div class="flex flex-col">
         <text_input id="name" value={assigns.name} placeholder="Name" phx-change="named" />
         <div id="agree" accessibility_role="checkbox" accessibility_label="Agree" accessibility_checked={assigns.agree} phx-click="toggle"><text>Agree</text></div>
+        <div id={assigns.draft} accessibility_role="button" accessibility_label="Discard draft" phx-click="discard"><text>Discard</text></div>
+        <div :if={assigns.twin} id="draft-twin" accessibility_role="button" accessibility_label="Discard draft" phx-click="discard"><text>Discard</text></div>
       </div>
       """
     end
@@ -115,6 +140,8 @@ defmodule GPUI.Inspector.TraceTest do
 
     def handle_event("toggle", _event, assigns),
       do: {:noreply, %{assigns | agree: not assigns.agree}}
+
+    def handle_event("discard", _event, assigns), do: {:noreply, %{assigns | name: ""}}
   end
 
   defmodule FormApp do
@@ -125,7 +152,12 @@ defmodule GPUI.Inspector.TraceTest do
       {:ok,
        [
          window "Form" do
-           root(FormView, name: "", agree: false)
+           root(FormView,
+             name: "",
+             agree: false,
+             draft: :persistent_term.get({FormDisplay, :draft}),
+             twin: :persistent_term.get({FormDisplay, :twin})
+           )
          end
        ]}
     end
@@ -133,8 +165,11 @@ defmodule GPUI.Inspector.TraceTest do
 
   setup context do
     :persistent_term.put({FormDisplay, :capture}, Map.get(context, :capture, true))
+    :persistent_term.put({FormDisplay, :twin}, Map.get(context, :twin, false))
     :persistent_term.put({FormDisplay, :png}, @png)
     :persistent_term.erase({FormDisplay, :selected})
+    # As an app generates it: random hex after a prefix.
+    :persistent_term.put({FormDisplay, :draft}, "draft-426aec762192fb0d1f0f8e089eedc504")
 
     # Expanded as the trace reports it (`c:/Users/...` rather than `C:\Users\...` on Windows).
     dir =
@@ -229,11 +264,13 @@ defmodule GPUI.Inspector.TraceTest do
 
       assert %{"type" => "end", "reason" => "stopped", "steps" => 5} = List.last(lines(dir))
 
-      # The trace's coverage: the checkbox's handler was never reached.
+      # The trace's coverage: the checkbox's and the discard button's handlers were never
+      # reached.
       assert %{"views" => [view]} = summary.coverage |> File.read!() |> JSON.decode!()
       assert view["module"] == inspect(FormView)
-      assert view["never_handled"] == ["toggle"]
-      assert [%{"target" => "#agree", "label" => "Agree"}] = view["never_acted"]
+      assert view["never_handled"] == ["discard", "toggle"]
+      assert [%{"target" => "#agree", "label" => "Agree"}, discard] = view["never_acted"]
+      assert %{"label" => "Discard draft"} = discard
 
       html = File.read!(summary.index)
       assert html =~ ~s(<img src="shots/0001-before.png")
@@ -254,6 +291,104 @@ defmodule GPUI.Inspector.TraceTest do
                },
                %{"cmd" => "expect", "args" => %{"target" => "name", "value" => "Ada"}}
              ]
+
+      # The eval it left out is named, so whoever saves the flow can add it back.
+      assert summary.notes == [
+               "1 eval step (step 5) left out of flow.json: add it back if it puts test " <>
+                 "data in place, or trace_start with keep_eval: true"
+             ]
+    end
+
+    test "with keep_eval the evals that succeeded stay in the flow, in order",
+         %{runtime: runtime, dir: dir} do
+      {:ok, trace} = Trace.start(runtime, path: dir, keep_eval: true)
+      Trace.run(trace, "eval", %{"code" => "GPUI.Test.change(runtime, \"named\", \"Seed\")"})
+      Trace.run(trace, "expect", %{"target" => "name", "value" => "Seed"})
+      # One that failed put nothing in place: it stays out.
+      assert_raise RuntimeError, fn -> Trace.run(trace, "eval", %{"code" => ~s[raise "no"]}) end
+      assert %{notes: []} = summary = Trace.stop(trace)
+
+      assert {:ok, %{steps: [%{cmd: "eval"}, %{cmd: "expect"}]} = flow} = Flow.load(summary.flow)
+
+      # Replayed on an app that never had the data, the eval puts it in place again.
+      GPUI.Test.change(runtime, "named", "")
+      assert %{passed: true, executed: 2} = Flow.run(runtime, flow)
+    end
+
+    test "a target by a generated-looking id stays as sent, with a note suggesting its role " <>
+           "and name",
+         %{runtime: runtime, dir: dir} do
+      draft = "draft-426aec762192fb0d1f0f8e089eedc504"
+      {:ok, trace} = Trace.start(runtime, path: dir)
+      Trace.run(trace, "click", %{"target" => "#" <> draft})
+      summary = Trace.stop(trace)
+
+      by_role = %{"role" => "button", "name" => "Discard draft", "exact" => true}
+      assert {:ok, %{steps: [%{args: %{"target" => "#" <> ^draft}}]}} = Flow.load(summary.flow)
+
+      assert summary.notes == [
+               ~s(step 1 \(click\): target "##{draft}" looks generated; if it changes ) <>
+                 "between runs, replace the target with #{JSON.encode!(by_role)} (or " <>
+                 "trace_start with stable_targets: true)"
+             ]
+    end
+
+    test "with stable_targets a generated-looking id is written by its role and name, so the " <>
+           "flow replays on the next run, whose id differs",
+         %{runtime: runtime, dir: dir} do
+      draft = "draft-426aec762192fb0d1f0f8e089eedc504"
+      {:ok, trace} = Trace.start(runtime, path: dir, stable_targets: true)
+      Trace.run(trace, "fill", %{"target" => "name", "text" => "Ada"})
+      Trace.run(trace, "click", %{"target" => "#" <> draft})
+      Trace.run(trace, "expect", %{"target" => %{"test_id" => draft}, "visible" => true})
+      summary = Trace.stop(trace)
+
+      by_role = %{"role" => "button", "name" => "Discard draft", "exact" => true}
+      assert {:ok, flow} = Flow.load(summary.flow)
+      assert Enum.map(flow.steps, & &1.args["target"]) == ["name", by_role, by_role]
+
+      assert summary.notes == [
+               ~s(step 2 \(click\): target "##{draft}" looks generated; flow.json names it ) <>
+                 JSON.encode!(by_role) <> " instead",
+               ~s(step 3 \(expect\): target {"test_id":"#{draft}"} looks generated; ) <>
+                 "flow.json names it #{JSON.encode!(by_role)} instead"
+             ]
+
+      # The next run's app generates another id.
+      :persistent_term.put({FormDisplay, :draft}, "draft-9f3c51d0e2a84b7c")
+      next = start_runtime!(FormApp, display: FormDisplay)
+      :persistent_term.put({FormDisplay, :runtime}, next)
+      Inspector.fill(next, "name", "Ada")
+
+      assert %{passed: true, executed: 3} = Flow.run(next, flow)
+      assert Inspector.assigns(next).name == ""
+
+      # The id as recorded names nothing there; the error points at the button it became.
+      literal =
+        flow!([%{"cmd" => "click", "args" => %{"target" => "#" <> draft, "timeout" => 50}}])
+
+      assert %{passed: false, failed: %{error: error}} = Flow.run(next, literal)
+      assert error =~ ~s(close: button "Discard draft" #draft-9f3c51d0e2a84b7c)
+    end
+
+    # Two buttons share the name: the click becomes the first of them, but a count of the
+    # id's matches would count both, so the count keeps the id.
+    @tag twin: true
+    test "with stable_targets a count assertion keeps an id no other target matches alike",
+         %{runtime: runtime, dir: dir} do
+      draft = "draft-426aec762192fb0d1f0f8e089eedc504"
+      {:ok, trace} = Trace.start(runtime, path: dir, stable_targets: true)
+      Trace.run(trace, "expect", %{"target" => %{"test_id" => draft}, "count" => 1})
+      Trace.run(trace, "click", %{"target" => "#" <> draft})
+      summary = Trace.stop(trace)
+
+      first = %{"role" => "button", "name" => "Discard draft", "exact" => true, "nth" => 0}
+      assert {:ok, flow} = Flow.load(summary.flow)
+      assert Enum.map(flow.steps, & &1.args["target"]) == [%{"test_id" => draft}, first]
+      assert %{passed: true, executed: 2} = Flow.run(runtime, flow)
+
+      assert [count_note, _click_note] = summary.notes
+      assert count_note =~ "nothing else names that element alone"
     end
 
     @tag capture: false
@@ -472,6 +607,41 @@ defmodule GPUI.Inspector.TraceTest do
                Flow.run(runtime, erroring, health: false)
     end
 
+    test "a step still running at the step timeout is stopped, fails the flow at it and is traced",
+         %{runtime: runtime, dir: dir} do
+      Process.register(self(), :trace_test_owner)
+
+      # Trapping exits doesn't keep it alive.
+      code =
+        "Process.flag(:trap_exit, true); send(:trace_test_owner, {:evaluating, self()}); " <>
+          "Process.sleep(:infinity)"
+
+      stuck =
+        flow!([
+          %{"cmd" => "check", "args" => %{"target" => "agree"}},
+          %{"cmd" => "eval", "args" => %{"code" => code}},
+          %{"cmd" => "check", "args" => %{"target" => "agree"}}
+        ])
+
+      assert %{passed: false, executed: 2, failed: failed} =
+               Flow.run(runtime, stuck, step_timeout: 300, trace: dir)
+
+      assert %{index: 2, cmd: "eval", error: error} = failed
+      assert error == "the step didn't finish within 300 ms (step timeout); it was stopped"
+      assert_receive {:evaluating, evaluating}
+      ref = Process.monitor(evaluating)
+      assert_receive {:DOWN, ^ref, :process, ^evaluating, _killed}
+
+      assert {:ok, %{steps: [%{"cmd" => "check", "ok" => true}, timed_out]}} = Trace.read(dir)
+      assert %{"cmd" => "eval", "ok" => false, "error" => ^error} = timed_out
+
+      # A step's own longer timeout is its time, plus a margin.
+      own = %{"code" => "Process.sleep(500); :done", "timeout" => 2_000}
+
+      assert %{passed: true, executed: 1} =
+               Flow.run(runtime, flow!([%{"cmd" => "eval", "args" => own}]), step_timeout: 100)
+    end
+
     test "a runtime that dies during the flow fails it", %{runtime: runtime} do
       kill =
         flow!([
@@ -607,6 +777,27 @@ defmodule GPUI.Inspector.TraceTest do
       assert {:ok, %{steps: [%{"cmd" => "eval", "ok" => true}]}} = Trace.read(trace_dir)
     end
 
+    test "trace_stop's notes count the evals flow.json left out; keep_eval keeps them",
+         %{endpoint: endpoint, dir: dir} do
+      left_out =
+        "1 eval step (step 1) left out of flow.json: add it back if it puts test data in " <>
+          "place, or trace_start with keep_eval: true"
+
+      for {keep, notes, cmds} <- [{false, [left_out], ~w(fill)}, {true, [], ~w(eval fill)}] do
+        trace_dir = Path.join(dir, "trace-#{keep}")
+        args = %{"path" => trace_dir, "keep_eval" => keep}
+        {:ok, _} = Client.request(endpoint, "trace_start", args)
+        {:ok, _} = Client.request(endpoint, "eval", %{"code" => "1 + 1"})
+        {:ok, _} = Client.request(endpoint, "fill", %{"target" => "name", "text" => "Lin"})
+
+        assert {:ok, %{"notes" => ^notes, "flow" => flow}} =
+                 Client.request(endpoint, "trace_stop", %{})
+
+        assert {:ok, %{steps: steps}} = Flow.load(flow)
+        assert Enum.map(steps, & &1.cmd) == cmds
+      end
+    end
+
     test "run_flow takes inline steps and reports the failing one", %{endpoint: endpoint} do
       steps = [
         %{"cmd" => "check", "args" => %{"target" => "agree"}},
@@ -620,6 +811,42 @@ defmodule GPUI.Inspector.TraceTest do
                Client.request(endpoint, "run_flow", %{"steps" => steps, "name" => "inline"})
 
       assert {:error, "run_flow needs path or steps"} = Client.request(endpoint, "run_flow", %{})
+    end
+
+    test "eval stops code still running at its timeout and fails saying so",
+         %{endpoint: endpoint} do
+      Process.register(self(), :trace_test_owner)
+
+      code =
+        "Process.flag(:trap_exit, true); send(:trace_test_owner, {:evaluating, self()}); " <>
+          "Process.sleep(:infinity)"
+
+      args = %{"code" => code, "timeout" => 300}
+
+      assert {:error, "eval didn't return within 300 ms; it was stopped"} =
+               Client.request(endpoint, "eval", args, 10_000, trace: false)
+
+      assert_receive {:evaluating, evaluating}
+      ref = Process.monitor(evaluating)
+      assert_receive {:DOWN, ^ref, :process, ^evaluating, _killed}
+
+      # Within its time it answers as before; what it raises is the error.
+      assert {:ok, %{"result" => "3"}} =
+               Client.request(endpoint, "eval", %{"code" => "1 + 2", "timeout" => 5_000})
+
+      assert {:error, "boom"} =
+               Client.request(endpoint, "eval", %{"code" => ~s[raise "boom"], "timeout" => 5_000})
+    end
+
+    test "run_flow stops a step still running at step_timeout and fails at it",
+         %{endpoint: endpoint} do
+      steps = [%{"cmd" => "eval", "args" => %{"code" => "Process.sleep(:infinity)"}}]
+      args = %{"steps" => steps, "name" => "stuck", "step_timeout" => 300}
+
+      assert {:ok, %{"passed" => false, "failed" => %{"index" => 1, "error" => error}}} =
+               Client.request(endpoint, "run_flow", args, 10_000, trace: false)
+
+      assert error =~ "didn't finish within 300 ms"
     end
   end
 end

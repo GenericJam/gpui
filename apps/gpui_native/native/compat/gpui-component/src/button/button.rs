@@ -212,6 +212,9 @@ pub struct Button {
     tab_stop: bool,
     // GPUI-ELIXIR PATCH: a focus handle the app keeps (`Button::focus_handle`).
     focus_handle: Option<FocusHandle>,
+    // GPUI-ELIXIR PATCH: an element over the button that isn't its content
+    // (`Button::observer`).
+    observer: Option<AnyElement>,
 }
 
 impl From<Button> for AnyElement {
@@ -257,6 +260,7 @@ impl Button {
             tab_index: 0,
             tab_stop: true,
             focus_handle: None,
+            observer: None,
         }
     }
 
@@ -270,6 +274,13 @@ impl Button {
     // GPUI-ELIXIR PATCH: the button's accessibility id (AXIdentifier, AutomationId).
     pub fn accessibility_id(mut self, id: impl Into<SharedString>) -> Self {
         self.base = self.base.accessibility_id(id);
+        self
+    }
+
+    // GPUI-ELIXIR PATCH: an element drawn over the button that isn't its content (the
+    // host's inspector observer): an icon button stays an icon button.
+    pub fn observer(mut self, observer: impl IntoElement) -> Self {
+        self.observer = Some(observer.into_any_element());
         self
     }
 
@@ -612,6 +623,8 @@ impl RenderOnce for Button {
                     on_hover(hovered, window, cx);
                 })
             })
+            // GPUI-ELIXIR PATCH: `Button::observer`.
+            .children(self.observer)
             .child({
                 h_flex()
                     .id("label")

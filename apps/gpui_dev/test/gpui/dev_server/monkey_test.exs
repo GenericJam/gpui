@@ -203,8 +203,9 @@ defmodule GPUI.DevServer.MonkeyTest do
     assert "escape" in keys
   end
 
-  test "the reproduce commands launch the app and choose actions as the run did" do
+  test "the reproduce commands launch and set up the app and choose actions as the run did" do
     opts = [
+      setup: "/apps/cam/smoke/seed data.json",
       exclude: "Webcam",
       command: "mix run --no-halt",
       env: "CAMERA=fake",
@@ -216,7 +217,8 @@ defmodule GPUI.DevServer.MonkeyTest do
     assert Monkey.reproduce(opts, "/apps/cam", 42, "/out/flow.json") == [
              "mix gpui.smoke /out/flow.json --headless --cwd /apps/cam " <>
                "--command 'mix run --no-halt' --env CAMERA=fake --env 'DATA_DIR=/tmp/scratch data'",
-             "mix gpui.monkey /apps/cam --seed 42 --exclude Webcam --window 2 " <>
+             "mix gpui.monkey /apps/cam --seed 42 --setup '/apps/cam/smoke/seed data.json' " <>
+               "--exclude Webcam --window 2 " <>
                "--command 'mix run --no-halt' --env CAMERA=fake --env 'DATA_DIR=/tmp/scratch data'"
            ]
 

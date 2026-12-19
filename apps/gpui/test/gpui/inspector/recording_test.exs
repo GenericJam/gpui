@@ -1,7 +1,7 @@
 defmodule GPUI.Inspector.RecordingTest do
   use ExUnit.Case, async: true
 
-  alias GPUI.Inspector.Recording
+  alias GPUI.Inspector.{Recorder, Recording}
 
   # The macOS shape: cmd is the primary modifier.
   defp recording, do: Recording.new(primary: "cmd")
@@ -179,6 +179,125 @@ defmodule GPUI.Inspector.RecordingTest do
       steps = record(press(nil, {12.345, 7}, window: 2))
       assert steps == [%{"cmd" => "click", "args" => %{"target" => [12.3, 7], "window" => 2}}]
     end
+
+    # As the recorder resolves presses against the window. An id is kept by default: only
+    # the app knows whether it changes between runs. With `stable: true` (record_start's
+    # stable_targets) one that looks generated gives way to what else names the element.
+    test "a press on an element with a generated-looking id keeps it, or with stable " <>
+           "targets records its role and name instead" do
+      button = fn index, id, name, x ->
+        %{
+          index: index,
+          order: index,
+          id: id,
+          role: "button",
+          name: name,
+          label: name,
+          text: nil,
+          tag: "div",
+          type: :div,
+          value: nil,
+          editable: false,
+          features: ["click"],
+          x: x,
+          y: 0.0,
+          width: 50.0,
+          height: 20.0,
+          clip: {0.0, 0.0, 400.0, 300.0}
+        }
+      end
+
+      model = %{
+        nodes: %{},
+        viewport: {0.0, 0.0, 400.0, 300.0},
+        elements: [
+          button.(1, "draft-426aec762192fb0d1f0f8e089eedc504", "Discard draft", 0.0),
+          button.(2, "save", "Save", 100.0),
+          # Its role and name fit two: the first of those, which the next run has too.
+          button.(3, "drop-9f3c51d0e2a84b7c", "Drop", 200.0),
+          button.(4, nil, "Drop", 300.0)
+        ]
+      }
+
+      press = fn x, opts ->
+        input = %{kind: "down", window_id: 1, x: x, y: 10.0, modifiers: [], button: "left"}
+        Recorder.resolve(model, Map.put(input, :clicks, 1), 1, opts).target
+      end
+
+      assert press.(10.0, []) == "draft-426aec762192fb0d1f0f8e089eedc504"
+      assert press.(210.0, []) == "drop-9f3c51d0e2a84b7c"
+
+      assert press.(10.0, stable: true) ==
+               %{"role" => "button", "name" => "Discard draft", "exact" => true}
+
+      assert press.(110.0, stable: true) == "save"
+
+      assert press.(210.0, stable: true) ==
+               %{"role" => "button", "name" => "Drop", "exact" => true, "nth" => 0}
+    end
+
+    # A virtual list scrolled past its first items doesn't draw them, but replaying an
+    # `nth` counts them (`Inspector.resolve/3`): the recorded `nth` must count them too.
+    test "an nth among a virtual list's items counts the items it doesn't draw" do
+      item = fn n ->
+        %{
+          type: :ui_virtual_item,
+          attrs: %{id: "item-#{n}"},
+          children: [
+            %{
+              type: :button,
+              attrs: %{id: "open-9f3c51d0e2a8#{n}", "phx-click": "open"},
+              children: [%{type: :text, attrs: %{}, children: ["Open"]}]
+            }
+          ]
+        }
+      end
+
+      tree = %{
+        type: :div,
+        attrs: %{},
+        children: [
+          %{type: :ui_virtual_collection, attrs: %{id: "items"}, children: Enum.map(1..4, item)}
+        ]
+      }
+
+      # Pre-order: root 0, collection 1, then item, button, text per item (2-4, 5-7, 8-10,
+      # 11-13). Items 3 and 4 are drawn.
+      laid = fn index, tag, y, extra ->
+        Map.merge(
+          %{index: index, tag: tag, x: 0.0, y: y, width: 200.0, height: 20.0, order: index}
+          |> Map.merge(%{id: nil, features: [], role: nil, label: nil, text: nil, scroll: nil}),
+          Map.new(extra)
+        )
+      end
+
+      elements = [
+        laid.(0, "div", 0.0, width: 400.0, height: 300.0),
+        laid.(1, "ui_virtual_collection", 0.0,
+          id: "items",
+          height: 100.0,
+          features: ["scroll"],
+          scroll: [0.0, 40.0, 0.0, 40.0]
+        ),
+        laid.(8, "ui_virtual_item", 0.0, id: "item-3"),
+        laid.(9, "button", 0.0, id: "open-9f3c51d0e2a83", features: ["click"]),
+        laid.(10, "text", 0.0, text: "Open"),
+        laid.(11, "ui_virtual_item", 20.0, id: "item-4"),
+        laid.(12, "button", 20.0, id: "open-9f3c51d0e2a84", features: ["click"]),
+        laid.(13, "text", 20.0, text: "Open")
+      ]
+
+      model =
+        GPUI.Inspector.Model.build(
+          %{frame: 1, width: 400.0, height: 300.0, elements: elements},
+          tree
+        )
+
+      third = Enum.find(model.elements, &(&1.index == 9))
+
+      assert %{"role" => "button", "name" => "Open", "nth" => 2} =
+               Recorder.locator(model, third, stable: true)
+    end
   end
 
   describe "keyboard input" do
@@ -255,6 +374,47 @@ defmodule GPUI.Inspector.RecordingTest do
       state = Enum.reduce(keys("hi", @email), recording(), &Recording.add(&2, &1))
       refute Recording.field_value?(state, hd(ending))
       assert Recording.field_value?(state, Map.put(hd(ending), :window, nil))
+    end
+
+    test "an input method's composition in an input is typed there: the fill's text" do
+      compose = fn phase, text -> %{kind: :compose, key: phase, text: text, focused: @email} end
+
+      steps =
+        record(
+          keys("a", @email) ++
+            [
+              compose.("mark", "に"),
+              compose.("mark", "にほん"),
+              compose.("commit", "日本"),
+              %{kind: :value, target: "email", value: "a日本"}
+            ] ++ press("save", {5, 40})
+        )
+
+      assert steps == [
+               %{"cmd" => "fill", "args" => %{"target" => "email", "text" => "a日本"}},
+               %{"cmd" => "click", "args" => %{"target" => "save"}}
+             ]
+
+      # Cancelled, it leaves the input as it was: nothing.
+      assert record([
+               compose.("mark", "か"),
+               compose.("mark", ""),
+               %{kind: :value, target: "email", value: ""}
+             ]) == []
+
+      # Nothing focused that takes text: no step.
+      assert record([%{kind: :compose, key: "commit", text: "x", focused: nil}]) == []
+    end
+
+    test "a dead key and the letter it accents are typed into the input" do
+      steps =
+        record(
+          tap(key("dead_acute", nil, @email)) ++
+            tap(key("eacute", "é", @email)) ++
+            [%{kind: :value, target: "email", value: "é"}]
+        )
+
+      assert steps == [%{"cmd" => "fill", "args" => %{"target" => "email", "text" => "é"}}]
     end
 
     test "editing shortcuts inside an input stay part of its fill" do
@@ -657,6 +817,78 @@ defmodule GPUI.Inspector.RecordingTest do
       assert record(observed) == [
                %{"cmd" => "type", "args" => %{"text" => "ab"}},
                %{"cmd" => "press", "args" => %{"key" => "backspace"}}
+             ]
+    end
+
+    test "a dead key in a multi-line value replays the accent marked, then the key typing" do
+      notes = %{target: "notes", editable: true, value: "first\n"}
+
+      # As the native recorder passes X11's and Wayland's: the key that ends a dead key
+      # types the character (its commit of it is that key's, not recorded twice).
+      observed = [
+        key("dead_acute", nil, notes),
+        %{kind: :compose, key: "mark", text: "´", focused: notes},
+        key("eacute", "é", notes),
+        %{kind: :value, target: "notes", value: "first\né"}
+      ]
+
+      assert record(observed) == [
+               %{"cmd" => "press", "args" => %{"key" => "dead_acute"}},
+               %{"cmd" => "compose", "args" => %{"target" => "notes", "text" => "´"}},
+               %{"cmd" => "type", "args" => %{"text" => "é"}}
+             ]
+    end
+
+    test "compositions in a text surface are compose steps after what was typed there" do
+      body = %{target: "body", editable: false, value: nil}
+      compose = fn phase, text -> %{kind: :compose, key: phase, text: text, focused: body} end
+
+      observed =
+        keys("ab", body) ++
+          [compose.("mark", "にほん"), compose.("commit", "日本"), compose.("mark", "か")] ++
+          [compose.("mark", ""), %{kind: :compose, key: "keep", text: nil, focused: nil}]
+
+      assert record(observed) == [
+               %{"cmd" => "type", "args" => %{"text" => "ab"}},
+               %{"cmd" => "compose", "args" => %{"target" => "body", "text" => "にほん"}},
+               %{
+                 "cmd" => "compose",
+                 "args" => %{"target" => "body", "text" => "日本", "commit" => true}
+               },
+               %{"cmd" => "compose", "args" => %{"target" => "body", "text" => "か"}},
+               %{"cmd" => "compose", "args" => %{"target" => "body", "cancel" => true}}
+             ]
+    end
+
+    test "an input method's composition in a multi-line value replays as compose steps" do
+      notes = %{target: "notes", editable: true, value: "first\n"}
+      compose = fn phase, text -> %{kind: :compose, key: phase, text: text, focused: notes} end
+
+      observed =
+        keys("a", notes) ++
+          [
+            compose.("mark", "に"),
+            compose.("mark", "にほん"),
+            compose.("commit", "日本"),
+            compose.("mark", "か"),
+            compose.("mark", ""),
+            compose.("mark", "えき"),
+            compose.("keep", nil),
+            %{kind: :value, target: "notes", value: "first\na日本えき"}
+          ]
+
+      assert record(observed) == [
+               %{"cmd" => "type", "args" => %{"text" => "a"}},
+               %{"cmd" => "compose", "args" => %{"target" => "notes", "text" => "に"}},
+               %{"cmd" => "compose", "args" => %{"target" => "notes", "text" => "にほん"}},
+               %{
+                 "cmd" => "compose",
+                 "args" => %{"target" => "notes", "text" => "日本", "commit" => true}
+               },
+               %{"cmd" => "compose", "args" => %{"target" => "notes", "text" => "か"}},
+               %{"cmd" => "compose", "args" => %{"target" => "notes", "cancel" => true}},
+               %{"cmd" => "compose", "args" => %{"target" => "notes", "text" => "えき"}},
+               %{"cmd" => "compose", "args" => %{"target" => "notes", "commit" => true}}
              ]
     end
 

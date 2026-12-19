@@ -29,7 +29,12 @@ Changes from upstream (each marked `// GPUI-ELIXIR PATCH:`):
   group can move the focus with the check.
 - `src/button/button.rs`: `Button::focus_handle` makes the button track a handle the app
   keeps (registered under the button's id), so the inspector can focus it and identify it
-  as a Tab stop; `Button::accessibility_id` sets its accessibility id.
+  as a Tab stop; `Button::accessibility_id` sets its accessibility id; `Button::observer`
+  draws an element over the button that isn't its content (an icon button stays one).
+- `src/dialog/dialog.rs`: `Dialog::close_button_identity` gives the close button an
+  accessibility id and a focus handle the app keeps; `Dialog::observers` draws elements
+  over the dialog's panel and its close button, where `gpui_nif` records them for the
+  inspector (the dialog as a node of its own, the close button as `<id>-close`).
 - `src/list/delegate.rs`, `src/list/list.rs`, `src/searchable_list/adapter.rs`:
   `ListDelegate::is_item_enabled` (the searchable list's answer is its item's
   `disabled()`): the arrow keys pass over a disabled item, Enter and a click don't
@@ -45,6 +50,12 @@ Changes from upstream (each marked `// GPUI-ELIXIR PATCH:`):
   observer a popup menu calls as it renders itself and each item (`MenuPart`); the
   element it returns is added inside, where `gpui_nif` records the menu and its items'
   bounds, roles and names for the inspector.
+- `src/input/state.rs`: `replace_and_mark_text_in_range` takes the new selection
+  (UTF-16 code units of the marked text, as macOS and Windows input methods and
+  `GPUI.Inspector.compose` give it) within the marked text, placed from where it starts.
+  Upstream converted it against the whole document and added the replaced range's end
+  to its end, so composing `に` after `ab` with the caret at its end put the caret at
+  byte 3, inside `に`. Unit-tested in `gpui_nif` (`src/element/component/form.rs`).
 - `src/sidebar/mod.rs`: `Sidebar::list_state` takes the state of the list the groups are
   drawn in from the caller, so `gpui_nif` can scroll a group into view and record the
   sidebar's scroll position for the inspector; `Sidebar::underlay` draws an element first

@@ -39,6 +39,14 @@ where
         self.pending_values.is_empty() && value == &self.confirmed_value
     }
 
+    /// The value the view was last told of: the newest edit sent, else the value it
+    /// rendered last.
+    pub fn reported(&self) -> &T {
+        self.pending_values
+            .back()
+            .map_or(&self.confirmed_value, |(value, _sequence)| value)
+    }
+
     /// Takes a rendered `value`, drawn after the view saw the events up to
     /// `acknowledged`. Returns whether it is authoritative: the control must show it.
     pub fn reconcile(&mut self, value: &T, acknowledged: u64) -> bool {

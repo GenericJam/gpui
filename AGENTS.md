@@ -72,6 +72,14 @@ mix ci
 - To check a UI change in a real window, drive it with the inspector, not by asking a
   person: run `mix gpui.server` (MCP endpoint; `apps/gpui_dev/README.md`) or start the
   app with `GPUI_INSPECT=1` and use `mix gpui.inspect` (`apps/gpui/guides/testing/inspector.md`).
+- In an app's own repository (GPUI as a dependency): give its `mix.exs` the
+  `gpui.inspect` alias from the inspector guide ("From a terminal"), or each
+  `mix gpui.inspect` after a change to a GPUI path dependency first rebuilds GPUI and its
+  NIF (minutes; the build's output on stdout breaks `| jq` and `| head`). `gpui.smoke`,
+  `gpui.monkey`, `gpui.record` and `gpui.server` come from `gpui_dev`: add
+  `{:gpui_dev, path: "../gpui/apps/gpui_dev", only: :dev, runtime: false}` to run them
+  in the app's directory, else run them from the GPUI checkout (`mix gpui.smoke
+  APP/smoke --cwd APP`, `mix gpui.monkey APP`).
 - Run apps headless unless the user wants to watch: `launch` with `headless: true`,
   `mix gpui.smoke --headless`, or `GPUI_HEADLESS=1` (or `config :gpui, headless: true`)
   keeps the app's windows off the screen while you drive it. They are real windows that
@@ -95,7 +103,8 @@ mix ci
   The clock is the app's, for every window.
 - Check bigger text, dark mode and copy/paste with the inspector, not the computer's
   settings: `text_scale 1.5` acts as the user raising the system text size (an app with
-  `ui_scale: :system` lays out again and hears `{:ui_scale, 1.5}`; `text_scale system`
+  `ui_scale: :system` lays out again and hears `{:ui_scale, 1.5}`; any other app ignores
+  it, and the result's `note` says so; `text_scale system`
   ends it), `ui_scale N` sets the app's own scale, `appearance dark|light` makes the
   windows report that appearance as a system switch would (`appearance system` ends
   it), `clipboard set TEXT` before the app pastes and `clipboard` after it copies.
@@ -109,6 +118,12 @@ mix ci
   the OS would deliver (enter with the paths, moves, drop; `cancel: true` leaves
   instead). The paths must exist. Its `outcome` names the drop target that took them,
   or why none did.
+- Test text an input method composes (Japanese, Chinese or Korean input, accents typed
+  with dead keys) with `compose`, not a system IME: `compose {"target": ..., "text":
+  "にほん"}` shows it marked, `"commit": true` (with the candidate's `text`, or without
+  to keep the marked text) ends it, `"cancel": true` removes it, `"dead_keys": true`
+  types `"´e"` as é. Marked text is in the field's `value`; `phx-change` comes only with
+  the commit, as in a browser.
 - Zoom and pan a `UI.pan_zoom` (a scanned page, an image) as a trackpad does: `pinch
   {"target": ..., "factor": 2}` (aim at `[x, y]` to zoom around it), `scroll` to pan,
   `scroll` with `"modifiers": ["primary"]` for Ctrl/Cmd + wheel, `dblclick` to toggle
@@ -135,8 +150,9 @@ mix ci
   {"interaction": "hover"}` (or `active`, `focus-visible`, a list) and `find`'s
   `states` and `visible` (a `group-hover:visible` child reads `visible: false` until
   its group is hovered), plus a screenshot when the colour itself matters.
-- Use `eval` to put test data in place through the app's own functions. Point apps at
-  scratch data and export folders through `launch`'s `env`: inputs change real data.
+- Use `eval` to put test data in place through the app's own functions (`--timeout MS`
+  stops code that hasn't returned by then). Point apps at scratch data and export folders
+  through `launch`'s `env`: inputs change real data.
 - For "is it slow / does it leak": `perf {"mark": "warm"}` after warming the app up,
   act, then `perf {"since": "warm"}` (each window's frames with avg/p95/max build-and-paint
   ms and slow frames; BEAM and resident memory growth). Pin it in a smoke flow with
@@ -149,12 +165,15 @@ mix ci
   animated PNG) to a trace when the steps' screenshots aren't enough to see what happened.
 - Record a trace while exploring or reproducing a bug: `trace_start`, drive the app,
   `trace_stop`. Its `index.html` shows every step with before/after screenshots and
-  errors; its `flow.json` replays the actions and expects that succeeded. Save a flow
+  errors; its `flow.json` replays the actions and expects that succeeded (an `eval` that
+  put test data in place only with `trace_start {"keep_eval": true}`; `trace_stop`'s
+  `notes` say what was left out and which targets use ids that look generated). Save a flow
   that covers a fix or feature under the app's `smoke/` as a regression test, run it
   with `run_flow`, and run them all with `mix gpui.smoke` (launches the app, replays
   every flow, fails naming the failing step or a health problem; `--headless`,
   `--junit`; `--jobs N` runs them on N headless instances, each with its own data
-  directories). Failed flows keep their trace under `_build/gpui_smoke/<flow>-<hash>/`.
+  directories; a step still running after `--step-timeout`, default 60 s, fails its
+  flow). Failed flows keep their trace under `_build/gpui_smoke/<flow>-<hash>/`.
 - When a person shows how to reproduce something, have them record it instead of
   describing it: `mix gpui.record --out smoke/<name>.json` (visible window; or
   `record_start` / `record_stop` on a running app) writes their clicks and typing as a
@@ -165,7 +184,9 @@ mix ci
 - After a UI change, `mix gpui.monkey APP_DIR --duration 2m` throws random input at the
   app headless and stops at the first logged error, crash, dead process or hung
   command, printing the seed and failing step and writing a trace and a `flow.json`
-  that replays it (`mix gpui.smoke <flow> --headless`). `--exclude` destructive buttons.
+  that replays it (`mix gpui.smoke <flow> --headless`). `--exclude` destructive buttons;
+  `--setup FLOW.json` replays a flow first on each instance (`eval` steps that put test
+  data in place), so it explores populated screens rather than empty ones.
 - Add a screenshot expectation (`expect {"screenshot": "<name>"}`, optionally with a
   `target`) to a smoke flow when a change is about how something looks (layout,
   styling, theme, a visual bug), not for state a text or value `expect` already pins.

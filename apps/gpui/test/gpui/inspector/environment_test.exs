@@ -24,13 +24,16 @@ defmodule GPUI.Inspector.EnvironmentTest do
       {:ok, reply(request)}
     end
 
-    defp reply(:ui_scale), do: %{ui_scale: 1.5, system: false}
-    defp reply({:ui_scale, _scale}), do: %{ui_scale: 1.5, system: false}
+    # The app's UI scale follows the system's text size only when the test says so.
+    defp reply(:ui_scale), do: %{ui_scale: 1.5, system: following?()}
+    defp reply({:ui_scale, _scale}), do: %{ui_scale: 1.5, system: following?()}
     defp reply(:text_scale), do: %{text_scale: 1.25, simulated: true}
     defp reply({:text_scale, _scale}), do: %{text_scale: 1.25, simulated: true}
     defp reply(:appearance), do: %{appearance: :dark, simulated: true}
     defp reply({:appearance, _mode}), do: %{appearance: :dark, simulated: true}
     defp reply({:clipboard, _request}), do: %{text: "copied"}
+
+    defp following?, do: :persistent_term.get({__MODULE__, :system}, false)
   end
 
   # A display whose focused text field copies on the copy shortcut, as a native one does:
@@ -80,6 +83,7 @@ defmodule GPUI.Inspector.EnvironmentTest do
   setup do
     :persistent_term.put({EnvironmentDisplay, :owner}, self())
     :persistent_term.erase({CopyingDisplay, :clipboard})
+    :persistent_term.erase({EnvironmentDisplay, :system})
     :ok
   end
 
@@ -133,6 +137,18 @@ defmodule GPUI.Inspector.EnvironmentTest do
     assert_raise ArgumentError, ~r/light, dark or system/, fn ->
       Server.run(runtime, "appearance", %{"mode" => "sepia"})
     end
+  end
+
+  test "a text size an app's fixed UI scale doesn't follow says it changes nothing there" do
+    runtime = start_runtime!(ScaleApp, display: EnvironmentDisplay)
+
+    assert %{system: false, note: note} = Server.run(runtime, "text_scale", %{"scale" => 1.5})
+    assert note =~ "ui_scale isn't :system" and note =~ "use ui_scale"
+    assert %{note: ^note} = Inspector.text_scale(runtime)
+
+    # Following the system, the app lays out at the new text size: nothing to warn about.
+    :persistent_term.put({EnvironmentDisplay, :system}, true)
+    refute Map.has_key?(Server.run(runtime, "text_scale", %{"scale" => 1.5}), :note)
   end
 
   test "a window's root view hears a change of its display's UI scale" do
