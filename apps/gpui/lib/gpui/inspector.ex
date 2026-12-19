@@ -29,10 +29,13 @@ defmodule GPUI.Inspector do
   `GPUI.Runtime.send_view/3` (or anything else the runtime synchronized, an event or a
   resource) returns, they wait for the window to draw what the view rendered, so they
   see it. A change the view makes later (a message sent with `send/2`, a timer, a
-  task's result) isn't there yet: `wait_for/3` or `expect/4` waits for it. A window that
-  doesn't draw (minimized, or hidden where the system stops drawing it) has only the
-  layout of the frame before: a read raises once the `:timeout` of the action, `expect/4`
-  or `wait_for/3` (5000 ms for other reads) passes without it drawing the latest change.
+  task's result) isn't there yet: `wait_for/3` or `expect/4` waits for it. Each element's
+  bounds are those of the frame that drew the very tree its id, role and state come
+  from: a read during which the application changed the tree is made again. These raise
+  once the `:timeout` of the action, `expect/4` or `wait_for/3` (5000 ms for other
+  reads) passes without such a read: when the window doesn't draw (minimized, or hidden
+  where the system stops drawing it), or the application changed its tree during every
+  read until then.
 
   ## Actions wait until they can act
 
@@ -66,13 +69,11 @@ defmodule GPUI.Inspector do
       GPUI.Inspector.expect(runtime, "status", text: "Saved")
   """
 
-  alias GPUI.Inspector.{A11y, Announcements, Locator, Model, Perf, PNG, Screenshot}
+  alias GPUI.Inspector.{A11y, Announcements, Drawn, Locator, Model, Perf, PNG, Screenshot}
   alias GPUI.Runtime
 
   @settle_ms 60
-  @layout_attempts 20
   @timeout 5_000
-  @frame_grace_ms 100
   @scroll_attempts 20
 
   @pointer_checks [:visible, :stable, :enabled, :receives]
@@ -153,82 +154,26 @@ defmodule GPUI.Inspector do
     }
   end
 
-  # The window's model, waiting for its latest tree to be drawn until `budget`
-  # (`{deadline, timeout}`, see `budget/1`) runs out.
-  defp model(runtime, window_id, budget \\ budget(@timeout)) do
-    layout_model(runtime, window_id, budget) ||
-      raise ArgumentError, "this display has no layout to inspect (not GPUI.Display.Native)"
-  end
+  # The window's model: its tree and the layout of the frame that drew it (`Drawn`),
+  # waiting for that frame until `budget` (`Drawn.budget/1`) runs out.
+  defp model(runtime, window_id, budget \\ Drawn.budget(@timeout)) do
+    case drawn!(runtime, window_id, budget) do
+      %{layout: nil} ->
+        raise ArgumentError, "this display has no layout to inspect (not GPUI.Display.Native)"
 
-  # The same, or nil when the window's display has no layout to inspect.
-  defp layout_model(runtime, window_id, budget) do
-    case fresh_layout(runtime, window_id, budget) do
-      {:ok, layout} -> Model.build(layout, window(runtime, window: window_id).root.tree)
-      :unsupported -> nil
+      %{layout: layout, window: window} ->
+        Model.build(layout, window.root.tree)
     end
   end
-
-  # A wait of `timeout` ms from now: its deadline, and the timeout to name when it runs out.
-  defp budget(timeout), do: {System.monotonic_time(:millisecond) + timeout, timeout}
-
-  # How long to wait for a frame within `budget`: what is left of it, but never less than
-  # a frame of a window that is drawing takes, so a read at the deadline of a window that
-  # keeps changing still gets its frame rather than an error saying it doesn't draw.
-  defp frame_wait({deadline, _timeout}),
-    do: max(deadline - System.monotonic_time(:millisecond), @frame_grace_ms)
 
   # A tree the display took just now (a view message, an event, a resource) is drawn on
-  # the window's next frame, and the layout is that of the last frame drawn: wait for the
-  # frame drawing the display's latest tree, so a read right after `Runtime.send_view/3`
-  # (or anything else that synchronized) sees what the view rendered.
-  defp fresh_layout(runtime, window_id, budget) do
-    await_drawn!(runtime, window_id, budget)
-    read_layout(runtime, window_id, budget, @layout_attempts)
-  end
-
-  defp read_layout(runtime, window_id, budget, attempts) do
-    case Runtime.inspect_layout(runtime, window_id) do
-      {:ok, %{frame: frame, newly_enabled: false} = layout} when frame > 0 ->
-        {:ok, layout}
-
-      {:ok, _not_yet} when attempts > 0 ->
-        # Recording was just turned on, or no frame has been drawn since: draw one.
-        _ = Runtime.request_frame(runtime)
-        await_drawn!(runtime, window_id, budget)
-        Process.sleep(16)
-        read_layout(runtime, window_id, budget, attempts - 1)
-
-      {:ok, layout} ->
-        {:ok, layout}
-
-      {:error, :unsupported} ->
-        :unsupported
-
-      {:error, reason} ->
-        raise ArgumentError, "layout unavailable: #{inspect(reason)}"
-    end
-  end
-
-  # Waits until the window drew the display's latest tree. A window that draws nothing
-  # (minimized, or hidden behind others where the system stops its frames) still has the
-  # layout of the frame before: an error, rather than that layout as if it were current.
-  # A display without frame barriers has only the layout as it stands.
-  defp await_drawn!(runtime, window_id, {_deadline, timeout} = budget) do
-    case Runtime.await_frame(runtime, window_id, frame_wait(budget)) do
-      :ok ->
-        :ok
-
-      {:error, :unsupported} ->
-        :ok
-
-      {:error, :timeout} ->
-        raise ArgumentError,
-              "window #{window_id} hadn't drawn its latest change when the #{timeout}ms " <>
-                "timeout ran out, so its layout is out of date (is it minimized, or hidden " <>
-                "where the system stops drawing it?)"
-
-      {:error, reason} ->
-        raise ArgumentError, "layout unavailable: window #{window_id}: #{inspect(reason)}"
+  # the window's next frame, and the layout is that of the last frame drawn: the read
+  # waits for the frame drawing the tree it reads, so a read right after
+  # `Runtime.send_view/3` (or anything else that synchronized) sees what the view rendered.
+  defp drawn!(runtime, window_id, budget) do
+    case Drawn.read(runtime, window_id, budget) do
+      {:ok, drawn} -> drawn
+      {:error, message} -> raise ArgumentError, message
     end
   end
 
@@ -242,14 +187,10 @@ defmodule GPUI.Inspector do
   """
   @spec tree(GenServer.server(), keyword()) :: map() | [map()]
   def tree(runtime, opts \\ []) do
-    window = window(runtime, opts)
+    %{window: window, layout: layout} =
+      drawn!(runtime, window_id(runtime, opts), Drawn.budget(@timeout))
 
-    laid_out =
-      case layout_model(runtime, window.id, budget(@timeout)) do
-        nil -> []
-        model -> model.elements
-      end
-
+    laid_out = if layout, do: Model.build(layout, window.root.tree).elements, else: []
     by_index = Map.new(laid_out, &{&1.index, &1})
     by_id = for %{id: id} = e <- laid_out, id != nil, into: %{}, do: {id, e}
     {nodes, _next} = node(window.root.tree, 0, {by_id, by_index}, Keyword.get(opts, :all, false))
@@ -2091,7 +2032,8 @@ defmodule GPUI.Inspector do
   # Observes the window each frame until `done?` holds for what `observe` reports, or the
   # timeout passes: `{:ok, observed}` or `{:timeout, last observed}`.
   defp poll(runtime, window_id, opts, observe, done?) do
-    poll_loop(runtime, window_id, observe, done?, budget(Keyword.get(opts, :timeout, @timeout)))
+    budget = Drawn.budget(Keyword.get(opts, :timeout, @timeout))
+    poll_loop(runtime, window_id, observe, done?, budget)
   end
 
   defp poll_loop(runtime, window_id, observe, done?, {deadline, _timeout} = budget) do
@@ -2619,10 +2561,10 @@ defmodule GPUI.Inspector do
   end
 
   # The same within a caller's `budget`: a window that stops drawing meanwhile shows in
-  # the next read (`await_drawn!/3`).
+  # the next read (`Drawn.read/3`).
   defp settle_frame(runtime, window_id, ms, budget) do
     Process.sleep(ms)
-    _ = Runtime.await_frame(runtime, window_id, frame_wait(budget))
+    _ = Runtime.await_frame(runtime, window_id, Drawn.frame_wait(budget))
     :ok
   end
 end

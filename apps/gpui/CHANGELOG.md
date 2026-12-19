@@ -13,6 +13,13 @@
   that doesn't draw (minimized, or hidden where the system stops drawing it) fails such
   a read with a message saying so once the action's, `expect`'s or `wait_for`'s
   `timeout` passes (5000 ms for other reads), instead of returning the frame before.
+- The inspector and the recorder pair a window's layout with the tree that frame drew.
+  Before, a read could take a frame's layout with the tree the view rendered after it
+  (pictures or icons arriving just after start), and every element after the change got
+  its neighbour's id and role: an icon read as a second copy of the text field beside it
+  (CaraScan's 1 in 4 e2e failure). A read during which the tree changed is made again;
+  one that never sees the tree hold still before its timeout fails saying so, and the
+  recorder keeps the last window it could read.
 - The recorder (`record_start`/`record_stop`, `mix gpui.record`) writes a `fill` with
   the text the field held when Enter, Tab or a click ended the typing, also when that
   key comes right after the last keystroke or the field goes away with it; before, it

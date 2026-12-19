@@ -288,10 +288,17 @@ drew the window's latest tree: a change the runtime has synchronized when they s
 is in what they see, without a `settle` or `wait_for`. `GPUI.Stream.await_presented/3`
 returns once a window has finished drawing the stream frame, so a read after it sees the
 layout that frame gave its image. A change the app makes later on its own (a message it
-sends itself, a timer, a task's result) needs `wait_for` or `expect`. A window that
-doesn't draw (minimized, or hidden where the system stops drawing it) only has the
-layout of the frame before: a read then fails, saying so, once its `--timeout` (5000 ms
-for reads without one) passes without the window drawing the latest change.
+sends itself, a timer, a task's result) needs `wait_for` or `expect`.
+
+An element's bounds always come from the frame that drew the tree its id, role and state
+come from: when the app changes the tree while a read waits for its frame (pictures or
+icons arriving just after start), the read is made again, rather than pairing a frame
+with a tree it didn't draw (which would give elements their neighbours' ids). A read
+fails, saying why, once its `--timeout` (5000 ms for reads without one) passes without
+such a frame: when the window doesn't draw (minimized, or hidden where the system stops
+drawing it), or when the app changed its tree during every read until then. The
+recorder (`record_start`, `mix gpui.record`) resolves clicks the same way; a window it
+can't read as drawn keeps the last one it could.
 
 ### Dialogs
 
