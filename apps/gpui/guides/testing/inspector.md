@@ -32,8 +32,9 @@ library, the same on macOS, Windows and Linux.
    list items with one name.
 
    `find` returns the matching elements with bounds and state (`visible`, `enabled`,
-   `checked`, `selected`, `value`, `focused`, `editable`), the one whose id is exactly
-   the text first.
+   `checked`, `selected`, `expanded`, `value`, `focused`, `editable`), the one whose id
+   is exactly the text first. A selector with `nth` gives only that match, as an action
+   would take it (`[]` when there is none).
 3. **Act** on a target taken from what you saw, preferably a selector:
    `fill '{"role": "textbox", "name": "Title"}' "Invoice 8"`, `check "Send copy"`,
    `click language --option Zig`, `click '{"role": "button", "name": "Save"}'`,
@@ -41,14 +42,21 @@ library, the same on macOS, Windows and Linux.
    visible (scrolled into view), stable, enabled and would itself receive the input,
    then reports the events the app handled and an `effect`. When it can't, the error
    says which check failed and what covers the target.
-4. **Expect** the outcome instead of sleeping: `expect status text Saved`,
+4. **Expect** the outcome instead of sleeping: `expect status text Saved --exact`,
    `expect '{"role": "button", "name": "Save"}' disabled`,
+   `expect '{"role": "listitem", "within": "inbox", "nth": 3}' selected` (also
+   `expanded`; an element that doesn't say so reads `false`),
    `expect assigns document.title '"Invoice 8"'`. It retries until the condition holds
-   or the timeout passes, and fails with what it last observed. An assigns value
+   or the timeout passes, and fails with what it last observed. `text` (and `wait_for`
+   a string) matches a case-insensitive part of the text unless `exact`: `Saved` passes
+   on "changes saved as a new version". Such a pass carries a `note` saying so; use
+   `--exact` (`"exact": true`) for the whole text, or a `/regex/`. An assigns value
    compares as JSON carries it: a `MapSet` equals a list of its elements in any order
    (`expect assigns selected '[]'` for an empty one, `'[["a", 1], ["b", 2]]'` for a set
-   of tuples), a tuple the list of its elements, an atom its name. The `assigns`
-   command, `expect`'s `observed` and traces write sets and tuples as lists too.
+   of tuples), a tuple the list of its elements, an atom its name, a `DateTime` (or
+   `Date`, `Time`, `NaiveDateTime`) its ISO 8601 text. The `assigns` command,
+   `expect`'s `observed` and traces write sets and tuples as lists and dates and times
+   as ISO 8601 too.
 5. **Screenshot** when a picture says more: `screenshot /tmp/after.png --target summary`.
 
 Over the endpoint (`mix gpui.server` turns each command into an MCP tool) the same
@@ -331,7 +339,11 @@ mix gpui.inspect tree                       # rendered tree with bounds and even
 mix gpui.inspect events 20                  # the last events the app handled
 ```
 
-Output is JSON. `mix help gpui.inspect` lists every command.
+Output is JSON, floats written out (`2000.0`, not `2.0e3`), except `aria_snapshot`,
+which prints its outline as text (`--json` for `{"snapshot": ...}`). The shapes differ by
+command, as the endpoint replies: `find` is an array of elements, `wait_for`
+`{"query", "found": [...]}` (or `"gone": true`), `assigns` the assigns map itself.
+`mix help gpui.inspect` lists every command.
 
 `mix gpui.inspect` loads the project's dependencies like any Mix task, compiling stale
 ones first. While you are editing GPUI itself that rebuilds the native library under the
@@ -425,7 +437,10 @@ element that would receive the input. Don't sleep before an action; `expect` aft
 
 `settle` returns once the app has no queued work and has drawn its last change.
 `wait_for QUERY` polls the layout until something matching appears (`--gone`:
-disappears), failing after `--timeout` milliseconds (default 5000).
+disappears), failing after `--timeout` milliseconds (default 5000). A string QUERY
+matches as `find` does, by a case-insensitive part of an id, label, name or text: when
+none of the matches is exactly it, the reply's `note` says so. Wait for a whole text
+with a selector: `wait_for '{"text": "Saved", "exact": true}'`.
 
 Reads (`find`, `layout`, `tree`, `aria_snapshot`, `at`, `expect`) look at the frame that
 drew the window's latest tree: a change the runtime has synchronized when they start
@@ -620,9 +635,10 @@ window is quiet and drawn.
 - **`text_scale`** simulates the operating system's text size setting. An app started
   with `ui_scale: :system` reacts exactly as to the user changing the setting: it lays
   out at the new scale and its views hear `{:ui_scale, scale}`; an app with a scale of
-  its own doesn't. `text_scale system` reads as a change back to the real setting. The
-  simulation is the native application's, so every display in the app that follows the
-  system sees it; end it when you are done.
+  its own doesn't, so nothing it draws changes: the result's `system` is `false` and
+  its `note` says so (use `ui_scale` on such an app). `text_scale system` reads as a
+  change back to the real setting. The simulation is the native application's, so every
+  display in the app that follows the system sees it; end it when you are done.
 - **`appearance`** makes every window report light or dark: views exporting
   `handle_window_event/3` hear `:appearance` with the new value, as for a change of the
   system's setting, and whatever they derive from it (their theme) follows. The window
@@ -764,6 +780,12 @@ the text's. What neither can measure is listed under `contrast.unchecked`. A tex
 own background (`<text class="bg-black text-white">`) counts as what it is drawn on.
 Disabled controls and the text inside them are exempt, as WCAG exempts inactive
 components. Opacity applied to a whole element is not taken into account.
+
+With a modal dialog open, the page behind it is inert and drawn dimmed under the
+dialog's overlay, so contrast is measured only in the dialog (and a popup menu open over
+it): `contrast.behind_modal` counts the text left out, and `modal` (`id`, `title`) names
+the dialog, as `tab_order` does. The other rules still look at the whole window. Audit
+the page with the dialog closed.
 
 A radio group is one Tab stop, so `keyboard` counts a radio (`accessibility_role="radio"`
 with an id and `phx-click`) as reached when Tab reaches another radio of its nearest

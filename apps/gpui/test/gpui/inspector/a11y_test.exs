@@ -360,6 +360,38 @@ defmodule GPUI.Inspector.A11yTest do
              ) ==
                ["skipped"]
     end
+
+    test "contrast is measured in the dialog only: the page behind it is dimmed and inert" do
+      faint = [color: gray_rgba(0xAA), font_size: 14.0, font_weight: 400.0]
+
+      model =
+        model(
+          tree([
+            node(:div, %{}, [
+              node(:text, %{id: "search"}, ["Search"]),
+              node(:ui_dialog, %{id: "rename", title: "Rename"}, [
+                node(:text, %{id: "hint"}, ["New name"])
+              ])
+            ])
+          ]),
+          [
+            element(1, "div", {0, 0, 400, 300}, 0, background: @white),
+            element(2, "text", {10, 10, 100, 20}, 1, [id: "search", text: "Search"] ++ faint),
+            element(4, "text", {110, 110, 100, 20}, 3, [id: "hint", text: "New name"] ++ faint)
+          ]
+        )
+
+      assert %{
+               findings: [%{rule: "contrast", element: %{id: "hint"}}],
+               contrast: %{style: 1, behind_modal: 1},
+               modal: %{id: "rename", title: "Rename"}
+             } = audit(model, rules: ["contrast"])
+
+      # Closed, the page is measured again and nothing is said about a modal.
+      closed = %{model | dialogs: []}
+      assert %{findings: [_, _], contrast: contrast} = result = audit(closed, rules: ["contrast"])
+      refute Map.has_key?(contrast, :behind_modal) or Map.has_key?(result, :modal)
+    end
   end
 
   test "a radio group's radios count as reached from its Tab stop; others must be Tab stops" do
