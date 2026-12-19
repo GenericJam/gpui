@@ -1,0 +1,14 @@
+# Check text out with LF everywhere, Windows included: formatter checks, RustQ's
+# generated-code check and heredoc assertions compare against LF content.
+* text=auto eol=lf
+
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.ico binary
+*.icns binary
+*.ttf binary
+*.otf binary
+*.woff binary
+*.woff2 binary
