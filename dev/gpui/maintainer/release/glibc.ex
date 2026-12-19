@@ -60,8 +60,10 @@ defmodule GPUI.Maintainer.Release.Glibc do
   end
 
   defp single_library!(directory) do
+    # Expanded first: `Path.wildcard` reads the `\` in a Windows temporary path as an escape.
     libraries =
       directory
+      |> Path.expand()
       |> Path.join("**/*")
       |> Path.wildcard()
       |> Enum.filter(&(File.regular?(&1) and Path.extname(&1) in [".so", ".dylib", ".dll"]))

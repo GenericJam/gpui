@@ -77,7 +77,19 @@ defmodule GPUI.DevServer.Smoke do
     end
   end
 
-  defp json_files(dir), do: dir |> Path.join("*.json") |> Path.wildcard() |> Enum.sort()
+  # Listed rather than globbed: `Path.wildcard` reads the `\` in a Windows path as an escape.
+  defp json_files(dir) do
+    case File.ls(dir) do
+      {:ok, names} ->
+        names
+        |> Enum.filter(&(Path.extname(&1) == ".json" and not String.starts_with?(&1, ".")))
+        |> Enum.map(&Path.join(dir, &1))
+        |> Enum.sort()
+
+      {:error, _missing} ->
+        []
+    end
+  end
 
   @doc """
   A file-system-safe name for a flow's artifacts: lowercase letters, digits, `_` and `-`

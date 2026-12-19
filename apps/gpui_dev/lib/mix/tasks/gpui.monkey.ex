@@ -136,12 +136,14 @@ defmodule Mix.Tasks.Gpui.Monkey do
   end
 
   # What an earlier run with this output left (never the directory itself, which may be
-  # anything the user named).
+  # anything the user named). Listed rather than globbed: `Path.wildcard` reads the `\` in
+  # a Windows path as an escape.
   defp clear_artifacts!(out) do
     File.mkdir_p!(out)
+    jobs = out |> File.ls!() |> Enum.filter(&String.starts_with?(&1, "job-"))
 
-    for name <- ["trace", "flow.json", "jobs" | Path.wildcard(Path.join(out, "job-*"))],
-        path = Path.join(out, Path.basename(name)),
+    for name <- ["trace", "flow.json", "jobs" | jobs],
+        path = Path.join(out, name),
         File.exists?(path),
         do: Smoke.remove_inside!(out, path)
   end
