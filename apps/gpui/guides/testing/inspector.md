@@ -576,6 +576,12 @@ own background (`<text class="bg-black text-white">`) counts as what it is drawn
 Disabled controls and the text inside them are exempt, as WCAG exempts inactive
 components. Opacity applied to a whole element is not taken into account.
 
+A radio group is one Tab stop, so `keyboard` counts a radio (`accessibility_role="radio"`
+with an id and `phx-click`) as reached when Tab reaches another radio of its nearest
+`accessibility_role="group"` ancestor: the arrow keys take it from there, and unchecked
+options aren't findings. A radio in no group, or in a group none of whose radios Tab
+reaches, still is.
+
 To make a flow fail on new findings, add an `expect` to it:
 `{"cmd": "expect", "args": {"a11y": {"max": 0}}}` (or `"severity": "error"` to count only
 errors, `"rules"`, `"exclude"`, `"within"`). The failure lists the findings, one a line.

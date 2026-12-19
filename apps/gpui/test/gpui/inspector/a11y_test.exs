@@ -362,6 +362,63 @@ defmodule GPUI.Inspector.A11yTest do
     end
   end
 
+  test "a radio group's radios count as reached from its Tab stop; others must be Tab stops" do
+    radio = fn id, attrs ->
+      node(:div, Map.merge(%{id: id, accessibility_role: "radio", "phx-click": "pick"}, attrs))
+    end
+
+    group = fn id, children -> node(:div, %{id: id, accessibility_role: "group"}, children) end
+
+    tree =
+      tree([
+        group.("pages", [
+          radio.("single", %{accessibility_checked: true}),
+          radio.("two_sided", %{accessibility_checked: false})
+        ]),
+        group.("capture", [
+          node(:div, %{}, [radio.("auto", %{})]),
+          group.("inner", [radio.("inner_manual", %{})])
+        ]),
+        group.("skipped", [radio.("skipped_a", %{}), radio.("skipped_b", %{})]),
+        radio.("lone", %{})
+      ])
+
+    radio_element = fn index, id, y ->
+      element(index, "div", {10, y, 80, 24}, index, id: id, features: ["click", "focus"])
+    end
+
+    model =
+      model(tree, [
+        element(1, "div", {0, 0, 400, 60}, 1, id: "pages"),
+        radio_element.(2, "single", 10),
+        radio_element.(3, "two_sided", 40),
+        element(4, "div", {0, 70, 400, 60}, 4, id: "capture"),
+        element(5, "div", {0, 70, 400, 30}, 5),
+        radio_element.(6, "auto", 70),
+        element(7, "div", {0, 100, 400, 30}, 7, id: "inner"),
+        radio_element.(8, "inner_manual", 100),
+        element(9, "div", {0, 130, 400, 60}, 9, id: "skipped"),
+        radio_element.(10, "skipped_a", 130),
+        radio_element.(11, "skipped_b", 160),
+        radio_element.(12, "lone", 190)
+      ])
+
+    stop = fn id ->
+      %{id: id, index: 0, tag: "div", role: "radio", name: id, rect: [0, 0, 1, 1], visible: true}
+    end
+
+    # Tab stops at each group's checked (or first) radio; the arrow keys reach the rest of
+    # its own group, not a nested group's, not a group Tab skips, not a radio in no group.
+    report = %{stops: Enum.map(~w(single auto), stop), complete: true, problems: []}
+
+    assert Enum.sort(rules(audit(model, rules: ["keyboard"], tab_order: report))) == [
+             {"keyboard", "inner_manual"},
+             {"keyboard", "lone"},
+             {"keyboard", "skipped_a"},
+             {"keyboard", "skipped_b"}
+           ]
+  end
+
   describe "rules" do
     setup do
       tree =
