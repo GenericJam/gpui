@@ -818,9 +818,9 @@ gpui.inspect`, an agent over `mix gpui.server`): its arguments, result or error,
 duration and the action's verdict, the `Logger` warnings and errors emitted while it ran
 and, for actions and assertions, a screenshot before and after (development builds;
 otherwise the step says capture was unavailable) and the accessibility outline after.
-`trace_start` takes `--name` and `--no-screenshots`; one trace records at a time. Each
-step also records what it cost: the frames each window drew meanwhile with their times,
-and memory (see "Performance").
+`trace_start` takes `--name`, `--no-screenshots` and `--keep-eval` (below); one trace
+records at a time. Each step also records what it cost: the frames each window drew
+meanwhile with their times, and memory (see "Performance").
 
 `trace_start --video` (`{"video": true, "fps": 10}` over the endpoint, `video: true` or
 `[fps: 10, max_s: 120]` to `GPUI.Inspector.Trace.start/2`) also records the window
@@ -869,9 +869,20 @@ A flow is JSON whose steps are the endpoint's commands with their arguments:
 
 A trace's `flow.json` keeps the steps that changed or checked the app and succeeded:
 actions, `expect`, `settle`, `wait_for`, `menu` and `file_chooser` answers, `clock`
-changes and `perf` marks. Looking
-(`aria_snapshot`, `find`, `screenshot`, ...), failed steps, `eval` and `reload` are left
-out. Edit it freely; to put test data in place first, add an `eval` step by hand.
+changes and `perf` marks. Looking (`aria_snapshot`, `find`, `screenshot`, ...), failed
+steps and `reload` are left out, and so is `eval`, which runs whatever it is given,
+unless the trace was started with `--keep-eval` (`{"keep_eval": true}`): use it when an
+`eval` puts the test data in place that the later steps need. `trace_stop`'s `notes`
+say how many `eval` steps were left out, and which.
+
+A target that names an element by an id the app generates (`draft-9f3c51d0…`, a UUID, a
+long run of digits or random letters and digits: `GPUI.Inspector.Locator.generated_id?/1`)
+would name nothing on the next run. The flow names that element as it was when the step
+ran, by its role and exact name, else its exact text, else the `nth` of those, and a
+note says so; when nothing else names it alone, the id stays and the note says to give
+the element a stable id. A replayed target that names nothing lists the closest
+elements in its error, an element whose id was generated alike among them. Edit the flow
+freely.
 
 `run_flow` replays one (`--trace DIR` records the replay, `--no-health` skips the health
 check, `--update-screenshots` rewrites screenshot baselines that don't match):
@@ -889,7 +900,9 @@ warnings are reported. `passed` is the verdict.
 `mix gpui.smoke` (in `gpui_dev`) is the regression runner: it launches the app with
 inspection on, replays every flow in `smoke/` (or the files and directories given),
 stops the app and exits non-zero when a flow failed, with JUnit output, retries and a
-trace of each failing flow. See `mix help gpui.smoke`.
+trace of each failing flow. Its lines and summary name a flow by its `name`, with its
+file when that is named otherwise, so flows that share a name are told apart. See `mix
+help gpui.smoke`.
 
 ## Recording a person's session
 
@@ -929,7 +942,9 @@ What becomes a step:
   before the step that opened the dialog.
 
 A step's target is the element's `#id` when that names it alone, else its role and
-exact name, else its exact text, else the `nth` of its role and name, else the point.
+exact name, else its exact text, else the `nth` of its role and name, else the point. An
+id that looks generated comes after all of those but the point, since the next run's
+differs.
 Each input is matched against the window as drawn when it arrived. Input the inspector
 sends (`click`, `fill`, ..., or a flow being replayed) is never recorded, and a
 headless app's windows get no real input, so `record_start` refuses one. The flow file

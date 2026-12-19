@@ -128,6 +128,7 @@ defmodule GPUI.Inspector.Server do
       [path: args["path"], screenshots: args["screenshots"] != false, app: state.app]
       |> Keyword.merge(if args["name"], do: [name: args["name"]], else: [])
       |> Keyword.merge(if args["video"] == true, do: [video: video_opts(args)], else: [])
+      |> Keyword.merge(if args["keep_eval"] == true, do: [keep_eval: true], else: [])
 
     case Trace.start(state.runtime, opts) do
       {:ok, trace} ->
@@ -1271,6 +1272,13 @@ defmodule GPUI.Inspector.Server do
           "type" => "integer",
           "minimum" => 1,
           "description" => "Stop recording video after this many seconds (default 120)."
+        },
+        "keep_eval" => %{
+          "type" => "boolean",
+          "description" =>
+            "Keep the eval steps that succeeded in flow.json (default false: they are left " <>
+              "out, and trace_stop's notes count them). Use it when an eval puts the test " <>
+              "data in place that the steps after it need."
         }
       }
     },
@@ -1280,8 +1288,12 @@ defmodule GPUI.Inspector.Server do
         "Stop the trace trace_start began and write index.html (a viewer to open in a " <>
           "browser: each step with its screenshots, args, result or error and logs) and " <>
           "flow.json (the actions, expects, waits and file_chooser answers that succeeded, " <>
-          "replayable with run_flow or mix gpui.smoke; save it as a regression test). Returns " <>
-          "{dir, steps, failed, screenshots, files, index, flow}.",
+          "replayable with run_flow or mix gpui.smoke; save it as a regression test). A " <>
+          "target by an id that looks generated (draft-9f3c...) is written as the element's " <>
+          "role and name, text, ... instead, since the next run's id differs. Returns " <>
+          "{dir, steps, failed, screenshots, files, index, flow, notes}: notes say what the " <>
+          "flow leaves out (eval steps, unless keep_eval) or renamed; read them before " <>
+          "saving it.",
       args: %{}
     },
     %{

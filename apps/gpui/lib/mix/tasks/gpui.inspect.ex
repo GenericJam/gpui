@@ -106,8 +106,10 @@ defmodule Mix.Tasks.Gpui.Inspect do
   Recording and replaying (`GPUI.Inspector.Trace`, `GPUI.Inspector.Flow`):
 
       mix gpui.inspect trace_start [DIR] [--name NAME] [--no-screenshots] [--video [--fps 10]]
+                                                 # [--keep-eval]: evals stay in flow.json;
                                                  # --video: DIR/video.png, an animated PNG
-      mix gpui.inspect trace_stop                # writes DIR/index.html and DIR/flow.json
+      mix gpui.inspect trace_stop                # writes DIR/index.html and DIR/flow.json;
+                                                 # its notes: evals left out, generated ids
       mix gpui.inspect record_start [FLOW.json] [--name NAME] [--window ID]
                                                  # a person's clicks and typing become a
       mix gpui.inspect record_stop               # flow, written as it grows (needs a
@@ -193,7 +195,8 @@ defmodule Mix.Tasks.Gpui.Inspect do
     slow_ms: :float,
     gc: :boolean,
     video: :boolean,
-    fps: :integer
+    fps: :integer,
+    keep_eval: :boolean
   ]
 
   @impl Mix.Task
@@ -400,7 +403,8 @@ defmodule Mix.Tasks.Gpui.Inspect do
       name: opts[:name],
       screenshots: opts[:screenshots],
       video: opts[:video],
-      fps: opts[:fps]
+      fps: opts[:fps],
+      keep_eval: opts[:keep_eval]
     }
 
   defp command_args("trace_start", [dir], opts),

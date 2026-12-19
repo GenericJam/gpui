@@ -315,6 +315,17 @@ defmodule GPUI.DevServer.Smoke do
 
   def notes(_result), do: []
 
+  @doc """
+  How reports name a flow: its name, with its file (relative to here) when the file is
+  named otherwise, so flows that share a name are told apart.
+  """
+  @spec label(result()) :: String.t()
+  def label(%{name: name, file: file}) do
+    if Path.basename(file, ".json") == name,
+      do: name,
+      else: "#{name} (#{Path.relative_to_cwd(file)})"
+  end
+
   @doc "`:ok`, or the failure lines of every flow that didn't pass."
   @spec verdict([result()]) :: :ok | {:error, [String.t()]}
   def verdict([]), do: {:error, ["no flow was run"]}
@@ -324,7 +335,7 @@ defmodule GPUI.DevServer.Smoke do
            result <- results,
            result.status != :passed,
            line <- failure_lines(result),
-           do: "#{result.name}: #{line}"
+           do: "#{label(result)}: #{line}"
          ) do
       [] -> :ok
       failures -> {:error, failures}
@@ -343,7 +354,7 @@ defmodule GPUI.DevServer.Smoke do
 
         job ++
           [
-            result.name,
+            label(result),
             to_string(result.status),
             steps_cell(result.status, report),
             to_string(result[:attempts] || 0),

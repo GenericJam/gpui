@@ -318,7 +318,7 @@ defmodule Mix.Tasks.Gpui.Smoke do
   # One message per flow, so parallel jobs' lines never interleave within one.
   defp print(%{status: :passed, report: report} = result, _attempt, _retries) do
     lines = [
-      "  ✓ #{job_tag(result)}#{result.name}  #{report["executed"]} steps, #{report["duration_ms"]} ms"
+      "  ✓ #{job_tag(result)}#{Smoke.label(result)}  #{report["executed"]} steps, #{report["duration_ms"]} ms"
     ]
 
     emit(Enum.join(lines ++ Enum.map(Smoke.notes(result), &("    " <> &1)), "\n"))
@@ -330,7 +330,8 @@ defmodule Mix.Tasks.Gpui.Smoke do
     trace = if result.trace, do: ["trace: #{Path.join(result.trace, "index.html")}"], else: []
 
     lines = [
-      "  ✗ #{job_tag(result)}#{result.name}#{tries}" | Enum.map(details ++ trace, &("    " <> &1))
+      "  ✗ #{job_tag(result)}#{Smoke.label(result)}#{tries}"
+      | Enum.map(details ++ trace, &("    " <> &1))
     ]
 
     emit(Enum.join(lines, "\n"))
@@ -365,7 +366,8 @@ defmodule Mix.Tasks.Gpui.Smoke do
 
   # Claims the app held up only when every flow's health was compared.
   defp passed_line(results) do
-    unchecked = for %{report: %{"health" => %{"checked" => false}}} = r <- results, do: r.name
+    unchecked =
+      for %{report: %{"health" => %{"checked" => false}}} = r <- results, do: Smoke.label(r)
 
     case unchecked do
       [] ->

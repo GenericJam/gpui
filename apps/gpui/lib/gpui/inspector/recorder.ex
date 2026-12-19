@@ -489,18 +489,31 @@ defmodule GPUI.Inspector.Recorder do
 
   @doc false
   # The steadiest target naming `element` alone in `model`: its id, its role and name, its
-  # text, or the nth of its role and name; nil when none does.
+  # text, or the nth of its role and name; nil when none does. An id that looks generated
+  # (`Locator.generated_id?/1`) differs on the next run, so anything else naming the
+  # element comes first and the id only when nothing does.
   @spec locator(map(), map() | nil) :: String.t() | map() | nil
   def locator(_model, nil), do: nil
 
   def locator(model, element) do
+    case stable_locator(model, element) do
+      nil -> if element.id != nil and only?(model, element.id, element), do: element.id
+      found -> found
+    end
+  end
+
+  @doc false
+  # As `locator/2`, but never a generated id: nil when only that names the element.
+  @spec stable_locator(map(), map()) :: String.t() | map() | nil
+  def stable_locator(model, element) do
     role_name =
       if element.role not in [nil, "text"] and element.name not in [nil, ""],
         do: %{"role" => element.role, "name" => element.name, "exact" => true}
 
     text = if is_binary(element[:text]), do: %{"text" => element.text, "exact" => true}
+    id = if not Locator.generated_id?(element.id), do: element.id
 
-    Enum.find([element.id, role_name, text], &(&1 != nil and only?(model, &1, element))) ||
+    Enum.find([id, role_name, text], &(&1 != nil and only?(model, &1, element))) ||
       nth(model, role_name || text, element)
   end
 

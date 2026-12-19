@@ -81,7 +81,8 @@ defmodule GPUI.Inspector do
       GPUI.Inspector.expect(runtime, "status", text: "Saved")
   """
 
-  alias GPUI.Inspector.{A11y, Announcements, Drawn, Locator, Model, Perf, PNG, Screenshot}
+  alias GPUI.Inspector.{A11y, Announcements, Drawn, Locator, Model, Perf, PNG, Recorder}
+  alias GPUI.Inspector.Screenshot
   alias GPUI.Runtime
 
   @settle_ms 60
@@ -2600,6 +2601,32 @@ defmodule GPUI.Inspector do
     do: Keyword.get_lazy(opts, :window, fn -> window(runtime, []).id end)
 
   defp bounds(element), do: Map.take(element, [:x, :y, :width, :height])
+
+  @doc false
+  # For a trace's flow: what names the element `target` names now without a generated id
+  # (its role and name, text, ... as `GPUI.Inspector.Recorder` picks), keeping the
+  # target's `position`; nil when `target` names nothing now or only the id names it.
+  @spec steady_target(GenServer.server(), target(), keyword()) :: String.t() | map() | nil
+  def steady_target(runtime, target, opts \\ []) do
+    model = model(runtime, window_id(runtime, opts))
+
+    with {:ok, element} <- Locator.one(model, Locator.parse(target)),
+         steady when steady != nil <- Recorder.stable_locator(model, element) do
+      case target do
+        %{"position" => position} -> steady |> steady_selector() |> Map.put("position", position)
+        _other -> steady
+      end
+    else
+      _none -> nil
+    end
+  rescue
+    ArgumentError -> nil
+  catch
+    :exit, _gone -> nil
+  end
+
+  defp steady_selector(id) when is_binary(id), do: %{"test_id" => id}
+  defp steady_selector(selector), do: selector
 
   # Waits until `target` passes `checks` (with `force: true`, until it exists) and returns
   # `{element | nil, point, model}`: the element, where to aim at it, and the window then.

@@ -1,7 +1,7 @@
 defmodule GPUI.Inspector.RecordingTest do
   use ExUnit.Case, async: true
 
-  alias GPUI.Inspector.Recording
+  alias GPUI.Inspector.{Recorder, Recording}
 
   # The macOS shape: cmd is the primary modifier.
   defp recording, do: Recording.new(primary: "cmd")
@@ -129,6 +129,53 @@ defmodule GPUI.Inspector.RecordingTest do
     test "a press on nothing is a click at the point; other windows are named" do
       steps = record(press(nil, {12.345, 7}, window: 2))
       assert steps == [%{"cmd" => "click", "args" => %{"target" => [12.3, 7], "window" => 2}}]
+    end
+
+    # As the recorder resolves presses against the window: an id the app generates differs
+    # on the next run, so the click is recorded by what else names the element alone.
+    test "a press on an element with a generated id records its role and name instead" do
+      button = fn index, id, name, x ->
+        %{
+          index: index,
+          order: index,
+          id: id,
+          role: "button",
+          name: name,
+          label: name,
+          text: nil,
+          tag: "div",
+          type: :div,
+          value: nil,
+          editable: false,
+          features: ["click"],
+          x: x,
+          y: 0.0,
+          width: 50.0,
+          height: 20.0,
+          clip: {0.0, 0.0, 400.0, 300.0}
+        }
+      end
+
+      model = %{
+        elements: [
+          button.(1, "draft-426aec762192fb0d1f0f8e089eedc504", "Discard draft", 0.0),
+          button.(2, "save", "Save", 100.0),
+          # Its role and name fit two: the first of those, which the next run has too.
+          button.(3, "drop-9f3c51d0e2a84b7c", "Drop", 200.0),
+          button.(4, nil, "Drop", 300.0)
+        ]
+      }
+
+      press = fn x ->
+        input = %{kind: "down", window_id: 1, x: x, y: 10.0, modifiers: [], button: "left"}
+        Recorder.resolve(model, Map.put(input, :clicks, 1), 1).target
+      end
+
+      assert press.(10.0) == %{"role" => "button", "name" => "Discard draft", "exact" => true}
+      assert press.(110.0) == "save"
+
+      assert press.(210.0) ==
+               %{"role" => "button", "name" => "Drop", "exact" => true, "nth" => 0}
     end
   end
 

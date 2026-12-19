@@ -29,7 +29,11 @@ defmodule GPUI.Inspector.Trace do
       PNG (development builds), shown next to the steps;
     * `index.html` — a viewer that needs no server and loads nothing from the network:
       open it in a browser;
-    * `flow.json` — the replayable steps that succeeded, as a `GPUI.Inspector.Flow`.
+    * `flow.json` — the replayable steps that succeeded, as a `GPUI.Inspector.Flow`
+      (`eval` steps too with `keep_eval: true`). A step aimed at an element by an id that
+      looks generated (it would differ on the next run) is written aimed at it by its role
+      and name, text, ... as they were when it ran; the summary's `notes` say so, and what
+      was left out.
 
   `index.html` and `flow.json` are written when the trace stops, also when the runtime
   or the process that started the trace goes away; `write_report/1` writes them again
@@ -40,8 +44,9 @@ defmodule GPUI.Inspector.Trace do
   or `error`, `verdict` (an action's `effect.verdict`, an assertion's pass),
   `duration_ms`, `screenshots` (`{"before": file, "after": file}` and a failed screenshot
   comparison's `expected`, `actual` and `diff`, or why there are none),
-  `aria_snapshot` (after the step), `logs` (warnings and errors logged meanwhile) and
-  `perf`: the frames each window drew during the step (`window`, `frames`, `avg_ms`,
+  `aria_snapshot` (after the step), `logs` (warnings and errors logged meanwhile),
+  `steady` (for a target by a generated id, `{arg: the target flow.json uses instead, or
+  null}`) and `perf`: the frames each window drew during the step (`window`, `frames`, `avg_ms`,
   `p95_ms`, `max_ms`, `slow`, see `GPUI.Inspector.Perf`) and `memory` (`beam_mb`, `rss_mb`
   and their growth during the step). The header line notes the recording `os_pid`, the
   end line the `video`.
@@ -68,7 +73,8 @@ defmodule GPUI.Inspector.Trace do
           files: [String.t()],
           index: Path.t(),
           flow: Path.t(),
-          video: Path.t() | nil
+          video: Path.t() | nil,
+          notes: [String.t()]
         }
 
   @doc "Where traces go unless told otherwise: `<user cache>/gpui/traces`."
@@ -86,7 +92,9 @@ defmodule GPUI.Inspector.Trace do
       continuously, `fps` frames a second for at most `max_s` seconds, into `video.png`
       when the trace stops (frames that don't change are not repeated; frames go to disk
       as they are captured);
-    * `:app` — the application's name for the viewer.
+    * `:app` — the application's name for the viewer;
+    * `:keep_eval` — keep the `eval` steps that succeeded in `flow.json` (default
+      `false`: they are left out, and the summary's `notes` count them).
 
   The trace stops by itself, writing its report, when `runtime` or the calling process
   exits.
@@ -132,6 +140,8 @@ defmodule GPUI.Inspector.Trace do
     window = args["window"]
     mark = Log.mark()
     time = DateTime.utc_now()
+    # Before the step: an action may remove the element its generated id names.
+    steady = steady_targets(step.runtime, cmd, args)
     {before, step} = if captured?, do: shoot(step, window, "before"), else: {nil, step}
     perf_before = perf_snapshot(step.runtime)
     started = System.monotonic_time(:microsecond)
@@ -162,6 +172,7 @@ defmodule GPUI.Inspector.Trace do
         logs: Enum.map(Log.since(mark, :warning), &Map.take(&1, [:time, :level, :message]))
       }
       |> then(&if(perf, do: Map.put(&1, :perf, perf), else: &1))
+      |> then(&if(steady == %{}, do: &1, else: Map.put(&1, :steady, steady)))
       |> Map.merge(outcome_fields(cmd, outcome, stacktrace, step))
       |> Map.merge(
         capture_fields(captured?, step, window, {before, after_shot}, compared(step, results))
@@ -178,6 +189,21 @@ defmodule GPUI.Inspector.Trace do
     case outcome do
       {:ok, result} -> result
       {kind, reason} -> :erlang.raise(kind, reason, stacktrace)
+    end
+  end
+
+  # For each of a replayable step's targets naming an element by a generated id: what
+  # names that element without it now, or nil.
+  defp steady_targets(runtime, cmd, args) do
+    if Flow.replayable?(cmd, args) do
+      opts = if args["window"], do: [window: args["window"]], else: []
+
+      Map.new(
+        Flow.generated_targets(args),
+        &{&1, Inspector.steady_target(runtime, args[&1], opts)}
+      )
+    else
+      %{}
     end
   end
 
@@ -201,7 +227,7 @@ defmodule GPUI.Inspector.Trace do
   """
   @spec summary(Path.t()) :: {:ok, summary()} | {:error, String.t()}
   def summary(dir) do
-    with {:ok, %{steps: steps}} <- read(dir) do
+    with {:ok, %{steps: steps, trace: header}} <- read(dir) do
       video = File.regular?(Path.join(dir, "video.png"))
 
       shots =
@@ -222,7 +248,8 @@ defmodule GPUI.Inspector.Trace do
              if(video, do: ["video.png"], else: []),
          index: Path.join(dir, "index.html"),
          flow: Path.join(dir, "flow.json"),
-         video: video && Path.join(dir, "video.png")
+         video: video && Path.join(dir, "video.png"),
+         notes: Flow.notes(steps, flow_opts(header))
        }}
     end
   end
@@ -263,7 +290,11 @@ defmodule GPUI.Inspector.Trace do
       flow = Path.join(dir, "flow.json")
       trace = end_with_left_video(trace, dir)
       File.write!(index, Viewer.render(trace))
-      Flow.write!(flow, Flow.from_steps(trace.steps, flow_name(dir, trace.trace)))
+
+      flow_steps =
+        Flow.from_steps(trace.steps, flow_name(dir, trace.trace), flow_opts(trace.trace))
+
+      Flow.write!(flow, flow_steps)
       {:ok, %{index: index, flow: flow}}
     end
   end
@@ -303,6 +334,8 @@ defmodule GPUI.Inspector.Trace do
 
   defp flow_name(dir, header), do: header["name"] || Path.basename(dir)
 
+  defp flow_opts(header), do: [keep_eval: header["keep_eval"] == true]
+
   ## The recorder
 
   @impl GenServer
@@ -329,7 +362,8 @@ defmodule GPUI.Inspector.Trace do
         os: :os.type() |> Tuple.to_list() |> Enum.map_join("/", &to_string/1),
         os_pid: System.pid(),
         screenshots: capture == :on,
-        video: video_opts && Video.settings(video_opts)
+        video: video_opts && Video.settings(video_opts),
+        keep_eval: Keyword.get(opts, :keep_eval, false) == true
       }
 
       append!(dir, header)

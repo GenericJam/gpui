@@ -161,5 +161,19 @@ defmodule GPUI.DevServer.SmokeTest do
       assert single =~ ~r/^flow\s+status/
       assert {:error, ["edit: not run (--fail-fast)"]} = Smoke.verdict(results)
     end
+
+    test "flows that share a name are told apart by their files" do
+      results = [
+        %{name: "save", file: "smoke/save.json", status: :passed, attempts: 1, report: %{}},
+        %{name: "save", file: "smoke/save_copy.json", status: :not_run}
+      ]
+
+      [_header, first, copy] = Smoke.summary_lines(results)
+      assert first =~ ~r/^save\s+passed/
+      assert copy =~ ~r/^save \(smoke\/save_copy.json\)\s+not_run/
+
+      assert {:error, ["save (smoke/save_copy.json): not run (--fail-fast)"]} =
+               Smoke.verdict(results)
+    end
   end
 end
