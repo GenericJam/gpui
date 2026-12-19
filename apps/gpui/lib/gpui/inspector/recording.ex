@@ -405,20 +405,24 @@ defmodule GPUI.Inspector.Recording do
         state |> put_down(last.key, last.press) |> repeat(key)
 
       # Right after the key step written last (a mouse button may be down).
-      %{open: %{}, pending: pending, steps: [%{"cmd" => "press", "args" => newest} | earlier]}
-      when pending == nil or pending.kind == :press ->
-        if Map.drop(newest, ~w(held repeat)) == args and
-             Map.get(newest, "repeat", 0) <
-               Inspector.max_key_repeats(Map.has_key?(newest, "held")),
-           do: %{
-             state
-             | steps: [step("press", Map.update(newest, "repeat", 1, &(&1 + 1))) | earlier]
-           },
-           else: held_repeats(state, key, args)
+      %{open: %{}, pending: pending, steps: [%{"cmd" => "press", "args" => newest} | earlier]} ->
+        if (is_nil(pending) or match?(%{kind: :press}, pending)) and one_more?(newest, args),
+          do: %{
+            state
+            | steps: [step("press", Map.update(newest, "repeat", 1, &(&1 + 1))) | earlier]
+          },
+          else: state |> flush() |> held_repeats(key, args)
 
       _other ->
         state |> flush() |> held_repeats(key, args)
     end
+  end
+
+  # The newest step takes one more repeat: the same keystroke in the same window, and it
+  # holds the key for less than one press can.
+  defp one_more?(newest, args) do
+    Map.drop(newest, ~w(held repeat)) == args and
+      Map.get(newest, "repeat", 0) < Inspector.max_key_repeats(Map.has_key?(newest, "held"))
   end
 
   defp held_repeats(state, key, args) do
