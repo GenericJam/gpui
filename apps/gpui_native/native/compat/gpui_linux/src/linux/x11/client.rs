@@ -1037,7 +1037,8 @@ impl X11Client {
                 reset_all_pointer_device_scroll_positions(&mut state.pointer_device_states);
                 state.keyboard_focused_window = None;
                 // GPUI-ELIXIR PATCH: keys released while another window has the focus send
-                // this one no release.
+                // this one no release; the KeymapNotify after the next FocusIn says which
+                // keys are down then.
                 state.held_keys.clear();
                 if let Some(compose_state) = state.compose_state.as_mut() {
                     compose_state.reset();
@@ -1047,6 +1048,14 @@ impl X11Client {
                 drop(state);
                 self.reset_ime();
                 window.handle_ime_delete();
+            }
+            // GPUI-ELIXIR PATCH: the keys down, which the server sends right after a FocusIn
+            // (and a pointer entry), in order with the key events. A key already down as a
+            // window gets the focus is held: its next auto-repeat isn't a new press.
+            Event::KeymapNotify(event) => {
+                let mut state = self.0.borrow_mut();
+                state.held_keys.clear();
+                state.held_keys.extend(keymap_keycodes(&event.keys));
             }
             Event::XkbNewKeyboardNotify(_) | Event::XkbMapNotify(_) => {
                 let mut state = self.0.borrow_mut();
@@ -2877,6 +2886,18 @@ fn is_auto_repeat_release(
         && press.time.saturating_sub(release.time) <= 20
 }
 
+// GPUI-ELIXIR PATCH: the keycodes a KeymapNotify says are down: bit `n` of byte `i` is
+// keycode `8 * (i + 1) + n` (the event leaves out keycodes 0-7, which no key has).
+fn keymap_keycodes(keys: &[u8; 31]) -> impl Iterator<Item = xproto::Keycode> + '_ {
+    (1u8..=31)
+        .zip(keys.iter().copied())
+        .flat_map(|(byte, bits)| {
+            (0u8..8)
+                .filter(move |bit| bits & (1 << bit) != 0)
+                .map(move |bit| byte * 8 + bit)
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2895,6 +2916,16 @@ mod tests {
         assert!(!is_auto_repeat_release(true, &release, &press));
         assert!(!is_auto_repeat_release(false, &release, &key(65, 1_021)));
         assert!(!is_auto_repeat_release(false, &release, &key(66, 1_005)));
+    }
+
+    // GPUI-ELIXIR PATCH: see `keymap_keycodes`.
+    #[test]
+    fn a_keymap_notify_lists_keycodes_from_8() {
+        let mut keys = [0u8; 31];
+        keys[0] = 0b0000_0001;
+        keys[7] = 0b0000_0010;
+        keys[30] = 0b1000_0000;
+        assert_eq!(keymap_keycodes(&keys).collect::<Vec<_>>(), vec![8, 65, 255]);
     }
 
     fn test_keymap(layouts: &str) -> xkbc::Keymap {

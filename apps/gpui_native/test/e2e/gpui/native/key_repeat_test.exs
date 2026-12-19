@@ -106,6 +106,25 @@ defmodule GPUI.Native.KeyRepeatE2ETest do
     assert_receive {:command, "scan", nil}, 3_000
   end
 
+  # Focus leaving and coming back while the key stays down: the window heard no release,
+  # so the key is still held, and its next repeat is a repeat, not a new press.
+  @tag skip: not match?({:unix, :linux}, :os.type()) && "X11 key auto-repeat"
+  test "a key held across a focus change keeps repeating as held", %{desktop: desktop} do
+    %{first: first, second: second} = start_two_windows!(desktop)
+    Desktop.focus!(desktop, first)
+
+    Desktop.keys!(desktop, down: "Right")
+    assert_receive {:command, "next_page", nil}, 3_000
+    Desktop.focus!(desktop, second)
+    Desktop.focus!(desktop, first)
+    # Past the X server's repeat delay (660 ms by default), repeats in the first window.
+    Process.sleep(1_500)
+    Desktop.keys!(desktop, up: "Right")
+
+    assert_receive {:command, "next_page", %{repeat: true}}, 3_000
+    refute_receive {:command, "next_page", nil}, 500
+  end
+
   # A shortcut closes its window while its key is down; the key comes up with no window
   # of the app focused, so the app never hears that release. The next press, in the
   # other window, is a press.

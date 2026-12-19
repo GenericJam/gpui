@@ -529,7 +529,10 @@ impl X11WindowState {
                     | xproto::EventMask::KEY_PRESS
                     | xproto::EventMask::KEY_RELEASE
                     | xproto::EventMask::PROPERTY_CHANGE
-                    | xproto::EventMask::VISIBILITY_CHANGE,
+                    | xproto::EventMask::VISIBILITY_CHANGE
+                    // GPUI-ELIXIR PATCH: KeymapNotify, the keys down, after each FocusIn
+                    // (see `held_keys` in client.rs).
+                    | xproto::EventMask::KEYMAP_STATE,
             );
 
         let mut bounds = params.bounds.to_device_pixels(scale_factor);
