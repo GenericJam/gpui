@@ -3,6 +3,7 @@ use crate::{gpui, ElementRenderContext, TooltipComponentNode, TooltipTriggerComp
 
 #[cfg(feature = "components")]
 pub(crate) fn render_tooltip(
+    element_id: usize,
     node: TooltipComponentNode,
     context: &mut ElementRenderContext<'_, '_>,
 ) -> gpui::AnyElement {
@@ -18,7 +19,11 @@ pub(crate) fn render_tooltip(
     let tooltip_text = text.clone();
     let mut element = crate::apply_generated_render_styles(gpui::div(), node.style)
         .id(node.id)
-        .child(render_tooltip_trigger(trigger, context));
+        .child({
+            // Its one child, the trigger, whose children it renders.
+            context.enter(element_id + 1);
+            render_tooltip_trigger(trigger, context)
+        });
     element = if node.hoverable {
         element.hoverable_tooltip(move |window, cx| {
             Tooltip::new(tooltip_text.clone()).build(window, cx)
@@ -39,6 +44,7 @@ pub(crate) fn render_tooltip(
 
 #[cfg(not(feature = "components"))]
 pub(crate) fn render_tooltip(
+    _element_id: usize,
     node: TooltipComponentNode,
     context: &mut ElementRenderContext<'_, '_>,
 ) -> gpui::AnyElement {

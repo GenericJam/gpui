@@ -2355,6 +2355,7 @@ fn inject_gpui_input(
         return Err("unknown_window".to_string());
     };
     let runtime = window.runtime.clone();
+    let view = window.view.clone();
     let handle: gpui::AnyWindowHandle = window.handle.into();
     let window_id = handle.window_id();
     let result = handle
@@ -2409,6 +2410,16 @@ fn inject_gpui_input(
                         focus.focus(native_window, cx);
                     }
                     InjectedAction::Blur => native_window.blur(cx),
+                    // The collection scrolls when it next renders.
+                    InjectedAction::Reveal {
+                        collection,
+                        position,
+                    } => {
+                        runtime
+                            .inspector
+                            .request_reveal(key.1, collection, position);
+                        view.update(cx, |_root, cx| cx.notify());
+                    }
                 }
             }
             Ok(())

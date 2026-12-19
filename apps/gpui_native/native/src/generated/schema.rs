@@ -4582,7 +4582,7 @@ pub(crate) fn render_generated_component_node(
             element::component::display::render_progress(node, context)
         }
         ElementNode::PopoverComponent(node) => {
-            element::component::overlay::render(node, context)
+            element::component::overlay::render(element_id, node, context)
         }
         ElementNode::PopoverTriggerComponent(node) => {
             element::component::overlay::render_trigger(node, context)
@@ -4591,13 +4591,17 @@ pub(crate) fn render_generated_component_node(
             element::component::overlay::render_content(node, context)
         }
         ElementNode::TooltipComponent(node) => {
-            element::component::overlay::tooltip::render_tooltip(node, context)
+            element::component::overlay::tooltip::render_tooltip(
+                element_id,
+                node,
+                context,
+            )
         }
         ElementNode::TooltipTriggerComponent(node) => {
             element::component::overlay::tooltip::render_tooltip_trigger(node, context)
         }
         ElementNode::DialogComponent(node) => {
-            element::component::overlay::dialog::render_dialog(node, context)
+            element::component::overlay::dialog::render_dialog(element_id, node, context)
         }
         ElementNode::DialogTriggerComponent(node) => {
             element::component::overlay::dialog::render_dialog_trigger(node, context)
@@ -4606,7 +4610,7 @@ pub(crate) fn render_generated_component_node(
             element::component::overlay::dialog::render_dialog_content(node, context)
         }
         ElementNode::DropdownMenuComponent(node) => {
-            element::component::overlay::dropdown::render(node, context)
+            element::component::overlay::dropdown::render(element_id, node, context)
         }
         ElementNode::DropdownMenuTriggerComponent(node) => {
             element::component::overlay::render_dropdown_menu_trigger(node, context)
@@ -4633,19 +4637,19 @@ pub(crate) fn render_generated_component_node(
             element::component::radio::render(node, context)
         }
         ElementNode::AccordionComponent(node) => {
-            element::component::accordion::render(node, context)
+            element::component::accordion::render(element_id, node, context)
         }
         ElementNode::AccordionItemComponent(node) => {
             element::component::accordion::render_item(node, context)
         }
         ElementNode::VirtualListComponent(node) => {
-            element::component::virtual_list::render(node, context)
+            element::component::virtual_list::render(element_id, node, context)
         }
         ElementNode::VirtualListItemComponent(node) => {
             element::component::virtual_list::render_item(node, context)
         }
         ElementNode::VirtualCollectionComponent(node) => {
-            element::component::virtual_collection::render(node, context)
+            element::component::virtual_collection::render(element_id, node, context)
         }
         ElementNode::VirtualItemComponent(node) => {
             element::component::virtual_collection::render_item(node, context)
@@ -4654,7 +4658,7 @@ pub(crate) fn render_generated_component_node(
             element::component::rich_text::render(node, context)
         }
         ElementNode::DataTableComponent(node) => {
-            element::component::data_table::render(node, context)
+            element::component::data_table::render(element_id, node, context)
         }
         ElementNode::TableColumnComponent(node) => {
             element::component::data_table::render_column(node, context)
@@ -4663,7 +4667,7 @@ pub(crate) fn render_generated_component_node(
             element::component::data_table::render_row(node, context)
         }
         ElementNode::TreeComponent(node) => {
-            element::component::tree::render(node, context)
+            element::component::tree::render(element_id, node, context)
         }
         ElementNode::TreeItemComponent(node) => {
             element::component::tree::render_item(node, context)
@@ -4675,7 +4679,11 @@ pub(crate) fn render_generated_component_node(
             element::component::code_viewer::render_line(node, context)
         }
         ElementNode::SidebarComponent(node) => {
-            element::component::shell::render_sidebar_component(node, context)
+            element::component::shell::render_sidebar_component(
+                element_id,
+                node,
+                context,
+            )
         }
         ElementNode::SidebarHeaderComponent(node) => {
             element::component::shell::render_sidebar_header_component(node, context)
@@ -4687,10 +4695,18 @@ pub(crate) fn render_generated_component_node(
             element::component::shell::render_sidebar_menu_component(node, context)
         }
         ElementNode::SidebarItemComponent(node) => {
-            element::component::shell::render_sidebar_item_component(node, context)
+            element::component::shell::render_sidebar_item_component(
+                element_id,
+                node,
+                context,
+            )
         }
         ElementNode::StatusBarComponent(node) => {
-            element::component::shell::render_status_bar_component(node, context)
+            element::component::shell::render_status_bar_component(
+                element_id,
+                node,
+                context,
+            )
         }
         ElementNode::StatusItemComponent(node) => {
             element::component::shell::render_status_item_component(node, context)

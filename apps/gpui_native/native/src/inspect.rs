@@ -70,13 +70,46 @@ pub(crate) struct InspectElement {
     pub(crate) interaction: Vec<String>,
 }
 
-/// A scroll container's handle, read when it is recorded: its bounds are the handle's
-/// (the container's own are recorded inside its scrolled content and move with it).
+/// What scrolls a scrollable element, read when it is recorded.
 #[derive(Clone)]
-pub(crate) struct InspectScroll {
-    pub(crate) handle: gpui::ScrollHandle,
-    /// The scrollbar's gutter this frame, in window points (0 without one).
-    pub(crate) gutter: f32,
+pub(crate) enum InspectScroll {
+    /// A scroll container's (or a uniform list's) handle: its bounds are the handle's (the
+    /// container's own are recorded inside its scrolled content and move with it).
+    Handle {
+        handle: gpui::ScrollHandle,
+        /// The scrollbar's gutter this frame, in window points (0 without one).
+        gutter: f32,
+    },
+    /// A virtual collection's list (`UI.virtual_collection`): its bounds are the list's
+    /// viewport, once it has been laid out.
+    #[cfg_attr(not(feature = "components"), allow(dead_code))]
+    List(gpui::ListState),
+    /// A data table's rows (a uniform list's handle) and columns, which scroll sideways on
+    /// their own: its bounds are the rows' view.
+    #[cfg_attr(not(feature = "components"), allow(dead_code))]
+    Grid {
+        rows: gpui::ScrollHandle,
+        columns: gpui::ScrollHandle,
+    },
+}
+
+impl InspectScroll {
+    /// The scrolled view's bounds; a list's are `bounds` (the element's own) until the list
+    /// has been laid out.
+    fn view(&self, bounds: gpui::Bounds<gpui::Pixels>) -> gpui::Bounds<gpui::Pixels> {
+        match self {
+            Self::Handle { handle, .. } => handle.bounds(),
+            Self::Grid { rows, .. } => rows.bounds(),
+            Self::List(list) => {
+                let view = list.viewport_bounds();
+                if view.size.width > gpui::px(0.0) && view.size.height > gpui::px(0.0) {
+                    view
+                } else {
+                    bounds
+                }
+            }
+        }
+    }
 }
 
 /// What an element contributes to the layout, besides its bounds.
@@ -227,6 +260,9 @@ pub(crate) type LayerKey = (u64, u8);
 pub(crate) struct Inspector {
     enabled: AtomicBool,
     layers: Mutex<HashMap<LayerKey, WindowLayout>>,
+    /// Items to scroll into view, by window and lazy collection id: the item's position
+    /// among the collection's items (`request_reveal`).
+    reveals: Mutex<HashMap<(u64, String), usize>>,
 }
 
 /// A published layout: the frame number, the window's content size in points, its
@@ -250,7 +286,28 @@ impl Inspector {
         Self {
             enabled: AtomicBool::new(enabled),
             layers: Mutex::new(HashMap::new()),
+            reveals: Mutex::new(HashMap::new()),
         }
+    }
+
+    /// Asks the lazy collection `collection` of `window_id` (a virtual list) to scroll its
+    /// item at `position` among its items to the top of its view when it next renders: an
+    /// item it doesn't draw, which the wheel would take many turns to reach while the
+    /// list measures the items it passes.
+    pub(crate) fn request_reveal(&self, window_id: u64, collection: String, position: usize) {
+        if let Ok(mut reveals) = self.reveals.lock() {
+            reveals.insert((window_id, collection), position);
+        }
+    }
+
+    /// The item position `request_reveal` asked `collection` to scroll to, once.
+    #[cfg_attr(not(feature = "components"), allow(dead_code))]
+    pub(crate) fn take_reveal(&self, window_id: u64, collection: &str) -> Option<usize> {
+        let mut reveals = self.reveals.lock().ok()?;
+        if reveals.is_empty() {
+            return None;
+        }
+        reveals.remove(&(window_id, collection.to_string()))
     }
 
     pub(crate) fn enabled(&self) -> bool {
@@ -431,6 +488,9 @@ impl Inspector {
         if let Ok(mut layers) = self.layers.lock() {
             layers.retain(|(id, _layer), _layout| *id != window_id);
         }
+        if let Ok(mut reveals) = self.reveals.lock() {
+            reveals.retain(|(id, _collection), _position| *id != window_id);
+        }
     }
 
     /// A dialog closed: its content is no longer on screen.
@@ -575,7 +635,7 @@ fn observe(
         _ => false,
     };
     let (bounds, scroll, scrollbar) = match &meta.scroll {
-        Some(InspectScroll { handle, gutter }) => {
+        Some(InspectScroll::Handle { handle, gutter }) => {
             let view = handle.bounds();
             let (offset, max) = crate::element::scroll::position(handle);
             let offset_x = -f32::from(handle.offset().x);
@@ -599,6 +659,28 @@ fn observe(
                 max as f64,
             ];
             (view, Some(scroll), thumb)
+        }
+        Some(InspectScroll::Grid { rows, columns }) => {
+            // The rows scroll down, the columns sideways; no scrollbar of its own here.
+            let (offset, max) = crate::element::scroll::position(rows);
+            let offset_x = -f32::from(columns.offset().x);
+            let max_x = f32::from(columns.max_offset().x);
+            let positive = |value: f32| if value > 0.0 { value as f64 } else { 0.0 };
+            let scroll = vec![
+                positive(offset_x),
+                offset as f64,
+                positive(max_x),
+                max as f64,
+            ];
+            (rows.bounds(), Some(scroll), None)
+        }
+        Some(view @ InspectScroll::List(list)) => {
+            // It scrolls vertically only and draws no scrollbar.
+            let offset = -f32::from(list.scroll_px_offset_for_scrollbar().y);
+            let max = f32::from(list.max_offset_for_scrollbar().y);
+            let positive = |value: f32| if value > 0.0 { value as f64 } else { 0.0 };
+            let scroll = vec![0.0, positive(offset), 0.0, positive(max)];
+            (view.view(bounds), Some(scroll), None)
         }
         None => (bounds, None, None),
     };
@@ -649,7 +731,7 @@ pub(crate) fn interaction_observer(
             let bounds = meta
                 .scroll
                 .as_ref()
-                .map_or(bounds, |scroll| scroll.handle.bounds());
+                .map_or(bounds, |scroll| scroll.view(bounds));
             window.insert_hitbox(bounds, gpui::HitboxBehavior::Normal)
         },
         move |_bounds, hitbox, window, cx| {
@@ -817,14 +899,16 @@ pub(crate) struct InjectedInput {
     pub(crate) y: f64,
     pub(crate) button: String,
     pub(crate) modifiers: Vec<String>,
-    /// A keystroke (`key`), the text to type (`text`), the id to focus (`focus`) or a
-    /// pinch's phase (`pinch`: `start`, `move`, `end` or `cancel`).
+    /// A keystroke (`key`), the text to type (`text`), the id to focus (`focus`), the lazy
+    /// collection to scroll (`reveal`) or a pinch's phase (`pinch`: `start`, `move`, `end`
+    /// or `cancel`).
     pub(crate) key: String,
     /// A wheel turn in points; a pinch step's magnification in `delta_x` (0.1 enlarges
     /// by a tenth, -0.1 shrinks by a tenth), as the platform reports a trackpad pinch.
     pub(crate) delta_x: f64,
     pub(crate) delta_y: f64,
-    /// A press or release's click count: 2 is the second click of a double click.
+    /// A press or release's click count: 2 is the second click of a double click. For
+    /// `reveal`, the item's position among the collection's items.
     pub(crate) clicks: usize,
     /// The files a file drag from outside the app carries (`file_enter`).
     pub(crate) paths: Vec<String>,
@@ -846,6 +930,11 @@ pub(crate) enum InjectedAction {
     Activate,
     Focus(String),
     Blur,
+    /// Scroll a lazy collection to an item (`Inspector::request_reveal`).
+    Reveal {
+        collection: String,
+        position: usize,
+    },
 }
 
 fn mouse_button(name: &str) -> Option<gpui::MouseButton> {
@@ -965,6 +1054,11 @@ pub(crate) fn platform_inputs(input: &InjectedInput) -> Result<Vec<InjectedActio
         "activate" => Ok(vec![InjectedAction::Activate]),
         "focus" if input.key.is_empty() => Err("focus needs an element id".to_string()),
         "focus" => Ok(vec![InjectedAction::Focus(input.key.clone())]),
+        "reveal" if input.key.is_empty() => Err("reveal needs a collection id".to_string()),
+        "reveal" => Ok(vec![InjectedAction::Reveal {
+            collection: input.key.clone(),
+            position: input.clicks,
+        }]),
         "blur" => Ok(vec![InjectedAction::Blur]),
         "file_enter" if input.paths.is_empty() => Err("a file drag needs paths".to_string()),
         "file_enter" => Ok(vec![Platform(gpui::PlatformInput::FileDrop(

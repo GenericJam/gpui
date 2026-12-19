@@ -11,6 +11,7 @@ use crate::{
 
 #[cfg(feature = "components")]
 pub(crate) fn render_dialog(
+    element_id: usize,
     node: DialogComponentNode,
     context: &mut ElementRenderContext<'_, '_>,
 ) -> gpui::AnyElement {
@@ -24,6 +25,10 @@ pub(crate) fn render_dialog(
     };
     use gpui_component::WindowExt;
 
+    // The content is a root of its own (the dialog layer), numbered from its node.
+    let trigger_at = super::slot_position(element_id, &node.children, |child| {
+        matches!(child, crate::ElementNode::DialogTriggerComponent(_))
+    });
     let (trigger, content) = match dialog_slots(node.children) {
         Some(slots) => slots,
         None => return invalid_slots(),
@@ -308,7 +313,10 @@ pub(crate) fn render_dialog(
                     );
                     cx.stop_propagation();
                 })
-                .child(render_dialog_trigger(trigger, context)),
+                .child({
+                    context.enter(trigger_at);
+                    render_dialog_trigger(trigger, context)
+                }),
         );
     }
 
@@ -352,6 +360,7 @@ mod tests {
 
 #[cfg(not(feature = "components"))]
 pub(crate) fn render_dialog(
+    _element_id: usize,
     node: DialogComponentNode,
     context: &mut ElementRenderContext<'_, '_>,
 ) -> gpui::AnyElement {

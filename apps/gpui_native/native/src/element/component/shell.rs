@@ -26,6 +26,8 @@ fn render_children(
 struct AccessibleSidebarItem {
     visual: gpui_component::sidebar::SidebarMenuItem,
     id: String,
+    /// The item's tree position.
+    index: usize,
     label: String,
     active: bool,
     disabled: bool,
@@ -58,6 +60,22 @@ impl gpui_component::sidebar::SidebarItem for AccessibleSidebarItem {
         use gpui::{InteractiveElement, IntoElement, ParentElement};
 
         let visual = self.visual.render(id, window, cx).into_any_element();
+        // gpui-component draws the item: it records itself where its node stands.
+        let observer = self.runtime.inspector.enabled().then(|| {
+            let meta = crate::inspect::InspectMeta {
+                id: Some(self.id.clone()),
+                features: if self.event.is_some() && !self.disabled {
+                    vec!["click".to_string(), "focus".to_string()]
+                } else {
+                    Vec::new()
+                },
+                role: Some("button".to_string()),
+                label: Some(self.label.clone()),
+                focus: Some(self.focus.clone()),
+                ..crate::inspect::InspectMeta::leaf(self.index, "ui_sidebar_item", None, None)
+            };
+            crate::inspect::element_observer(meta, self.runtime.clone(), self.window_id)
+        });
         let accessibility = crate::AccessibilitySemantics {
             role: Some(crate::AccessibilityRole::Button),
             label: Some(self.label),
@@ -67,6 +85,7 @@ impl gpui_component::sidebar::SidebarItem for AccessibleSidebarItem {
         };
         let wrapper = gpui::div()
             .id(format!("{}-accessible", self.id))
+            .children(observer)
             .child(visual);
 
         match self.event {
@@ -87,6 +106,7 @@ impl gpui_component::sidebar::SidebarItem for AccessibleSidebarItem {
 #[cfg(feature = "components")]
 fn sidebar_item(
     node: SidebarItemComponentNode,
+    index: usize,
     context: &ElementRenderContext<'_, '_>,
 ) -> AccessibleSidebarItem {
     use gpui_component::sidebar::SidebarMenuItem;
@@ -109,6 +129,7 @@ fn sidebar_item(
     AccessibleSidebarItem {
         visual,
         id: node.id,
+        index,
         label,
         active: node.active,
         disabled: node.disabled,
@@ -164,12 +185,18 @@ impl gpui_component::sidebar::SidebarItem for AccessibleSidebarMenu {
 #[cfg(feature = "components")]
 fn sidebar_menu(
     node: SidebarMenuComponentNode,
+    index: usize,
     context: &ElementRenderContext<'_, '_>,
 ) -> AccessibleSidebarMenu {
-    let items = node.children.into_iter().filter_map(|child| match child {
-        ElementNode::SidebarItemComponent(item) => Some(sidebar_item(item, context)),
-        _ => None,
-    });
+    let positions = crate::element::child_positions(index, &node.children);
+    let items = node
+        .children
+        .into_iter()
+        .zip(positions)
+        .filter_map(|(child, index)| match child {
+            ElementNode::SidebarItemComponent(item) => Some(sidebar_item(item, index, context)),
+            _ => None,
+        });
 
     AccessibleSidebarMenu {
         items: items.collect(),
@@ -179,20 +206,27 @@ fn sidebar_menu(
 #[cfg(feature = "components")]
 fn sidebar_group(
     node: SidebarGroupComponentNode,
+    index: usize,
     context: &ElementRenderContext<'_, '_>,
 ) -> gpui_component::sidebar::SidebarGroup<AccessibleSidebarMenu> {
     use gpui_component::sidebar::SidebarGroup;
 
-    let menus = node.children.into_iter().filter_map(|child| match child {
-        ElementNode::SidebarMenuComponent(menu) => Some(sidebar_menu(menu, context)),
-        _ => None,
-    });
+    let positions = crate::element::child_positions(index, &node.children);
+    let menus = node
+        .children
+        .into_iter()
+        .zip(positions)
+        .filter_map(|(child, index)| match child {
+            ElementNode::SidebarMenuComponent(menu) => Some(sidebar_menu(menu, index, context)),
+            _ => None,
+        });
 
     SidebarGroup::<AccessibleSidebarMenu>::new(node.label).children(menus)
 }
 
 #[cfg(feature = "components")]
 pub(crate) fn render_sidebar_component(
+    element_id: usize,
     node: SidebarComponentNode,
     context: &mut ElementRenderContext<'_, '_>,
 ) -> gpui::AnyElement {
@@ -210,17 +244,23 @@ pub(crate) fn render_sidebar_component(
         _ => SidebarCollapsible::None,
     };
 
+    // The header, groups, menus and items are drawn as gpui-component's: numbered from
+    // where they stand.
+    let positions = crate::element::child_positions(element_id, &node.children);
     let mut header = None;
     let mut groups: Vec<SidebarGroup<AccessibleSidebarMenu>> = Vec::new();
-    for child in node.children {
+    for (child, index) in node.children.into_iter().zip(positions) {
         match child {
             ElementNode::SidebarHeaderComponent(header_node) => {
+                context.enter(index);
                 header = Some(
                     gpui_component::sidebar::SidebarHeader::new()
                         .children(render_children(header_node.children, context)),
                 );
             }
-            ElementNode::SidebarGroupComponent(group) => groups.push(sidebar_group(group, context)),
+            ElementNode::SidebarGroupComponent(group) => {
+                groups.push(sidebar_group(group, index, context))
+            }
             _ => {}
         }
     }
@@ -288,30 +328,35 @@ pub(crate) fn render_sidebar_menu_component(
 
 #[cfg(feature = "components")]
 pub(crate) fn render_sidebar_item_component(
+    element_id: usize,
     node: SidebarItemComponentNode,
     context: &mut ElementRenderContext<'_, '_>,
 ) -> gpui::AnyElement {
     use gpui::IntoElement;
     use gpui_component::sidebar::SidebarItem;
 
-    sidebar_item(node, context)
+    sidebar_item(node, element_id, context)
         .render("standalone-sidebar-item", context.window, context.cx)
         .into_any_element()
 }
 
 #[cfg(feature = "components")]
 pub(crate) fn render_status_bar_component(
+    element_id: usize,
     node: StatusBarComponentNode,
     context: &mut ElementRenderContext<'_, '_>,
 ) -> gpui::AnyElement {
     use gpui::IntoElement;
     use gpui_component::status_bar::StatusBar;
 
+    // Its items are rendered here, each numbered from where it stands.
+    let positions = crate::element::child_positions(element_id, &node.children);
     let mut bar = StatusBar::new();
-    for child in node.children {
+    for (child, index) in node.children.into_iter().zip(positions) {
         match child {
             ElementNode::StatusItemComponent(item) => {
                 let side = item.side.clone();
+                context.enter(index);
                 let element = render_status_item_component(item, context);
                 match side.as_deref() {
                     Some("left") => bar = bar.left(element),
@@ -319,7 +364,7 @@ pub(crate) fn render_status_bar_component(
                     _ => bar = gpui::ParentElement::child(bar, element),
                 }
             }
-            child => bar = gpui::ParentElement::child(bar, child.render(context)),
+            child => bar = gpui::ParentElement::child(bar, context.render_at(index, child)),
         }
     }
 

@@ -20,6 +20,8 @@ pub(crate) type ComponentVirtualList = super::uniform_collection::ComponentUnifo
 #[derive(Clone, Debug)]
 struct VirtualItem {
     id: String,
+    /// The item's tree position (`crate::element::child_positions`).
+    index: usize,
     disabled: bool,
     style: crate::StyleAttrs,
     children: Vec<ElementNode>,
@@ -37,10 +39,13 @@ struct VisibleList {
     change_event: Option<String>,
     range_event: Option<String>,
     item_height: f32,
+    /// The layer and tree generation the list was rendered in (`crate::inspect::in_layer`).
+    layer: (u8, u64),
 }
 
 #[cfg(feature = "components")]
 pub(crate) fn render(
+    element_id: usize,
     node: VirtualListComponentNode,
     context: &mut ElementRenderContext<'_, '_>,
 ) -> gpui::AnyElement {
@@ -50,12 +55,16 @@ pub(crate) fn render(
         StatefulInteractiveElement, Styled,
     };
 
+    // The items render when they come into view, numbered from where they stand.
+    let positions = crate::element::child_positions(element_id, &node.children);
     let items = node
         .children
         .into_iter()
-        .filter_map(|child| match child {
+        .zip(positions)
+        .filter_map(|(child, index)| match child {
             ElementNode::VirtualListItemComponent(item) => Some(VirtualItem {
                 id: item.id,
+                index,
                 disabled: item.disabled,
                 style: item.style,
                 children: item.children,
@@ -113,6 +122,13 @@ pub(crate) fn render(
         },
     );
     component.reconcile_reveal(reveal, node.reveal_strategy.as_deref());
+    component.reveal_requested(
+        &context.runtime,
+        context.window_id,
+        &node.id,
+        offset,
+        items.len(),
+    );
     component.reset_range_without_event(node.range.as_deref());
     let scroll_handle = component.scroll_handle.clone();
     let focus_handle = component.focus_handle.clone();
@@ -127,10 +143,28 @@ pub(crate) fn render(
         change_event: node.change.clone(),
         range_event: node.range.clone(),
         item_height: context.points(node.item_height).max(1.0),
+        layer: (
+            crate::inspect::current_layer(),
+            crate::inspect::current_generation(),
+        ),
     };
     let processor = context.cx.processor(move |root, range, window, cx| {
-        render_visible_items(root, &visible_list, range, window, cx)
+        let (layer, generation) = visible_list.layer;
+        crate::inspect::in_layer(layer, generation, || {
+            render_visible_items(root, &visible_list, range, window, cx)
+        })
     });
+    let observer = crate::element::collection_observer(
+        element_id,
+        &node.id,
+        "ui_virtual_list",
+        crate::inspect::InspectScroll::Handle {
+            handle: scroll_handle.0.borrow().base_handle.clone(),
+            gutter: 0.0,
+        },
+        Some(focus_handle.clone()),
+        context,
+    );
 
     let runtime = context.runtime.clone();
     let window_id = context.window_id;
@@ -153,6 +187,7 @@ pub(crate) fn render(
     )
     .role(Role::ListBox)
     .aria_label(node.label.unwrap_or_else(|| "Items".to_string()))
+    .children(observer)
     .track_focus(&focus_handle.tab_stop(!disabled))
     .on_key_down(move |event, window, cx| {
         if disabled {
@@ -248,12 +283,20 @@ fn render_visible_items(
         let event_id = item.id.clone();
         let event_name = list.change_event.clone();
         let item_element_id = format!("gpui-elixir-virtual-item-{window_id}-{list_id}-{item_id}");
+        let observer = crate::element::item_observer(
+            item.index,
+            &item.id,
+            "ui_virtual_list_item",
+            !item_disabled,
+            &runtime,
+            window_id,
+        );
         let children = {
             let mut item_context = ElementRenderContext {
                 runtime: runtime.clone(),
                 window_id,
                 acknowledged_events,
-                next_element_id: 0,
+                next_element_id: item.index + 1,
                 id_namespace: format!("virtual-{list_id}-{item_id}"),
                 active_input_ids: &mut active_input_ids,
                 input_entities: &mut component.input_entities,
@@ -272,6 +315,7 @@ fn render_visible_items(
             .h(gpui::px(list.item_height))
             .id(item_element_id)
             .role(Role::ListBoxOption)
+            .children(observer)
             .children(children);
         if item_selected {
             element = element.aria_active_descendant();
@@ -325,6 +369,7 @@ fn key_target(
 
 #[cfg(not(feature = "components"))]
 pub(crate) fn render(
+    _element_id: usize,
     node: VirtualListComponentNode,
     context: &mut ElementRenderContext<'_, '_>,
 ) -> gpui::AnyElement {

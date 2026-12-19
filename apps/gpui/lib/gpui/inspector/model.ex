@@ -18,13 +18,31 @@ defmodule GPUI.Inspector.Model do
     ui_tabs: "tablist",
     ui_dialog: "dialog",
     ui_dropdown_menu_item: "menuitem",
+    button: "button",
+    ui_virtual_collection: "list",
+    ui_virtual_item: "listitem",
+    ui_virtual_list: "listbox",
+    ui_virtual_list_item: "option",
+    ui_tree: "tree",
+    ui_tree_item: "treeitem",
+    ui_data_table: "grid",
+    ui_table_row: "row",
     img: "img",
     scroll: "scrollable"
   }
 
+  # Collections that render only the items in view (`GPUI.UI.virtual_collection/1` and
+  # the uniform lists), and the type of their items.
+  @lazy_items %{
+    ui_virtual_collection: :ui_virtual_item,
+    ui_virtual_list: :ui_virtual_list_item,
+    ui_tree: :ui_tree_item,
+    ui_data_table: :ui_table_row
+  }
+
   # Roles whose name comes from the text inside them when they have no label.
   @named_by_content ~w(button link tab menuitem option checkbox radio switch heading cell
-                       listitem treeitem tooltip dialog alert status)
+                       row listitem treeitem tooltip dialog alert status)
 
   @editable [:ui_input, :text_input]
 
@@ -275,6 +293,70 @@ defmodule GPUI.Inspector.Model do
   def inside?(element, ancestor),
     do: element.index == ancestor.index or ancestor.index in element.ancestors
 
+  ## Lazily rendered collections
+
+  @doc """
+  What the tree has in the items of lazy collections that aren't drawn (a virtual list
+  renders only the items in view, and those around them): an element for each node
+  inside such an item, laid out nowhere (no size, `visible: false`), with `reveal`: the
+  tree positions of the `collection` to scroll and of the `item` to scroll it to
+  (`item_position/2` says which of its items that is). The outermost undrawn item when
+  they nest: it has to be drawn first.
+  """
+  def offstage(model) do
+    laid_out = MapSet.new(model.elements, & &1.index)
+    viewport = model.viewport
+
+    for {index, node} <- model.nodes,
+        not MapSet.member?(laid_out, index),
+        reveal = undrawn_item(model.nodes, laid_out, [index | node.ancestors]) do
+      %{
+        index: index,
+        id: nil,
+        tag: Atom.to_string(node.type),
+        x: 0.0,
+        y: 0.0,
+        width: 0.0,
+        height: 0.0,
+        order: -1,
+        # What it would record drawn: a click handler reads as a button.
+        features: if(Map.has_key?(node.attrs, :"phx-click"), do: ["click"], else: []),
+        role: nil,
+        label: nil,
+        text: if(node.type == :text, do: node.content)
+      }
+      |> enrich(model.nodes, viewport)
+      |> Map.put(:reveal, reveal)
+    end
+  end
+
+  # The outermost drawn lazy collection along `chain` (a node and its ancestors, nearest
+  # first) whose item on it isn't drawn.
+  defp undrawn_item(nodes, laid_out, chain) do
+    chain
+    |> Enum.reverse()
+    |> Enum.chunk_every(2, 1, :discard)
+    |> Enum.find_value(fn [collection, item] ->
+      item_type = @lazy_items[nodes[collection].type]
+
+      if item_type != nil and nodes[item].type == item_type and
+           MapSet.member?(laid_out, collection) and not MapSet.member?(laid_out, item),
+         do: %{collection: collection, item: item}
+    end)
+  end
+
+  @doc """
+  Where an `offstage/1` element's item is among its collection's items, from 0 (the
+  collection's other children, a table's columns, aren't items).
+  """
+  def item_position(model, %{reveal: %{collection: collection, item: item}}) do
+    item_type = @lazy_items[model.nodes[collection].type]
+
+    Enum.count(model.nodes, fn {index, node} ->
+      index < item and node.type == item_type and List.first(node.ancestors) == collection
+    end)
+  end
+
   ## The rendered tree
 
   # Numbers the payload as the native renderer does (pre-order; every element and every
@@ -285,8 +367,20 @@ defmodule GPUI.Inspector.Model do
     nodes
   end
 
+  # A rich text's text is its content, as a <text>'s is.
+  defp walk(%{type: :ui_rich_text, attrs: %{text: text} = attrs}, index, ancestors, nodes)
+       when is_binary(text) do
+    node = tree_node(:ui_rich_text, attrs, ancestors, text)
+    {index + 1, Map.put(nodes, index, node), if(displayed?(attrs), do: text, else: "")}
+  end
+
   defp walk(%{type: :text, attrs: attrs, children: children}, index, ancestors, nodes) do
-    text = children |> Enum.filter(&is_binary/1) |> Enum.join()
+    # Numbers and atoms are text there too (`Message {n}`), as natively.
+    text =
+      children
+      |> Enum.filter(&(is_binary(&1) or is_number(&1) or is_atom(&1)))
+      |> Enum.map_join(&to_string/1)
+
     node = tree_node(:text, attrs, ancestors, text)
     {index + 1, Map.put(nodes, index, node), if(displayed?(attrs), do: text, else: "")}
   end

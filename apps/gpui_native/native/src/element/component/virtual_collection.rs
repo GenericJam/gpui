@@ -101,6 +101,8 @@ impl ComponentVirtualCollection {
 #[derive(Clone, Debug)]
 struct VariableItem {
     id: String,
+    /// The item's tree position (`crate::element::child_positions`).
+    index: usize,
     revision: u64,
     style: crate::StyleAttrs,
     children: Vec<ElementNode>,
@@ -108,6 +110,7 @@ struct VariableItem {
 
 #[cfg(feature = "components")]
 pub(crate) fn render(
+    element_id: usize,
     node: VirtualCollectionComponentNode,
     context: &mut ElementRenderContext<'_, '_>,
 ) -> gpui::AnyElement {
@@ -118,12 +121,16 @@ pub(crate) fn render(
     };
     use std::sync::Arc;
 
+    // The items render when they come into view, numbered from where they stand.
+    let positions = crate::element::child_positions(element_id, &node.children);
     let items = node
         .children
         .iter()
-        .filter_map(|child| match child {
+        .zip(positions)
+        .filter_map(|(child, index)| match child {
             ElementNode::VirtualItemComponent(item) => Some(VariableItem {
                 id: item.id.clone(),
+                index,
                 revision: item.revision,
                 style: item.style.clone(),
                 children: item.children.clone(),
@@ -172,6 +179,15 @@ pub(crate) fn render(
         .components
         .virtual_collection_mut(&node.id)
         .expect("virtual collection must exist after insertion");
+    // An item the inspector scrolls to (`Inspector::request_reveal`).
+    if let Some(position) = context
+        .runtime
+        .inspector
+        .take_reveal(context.window_id, &node.id)
+        .filter(|position| *position < component.item_keys.len())
+    {
+        reveal_item(&component.list_state, position, Some("top"));
+    }
     let list_state = component.list_state.clone();
     install_scroll_handler(
         &list_state,
@@ -193,14 +209,30 @@ pub(crate) fn render(
 
     let items = Arc::new(items);
     let collection_id = node.id.clone();
+    // Items render while the list is laid out, after this render: into its layer.
+    let (layer, generation) = (
+        crate::inspect::current_layer(),
+        crate::inspect::current_generation(),
+    );
     let processor = context.cx.processor(move |root, index, window, cx| {
-        render_variable_item(root, &collection_id, &items[index], window, cx)
+        crate::inspect::in_layer(layer, generation, || {
+            render_variable_item(root, &collection_id, &items[index], window, cx)
+        })
     });
 
+    let observer = crate::element::collection_observer(
+        element_id,
+        &node.id,
+        "ui_virtual_collection",
+        crate::inspect::InspectScroll::List(list_state.clone()),
+        None,
+        context,
+    );
     let element = apply_generated_render_styles(gpui::div(), node.style).id(node.id.clone());
     crate::element::register_test_target(element, node.id, None, context)
         .role(Role::List)
         .aria_label(node.label.unwrap_or_else(|| "Items".to_string()))
+        .children(observer)
         .child(list(list_state, processor).size_full())
         .into_any_element()
 }
@@ -227,12 +259,20 @@ fn render_variable_item(
     let item_state = component.item_states.entry(item.id.clone()).or_default();
     item_state.components.begin_render();
     let mut active_input_ids = HashSet::new();
+    let observer = crate::element::item_observer(
+        item.index,
+        &item.id,
+        "ui_virtual_item",
+        false,
+        &runtime,
+        window_id,
+    );
     let children = {
         let mut item_context = ElementRenderContext {
             runtime: runtime.clone(),
             window_id,
             acknowledged_events,
-            next_element_id: 0,
+            next_element_id: item.index + 1,
             id_namespace: format!("variable-{collection_id}-{}", item.id),
             active_input_ids: &mut active_input_ids,
             input_entities: &mut item_state.input_entities,
@@ -259,6 +299,7 @@ fn render_variable_item(
             item.id
         ))
         .role(Role::ListItem)
+        .children(observer)
         .children(children)
         .into_any_element()
 }
@@ -412,6 +453,7 @@ fn reveal_item(state: &gpui::ListState, index: usize, strategy: Option<&str>) {
 
 #[cfg(not(feature = "components"))]
 pub(crate) fn render(
+    _element_id: usize,
     node: VirtualCollectionComponentNode,
     context: &mut ElementRenderContext<'_, '_>,
 ) -> gpui::AnyElement {

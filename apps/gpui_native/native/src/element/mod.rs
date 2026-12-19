@@ -122,9 +122,205 @@ impl ElementNode {
                 render_text_surface_primitive(element_id, surface, context)
             }
             Self::Div(node) => render_container_primitive(element_id, node, context),
-            component => render_generated_component_node(component, element_id, context),
+            component => {
+                // A component takes exactly the tree positions of its nodes, however many
+                // elements it draws (a sidebar's items are gpui-component's, a virtual
+                // list's render as they come into view): what follows it stands where the
+                // tree has it.
+                let end = element_id + component.tree_len();
+                let element = render_generated_component_node(component, element_id, context);
+                debug_assert!(
+                    context.next_element_id <= end,
+                    "a component numbered {} elements past its {} tree positions",
+                    context.next_element_id - end,
+                    end - element_id,
+                );
+                context.next_element_id = end;
+                element
+            }
         }
     }
+}
+
+/// Tree positions (`InspectElement::index`): `GPUI.Inspector.Model` matches the layout to
+/// the rendered tree by them, so every element is numbered where its node stands in the
+/// tree. A component that renders its children's children itself (a popover's trigger),
+/// draws them as something else (a sidebar's items) or renders them lazily (a virtual
+/// list's items, each with a context of its own) numbers them from where they stand.
+#[cfg(feature = "real-gpui")]
+impl ElementNode {
+    /// How many tree positions the node and everything inside it take: one each, in the
+    /// pre-order `render` numbers them in (as `GPUI.Inspector.Model` numbers the tree).
+    pub(crate) fn tree_len(&self) -> usize {
+        1 + self.children().iter().map(Self::tree_len).sum::<usize>()
+    }
+
+    #[cfg(feature = "components")]
+    fn children(&self) -> &[ElementNode] {
+        match self {
+            Self::Viewport(node) => &node.children,
+            Self::Div(node) => &node.children,
+            Self::AnchoredLayer(node) => &node.children,
+            Self::EdgeFadeComponent(node) => &node.children,
+            Self::FrostComponent(node) => &node.children,
+            Self::DropTargetComponent(node) => &node.children,
+            Self::SplitComponent(node) => &node.children,
+            Self::PanZoomComponent(node) => &node.children,
+            Self::ButtonComponent(node) => &node.children,
+            Self::PopoverComponent(node) => &node.children,
+            Self::PopoverTriggerComponent(node) => &node.children,
+            Self::PopoverContentComponent(node) => &node.children,
+            Self::TooltipComponent(node) => &node.children,
+            Self::TooltipTriggerComponent(node) => &node.children,
+            Self::DialogComponent(node) => &node.children,
+            Self::DialogTriggerComponent(node) => &node.children,
+            Self::DialogContentComponent(node) => &node.children,
+            Self::DropdownMenuComponent(node) => &node.children,
+            Self::DropdownMenuTriggerComponent(node) => &node.children,
+            Self::CheckboxComponent(node) => &node.children,
+            Self::AccordionComponent(node) => &node.children,
+            Self::AccordionItemComponent(node) => &node.children,
+            Self::VirtualListComponent(node) => &node.children,
+            Self::VirtualListItemComponent(node) => &node.children,
+            Self::VirtualCollectionComponent(node) => &node.children,
+            Self::VirtualItemComponent(node) => &node.children,
+            Self::DataTableComponent(node) => &node.children,
+            Self::TableRowComponent(node) => &node.children,
+            Self::TreeComponent(node) => &node.children,
+            Self::TreeItemComponent(node) => &node.children,
+            Self::CodeViewerComponent(node) => &node.children,
+            Self::SidebarComponent(node) => &node.children,
+            Self::SidebarHeaderComponent(node) => &node.children,
+            Self::SidebarGroupComponent(node) => &node.children,
+            Self::SidebarMenuComponent(node) => &node.children,
+            Self::StatusBarComponent(node) => &node.children,
+            Self::StatusItemComponent(node) => &node.children,
+            Self::TextSurface(_)
+            | Self::Input(_)
+            | Self::PaintComponent(_)
+            | Self::ProgressComponent(_)
+            | Self::DropdownMenuItemComponent(_)
+            | Self::InputComponent(_)
+            | Self::SelectComponent(_)
+            | Self::ComboboxComponent(_)
+            | Self::SwitchComponent(_)
+            | Self::RadioGroupComponent(_)
+            | Self::RichTextComponent(_)
+            | Self::TableColumnComponent(_)
+            | Self::CodeLineComponent(_)
+            | Self::SidebarItemComponent(_)
+            | Self::SeparatorComponent(_)
+            | Self::TabsComponent(_)
+            | Self::SliderComponent(_)
+            | Self::Image(_)
+            | Self::Text(_) => &[],
+        }
+    }
+
+    #[cfg(not(feature = "components"))]
+    fn children(&self) -> &[ElementNode] {
+        match self {
+            Self::Viewport(node) => &node.children,
+            Self::Div(node) => &node.children,
+            Self::AnchoredLayer(node) => &node.children,
+            Self::EdgeFadeComponent(node) => &node.children,
+            Self::FrostComponent(node) => &node.children,
+            Self::TextSurface(_)
+            | Self::Input(_)
+            | Self::PaintComponent(_)
+            | Self::Image(_)
+            | Self::Text(_) => &[],
+        }
+    }
+}
+
+#[cfg(feature = "real-gpui")]
+impl ElementRenderContext<'_, '_> {
+    /// Numbers what renders next from inside the node at tree position `index`: for a
+    /// component that renders a child component's children itself, not through
+    /// `ElementNode::render` (a popover's trigger, a sidebar's header).
+    #[cfg(feature = "components")]
+    pub(crate) fn enter(&mut self, index: usize) {
+        self.next_element_id = index + 1;
+    }
+
+    /// Renders `node`, a child at tree position `index` of the component rendering it.
+    #[cfg(feature = "components")]
+    pub(crate) fn render_at(&mut self, index: usize, node: ElementNode) -> gpui::AnyElement {
+        self.next_element_id = index;
+        node.render(self)
+    }
+}
+
+/// The tree position of each of `children`, the children of the node at `index`.
+#[cfg(feature = "components")]
+pub(crate) fn child_positions(index: usize, children: &[ElementNode]) -> Vec<usize> {
+    let mut next = index + 1;
+    children
+        .iter()
+        .map(|child| {
+            let position = next;
+            next += child.tree_len();
+            position
+        })
+        .collect()
+}
+
+/// Records a lazily rendered item (a virtual list's row) at tree position `index`: its
+/// element, a child of the item's own `div`, reports that div's bounds.
+#[cfg(feature = "components")]
+pub(crate) fn item_observer(
+    index: usize,
+    id: &str,
+    tag: &str,
+    clickable: bool,
+    runtime: &SharedRuntime,
+    window_id: u64,
+) -> Option<gpui::AnyElement> {
+    runtime.inspector.enabled().then(|| {
+        let meta = crate::inspect::InspectMeta {
+            id: Some(id.to_string()),
+            features: if clickable {
+                vec!["click".to_string()]
+            } else {
+                Vec::new()
+            },
+            ..crate::inspect::InspectMeta::leaf(index, tag, None, None)
+        };
+        crate::inspect::element_observer(meta, runtime.clone(), window_id)
+    })
+}
+
+/// Records a lazily rendering collection at tree position `index`, scrolled by `scroll`
+/// (feature `scroll_x` when it scrolls sideways too, as a data table's columns do) and,
+/// when it takes keyboard focus, focused through `focus`. Its element is its first
+/// child, so it is recorded before (under) its items.
+#[cfg(feature = "components")]
+pub(crate) fn collection_observer(
+    index: usize,
+    id: &str,
+    tag: &str,
+    scroll: crate::inspect::InspectScroll,
+    focus: Option<gpui::FocusHandle>,
+    context: &ElementRenderContext<'_, '_>,
+) -> Option<gpui::AnyElement> {
+    context.runtime.inspector.enabled().then(|| {
+        let mut features = vec!["scroll".to_string()];
+        if matches!(scroll, crate::inspect::InspectScroll::Grid { .. }) {
+            features.push("scroll_x".to_string());
+        }
+        if focus.is_some() {
+            features.push("focus".to_string());
+        }
+        let meta = crate::inspect::InspectMeta {
+            id: Some(id.to_string()),
+            features,
+            focus,
+            scroll: Some(scroll),
+            ..crate::inspect::InspectMeta::leaf(index, tag, None, None)
+        };
+        crate::inspect::element_observer(meta, context.runtime.clone(), context.window_id)
+    })
 }
 
 #[cfg(feature = "real-gpui")]
@@ -1369,7 +1565,7 @@ pub(crate) fn render_container_primitive(
             pan_zoom: None,
             scroll: scroll_handle
                 .clone()
-                .map(|handle| crate::inspect::InspectScroll { handle, gutter }),
+                .map(|handle| crate::inspect::InspectScroll::Handle { handle, gutter }),
         };
         element = element.child(if probed {
             crate::inspect::interaction_observer(meta, probe, runtime.clone(), window_id)

@@ -44,6 +44,9 @@ struct TableColumn {
 #[derive(Clone, Debug)]
 struct TableRow {
     id: String,
+    /// The row's tree position, and its cells' (`crate::element::child_positions`).
+    index: usize,
+    cell_indexes: Vec<usize>,
     disabled: bool,
     style: crate::StyleAttrs,
     cells: Vec<ElementNode>,
@@ -67,6 +70,8 @@ struct VisibleTable {
     selected_background: gpui::Hsla,
     selected_foreground: gpui::Hsla,
     border: gpui::Hsla,
+    /// The layer and tree generation the table was rendered in (`crate::inspect::in_layer`).
+    layer: (u8, u64),
 }
 
 #[cfg(feature = "components")]
@@ -79,6 +84,7 @@ struct TableKey {
 
 #[cfg(feature = "components")]
 pub(crate) fn render(
+    element_id: usize,
     node: DataTableComponentNode,
     context: &mut ElementRenderContext<'_, '_>,
 ) -> gpui::AnyElement {
@@ -92,9 +98,11 @@ pub(crate) fn render(
         ActiveTheme,
     };
 
+    // The rows render when they come into view, numbered from where they stand.
+    let positions = crate::element::child_positions(element_id, &node.children);
     let mut columns = Vec::new();
     let mut rows = Vec::new();
-    for child in node.children {
+    for (child, index) in node.children.into_iter().zip(positions) {
         match child {
             ElementNode::TableColumnComponent(column) => columns.push(TableColumn {
                 id: column.id,
@@ -106,6 +114,8 @@ pub(crate) fn render(
             }),
             ElementNode::TableRowComponent(row) => rows.push(TableRow {
                 id: row.id,
+                index,
+                cell_indexes: crate::element::child_positions(index, &row.children),
                 disabled: row.disabled,
                 style: row.style,
                 cells: row.children,
@@ -160,6 +170,13 @@ pub(crate) fn render(
     component
         .collection
         .reconcile_reveal(reveal, node.reveal_strategy.as_deref());
+    component.collection.reveal_requested(
+        &context.runtime,
+        context.window_id,
+        &node.id,
+        offset,
+        rows.len(),
+    );
     component
         .collection
         .reset_range_without_event(node.range.as_deref());
@@ -187,10 +204,28 @@ pub(crate) fn render(
         selected_background: gpui::rgb(0x1D4ED8).into(),
         selected_foreground: gpui::white(),
         border: theme.border,
+        layer: (
+            crate::inspect::current_layer(),
+            crate::inspect::current_generation(),
+        ),
     };
     let processor = context.cx.processor(move |root, range, window, cx| {
-        render_visible_rows(root, &visible, range, window, cx)
+        let (layer, generation) = visible.layer;
+        crate::inspect::in_layer(layer, generation, || {
+            render_visible_rows(root, &visible, range, window, cx)
+        })
     });
+    let observer = crate::element::collection_observer(
+        element_id,
+        &node.id,
+        "ui_data_table",
+        crate::inspect::InspectScroll::Grid {
+            rows: vertical_scroll.0.borrow().base_handle.clone(),
+            columns: horizontal_scroll.clone(),
+        },
+        Some(focus_handle.clone()),
+        context,
+    );
 
     let header = render_header(
         &columns,
@@ -264,6 +299,7 @@ pub(crate) fn render(
         .aria_label(node.label.unwrap_or_else(|| "Data table".to_string()))
         .aria_row_count(total_count.saturating_add(1))
         .aria_column_count(columns.len())
+        .children(observer)
         .track_focus(&focus_handle.tab_stop(!disabled))
         .on_key_down(move |event, window, cx| {
             if disabled || key_rows.is_empty() || key_columns.is_empty() {
@@ -451,6 +487,14 @@ fn render_visible_rows(
         let selected = table.selected.as_deref() == Some(row.id.as_str());
         let row_id = row.id.clone();
         let row_disabled = row.disabled;
+        let observer = crate::element::item_observer(
+            row.index,
+            &row.id,
+            "ui_table_row",
+            !row_disabled,
+            &runtime,
+            window_id,
+        );
         let mut row_element = apply_generated_render_styles(gpui::div(), row.style)
             .id(format!(
                 "gpui-elixir-table-row-{window_id}-{}-{row_id}",
@@ -463,7 +507,8 @@ fn render_visible_rows(
             .aria_row_index(index.saturating_add(2))
             .aria_selected(selected)
             .border_b_1()
-            .border_color(table.border);
+            .border_color(table.border)
+            .children(observer);
         if selected {
             row_element = row_element
                 .bg(table.selected_background)
@@ -471,13 +516,16 @@ fn render_visible_rows(
                 .aria_active_descendant();
         }
 
-        for (column_index, (column, cell)) in table.columns.iter().zip(row.cells).enumerate() {
+        let cells = row.cells.into_iter().zip(row.cell_indexes);
+        for (column_index, (column, (cell, cell_index))) in
+            table.columns.iter().zip(cells).enumerate()
+        {
             let cell_child = {
                 let mut cell_context = ElementRenderContext {
                     runtime: runtime.clone(),
                     window_id,
                     acknowledged_events,
-                    next_element_id: 0,
+                    next_element_id: cell_index,
                     id_namespace: format!("table-{}-{}-{}", table.id, row_id, column.id),
                     active_input_ids: &mut active_input_ids,
                     input_entities: &mut component.collection.input_entities,
@@ -576,6 +624,7 @@ fn key_target(
 
 #[cfg(not(feature = "components"))]
 pub(crate) fn render(
+    _element_id: usize,
     node: DataTableComponentNode,
     context: &mut ElementRenderContext<'_, '_>,
 ) -> gpui::AnyElement {

@@ -5,6 +5,7 @@ use crate::{
 
 #[cfg(feature = "components")]
 pub(crate) fn render(
+    element_id: usize,
     node: DropdownMenuComponentNode,
     context: &mut ElementRenderContext<'_, '_>,
 ) -> gpui::AnyElement {
@@ -20,6 +21,9 @@ pub(crate) fn render(
     use gpui_component::popover::Popover;
     use std::sync::{Arc, Mutex};
 
+    let trigger_at = super::slot_position(element_id, &node.children, |child| {
+        matches!(child, crate::ElementNode::DropdownMenuTriggerComponent(_))
+    });
     let (trigger, item_nodes) = match dropdown_slots(node.children) {
         Some(slots) => slots,
         None => return super::invalid_slots(),
@@ -175,7 +179,10 @@ pub(crate) fn render(
             );
             cx.stop_propagation();
         })
-        .child(super::render_dropdown_menu_trigger(trigger, context));
+        .child({
+            context.enter(trigger_at);
+            super::render_dropdown_menu_trigger(trigger, context)
+        });
 
     let callback_runtime = runtime;
     let callback_binding = binding;
@@ -343,6 +350,7 @@ fn item_config(
 
 #[cfg(not(feature = "components"))]
 pub(crate) fn render(
+    _element_id: usize,
     node: DropdownMenuComponentNode,
     context: &mut ElementRenderContext<'_, '_>,
 ) -> gpui::AnyElement {

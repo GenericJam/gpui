@@ -52,7 +52,8 @@ defmodule GPUI.Inspector do
 
   Before acting on an element target, an action waits (up to `:timeout` ms, 5000 by
   default) until it can: the target exists and, depending on the action, is visible
-  (scrolled into view first when inside a scrollable area), stable (the same bounds two
+  (scrolled into view first when inside a scrollable area, a virtual list's item it
+  doesn't draw included), stable (the same bounds two
   frames running), enabled, editable, and would itself receive input at the point aimed
   at (nothing else that handles input drawn over it, no open dialog in front of it). On
   timeout the error names the check that failed and what covers the element. `force:
@@ -173,12 +174,14 @@ defmodule GPUI.Inspector do
   text runs, images, inputs and controls): `id` (when it has one), `index` (pre-order
   position in the tree), `tag`, `x`, `y`, `width`, `height`, paint `order` (later is
   drawn over earlier), `features` (`click`, `drag_source`, `drop_target`, `pointer`,
-  `focus`, `scroll`), `role`, `name`, `label`, `text`, and state: `visible`, `enabled`,
+  `focus`, `scroll`, and `scroll_x` for an area that scrolls sideways too, as a data
+  table's columns do), `role`, `name`, `label`, `text`, and state: `visible`, `enabled`,
   `checked`, `selected`, `value`, `focused`, `editable` (each when it applies), and state
   styles: `states` and `interaction` (see "Elements and their state"). A scrollable area
-  (a `<scroll>`) has `scroll`: its `offset` (how far its content is scrolled) and `max`
-  (how far it can be), `[x, y]` in points, and its scrollbar's `thumb`
-  `[x, y, width, height]` while one is drawn (drag it to scroll).
+  (a `<scroll>`, or a list that draws only the items in view, such as
+  `GPUI.UI.virtual_collection/1`) has `scroll`: its `offset` (how far its content is
+  scrolled) and `max` (how far it can be), `[x, y]` in points, and its scrollbar's
+  `thumb` `[x, y, width, height]` while one is drawn (drag it to scroll).
   """
   @spec layout(GenServer.server(), keyword()) :: map()
   def layout(runtime, opts \\ []) do
@@ -926,7 +929,8 @@ defmodule GPUI.Inspector do
   wheel zooms a pan/zoom viewport (`GPUI.UI.pan_zoom/1`) around the pointer, in for a
   negative `dy`, as Ctrl or Cmd with the wheel does; without, it pans it.
 
-  Over a scrollable area (a `<scroll>`; see the `scroll` of `layout/2`'s elements) it
+  Over a scrollable area (a `<scroll>` or a virtual list; see the `scroll` of `layout/2`'s
+  elements) it
   checks where the wheel took it: `scrolled` gives its `target`, `offset`, `max` and how
   far it `moved` (`[0, 0]` when it was already at that end). It raises when the area
   could scroll that way but its offset didn't follow: it didn't move, or not by
@@ -965,13 +969,13 @@ defmodule GPUI.Inspector do
   end
 
   # Where the wheel took the areas under the pointer: the innermost one that moved must be
-  # where the delta takes it, and one that didn't move must have had no room to. A
-  # `<scroll>` scrolls vertically only; a sideways turn of the wheel scrolls it too.
+  # where the delta takes it, and one that didn't move must have had no room to. How far
+  # it can scroll is as it is after the turn: a virtual list measures the items it brings
+  # into view as it goes.
   defp scrolled!(areas, now, {dx, dy}) do
     outcomes =
       for area <- areas, %{scroll: %{} = after_scroll} <- [now[area.index]] do
-        %{offset: [x, y], max: [_max_x, max_y]} = area.scroll
-        {area, after_scroll, [x, clamp(y + if(dy == 0, do: dx, else: dy), max_y)]}
+        {area, after_scroll, destination(area, after_scroll.max, {dx, dy})}
       end
 
     moved = Enum.find(outcomes, fn {area, now, _to} -> now.offset != area.scroll.offset end)
@@ -998,6 +1002,17 @@ defmodule GPUI.Inspector do
 
       {nil, nil, []} ->
         nil
+    end
+  end
+
+  # Where a turn of the wheel takes `area`. An area that scrolls sideways too (`scroll_x`: a
+  # data table's columns) moves along the turn's larger axis; a `<scroll>` scrolls
+  # vertically only, and a sideways turn scrolls it too.
+  defp destination(%{scroll: %{offset: [x, y]}} = area, [max_x, max_y], {dx, dy}) do
+    cond do
+      "scroll_x" not in area.features -> [x, clamp(y + if(dy == 0, do: dx, else: dy), max_y)]
+      abs(dx) > abs(dy) -> [clamp(x + dx, max_x), y]
+      true -> [x, clamp(y + dy, max_y)]
     end
   end
 
@@ -1085,7 +1100,9 @@ defmodule GPUI.Inspector do
   @doc """
   Scrolls the scrollable areas holding `target` until it is in view; returns its bounds,
   whether it is `visible` and, inside a scrollable area that reports it, `scrolled`: that
-  area's `target`, `offset` and `max`.
+  area's `target`, `offset` and `max`. A target in an item a virtual list doesn't draw
+  (far out of view, so not in the layout) is reached too: the list scrolls to that item
+  first.
   """
   @spec scroll_to(GenServer.server(), target(), keyword()) :: map()
   def scroll_to(runtime, target, opts \\ []) do
@@ -2602,7 +2619,7 @@ defmodule GPUI.Inspector do
         {element, point, model}
 
       {:scroll, area, element} when state.scrolls < @scroll_attempts ->
-        scroll_step(runtime, window_id, area, element)
+        scroll_step(runtime, window_id, model, area, element)
         state = %{state | scrolls: state.scrolls + 1, previous: nil}
         await_actionable(runtime, window_id, locator, checks, deadline, state)
 
@@ -2658,12 +2675,16 @@ defmodule GPUI.Inspector do
   defp check_word(:receives), do: "the one receiving input there"
 
   defp actionable(model, locator, checks, previous) do
-    case Locator.one(model, locator) do
+    case resolve(model, locator, checks) do
       {:point, point} ->
         {:ok, nil, point}
 
       {:error, message} ->
         {:fail, :attached, message}
+
+      # In an item a virtual list doesn't draw: the list scrolls to it.
+      {:ok, %{reveal: %{collection: collection}} = element} ->
+        {:scroll, Enum.find(model.elements, &(&1.index == collection)), element}
 
       {:ok, element} ->
         point = Locator.point(element, locator)
@@ -2715,6 +2736,24 @@ defmodule GPUI.Inspector do
     end
   end
 
+  # The element `locator` names. An action that waits for its target to be visible also
+  # reaches what lazy collections don't draw (a virtual list's items far out of view,
+  # `Model.offstage/1`): when nothing drawn matches, and for an `nth` match, which counts
+  # every item, drawn or not, so it names the same item as the list scrolls.
+  defp resolve(model, locator, checks) do
+    drawn = Locator.one(model, locator)
+
+    with true <- :visible in checks,
+         true <- not match?({:ok, _}, drawn) or match?({:selector, %{nth: _}}, locator),
+         [_ | _] = offstage <- Model.offstage(model),
+         {:ok, _element} = found <-
+           Locator.one(%{model | elements: model.elements ++ offstage}, locator) do
+      found
+    else
+      _drawn_only -> drawn
+    end
+  end
+
   # The scrollable area to scroll when `element` isn't wholly inside it (or, taller than
   # it, isn't showing at all).
   defp needs_scroll(model, element) do
@@ -2746,7 +2785,24 @@ defmodule GPUI.Inspector do
     end
   end
 
-  defp scroll_step(runtime, window_id, area, element) do
+  # Not drawn: its collection scrolls its item to the top of its view. The wheel would
+  # take a turn per few items, a virtual list measuring the items it passes.
+  defp scroll_step(runtime, window_id, model, area, %{reveal: _} = element) do
+    reveal = %{
+      kind: "reveal",
+      x: 0,
+      y: 0,
+      key: area.id,
+      clicks: Model.item_position(model, element)
+    }
+
+    case Runtime.inject_input(runtime, window_id, reveal) do
+      :ok -> settle_frame(runtime, window_id, @settle_ms)
+      {:error, reason} -> raise ArgumentError, "input reveal failed: #{inspect(reason)}"
+    end
+  end
+
+  defp scroll_step(runtime, window_id, _model, area, element) do
     dy =
       cond do
         element.y < area.y ->

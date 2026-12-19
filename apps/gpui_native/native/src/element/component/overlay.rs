@@ -24,6 +24,7 @@ pub(super) fn overlay_trigger_accessibility(
 
 #[cfg(feature = "components")]
 pub(crate) fn render(
+    element_id: usize,
     node: PopoverComponentNode,
     context: &mut ElementRenderContext<'_, '_>,
 ) -> gpui::AnyElement {
@@ -36,6 +37,12 @@ pub(crate) fn render(
     use gpui_component::popover::Popover;
     use std::sync::{Arc, Mutex};
 
+    let trigger_at = slot_position(element_id, &node.children, |child| {
+        matches!(child, crate::ElementNode::PopoverTriggerComponent(_))
+    });
+    let content_at = slot_position(element_id, &node.children, |child| {
+        matches!(child, crate::ElementNode::PopoverContentComponent(_))
+    });
     let (trigger, content) = match popover_slots(node.children) {
         Some(slots) => slots,
         None => return invalid_slots(),
@@ -146,8 +153,12 @@ pub(crate) fn render(
             );
             cx.stop_propagation();
         })
-        .child(render_trigger(trigger, context));
+        .child({
+            context.enter(trigger_at);
+            render_trigger(trigger, context)
+        });
 
+    context.enter(content_at);
     let content_element = gpui::div()
         .track_focus(&content_focus)
         .child(render_content(content, context));
@@ -264,6 +275,21 @@ impl gpui::IntoElement for OverlayTrigger {
     }
 }
 
+/// The tree position of the first of `children`, the children of the component at
+/// `element_id`, that `is` the slot: an overlay renders its slots' children itself.
+#[cfg(feature = "components")]
+fn slot_position(
+    element_id: usize,
+    children: &[crate::ElementNode],
+    is: impl Fn(&crate::ElementNode) -> bool,
+) -> usize {
+    crate::element::child_positions(element_id, children)
+        .into_iter()
+        .zip(children)
+        .find_map(|(position, child)| is(child).then_some(position))
+        .unwrap_or(element_id)
+}
+
 fn popover_slots(
     children: Vec<crate::ElementNode>,
 ) -> Option<(PopoverTriggerComponentNode, PopoverContentComponentNode)> {
@@ -358,6 +384,7 @@ mod tests {
 
 #[cfg(not(feature = "components"))]
 pub(crate) fn render(
+    _element_id: usize,
     node: PopoverComponentNode,
     context: &mut ElementRenderContext<'_, '_>,
 ) -> gpui::AnyElement {

@@ -167,6 +167,32 @@ view hears where it is through `phx-scroll` (see
 [Layout, styling and presentation](layout-styling-and-presentation.html#scrolling)), so
 `expect` on the assigns it keeps from it.
 
+### Virtualised lists
+
+`UI.virtual_collection`, `UI.virtual_list`, `UI.tree` and `UI.data_table` draw only the
+items in view (and a few around them). The items they draw are in layouts, `find`,
+`aria_snapshot` and `a11y_audit` like any element, each with its id and everything
+inside it: the collection reads as a `list` (`listbox`, `tree`, `grid`) and its items as
+`listitem` (`option`, `treeitem`, `row`), named by their text. The collection is
+scrollable: `scroll` over it reports `scrolled`, and its `scroll` has the `offset` and
+`max` it scrolls by (a virtual collection's count only the items it has measured, so
+they grow as it shows more).
+
+An item the list doesn't draw isn't in the layout: `find` doesn't return it, as nothing
+is drawn for it. Actions and `scroll_to` still reach it: when the target is in an item
+the window's tree has but the list doesn't draw, the list scrolls that item to its top
+(a scroll to the item, as the list's own `reveal` does), then the action goes on as for
+any element in view:
+
+```sh
+mix gpui.inspect scroll_to '#message-480'     # the list scrolls until it draws it
+mix gpui.inspect click '{"role": "option", "name": "Row 150"}'
+```
+
+A list fed a window of its items at a time (`total_count` and `offset` with `phx-range`)
+has only those in the tree: scroll it with `scroll` until the app loads the one you
+want.
+
 ### Pan and zoom
 
 A pan/zoom viewport (`GPUI.UI.pan_zoom/1`, a scanned page or an image) is driven

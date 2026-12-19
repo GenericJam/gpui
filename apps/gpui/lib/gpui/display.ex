@@ -57,6 +57,8 @@ defmodule GPUI.Display do
   `"text"`), `x`, `y`, and optionally `button`, `modifiers`, `key`, `delta_x`, `delta_y`,
   `clicks` (a press's click count). Window-system kinds: `"resize"` (`x`, `y` are the new
   content width and height), `"activate"`, `"focus"` (`key` is the element id) and `"blur"`.
+  `"reveal"` scrolls a list that renders only the items in view (`GPUI.UI.virtual_list/1`
+  and the like; `key` is its id) to its item number `clicks` (from 0, among its items).
   A file drag from outside the app, as the operating system delivers one: `"file_enter"`
   (at `x`, `y`, carrying `paths`), `"file_move"`, then `"file_drop"` (released) or
   `"file_exit"` (left without dropping). A step of a trackpad pinch: `"pinch"` at `x`, `y`

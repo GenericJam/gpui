@@ -58,6 +58,22 @@
 
 ### Fixed
 
+- The inspector's layout stands at the rendered tree's positions on every screen (#63).
+  Components that draw their children themselves (a virtual list's items as they come
+  into view, a sidebar's header, groups and items, a status bar's items, an accordion's
+  items, a popover's, dialog's, dropdown menu's and tooltip's trigger) numbered the
+  elements in them and after them from the wrong place, so colliding positions put ids,
+  roles and names on the wrong elements and left the root and items out: `find`,
+  `aria_snapshot`, actions, `scroll` and `a11y_audit` went wrong on such screens, while
+  `tree` was right. Every element now stands at its node's position with its id, and a
+  sidebar's items are in the layout as buttons. Lists that draw only the items in view
+  (`UI.virtual_collection`, `UI.virtual_list`, `UI.tree`, `UI.data_table`) read as a
+  `list` (`listbox`, `tree`, `grid`) of `listitem`s (`option`, `treeitem`, `row`) named
+  by their text, and are scrollable areas: `scroll` over one reports `scrolled` (a data
+  table's columns sideways too), and an action or `scroll_to` on an item it doesn't
+  draw, named by its text, its role and name or its place among the items (`nth`),
+  scrolls it to that item first. A `<text>` with numbers in it (`Message {n}`) names its
+  container with them.
 - On Wayland compositors without server-side decorations (GNOME, Weston), the window's
   content is the size requested and is no longer cut off at the right and bottom by the
   decorations drawn around it. Screenshots, inspector positions, input and `resize`

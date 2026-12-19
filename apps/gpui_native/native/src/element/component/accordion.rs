@@ -10,6 +10,7 @@ use super::render_component_fallback;
 
 #[cfg(feature = "components")]
 pub(crate) fn render(
+    element_id: usize,
     node: AccordionComponentNode,
     context: &mut ElementRenderContext<'_, '_>,
 ) -> gpui::AnyElement {
@@ -21,7 +22,9 @@ pub(crate) fn render(
     let expanded = node.expanded.iter().collect::<HashSet<_>>();
     let mut item_ids = Vec::new();
     let mut items = Vec::new();
-    for child in node.children {
+    // Each item's children are rendered here, numbered from where the item stands.
+    let positions = crate::element::child_positions(element_id, &node.children);
+    for (child, index) in node.children.into_iter().zip(positions) {
         let ElementNode::AccordionItemComponent(item) = child else {
             continue;
         };
@@ -36,6 +39,7 @@ pub(crate) fn render(
             None,
             context,
         );
+        context.enter(index);
         let children = item
             .children
             .into_iter()
@@ -117,6 +121,7 @@ pub(crate) fn render_item(
 
 #[cfg(not(feature = "components"))]
 pub(crate) fn render(
+    _element_id: usize,
     node: AccordionComponentNode,
     context: &mut ElementRenderContext<'_, '_>,
 ) -> gpui::AnyElement {
