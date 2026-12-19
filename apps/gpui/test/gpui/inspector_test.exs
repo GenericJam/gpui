@@ -45,6 +45,17 @@ defmodule GPUI.InspectorTest do
           do: Enum.reject(elements, &(&1.id == "files")),
           else: elements
 
+      # Elements a test adds; what a wheel turn moved (`shift`) is drawn that much higher.
+      shifted = :persistent_term.get({__MODULE__, :shifted}, 0)
+
+      elements =
+        for element <- elements ++ :persistent_term.get({__MODULE__, :extra}, []),
+            do:
+              if("scroll" in element.features,
+                do: element,
+                else: %{element | y: element.y - shifted}
+              )
+
       # Each look is a newly drawn frame, as on a window that keeps drawing.
       {:ok,
        %{
@@ -59,7 +70,8 @@ defmodule GPUI.InspectorTest do
 
     @impl GPUI.Display
     # A test scripts what the window does with input of a kind: `fail` (as when the window
-    # has closed) or `vanish` (the "files" drop target is gone from the next layouts).
+    # has closed), `vanish` (the "files" drop target is gone from the next layouts) or
+    # `shift` (a wheel turn moves everything but the scrollable areas, by its delta).
     def inject_input(_display, _window_id, input) do
       send(:persistent_term.get({__MODULE__, :owner}), {:injected, input})
 
@@ -74,12 +86,16 @@ defmodule GPUI.InspectorTest do
         %{scroll: scroll} when input.kind == "scroll" ->
           :persistent_term.put({__MODULE__, :scroll}, scroll)
 
+        %{shift: true} when input.kind == "scroll" ->
+          shifted = :persistent_term.get({__MODULE__, :shifted}, 0)
+          :persistent_term.put({__MODULE__, :shifted}, shifted - input.delta_y)
+
         _script ->
           :ok
       end
     end
 
-    defp element(id, index, tag, {x, y, w, h}, order, features, extra \\ []),
+    def element(id, index, tag, {x, y, w, h}, order, features, extra \\ []),
       do: %{
         id: id,
         index: index,
@@ -133,6 +149,8 @@ defmodule GPUI.InspectorTest do
     :persistent_term.put({LayoutDisplay, :script}, %{})
     :persistent_term.put({LayoutDisplay, :vanished}, false)
     :persistent_term.erase({LayoutDisplay, :scroll})
+    :persistent_term.erase({LayoutDisplay, :extra})
+    :persistent_term.erase({LayoutDisplay, :shifted})
     %{runtime: start_runtime!(ListApp, display: LayoutDisplay)}
   end
 
@@ -190,6 +208,27 @@ defmodule GPUI.InspectorTest do
 
     assert Inspector.drag(runtime, {200, 200}, {200, 40}).outcome =~
              "nothing under the press is a drag source"
+  end
+
+  # Here the source sits in a pane of its own, but the window moves it anyway when the
+  # list scrolls the target into view: the press can't land where the source was.
+  test "a drag whose source scrolls away as its target comes into view says so",
+       %{runtime: runtime} do
+    :persistent_term.put({LayoutDisplay, :script}, %{shift: true})
+
+    :persistent_term.put({LayoutDisplay, :extra}, [
+      LayoutDisplay.element("pane", 30, "div", {300, 0, 100, 300}, 7, ["scroll"]),
+      LayoutDisplay.element("grip-9", 31, "div", {310, 20, 20, 20}, 8, ["drag_source"]),
+      LayoutDisplay.element("row-9", 32, "div", {10, 320, 280, 30}, 9, ["drop_target"])
+    ])
+
+    error = assert_raise ArgumentError, fn -> Inspector.drag(runtime, "grip-9", "row-9") end
+
+    assert error.message ==
+             ~s(no drag: div #grip-9 scrolled out of view in div #pane when "row-9" was ) <>
+               "brought into view"
+
+    refute_received {:injected, %{kind: "down"}}
   end
 
   test "a file drop enters at the nearest window edge with the paths, moves, then drops or leaves",

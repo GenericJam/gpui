@@ -702,31 +702,199 @@ defmodule GPUI.Inspector do
   Presses at `from`, moves to `to` in `:steps` moves (default 12, a frame apart) and
   releases. Returns an `outcome`: where it dropped, or why not (no drag source under the
   press, never over a drop target, or released over something that is no drop target).
+
+  When `to` is out of view in a scrollable area that also holds `from` (two rows of one
+  list), scrolling it into view first would scroll `from` away. So the drag starts at
+  `from` and, with the button held, the wheel scrolls the area under the pointer until
+  `to` is in view, as a person does (a virtual list first scrolls to an item it doesn't
+  draw yet), before moving there and releasing; `scrolled` gives
+  the area, its new `offset`, `max` and how far it `moved`. Should `from` move anyway
+  while `to` is brought into view, the press aims at where it is now, or the drag fails
+  saying where it went. If anything fails while the button is held, it is released
+  outside the window, so no drag is left behind and nothing takes a drop.
   """
   @spec drag(GenServer.server(), target(), target(), keyword()) :: map()
   def drag(runtime, from, to, opts \\ []) do
     window_id = window_id(runtime, opts)
-    {_source, start, model} = locate!(runtime, window_id, from, @hover_checks, opts)
-    {_target, finish, _model} = locate!(runtime, window_id, to, [:visible, :stable], opts)
-    {x0, y0} = start
-    {x1, y1} = finish
+    {source, start, model} = locate!(runtime, window_id, from, @hover_checks, opts)
     steps = max(Keyword.get(opts, :steps, 12), 1)
-    start_hit = hit(model, start)
+
+    case shared_scroll_area(model, source, to) do
+      nil ->
+        {_target, finish, now} = locate!(runtime, window_id, to, [:visible, :stable], opts)
+        {start, model} = source_now!(now, source, from, to) || {start, model}
+
+        result =
+          act(runtime, window_id, %{from: Tuple.to_list(start), to: Tuple.to_list(finish)}, fn ->
+            input!(runtime, window_id, :move, start)
+            input!(runtime, window_id, :down, start, button: "left")
+            glide(runtime, window_id, start, finish, steps)
+            input!(runtime, window_id, :up, finish, button: "left")
+          end)
+
+        drag_result(runtime, window_id, result, hit(model, start), finish)
+
+      area ->
+        scrolling_drag(runtime, window_id, {source, start, model, area}, to, steps, opts)
+    end
+  end
+
+  # The scrollable area `to` must be scrolled in to come into view (a virtual list's item
+  # it doesn't draw included), when that area holds `source` too (scrolling it moves both).
+  defp shared_scroll_area(_model, nil, _to), do: nil
+
+  defp shared_scroll_area(model, source, to) do
+    with {:scroll, area, _target} <- actionable(model, Locator.parse(to), [:visible], nil),
+         true <- area.index in source.ancestors or Model.scroll_area(model, source) == area do
+      area
+    else
+      _not_shared -> nil
+    end
+  rescue
+    # A malformed `to`: locating it says so.
+    ArgumentError -> nil
+  end
+
+  # Where `source` is in `now`, after `to` was located (scrolled into view, perhaps):
+  # nil when it hasn't moved, `{point, now}` when it moved and still takes the press.
+  defp source_now!(_now, nil, _from, _to), do: nil
+
+  defp source_now!(now, source, from, to) do
+    locator = Locator.parse(from)
+    brought = "when #{Locator.describe(Locator.parse(to))} was brought into view"
+
+    case Locator.one(now, locator) do
+      {:ok, %{} = element} when element.index == source.index ->
+        if same_place?(element, source),
+          do: nil,
+          else: moved_source!(now, locator, source, brought)
+
+      _gone ->
+        raise ArgumentError, "no drag: #{Model.describe(source)} went away #{brought}"
+    end
+  end
+
+  defp same_place?(a, b) do
+    a
+    |> rect()
+    |> Tuple.to_list()
+    |> Enum.zip(Tuple.to_list(rect(b)))
+    |> Enum.all?(fn {p, q} -> abs(p - q) <= 0.5 end)
+  end
+
+  defp moved_source!(now, locator, source, brought) do
+    case actionable(now, locator, [:visible, :receives], nil) do
+      {:ok, _element, point} ->
+        {point, now}
+
+      {:scroll, area, _element} ->
+        raise ArgumentError,
+              "no drag: #{Model.describe(source)} scrolled out of view in " <>
+                "#{Model.describe(area)} #{brought}"
+
+      {:fail, _check, detail} ->
+        raise ArgumentError, "no drag: #{Model.describe(source)} moved #{brought}: #{detail}"
+    end
+  end
+
+  # Presses at `start`, then with the button held scrolls `area` until `to` is in view,
+  # moves to it and releases.
+  defp scrolling_drag(runtime, window_id, {source, start, model, area}, to, steps, opts) do
+    {x0, y0} = start
+    locator = Locator.parse(to)
+    # Past the drag threshold, toward `to`, so the source has taken the drag before
+    # anything under the pointer scrolls.
+    nudge = {x0, y0 + if(target_below?(model, locator, source), do: 6, else: -6)}
 
     result =
-      act(runtime, window_id, %{from: Tuple.to_list(start), to: Tuple.to_list(finish)}, fn ->
+      act(runtime, window_id, %{from: Tuple.to_list(start)}, fn ->
         input!(runtime, window_id, :move, start)
         input!(runtime, window_id, :down, start, button: "left")
 
-        for step <- 1..steps do
-          point = {x0 + (x1 - x0) * step / steps, y0 + (y1 - y0) * step / steps}
-          input!(runtime, window_id, :move, point, button: "left")
-          settle_frame(runtime, window_id, 16)
-        end
+        holding(runtime, window_id, fn ->
+          glide(runtime, window_id, start, nudge, 2)
+          {pointer, now} = scroll_held(runtime, window_id, locator, nudge, 0)
+          {_target, finish, _model} = locate!(runtime, window_id, to, [:visible, :stable], opts)
+          glide(runtime, window_id, pointer, finish, steps)
+          input!(runtime, window_id, :up, finish, button: "left")
+          moved = Enum.find(now.elements, &(&1.index == area.index))
 
-        input!(runtime, window_id, :up, finish, button: "left")
+          if area[:scroll] && moved[:scroll],
+            do: %{to: Tuple.to_list(finish), scrolled: scrolled(area, moved.scroll)},
+            else: %{to: Tuple.to_list(finish)}
+        end)
       end)
 
+    drag_result(runtime, window_id, result, hit(model, start), List.to_tuple(result.to))
+  end
+
+  # An item a virtual list doesn't draw has no place yet: its position in the tree says.
+  defp target_below?(model, locator, source) do
+    case resolve(model, locator, [:visible]) do
+      {:ok, %{reveal: _} = target} -> target.index > source.index
+      {:ok, target} -> target.y > source.y
+      _unknown -> true
+    end
+  end
+
+  # Scrolls with the button held until the element `locator` names needs no scrolling:
+  # the wheel turns at `pointer` (over the area, else at its centre); a virtual list's
+  # item it doesn't draw is scrolled to first. `{pointer, model}` then.
+  defp scroll_held(runtime, window_id, locator, pointer, turns) do
+    model = model(runtime, window_id)
+
+    case actionable(model, locator, [:visible], nil) do
+      {:scroll, area, target} when turns >= @scroll_attempts ->
+        raise ArgumentError,
+              "#{Model.describe(target)} won't scroll into view in #{Model.describe(area)} " <>
+                "while the drag holds the button (#{turns} turns)"
+
+      {:scroll, area, %{reveal: _} = target} ->
+        scroll_step(runtime, window_id, model, area, target)
+        scroll_held(runtime, window_id, locator, pointer, turns + 1)
+
+      {:scroll, area, target} ->
+        at = if within_area?(pointer, area), do: pointer, else: Model.center(area)
+        if at != pointer, do: input!(runtime, window_id, :move, at, button: "left")
+        {dx, dy} = scroll_delta(area, target)
+        input!(runtime, window_id, :scroll, at, delta_x: -dx, delta_y: -dy)
+        settle_frame(runtime, window_id, @settle_ms)
+        scroll_held(runtime, window_id, locator, at, turns + 1)
+
+      # In view, or not to be had (locating it says why).
+      _scrolled ->
+        {pointer, model}
+    end
+  end
+
+  # Runs `fun` with the button held; if it fails, the button is released outside the
+  # window, where nothing takes a drop, before the error goes on.
+  defp holding(runtime, window_id, fun) do
+    fun.()
+  catch
+    kind, reason ->
+      release_outside(runtime, window_id)
+      :erlang.raise(kind, reason, __STACKTRACE__)
+  end
+
+  defp release_outside(runtime, window_id) do
+    for kind <- ["move", "up"],
+        do: Runtime.inject_input(runtime, window_id, %{kind: kind, x: -1, y: -1, button: "left"})
+  catch
+    # The runtime is gone with its display.
+    :exit, _reason -> :ok
+  end
+
+  # Moves with the button held from `from` to `to` in `steps` moves, a frame apart.
+  defp glide(runtime, window_id, {x0, y0}, {x1, y1}, steps) do
+    for step <- 1..steps do
+      point = {x0 + (x1 - x0) * step / steps, y0 + (y1 - y0) * step / steps}
+      input!(runtime, window_id, :move, point, button: "left")
+      settle_frame(runtime, window_id, 16)
+    end
+  end
+
+  defp drag_result(runtime, window_id, result, start_hit, finish) do
     end_hit = hit(model(runtime, window_id), finish)
 
     Map.merge(result, %{
@@ -2830,35 +2998,29 @@ defmodule GPUI.Inspector do
   end
 
   defp scroll_step(runtime, window_id, _model, area, element) do
-    dy =
-      cond do
-        element.y < area.y ->
-          element.y - area.y - 8
-
-        element.y + element.height > area.y + area.height ->
-          element.y + element.height - (area.y + area.height) + 8
-
-        true ->
-          0
-      end
-
-    dx =
-      cond do
-        element.x < area.x ->
-          element.x - area.x - 8
-
-        element.x + element.width > area.x + area.width ->
-          element.x + element.width - (area.x + area.width) + 8
-
-        true ->
-          0
-      end
-
+    {dx, dy} = scroll_delta(area, element)
     center = {area.x + area.width / 2, area.y + area.height / 2}
     input!(runtime, window_id, :move, center)
     input!(runtime, window_id, :scroll, center, delta_x: -dx, delta_y: -dy)
     settle_frame(runtime, window_id, @settle_ms)
   end
+
+  # How far `area` scrolls to show `element` whole, with a margin of 8 points.
+  defp scroll_delta(area, element) do
+    {past(element.x, element.width, area.x, area.width),
+     past(element.y, element.height, area.y, area.height)}
+  end
+
+  defp past(start, _size, area_start, _area_size) when start < area_start,
+    do: start - area_start - 8
+
+  defp past(start, size, area_start, area_size) when start + size > area_start + area_size,
+    do: start + size - (area_start + area_size) + 8
+
+  defp past(_start, _size, _area_start, _area_size), do: 0
+
+  defp within_area?({x, y}, area),
+    do: x >= area.x and x < area.x + area.width and y >= area.y and y < area.y + area.height
 
   defp input!(runtime, window_id, kind, {x, y}, opts \\ []) do
     input =

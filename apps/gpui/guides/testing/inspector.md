@@ -395,6 +395,18 @@ A drag also reports an `outcome`, which is usually the diagnosis:
   (the release landed in a gap between targets);
 - `no drag started: nothing under the press is a drag source (top: row-3)`.
 
+A drag to a target out of view in the scrollable area that also holds the source (two
+rows of one long list) can't scroll the target into view first: that would scroll the
+source away. So it presses on the source and, with the button held, turns the wheel
+over the list until the target shows, as a person does (a virtual list first scrolls to
+an item it doesn't draw yet), then moves there and releases; its `scrolled` gives the
+list's new `offset` and how far it `moved`. A source that moves anyway while the target
+is brought into view is pressed where it is now, or the drag fails saying so (`no drag:
+div #grip-1 scrolled out of view in div #pane when "row-9" was brought into view`). To
+do it step by step, `down` on the source, `move` with
+`button: "left"`, `scroll` the list and `up` on the target: the press holds through the
+wheel turns.
+
 `at` answers per interaction (`click`, `drag_source`, `drop_target`, `file_drop`,
 `pointer`, `focus`, `scroll`) which element a press, drag or drop at that point reaches.
 
