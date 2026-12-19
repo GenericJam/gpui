@@ -146,7 +146,9 @@ mix ci
   animated PNG) to a trace when the steps' screenshots aren't enough to see what happened.
 - Record a trace while exploring or reproducing a bug: `trace_start`, drive the app,
   `trace_stop`. Its `index.html` shows every step with before/after screenshots and
-  errors; its `flow.json` replays the actions and expects that succeeded. Save a flow
+  errors; its `flow.json` replays the actions and expects that succeeded (an `eval` that
+  put test data in place only with `trace_start {"keep_eval": true}`; `trace_stop`'s
+  `notes` say what was left out and which targets use ids that look generated). Save a flow
   that covers a fix or feature under the app's `smoke/` as a regression test, run it
   with `run_flow`, and run them all with `mix gpui.smoke` (launches the app, replays
   every flow, fails naming the failing step or a health problem; `--headless`,

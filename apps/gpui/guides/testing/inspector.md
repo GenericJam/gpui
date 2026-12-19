@@ -432,6 +432,18 @@ A drag also reports an `outcome`, which is usually the diagnosis:
   (the release landed in a gap between targets);
 - `no drag started: nothing under the press is a drag source (top: row-3)`.
 
+A drag to a target out of view in the scrollable area that also holds the source (two
+rows of one long list) can't scroll the target into view first: that would scroll the
+source away. So it presses on the source and, with the button held, turns the wheel
+over the list until the target shows, as a person does (a virtual list first scrolls to
+an item it doesn't draw yet), then moves there and releases; its `scrolled` gives the
+list's new `offset` and how far it `moved`. A source that moves anyway while the target
+is brought into view is pressed where it is now, or the drag fails saying so (`no drag:
+div #grip-1 scrolled out of view in div #pane when "row-9" was brought into view`). To
+do it step by step, `down` on the source, `move` with
+`button: "left"`, `scroll` the list and `up` on the target: the press holds through the
+wheel turns.
+
 `at` answers per interaction (`click`, `drag_source`, `drop_target`, `file_drop`,
 `pointer`, `focus`, `scroll`) which element a press, drag or drop at that point reaches.
 
@@ -878,9 +890,9 @@ gpui.inspect`, an agent over `mix gpui.server`): its arguments, result or error,
 duration and the action's verdict, the `Logger` warnings and errors emitted while it ran
 and, for actions and assertions, a screenshot before and after (development builds;
 otherwise the step says capture was unavailable) and the accessibility outline after.
-`trace_start` takes `--name` and `--no-screenshots`; one trace records at a time. Each
-step also records what it cost: the frames each window drew meanwhile with their times,
-and memory (see "Performance").
+`trace_start` takes `--name`, `--no-screenshots` and `--keep-eval` (below); one trace
+records at a time. Each step also records what it cost: the frames each window drew
+meanwhile with their times, and memory (see "Performance").
 
 `trace_start --video` (`{"video": true, "fps": 10}` over the endpoint, `video: true` or
 `[fps: 10, max_s: 120]` to `GPUI.Inspector.Trace.start/2`) also records the window
@@ -929,9 +941,23 @@ A flow is JSON whose steps are the endpoint's commands with their arguments:
 
 A trace's `flow.json` keeps the steps that changed or checked the app and succeeded:
 actions, `expect`, `settle`, `wait_for`, `menu` and `file_chooser` answers, `clock`
-changes and `perf` marks. Looking
-(`aria_snapshot`, `find`, `screenshot`, ...), failed steps, `eval` and `reload` are left
-out. Edit it freely; to put test data in place first, add an `eval` step by hand.
+changes and `perf` marks. Looking (`aria_snapshot`, `find`, `screenshot`, ...), failed
+steps and `reload` are left out, and so is `eval`, which runs whatever it is given,
+unless the trace was started with `--keep-eval` (`{"keep_eval": true}`): use it when an
+`eval` puts the test data in place that the later steps need. `trace_stop`'s `notes`
+say how many `eval` steps were left out, and which.
+
+A target that names an element by an id that looks generated (`draft-9f3c51d0…`, a UUID,
+a long run of digits or random letters and digits:
+`GPUI.Inspector.Locator.generated_id?/1`) is kept as sent: only the app knows whether
+it changes between runs (a database key doesn't). A note names the step and suggests
+the element's role and exact name, else its exact text, else the `nth` of those, as it
+was when the step ran, to use if the id changes; when nothing else names it alone it
+says to give the element a stable id. `trace_start --stable-targets`
+(`{"stable_targets": true}`) writes the suggested target into `flow.json` instead,
+except for a `count` assertion whose suggestion wouldn't match the same elements. A
+replayed target that names nothing lists the closest elements in its error, an element
+whose id was generated alike among them. Edit the flow freely.
 
 `run_flow` replays one (`--trace DIR` records the replay, `--no-health` skips the health
 check, `--update-screenshots` rewrites screenshot baselines that don't match,
@@ -951,8 +977,10 @@ warnings are reported. `passed` is the verdict.
 `mix gpui.smoke` (in `gpui_dev`) is the regression runner: it launches the app with
 inspection on, replays every flow in `smoke/` (or the files and directories given),
 stops the app and exits non-zero when a flow failed, with JUnit output, retries and a
-trace of each failing flow. A step still running after `--step-timeout` (default 60 s)
-is stopped and fails its flow, named like any failing step. See `mix help gpui.smoke`.
+trace of each failing flow. Its lines and summary name a flow by its `name`, with its
+file when that is named otherwise, so flows that share a name are told apart. A step
+still running after `--step-timeout` (default 60 s) is stopped and fails its flow,
+named like any failing step. See `mix help gpui.smoke`.
 
 `gpui_dev`'s tasks (`gpui.smoke`, `gpui.monkey`, `gpui.record`, `gpui.server`) run in
 the application's directory once the app depends on it, for development only; from a
@@ -1004,7 +1032,10 @@ What becomes a step:
   before the step that opened the dialog.
 
 A step's target is the element's `#id` when that names it alone, else its role and
-exact name, else its exact text, else the `nth` of its role and name, else the point.
+exact name, else its exact text, else the `nth` of its role and name (counting the items
+a virtual list doesn't draw, as replaying it does), else the point. `record_start
+--stable-targets` (`{"stable_targets": true}`) puts an id that looks generated after all
+of those but the point, for an app whose ids change between runs.
 Each input is matched against the window as drawn when it arrived. Input the inspector
 sends (`click`, `fill`, ..., or a flow being replayed) is never recorded, and a
 headless app's windows get no real input, so `record_start` refuses one. The flow file

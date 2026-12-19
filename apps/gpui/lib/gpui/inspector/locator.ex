@@ -34,6 +34,7 @@ defmodule GPUI.Inspector.Locator do
   alias GPUI.Inspector.Model
 
   @keys ~w(role name text label test_id tag has_text within nth exact position)a
+  @id_separators ~r/[-_:.]/
 
   @type t :: String.t() | {number(), number()} | map() | keyword()
 
@@ -323,18 +324,20 @@ defmodule GPUI.Inspector.Locator do
     end
   end
 
-  # The elements nearest the words in a failed target, for its error.
+  # The elements nearest the words in a failed target, for its error. An element with an
+  # empty text, label or name is no candidate; one whose id is generated as the missing
+  # one was (`draft-<random>` against `draft-<other random>`) is.
   defp close(_model, []), do: ""
 
   defp close(model, words) do
-    words = Enum.map(words, &String.downcase/1)
+    words = Enum.map(words, &(&1 |> String.trim_leading("#") |> String.downcase()))
 
     candidates =
       model.elements
       |> Enum.map(fn element ->
         fields =
           [element.id, element.label, element.name, element[:text]]
-          |> Enum.filter(&is_binary/1)
+          |> Enum.filter(&(is_binary(&1) and String.trim(&1) != ""))
           |> Enum.map(&String.downcase/1)
 
         score =
@@ -356,8 +359,60 @@ defmodule GPUI.Inspector.Locator do
   end
 
   defp closeness(word, field) do
-    if String.contains?(field, word) or String.contains?(word, field),
-      do: 1.0,
-      else: String.jaro_distance(word, field)
+    cond do
+      String.contains?(field, word) or String.contains?(word, field) -> 1.0
+      generated_id?(word) and id_stem(word) == id_stem(field) -> 1.0
+      true -> String.jaro_distance(word, field)
+    end
+  end
+
+  @doc """
+  Whether `id` looks generated at run time, so that it differs from one run to the next:
+  a part of it (between `-`, `_`, `:` or `.`) is a long hex string (`426aec76…`, a UUID's),
+  ten or more digits, or ten or more letters and digits mixed like random base64
+  (`k3J9xQ2mZ8`). `row-12`, `page_2` and `saveButton` don't.
+  """
+  @spec generated_id?(term()) :: boolean()
+  def generated_id?(id) when is_binary(id),
+    do: id |> String.trim_leading("#") |> String.split(@id_separators) |> Enum.any?(&random?/1)
+
+  def generated_id?(_other), do: false
+
+  defp random?(part) do
+    cond do
+      part =~ ~r/\A\d{10,}\z/ ->
+        true
+
+      part =~ ~r/\A[0-9a-f]{8,}\z/i ->
+        part =~ ~r/\d/ and part =~ ~r/[a-f]/i
+
+      part =~ ~r/\A[A-Za-z0-9]{10,}\z/ ->
+        part =~ ~r/\d/ and class_changes(part) * 3 >= byte_size(part)
+
+      true ->
+        false
+    end
+  end
+
+  # How often a run of letters and digits switches between digits, lower and upper case:
+  # random text switches about every other character, words and numbers seldom.
+  defp class_changes(part) do
+    part
+    |> String.to_charlist()
+    |> Enum.map(fn
+      char when char in ?0..?9 -> :digit
+      char when char in ?a..?z -> :lower
+      _upper -> :upper
+    end)
+    |> Enum.chunk_by(& &1)
+    |> length()
+    |> Kernel.-(1)
+  end
+
+  # An id with its generated parts blanked: what ids generated alike have in common.
+  defp id_stem(id) do
+    id
+    |> String.split(@id_separators, include_captures: true)
+    |> Enum.map_join(&if(random?(&1), do: "*", else: &1))
   end
 end

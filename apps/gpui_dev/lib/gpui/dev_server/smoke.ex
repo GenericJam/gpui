@@ -315,16 +315,38 @@ defmodule GPUI.DevServer.Smoke do
 
   def notes(_result), do: []
 
+  @doc """
+  How reports name a flow: its name, with its file (relative to here) when another flow
+  of the run (`shared_names/1`) has that name too, so they are told apart.
+  """
+  @spec label(%{name: String.t(), file: Path.t()}, MapSet.t()) :: String.t()
+  def label(%{name: name, file: file}, shared) do
+    if MapSet.member?(shared, name),
+      do: "#{name} (#{Path.relative_to_cwd(file)})",
+      else: name
+  end
+
+  @doc "The names more than one of `flows` (flows or results) have."
+  @spec shared_names([%{name: String.t()}]) :: MapSet.t()
+  def shared_names(flows) do
+    flows
+    |> Enum.frequencies_by(& &1.name)
+    |> Enum.filter(fn {_name, n} -> n > 1 end)
+    |> MapSet.new(&elem(&1, 0))
+  end
+
   @doc "`:ok`, or the failure lines of every flow that didn't pass."
   @spec verdict([result()]) :: :ok | {:error, [String.t()]}
   def verdict([]), do: {:error, ["no flow was run"]}
 
   def verdict(results) do
+    shared = shared_names(results)
+
     case for(
            result <- results,
            result.status != :passed,
            line <- failure_lines(result),
-           do: "#{result.name}: #{line}"
+           do: "#{label(result, shared)}: #{line}"
          ) do
       [] -> :ok
       failures -> {:error, failures}
@@ -335,6 +357,7 @@ defmodule GPUI.DevServer.Smoke do
   @spec summary_lines([result()]) :: [String.t()]
   def summary_lines(results) do
     jobs? = Enum.any?(results, &is_integer(&1[:job]))
+    shared = shared_names(results)
 
     rows =
       for result <- results do
@@ -343,7 +366,7 @@ defmodule GPUI.DevServer.Smoke do
 
         job ++
           [
-            result.name,
+            label(result, shared),
             to_string(result.status),
             steps_cell(result.status, report),
             to_string(result[:attempts] || 0),

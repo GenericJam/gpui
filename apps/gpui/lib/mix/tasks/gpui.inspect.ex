@@ -127,9 +127,13 @@ defmodule Mix.Tasks.Gpui.Inspect do
   Recording and replaying (`GPUI.Inspector.Trace`, `GPUI.Inspector.Flow`):
 
       mix gpui.inspect trace_start [DIR] [--name NAME] [--no-screenshots] [--video [--fps 10]]
+                                                 # [--keep-eval]: evals stay in flow.json;
+                                                 # [--stable-targets]: generated-looking ids
+                                                 # become role and name in flow.json;
                                                  # --video: DIR/video.png, an animated PNG
-      mix gpui.inspect trace_stop                # writes DIR/index.html and DIR/flow.json
-      mix gpui.inspect record_start [FLOW.json] [--name NAME] [--window ID]
+      mix gpui.inspect trace_stop                # writes DIR/index.html and DIR/flow.json;
+                                                 # its notes: evals left out, generated ids
+      mix gpui.inspect record_start [FLOW.json] [--name NAME] [--window ID] [--stable-targets]
                                                  # a person's clicks and typing become a
       mix gpui.inspect record_stop               # flow, written as it grows (needs a
                                                  # visible window; or `mix gpui.record`)
@@ -220,7 +224,9 @@ defmodule Mix.Tasks.Gpui.Inspect do
     gc: :boolean,
     video: :boolean,
     fps: :integer,
-    json: :boolean
+    json: :boolean,
+    keep_eval: :boolean,
+    stable_targets: :boolean
   ]
 
   @impl Mix.Task
@@ -427,7 +433,9 @@ defmodule Mix.Tasks.Gpui.Inspect do
       name: opts[:name],
       screenshots: opts[:screenshots],
       video: opts[:video],
-      fps: opts[:fps]
+      fps: opts[:fps],
+      keep_eval: opts[:keep_eval],
+      stable_targets: opts[:stable_targets]
     }
 
   defp command_args("trace_start", [dir], opts),
@@ -435,7 +443,8 @@ defmodule Mix.Tasks.Gpui.Inspect do
 
   defp command_args("trace_stop", [], _opts), do: %{}
 
-  defp command_args("record_start", [], opts), do: %{name: opts[:name]}
+  defp command_args("record_start", [], opts),
+    do: %{name: opts[:name], stable_targets: opts[:stable_targets]}
 
   defp command_args("record_start", [path], opts),
     do: Map.put(command_args("record_start", [], opts), :path, Path.expand(path))

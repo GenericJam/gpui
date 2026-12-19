@@ -232,7 +232,7 @@ defmodule Mix.Tasks.Gpui.Smoke do
   ## Flows
 
   defp run_flows(flows, [target], opts, artifacts) do
-    ctx = context(opts, artifacts)
+    ctx = context(flows, opts, artifacts)
     info("#{length(flows)} flow(s); traces under #{artifacts}")
 
     {results, _target} =
@@ -249,7 +249,7 @@ defmodule Mix.Tasks.Gpui.Smoke do
   end
 
   defp run_flows(flows, targets, opts, artifacts) do
-    ctx = context(opts, artifacts)
+    ctx = context(flows, opts, artifacts)
     info("#{length(flows)} flow(s) on #{length(targets)} jobs; traces under #{artifacts}")
 
     Smoke.parallel(flows, targets, &run_flow(&1, &2, ctx, 1),
@@ -263,8 +263,13 @@ defmodule Mix.Tasks.Gpui.Smoke do
     )
   end
 
-  defp context(opts, artifacts),
-    do: %{opts: opts, artifacts: artifacts, retries: Keyword.get(opts, :retries, 0)}
+  defp context(flows, opts, artifacts),
+    do: %{
+      opts: opts,
+      artifacts: artifacts,
+      retries: Keyword.get(opts, :retries, 0),
+      shared: Smoke.shared_names(flows)
+    }
 
   defp not_run(flow), do: %{name: flow.name, file: flow.file, status: :not_run}
 
@@ -287,7 +292,7 @@ defmodule Mix.Tasks.Gpui.Smoke do
       |> flow_result(flow, attempt, trace)
       |> Map.put(:job, target[:job])
 
-    print(result, attempt, ctx.retries)
+    print(result, attempt, ctx)
 
     cond do
       result.status == :passed ->
@@ -323,21 +328,23 @@ defmodule Mix.Tasks.Gpui.Smoke do
   end
 
   # One message per flow, so parallel jobs' lines never interleave within one.
-  defp print(%{status: :passed, report: report} = result, _attempt, _retries) do
+  defp print(%{status: :passed, report: report} = result, _attempt, ctx) do
     lines = [
-      "  ✓ #{job_tag(result)}#{result.name}  #{report["executed"]} steps, #{report["duration_ms"]} ms"
+      "  ✓ #{job_tag(result)}#{Smoke.label(result, ctx.shared)}  #{report["executed"]} steps, " <>
+        "#{report["duration_ms"]} ms"
     ]
 
     emit(Enum.join(lines ++ Enum.map(Smoke.notes(result), &("    " <> &1)), "\n"))
   end
 
-  defp print(result, attempt, retries) do
-    tries = if retries > 0, do: " (attempt #{attempt}/#{retries + 1})", else: ""
+  defp print(result, attempt, ctx) do
+    tries = if ctx.retries > 0, do: " (attempt #{attempt}/#{ctx.retries + 1})", else: ""
     details = Smoke.failure_lines(result) ++ Smoke.notes(result)
     trace = if result.trace, do: ["trace: #{Path.join(result.trace, "index.html")}"], else: []
 
     lines = [
-      "  ✗ #{job_tag(result)}#{result.name}#{tries}" | Enum.map(details ++ trace, &("    " <> &1))
+      "  ✗ #{job_tag(result)}#{Smoke.label(result, ctx.shared)}#{tries}"
+      | Enum.map(details ++ trace, &("    " <> &1))
     ]
 
     emit(Enum.join(lines, "\n"))
@@ -372,7 +379,11 @@ defmodule Mix.Tasks.Gpui.Smoke do
 
   # Claims the app held up only when every flow's health was compared.
   defp passed_line(results) do
-    unchecked = for %{report: %{"health" => %{"checked" => false}}} = r <- results, do: r.name
+    shared = Smoke.shared_names(results)
+
+    unchecked =
+      for %{report: %{"health" => %{"checked" => false}}} = r <- results,
+          do: Smoke.label(r, shared)
 
     case unchecked do
       [] ->

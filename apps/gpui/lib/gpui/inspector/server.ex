@@ -128,6 +128,8 @@ defmodule GPUI.Inspector.Server do
       [path: args["path"], screenshots: args["screenshots"] != false, app: state.app]
       |> Keyword.merge(if args["name"], do: [name: args["name"]], else: [])
       |> Keyword.merge(if args["video"] == true, do: [video: video_opts(args)], else: [])
+      |> Keyword.merge(if args["keep_eval"] == true, do: [keep_eval: true], else: [])
+      |> Keyword.merge(if args["stable_targets"] == true, do: [stable_targets: true], else: [])
 
     case Trace.start(state.runtime, opts) do
       {:ok, trace} ->
@@ -149,7 +151,12 @@ defmodule GPUI.Inspector.Server do
 
   def handle_call({:record_start, args}, _from, state) do
     opts =
-      for {key, arg} <- [path: "path", name: "name", window: "window"],
+      for {key, arg} <- [
+            path: "path",
+            name: "name",
+            window: "window",
+            stable_targets: "stable_targets"
+          ],
           args[arg],
           do: {key, args[arg]}
 
@@ -1296,6 +1303,21 @@ defmodule GPUI.Inspector.Server do
           "type" => "integer",
           "minimum" => 1,
           "description" => "Stop recording video after this many seconds (default 120)."
+        },
+        "keep_eval" => %{
+          "type" => "boolean",
+          "description" =>
+            "Keep the eval steps that succeeded in flow.json (default false: they are left " <>
+              "out, and trace_stop's notes count them). Use it when an eval puts the test " <>
+              "data in place that the steps after it need."
+        },
+        "stable_targets" => %{
+          "type" => "boolean",
+          "description" =>
+            "Write a target by an id that looks generated (draft-9f3c..., a UUID) to " <>
+              "flow.json as the element's role and name, text or their nth when the step " <>
+              "ran (default false: kept as sent, and trace_stop's notes suggest that " <>
+              "target). For an app whose ids change from run to run."
         }
       }
     },
@@ -1306,7 +1328,10 @@ defmodule GPUI.Inspector.Server do
           "browser: each step with its screenshots, args, result or error and logs) and " <>
           "flow.json (the actions, expects, waits and file_chooser answers that succeeded, " <>
           "replayable with run_flow or mix gpui.smoke; save it as a regression test). Returns " <>
-          "{dir, steps, failed, screenshots, files, index, flow}.",
+          "{dir, steps, failed, screenshots, files, index, flow, notes}: notes say what the " <>
+          "flow leaves out (eval steps, unless keep_eval) and which targets use ids that look " <>
+          "generated, with a steadier target to use if they change between runs (used " <>
+          "already with stable_targets); read them before saving it.",
       args: %{}
     },
     %{
@@ -1327,7 +1352,14 @@ defmodule GPUI.Inspector.Server do
             "Absolute path of the flow JSON to write; it is rewritten as the recording grows."
         },
         "name" => %{"type" => "string", "description" => "The flow's name (default recording)."},
-        "window" => %{"type" => "integer", "description" => "Record only this window."}
+        "window" => %{"type" => "integer", "description" => "Record only this window."},
+        "stable_targets" => %{
+          "type" => "boolean",
+          "description" =>
+            "Name an element whose id looks generated (draft-9f3c..., a UUID) by its role " <>
+              "and name, text or their nth instead of the id (default false: ids first). " <>
+              "For an app whose ids change from run to run."
+        }
       }
     },
     %{

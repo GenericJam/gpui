@@ -21,8 +21,14 @@ defmodule GPUI.Inspector.Flow do
   that change or check the app and succeeded: actions, `expect`, `settle`, `wait_for`,
   `menu` and `file_chooser` answers, `clock` changes, `perf` marks and changes of the app's
   environment (`ui_scale`, `text_scale`, `appearance`, `clipboard`). Looking (`aria_snapshot`,
-  `find`, `layout`, `screenshot`, ...), `eval` and `reload` are left out; add an `eval`
-  step by hand to put test data in place, since it runs whatever it is given.
+  `find`, `layout`, `screenshot`, ...) and `reload` are left out, and so is `eval` unless
+  the trace was started with `keep_eval: true`: it runs whatever it is given, so keep it
+  (or add it by hand) when it puts test data in place. A target naming an element by an
+  id that looks generated (`GPUI.Inspector.Locator.generated_id?/1`, `draft-9f3c…`) is
+  kept as sent, since only the app knows whether it changes between runs; `notes/2`
+  suggests the element's role and name (or text, ...) as it was when the step ran, and
+  with `stable_targets: true` the flow uses that instead. `notes/2` also says what was
+  left out.
 
   `run/3` replays a flow, stopping at the first step that fails, and checks the app's
   health around it (`GPUI.Inspector.Diagnostics.health/1`): the run fails when the
@@ -32,7 +38,7 @@ defmodule GPUI.Inspector.Flow do
   as healthy.
   """
 
-  alias GPUI.Inspector.{Diagnostics, Log, Server, Trace}
+  alias GPUI.Inspector.{Diagnostics, Locator, Log, Server, Trace}
 
   @typedoc "A flow: its name and steps (`cmd` and string-keyed `args`)."
   @type t :: %{name: String.t(), steps: [%{cmd: String.t(), args: map()}]}
@@ -98,19 +104,108 @@ defmodule GPUI.Inspector.Flow do
   defp environment_change?("clipboard", args), do: args["clear"] == true or args["set"] != nil
   defp environment_change?(_scale, args), do: args["scale"] != nil
 
-  @doc "A flow named `name` from a trace's recorded steps: the replayable ones that succeeded."
-  @spec from_steps([map()], String.t()) :: map()
-  def from_steps(steps, name) do
+  @target_keys ~w(target from to)
+
+  @doc """
+  A flow named `name` from a trace's recorded steps: the replayable ones that succeeded,
+  with `eval` steps too when `keep_eval: true`. With `stable_targets: true`, a step's
+  targets by generated-looking ids are replaced by the steadier ones the trace found for
+  them (its `steady` field); otherwise they are kept as sent.
+  """
+  @spec from_steps([map()], String.t(), keyword()) :: map()
+  def from_steps(steps, name, opts \\ []) do
+    keep_eval? = Keyword.get(opts, :keep_eval, false)
+    stable? = Keyword.get(opts, :stable_targets, false)
+
     %{
       "name" => name,
       "steps" =>
         for %{"ok" => true, "cmd" => cmd} = step <- steps,
             args <- [Map.get(step, "args") || %{}],
-            is_map(args) and replayable?(cmd, args) do
+            is_map(args) and (replayable?(cmd, args) or (keep_eval? and cmd == "eval")) do
+          args = if stable?, do: steady_args(args, step["steady"]), else: args
           %{"cmd" => cmd, "args" => args}
         end
     }
   end
+
+  defp steady_args(args, %{} = steady) do
+    Enum.reduce(steady, args, fn
+      {_key, nil}, args -> args
+      {key, target}, args -> Map.put(args, key, target)
+    end)
+  end
+
+  defp steady_args(args, _none), do: args
+
+  @doc """
+  What a reader of the flow `from_steps/3` makes of `steps` should know, as sentences:
+  `eval` steps left out (unless `keep_eval: true`), and each target by an id that looks
+  generated, with the steadier target to use if it changes between runs (already used
+  with `stable_targets: true`) or that there is none.
+  """
+  @spec notes([map()], keyword()) :: [String.t()]
+  def notes(steps, opts \\ []) do
+    ok = Enum.filter(steps, &(&1["ok"] == true))
+    evals = for %{"cmd" => "eval", "index" => index} <- ok, do: index
+
+    eval_note =
+      if evals != [] and not Keyword.get(opts, :keep_eval, false) do
+        n = length(evals)
+
+        [
+          "#{n} eval step#{if n == 1, do: "", else: "s"} (#{Enum.map_join(evals, ", ", &"step #{&1}")}) " <>
+            "left out of flow.json: add #{if n == 1, do: "it", else: "them"} back if " <>
+            "#{if n == 1, do: "it puts", else: "they put"} test data in place, or trace_start " <>
+            "with keep_eval: true"
+        ]
+      else
+        []
+      end
+
+    stable? = Keyword.get(opts, :stable_targets, false)
+
+    target_notes =
+      for %{"steady" => %{} = steady, "index" => index, "cmd" => cmd, "args" => args} <- ok,
+          {key, steadier} <- Enum.sort(steady) do
+        looks = "step #{index} (#{cmd}): #{key} #{JSON.encode!(args[key])} looks generated"
+
+        case {steadier, stable?} do
+          {nil, _stable} ->
+            looks <>
+              "; if it changes between runs, nothing else names that element alone: give it " <>
+              "a stable id"
+
+          {steadier, false} ->
+            looks <>
+              "; if it changes between runs, replace the target with " <>
+              "#{JSON.encode!(steadier)} (or trace_start with stable_targets: true)"
+
+          {steadier, true} ->
+            looks <> "; flow.json names it #{JSON.encode!(steadier)} instead"
+        end
+      end
+
+    eval_note ++ target_notes
+  end
+
+  @doc """
+  The keys of a step's `args` (`target`, `from`, `to`) whose target names an element by an
+  id that looks generated (`GPUI.Inspector.Locator.generated_id?/1`): the string itself, a
+  selector's `test_id`, or either in its `within`.
+  """
+  @spec generated_targets(map()) :: [String.t()]
+  def generated_targets(args) when is_map(args),
+    do: for(key <- @target_keys, generated_target?(args[key]), do: key)
+
+  defp generated_target?(id) when is_binary(id), do: Locator.generated_id?(id)
+
+  defp generated_target?(%{} = selector) do
+    Locator.generated_id?(selector["test_id"] || selector[:test_id]) or
+      generated_target?(selector["within"] || selector[:within])
+  end
+
+  defp generated_target?(_other), do: false
 
   @doc """
   Writes a flow as `from_steps/2` returns it (string keys) as JSON, one step per line.

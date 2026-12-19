@@ -274,4 +274,138 @@ defmodule GPUI.Native.ScrollE2ETest do
     assert %{pass: true} = Inspector.expect(runtime, "row-0", visible: true)
     assert %{scroll: %{offset: [+0.0, +0.0]}} = list(runtime)
   end
+
+  # Twenty pages to reorder in one 120-point list: each row is a drop target with a grip
+  # to drag it by. Rows 4 and on start below the view.
+  defmodule PagesView do
+    use GPUI.View
+
+    @impl GPUI.View
+    def render(assigns) do
+      ~GPUI"""
+      <div class="flex flex-col w-full h-full p-[20px] bg-slate-900 text-white">
+        <scroll id="list" class="flex flex-col w-[240px] h-[120px] bg-slate-800">
+          <div :for={n <- 0..19} id={"row-#{n}"} class="flex w-full h-[30px] shrink-0 gap-[8px]" phx-item-drop="dropped" drop_axis="vertical">
+            <div id={"grip-#{n}"} drag_id={"page-#{n}"} drag_label={"Page #{n}"} class="w-[20px] h-[20px] bg-slate-600"></div>
+            <text>Page {n}</text>
+          </div>
+        </scroll>
+        <text id="dropped">{assigns.dropped}</text>
+      </div>
+      """
+    end
+
+    @impl GPUI.View
+    def handle_event("dropped", %{value: [page, row, _side]}, assigns),
+      do: {:noreply, %{assigns | dropped: "#{page} on #{row}"}}
+  end
+
+  defmodule PagesApp do
+    use GPUI.Application
+
+    @impl GPUI.Application
+    def mount(_args) do
+      {:ok,
+       [
+         window "GPUI Scroll Drag E2E #{System.unique_integer([:positive])}" do
+           size(420, 320)
+           root(PagesView, dropped: "none")
+         end
+       ]}
+    end
+  end
+
+  # Scrolling row 15 into view first would scroll grip 1 away (and press whatever grip
+  # took its place): the drag holds the button and turns the wheel, as a person does.
+  test "a drag to a row out of view in the same list scrolls it while the button is held",
+       %{desktop: desktop} do
+    runtime = start_runtime!(desktop, app: PagesApp)
+    Inspector.settle(runtime)
+
+    result = Inspector.drag(runtime, "grip-1", "row-15")
+    assert %{pass: true} = Inspector.expect(runtime, "dropped", text: "page-1 on row-15")
+
+    assert %{outcome: "dropped on row-15" <> _, scrolled: %{target: "scrollable #list"}} = result
+    assert %{offset: [+0.0, offset], moved: [+0.0, offset]} = result.scrolled
+    assert offset > 0
+
+    # Back up to a row above the view: the wheel turns the other way.
+    assert %{outcome: "dropped on row-0" <> _} = Inspector.drag(runtime, "grip-14", "row-0")
+    assert %{pass: true} = Inspector.expect(runtime, "dropped", text: "page-14 on row-0")
+  end
+
+  test "a press held across a scroll keeps its drag: down, move, scroll, up",
+       %{desktop: desktop} do
+    runtime = start_runtime!(desktop, app: PagesApp)
+    Inspector.settle(runtime)
+
+    [x, y] = Inspector.down(runtime, "grip-2").point
+    Inspector.move(runtime, {x, y + 8}, button: "left")
+    assert %{scrolled: %{offset: [+0.0, 300.0]}} = Inspector.scroll(runtime, "list", {0, 300})
+    assert %{pass: true} = Inspector.expect(runtime, "row-13", visible: true)
+    Inspector.up(runtime, "row-13")
+    assert %{pass: true} = Inspector.expect(runtime, "dropped", text: "page-2 on row-13")
+  end
+
+  # The same pages in a list that draws only the items in view: page 55 isn't drawn until
+  # the list scrolls to it, with the button held.
+  defmodule VirtualPagesView do
+    use GPUI.View
+
+    alias GPUI.UI
+
+    @impl GPUI.View
+    def render(assigns) do
+      ~GPUI"""
+      <div class="flex flex-col w-full h-full p-[20px] bg-slate-900 text-white">
+        <UI.virtual_collection id="pages" label="Pages" class="w-[240px] h-[150px] bg-slate-800">
+          {Enum.map(0..59, &page/1)}
+        </UI.virtual_collection>
+        <text id="dropped">{assigns.dropped}</text>
+      </div>
+      """
+    end
+
+    defp page(n) do
+      assigns = %{n: n}
+
+      ~GPUI"""
+      <UI.virtual_item id={"item-#{assigns.n}"}>
+        <div id={"row-#{assigns.n}"} class="flex w-full h-[30px] gap-[8px]" phx-item-drop="dropped" drop_axis="vertical">
+          <div id={"grip-#{assigns.n}"} drag_id={"page-#{assigns.n}"} class="w-[20px] h-[20px] bg-slate-600"></div>
+          <text>Page {assigns.n}</text>
+        </div>
+      </UI.virtual_item>
+      """
+    end
+
+    @impl GPUI.View
+    def handle_event("dropped", %{value: [page, row, _side]}, assigns),
+      do: {:noreply, %{assigns | dropped: "#{page} on #{row}"}}
+  end
+
+  defmodule VirtualPagesApp do
+    use GPUI.Application
+
+    @impl GPUI.Application
+    def mount(_args) do
+      {:ok,
+       [
+         window "GPUI Virtual Drag E2E #{System.unique_integer([:positive])}" do
+           size(420, 320)
+           root(VirtualPagesView, dropped: "none")
+         end
+       ]}
+    end
+  end
+
+  test "a drag to an item a virtual list doesn't draw yet scrolls the list to it, held",
+       %{desktop: desktop} do
+    runtime = start_runtime!(desktop, app: VirtualPagesApp)
+    Inspector.settle(runtime)
+    assert Inspector.find(runtime, test_id: "row-55") == []
+
+    assert %{outcome: "dropped on row-55" <> _} = Inspector.drag(runtime, "grip-1", "row-55")
+    assert %{pass: true} = Inspector.expect(runtime, "dropped", text: "page-1 on row-55")
+  end
 end

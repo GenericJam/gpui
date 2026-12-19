@@ -1,7 +1,7 @@
 defmodule GPUI.Inspector.RecordingTest do
   use ExUnit.Case, async: true
 
-  alias GPUI.Inspector.Recording
+  alias GPUI.Inspector.{Recorder, Recording}
 
   # The macOS shape: cmd is the primary modifier.
   defp recording, do: Recording.new(primary: "cmd")
@@ -129,6 +129,125 @@ defmodule GPUI.Inspector.RecordingTest do
     test "a press on nothing is a click at the point; other windows are named" do
       steps = record(press(nil, {12.345, 7}, window: 2))
       assert steps == [%{"cmd" => "click", "args" => %{"target" => [12.3, 7], "window" => 2}}]
+    end
+
+    # As the recorder resolves presses against the window. An id is kept by default: only
+    # the app knows whether it changes between runs. With `stable: true` (record_start's
+    # stable_targets) one that looks generated gives way to what else names the element.
+    test "a press on an element with a generated-looking id keeps it, or with stable " <>
+           "targets records its role and name instead" do
+      button = fn index, id, name, x ->
+        %{
+          index: index,
+          order: index,
+          id: id,
+          role: "button",
+          name: name,
+          label: name,
+          text: nil,
+          tag: "div",
+          type: :div,
+          value: nil,
+          editable: false,
+          features: ["click"],
+          x: x,
+          y: 0.0,
+          width: 50.0,
+          height: 20.0,
+          clip: {0.0, 0.0, 400.0, 300.0}
+        }
+      end
+
+      model = %{
+        nodes: %{},
+        viewport: {0.0, 0.0, 400.0, 300.0},
+        elements: [
+          button.(1, "draft-426aec762192fb0d1f0f8e089eedc504", "Discard draft", 0.0),
+          button.(2, "save", "Save", 100.0),
+          # Its role and name fit two: the first of those, which the next run has too.
+          button.(3, "drop-9f3c51d0e2a84b7c", "Drop", 200.0),
+          button.(4, nil, "Drop", 300.0)
+        ]
+      }
+
+      press = fn x, opts ->
+        input = %{kind: "down", window_id: 1, x: x, y: 10.0, modifiers: [], button: "left"}
+        Recorder.resolve(model, Map.put(input, :clicks, 1), 1, opts).target
+      end
+
+      assert press.(10.0, []) == "draft-426aec762192fb0d1f0f8e089eedc504"
+      assert press.(210.0, []) == "drop-9f3c51d0e2a84b7c"
+
+      assert press.(10.0, stable: true) ==
+               %{"role" => "button", "name" => "Discard draft", "exact" => true}
+
+      assert press.(110.0, stable: true) == "save"
+
+      assert press.(210.0, stable: true) ==
+               %{"role" => "button", "name" => "Drop", "exact" => true, "nth" => 0}
+    end
+
+    # A virtual list scrolled past its first items doesn't draw them, but replaying an
+    # `nth` counts them (`Inspector.resolve/3`): the recorded `nth` must count them too.
+    test "an nth among a virtual list's items counts the items it doesn't draw" do
+      item = fn n ->
+        %{
+          type: :ui_virtual_item,
+          attrs: %{id: "item-#{n}"},
+          children: [
+            %{
+              type: :button,
+              attrs: %{id: "open-9f3c51d0e2a8#{n}", "phx-click": "open"},
+              children: [%{type: :text, attrs: %{}, children: ["Open"]}]
+            }
+          ]
+        }
+      end
+
+      tree = %{
+        type: :div,
+        attrs: %{},
+        children: [
+          %{type: :ui_virtual_collection, attrs: %{id: "items"}, children: Enum.map(1..4, item)}
+        ]
+      }
+
+      # Pre-order: root 0, collection 1, then item, button, text per item (2-4, 5-7, 8-10,
+      # 11-13). Items 3 and 4 are drawn.
+      laid = fn index, tag, y, extra ->
+        Map.merge(
+          %{index: index, tag: tag, x: 0.0, y: y, width: 200.0, height: 20.0, order: index}
+          |> Map.merge(%{id: nil, features: [], role: nil, label: nil, text: nil, scroll: nil}),
+          Map.new(extra)
+        )
+      end
+
+      elements = [
+        laid.(0, "div", 0.0, width: 400.0, height: 300.0),
+        laid.(1, "ui_virtual_collection", 0.0,
+          id: "items",
+          height: 100.0,
+          features: ["scroll"],
+          scroll: [0.0, 40.0, 0.0, 40.0]
+        ),
+        laid.(8, "ui_virtual_item", 0.0, id: "item-3"),
+        laid.(9, "button", 0.0, id: "open-9f3c51d0e2a83", features: ["click"]),
+        laid.(10, "text", 0.0, text: "Open"),
+        laid.(11, "ui_virtual_item", 20.0, id: "item-4"),
+        laid.(12, "button", 20.0, id: "open-9f3c51d0e2a84", features: ["click"]),
+        laid.(13, "text", 20.0, text: "Open")
+      ]
+
+      model =
+        GPUI.Inspector.Model.build(
+          %{frame: 1, width: 400.0, height: 300.0, elements: elements},
+          tree
+        )
+
+      third = Enum.find(model.elements, &(&1.index == 9))
+
+      assert %{"role" => "button", "name" => "Open", "nth" => 2} =
+               Recorder.locator(model, third, stable: true)
     end
   end
 
