@@ -267,8 +267,11 @@ that the validation rules above ask for.
   real tree on its next frame, so the harness redraws a window whose last frame was
   drawn with accessibility off before it reads that window.
 
-A first finding: text runs (`<text>` without an id and a role) have no AccessKit node, so
-screen readers can't reach headings, field labels or status lines written as plain text.
+A first finding: standalone text (headings, status lines, validation messages written as
+plain `<text>`) has no accessibility node. A text run (`StyledText`) has no id or role,
+so GPUI never makes an AccessKit node of it. A control still carries its own name, as a
+text box keeps its label. `os_a11y` reads the control view; it doesn't read the text a
+TextPattern would give.
 
 ## Explicitly unsupported claims
 

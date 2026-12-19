@@ -99,7 +99,8 @@ defmodule GPUI.Inspector.OSA11y do
 
   @kinds ~w(missing extra role name description value state live order focus)
   @containers ~w(group pane generic custom none presentation)
-  @valued ~w(textbox combobox slider spinbutton progress)
+  @valued ~w(textbox combobox slider spinbutton progress progressbar progressindicator)
+  @numeric ~w(slider spinbutton progress progressbar progressindicator)
   @states [:checked, :selected, :expanded, :enabled]
 
   @doc """
@@ -325,7 +326,7 @@ defmodule GPUI.Inspector.OSA11y do
   end
 
   defp value_difference({e, a}, api) do
-    if e.role in @valued and not same_value?(e[:value], a[:value]) do
+    if e.role in @valued and not same_value?(e.role, e[:value], a[:value]) do
       difference(
         "value",
         e,
@@ -336,13 +337,16 @@ defmodule GPUI.Inspector.OSA11y do
     end
   end
 
-  # Numbers (a slider's) compare as numbers, anything else as text; nil is "".
-  defp same_value?(expected, actual) do
+  # A numeric role's values (a slider's) compare as numbers; a text field's or a
+  # combobox's as the text they are ("00123" isn't "123"). nil is "".
+  defp same_value?(role, expected, actual) when role in @numeric do
     case {number(expected), number(actual)} do
       {x, y} when is_float(x) and is_float(y) -> abs(x - y) < 1.0e-6
       _text -> to_string(expected) == to_string(actual)
     end
   end
+
+  defp same_value?(_role, expected, actual), do: to_string(expected) == to_string(actual)
 
   defp number(value) when is_number(value), do: value / 1
 

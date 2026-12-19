@@ -205,6 +205,75 @@ defmodule GPUI.Inspector.OSA11yTest do
              ] = OSA11y.diff(nodes, os()).differences
     end
 
+    test "compares a text field's value as text, a slider's as a number" do
+      read =
+        uia_read(%{
+          nodes: [
+            element(nil, "Window"),
+            element(0, "Edit", name: "Code", automation_id: "code", value: "123"),
+            element(0, "Slider", name: "Volume", automation_id: "volume", range_value: 40.0)
+          ]
+        })
+
+      nodes = [
+        %{role: "textbox", name: "Code", id: "code", value: "00123"},
+        %{role: "slider", name: "Volume", id: "volume", value: "40"}
+      ]
+
+      assert [%{kind: "value", element: %{id: "code"}, inspector: "00123", os: "123"}] =
+               OSA11y.diff(nodes, os(read)).differences
+    end
+
+    test "reads a radio's checked state from SelectionItem, as AccessKit exposes it" do
+      read =
+        uia_read(%{
+          nodes: [
+            element(nil, "Window"),
+            element(0, "Group", name: "Plan", automation_id: "plan"),
+            element(1, "RadioButton", name: "Free", automation_id: "free", selected: true),
+            element(1, "RadioButton", name: "Pro", automation_id: "pro", selected: false)
+          ]
+        })
+
+      assert [%{role: "group", children: [free, pro]}] = os(read).nodes
+      assert %{role: "radio", checked: true} = free
+      assert %{role: "radio", checked: false} = pro
+      refute Map.has_key?(free, :selected) or Map.has_key?(pro, :selected)
+
+      nodes = [
+        %{
+          role: "radiogroup",
+          name: "Plan",
+          id: "plan",
+          children: [
+            %{role: "radio", name: "Free", id: "free", checked: true},
+            %{role: "radio", name: "Pro", id: "pro", checked: false}
+          ]
+        }
+      ]
+
+      assert %{differences: []} = OSA11y.diff(nodes, os(read))
+
+      [group] = nodes
+      [free, pro] = group.children
+      swapped = [%{group | children: [%{free | checked: false}, %{pro | checked: true}]}]
+
+      assert [
+               %{
+                 kind: "state",
+                 element: %{id: "free"},
+                 inspector: %{checked: false},
+                 os: %{checked: true}
+               },
+               %{
+                 kind: "state",
+                 element: %{id: "pro"},
+                 inspector: %{checked: true},
+                 os: %{checked: false}
+               }
+             ] = OSA11y.diff(swapped, os(read)).differences
+    end
+
     test "reports a node read at another place" do
       [profile, input, switch, save, status] = inspector_nodes()
 

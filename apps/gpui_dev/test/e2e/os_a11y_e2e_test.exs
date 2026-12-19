@@ -16,8 +16,9 @@ defmodule GPUI.DevServer.OSA11yE2ETest do
   @root Path.expand("../../../..", __DIR__)
   @command "mix run --no-halt apps/gpui/examples/getting_started/04_controlled_form.exs"
 
-  # The form's text runs (its heading, the field's label and the status line) have no
-  # accessibility node: GPUI exposes elements with an id and a role.
+  # The form's standalone text (its heading, the field's visible label and the status
+  # line) has no accessibility node: plain `<text>` has no id or role. The text box keeps
+  # "Display name" as its name.
   @unexposed ["Profile", "Display name (required)", "Saved"]
 
   setup do

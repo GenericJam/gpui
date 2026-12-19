@@ -7,7 +7,8 @@ defmodule GPUI.Inspector.OSA11y.UIA do
   A node's `role` is what Narrator and NVDA present: its control type, in the
   inspector's vocabulary (`Button` is `button`, `Edit` is `textbox`, `Text` is `text`).
   Its state comes from the control patterns (Toggle for `checked`, SelectionItem for
-  `selected`, ExpandCollapse for `expanded`, Value and RangeValue for `value`), `live`
+  `selected`, or for a radio button's `checked`, ExpandCollapse for `expanded`, Value and
+  RangeValue for `value`), `live`
   from `LiveSetting`, `description` from `FullDescription`. The window's frame (its
   title bar and buttons, which the system draws) is left out.
 
@@ -133,8 +134,8 @@ defmodule GPUI.Inspector.OSA11y.UIA do
       id: blank(element.automation_id),
       value: value(element),
       description: blank(element.full_description),
-      checked: checked(element.toggle),
-      selected: element.selected || nil,
+      checked: checked(element),
+      selected: if(element.control_type != "RadioButton", do: element.selected || nil),
       expanded: if(element.expand in ["expanded", "partial"], do: true),
       focused: element.focused || nil,
       enabled: if(element.enabled, do: nil, else: false),
@@ -158,10 +159,15 @@ defmodule GPUI.Inspector.OSA11y.UIA do
   defp value(%{range_value: number}) when is_number(number), do: number
   defp value(%{value: value}), do: blank(value)
 
-  defp checked("on"), do: true
-  defp checked("off"), do: false
-  defp checked("indeterminate"), do: "mixed"
-  defp checked(nil), do: nil
+  # AccessKit exposes a radio's state through SelectionItem, not Toggle
+  # (accesskit_windows' `is_toggle_pattern_supported`): selected is its checked state.
+  defp checked(%{control_type: "RadioButton", selected: selected}) when is_boolean(selected),
+    do: selected
+
+  defp checked(%{toggle: "on"}), do: true
+  defp checked(%{toggle: "off"}), do: false
+  defp checked(%{toggle: "indeterminate"}), do: "mixed"
+  defp checked(_element), do: nil
 
   defp blank(text) when text in [nil, ""], do: nil
   defp blank(text), do: text

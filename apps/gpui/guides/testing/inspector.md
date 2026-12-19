@@ -1012,7 +1012,8 @@ system's accessibility API exposes it, from GPUI's AccessKit tree through the pl
 adapter. It then compares that tree with `aria_snapshot`. The reader is UI Automation on
 Windows; the AT-SPI (Linux) and AXUIElement (macOS) readers are still to come, and until
 then `os_a11y` there answers with an error saying so. Visible and headless windows are
-read alike.
+read alike. It reads UI Automation's control view, the elements screen readers move
+between; it doesn't read the text a TextPattern would give.
 
 ```sh
 mix gpui.inspect os_a11y                  # the OS tree as an outline, and the differences
@@ -1047,8 +1048,10 @@ wasn't compared.
 Reading turns the app's accessibility on, as a screen reader does. A window that last
 drew with it off is drawn again first, and accessibility stays on afterwards.
 
-Sample: the controlled-form example (`apps/gpui/examples/getting_started/04_controlled_form.exs`)
-shows that its plain text runs never reach a screen reader:
+Sample: in the controlled-form example (`apps/gpui/examples/getting_started/04_controlled_form.exs`),
+standalone text (the heading, the field's visible label, the status line) has no
+accessibility node. GPUI's plain `<text>` has no id or role, so it never becomes an
+AccessKit node. The text box keeps "Display name" as its name.
 
 ```text
 snapshot:
