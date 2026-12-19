@@ -143,6 +143,16 @@ struct WindowLayout {
     focus: bool,
     building: Vec<InspectElement>,
     published: Vec<InspectElement>,
+    /// The tree generation the frame being built draws, and the published one drew.
+    building_generation: u64,
+    generation: u64,
+    /// The window draw (counted by the content layer's begin markers) the frame being
+    /// built belongs to, and the published one: a dialog layer stands in the window's
+    /// layout only when it was drawn in the content's latest draw (a closed dialog's
+    /// content can stay mounted, no longer drawn).
+    draws: u64,
+    building_draw: u64,
+    published_draw: u64,
     frame: u64,
     /// The frame's end marker has run; later records are deferred elements of that frame.
     closed: bool,
@@ -157,18 +167,30 @@ pub(crate) const DIALOG_LAYER: u8 = 1;
 thread_local! {
     /// The layer of the root being rendered: observers created meanwhile record into it.
     static LAYER: std::cell::Cell<u8> = const { std::cell::Cell::new(CONTENT_LAYER) };
+    /// The generation of the window tree being rendered.
+    static GENERATION: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
-/// Runs `render` so the observers it creates record into `layer`.
-pub(crate) fn in_layer<R>(layer: u8, render: impl FnOnce() -> R) -> R {
+/// Runs `render`, the rendering of a window's tree of `generation`, so the observers it
+/// creates record into `layer`.
+pub(crate) fn in_layer<R>(layer: u8, generation: u64, render: impl FnOnce() -> R) -> R {
     let previous = LAYER.with(|current| current.replace(layer));
+    let previous_generation = GENERATION.with(|current| current.replace(generation));
     let result = render();
     LAYER.with(|current| current.set(previous));
+    GENERATION.with(|current| current.set(previous_generation));
     result
 }
 
 pub(crate) fn current_layer() -> u8 {
     LAYER.with(|current| current.get())
+}
+
+/// The generation of the window tree being rendered (`in_layer`): a dialog's content is
+/// part of it.
+#[cfg(feature = "components")]
+pub(crate) fn current_generation() -> u64 {
+    GENERATION.with(|current| current.get())
 }
 
 pub(crate) type LayerKey = (u64, u8);
@@ -179,13 +201,15 @@ pub(crate) struct Inspector {
 }
 
 /// A published layout: the frame number, the window's content size in points, its
-/// elements in paint order (an open dialog's after the window's own) and whether anything
-/// had keyboard focus (an element the layout records or not).
+/// elements in paint order (an open dialog's after the window's own), whether anything
+/// had keyboard focus (an element the layout records or not), and the generation of the
+/// window tree the frame drew (0 when a dialog's content was drawn from another one).
 pub(crate) struct WindowSnapshot {
     pub(crate) frame: u64,
     pub(crate) viewport: (f64, f64),
     pub(crate) elements: Vec<InspectElement>,
     pub(crate) focus: bool,
+    pub(crate) generation: u64,
 }
 
 impl Inspector {
@@ -205,12 +229,19 @@ impl Inspector {
         !self.enabled.swap(true, Ordering::AcqRel)
     }
 
-    fn begin_frame(&self, key: LayerKey, viewport: (f64, f64)) {
+    fn begin_frame(&self, key: LayerKey, viewport: (f64, f64), generation: u64) {
         if let Ok(mut layers) = self.layers.lock() {
+            let content = layers.entry((key.0, CONTENT_LAYER)).or_default();
+            if key.1 == CONTENT_LAYER {
+                content.draws += 1;
+            }
+            let draw = content.draws;
             let layout = layers.entry(key).or_default();
             layout.building.clear();
             layout.closed = false;
             layout.viewport = viewport;
+            layout.building_generation = generation;
+            layout.building_draw = draw;
         }
     }
 
@@ -281,7 +312,10 @@ impl Inspector {
             let reused = layout.building.is_empty() && !layout.published.is_empty();
             if !reused {
                 layout.published = std::mem::take(&mut layout.building);
+                layout.generation = layout.building_generation;
             }
+            // Reused or new, what is published is this draw's.
+            layout.published_draw = layout.building_draw;
             layout.closed = !reused;
             layout.frame += 1;
         }
@@ -291,20 +325,32 @@ impl Inspector {
         let layers = self.layers.lock().ok()?;
         let content = layers.get(&(window_id, CONTENT_LAYER))?;
         let mut elements = content.published.clone();
-        let mut frame = content.frame;
-        if let Some(dialog) = layers.get(&(window_id, DIALOG_LAYER)) {
+        // The frame number counts a dialog layer's frames too (as `frame/1` does).
+        let frame = content.frame
+            + layers
+                .get(&(window_id, DIALOG_LAYER))
+                .map_or(0, |dialog| dialog.frame);
+        let mut generation = content.generation;
+        // An open dialog's content, drawn in the same window draw as the content.
+        if let Some(dialog) = layers
+            .get(&(window_id, DIALOG_LAYER))
+            .filter(|dialog| dialog.published_draw == content.published_draw)
+        {
             let offset = elements.len() as u32;
             elements.extend(dialog.published.iter().map(|element| InspectElement {
                 order: element.order + offset,
                 ..element.clone()
             }));
-            frame += dialog.frame;
+            if dialog.generation != generation {
+                generation = 0;
+            }
         }
         Some(WindowSnapshot {
             frame,
             viewport: content.viewport,
             elements,
             focus: content.focus,
+            generation,
         })
     }
 
@@ -499,13 +545,15 @@ pub(crate) fn layer_observer(
     .into_any_element()
 }
 
-/// Wraps a root (a window's content, or a dialog's) so each frame's layout starts empty
-/// before its first element is prepainted and is published after its last one.
+/// Wraps a root (a window's content, or a dialog's) drawn from the window's tree of
+/// `generation` so each frame's layout starts empty before its first element is
+/// prepainted and is published, with that generation, after its last one.
 pub(crate) fn frame_bracket(
     element: gpui::AnyElement,
     runtime: SharedRuntime,
     window_id: u64,
     layer: u8,
+    generation: u64,
 ) -> gpui::AnyElement {
     use gpui::{IntoElement, ParentElement};
 
@@ -520,6 +568,7 @@ pub(crate) fn frame_bracket(
             begin_runtime.inspector.begin_frame(
                 key,
                 (f32::from(size.width) as f64, f32::from(size.height) as f64),
+                generation,
             );
         },
         |_bounds, _prepaint, _window, _cx| {},
@@ -736,14 +785,15 @@ pub(crate) fn inspect_layout_impl<'a>(
 ) -> NifResult<Term<'a>> {
     let newly_enabled = runtime.state.inspector.enable();
     let snapshot = runtime.state.inspector.snapshot(window_id);
-    let (frame, (width, height), elements, focus) = match snapshot {
+    let (frame, (width, height), elements, focus, generation) = match snapshot {
         Some(snapshot) => (
             snapshot.frame,
             snapshot.viewport,
             snapshot.elements,
             snapshot.focus,
+            snapshot.generation,
         ),
-        None => (0, (0.0, 0.0), Vec::new(), false),
+        None => (0, (0.0, 0.0), Vec::new(), false, 0),
     };
     let layout = InspectLayout {
         window_id,
@@ -753,6 +803,7 @@ pub(crate) fn inspect_layout_impl<'a>(
         height,
         elements,
         focus,
+        generation,
     };
     Ok((atoms::ok(), layout).encode(env))
 }
@@ -767,6 +818,9 @@ struct InspectLayout {
     elements: Vec<InspectElement>,
     /// Whether anything in the window has keyboard focus, recorded element or not.
     focus: bool,
+    /// The generation of the window tree the frame drew (`update_window`'s reply); 0 when
+    /// unknown (an open dialog's content was drawn from another one).
+    generation: u64,
 }
 
 /// `names` is `[kind, button, key, paths...]` (a file drag's paths follow the key) and
@@ -1067,6 +1121,51 @@ mod tests {
             clicks: 1,
             paths: Vec::new(),
         }
+    }
+
+    fn observed() -> Observed {
+        Observed {
+            focused: false,
+            value: None,
+            clip: Vec::new(),
+            text: None,
+            truncated: false,
+        }
+    }
+
+    /// One window draw of tree `generation`: the content with an element, and an open
+    /// dialog's content with one when `dialog`.
+    fn draw(inspector: &Inspector, generation: u64, dialog: bool) {
+        let bounds = gpui::Bounds::default();
+        let meta = InspectMeta::default();
+        inspector.begin_frame((1, CONTENT_LAYER), (100.0, 100.0), generation);
+        inspector.record((1, CONTENT_LAYER), &meta, bounds, observed());
+        inspector.end_frame((1, CONTENT_LAYER), false);
+        if dialog {
+            inspector.begin_frame((1, DIALOG_LAYER), (100.0, 100.0), generation);
+            inspector.record((1, DIALOG_LAYER), &meta, bounds, observed());
+            inspector.end_frame((1, DIALOG_LAYER), false);
+        }
+    }
+
+    #[test]
+    fn a_dialog_no_longer_drawn_leaves_the_layout_and_its_generation_alone() {
+        let inspector = Inspector::new();
+        draw(&inspector, 1, true);
+        let open = inspector.snapshot(1).unwrap();
+        assert_eq!((open.elements.len(), open.generation), (2, 1));
+
+        // Closed, its content stays mounted but isn't drawn: the window's draws of later
+        // trees are of the content alone, named by their own generation.
+        draw(&inspector, 2, false);
+        let closed = inspector.snapshot(1).unwrap();
+        assert_eq!((closed.elements.len(), closed.generation), (1, 2));
+        assert!(closed.frame > open.frame);
+
+        // Open again: in the layout from its next draw on.
+        draw(&inspector, 3, true);
+        let reopened = inspector.snapshot(1).unwrap();
+        assert_eq!((reopened.elements.len(), reopened.generation), (2, 3));
     }
 
     #[test]

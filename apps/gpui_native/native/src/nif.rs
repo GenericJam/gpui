@@ -259,11 +259,13 @@ pub(crate) fn open_window_impl<'a>(
     let commands = validate_window_commands(commands)?;
     let shared_window =
         Arc::new(WindowState::new(tree, commands).with_release_focus(release_focus));
+    // The window opens drawing its first tree, of this generation.
+    let generation = shared_window.tree_generation();
     let (reply, receiver) = std::sync::mpsc::sync_channel(1);
 
     let command = WindowCommand::Open {
         runtime_id: runtime.id,
-        title: title.clone(),
+        title,
         window_id,
         width,
         height,
@@ -286,7 +288,7 @@ pub(crate) fn open_window_impl<'a>(
     encode_command_result(
         env,
         execute_window_command_with_timeout(&runtime, command, receiver, OPEN_WINDOW_TIMEOUT)
-            .map(|()| title),
+            .map(|()| generation),
     )
 }
 
@@ -347,9 +349,15 @@ pub(crate) fn update_window_impl<'a>(
         reply,
     };
 
+    // The tree's generation: what layouts of the frames drawing it report.
     encode_command_result(
         env,
-        execute_window_command(&runtime, command, receiver).map(|()| window_id),
+        execute_window_command_with_timeout(
+            &runtime,
+            command,
+            receiver,
+            std::time::Duration::from_secs(5),
+        ),
     )
 }
 

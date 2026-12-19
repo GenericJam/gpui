@@ -4,6 +4,18 @@
 
 ### Fixed
 
+- `GPUI.Stream.await_presented/3` returns once GPUI has finished drawing the stream
+  frame (its layout and scene), so the window's layout (`GPUI.Runtime.inspect_layout/2`,
+  the inspector) and screenshots are that frame's. Before, it returned as the window
+  began drawing it, and a layout read right after could be the previous frame's (#33).
+  `GPUI.Stream.stats/1`'s `shown` likewise names a frame a finished draw showed.
+- A window's layout (`GPUI.Display.Native.inspect_layout/2`) names the tree its frame
+  drew: the `generation` `update_window` and `open_window` now return for each tree,
+  and that tree (`:tree`; the display keeps every tree since the one the last layout
+  read drew, at most 64 a window). The inspector pairs them exactly, so it reads a
+  window whose view changes every frame correctly instead of giving up or matching a
+  layout to a later tree. A dialog that closed (its content still mounted) no longer
+  leaves its last content in the window's layout.
 - A controlled `UI.input` (and select, combobox, slider, popover, dialog and dropdown
   menu) shows the value the view renders after handling an edit, also when the view
   answers with its previous value to refuse or normalise it. Renders drawn before the

@@ -416,7 +416,7 @@ fn handle_non_stop_command(session: &mut TestSession, command: TestCommand) {
             let view = session.view.clone();
             let acknowledged_events = session.runtime.delivered_events();
             view.update(&mut session.context.cx, |root, cx| {
-                root.window_state.set_tree(*tree, acknowledged_events);
+                root.window_state.replace_tree(*tree, acknowledged_events);
                 cx.notify();
             });
             session.context.run_until_parked();

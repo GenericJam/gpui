@@ -42,7 +42,10 @@ defmodule GPUI.Display do
   optionally, for the accessibility checks, a text run's `color` (`[r, g, b, a]`, sRGB
   0..1), `font_size` and `font_weight`, a container's own `background` (a color, or `[]`
   when it is no single color), and the layout's `focus` (whether anything in the window
-  has keyboard focus, an element it lists or not).
+  has keyboard focus, an element it lists or not). A display that knows which tree the
+  frame drew adds it as `tree` (nil when it no longer keeps it) with its `generation`:
+  `GPUI.Inspector` then pairs the layout with exactly that tree; without them it reads
+  the window's tree before and after and uses the layout only when it held still.
   """
   @callback inspect_layout(GenServer.server(), pos_integer()) :: {:ok, map()} | {:error, term()}
 

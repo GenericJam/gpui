@@ -282,6 +282,28 @@ element that would receive the input. Don't sleep before an action; `expect` aft
 `wait_for QUERY` polls the layout until something matching appears (`--gone`:
 disappears), failing after `--timeout` milliseconds (default 5000).
 
+Reads (`find`, `layout`, `tree`, `aria_snapshot`, `at`, `expect`) look at the frame that
+drew the window's latest tree: a change the runtime has synchronized when they start
+(an `eval` of `GPUI.Runtime.send_view/3`, an event an action caused) is drawn first and
+is in what they see, without a `settle` or `wait_for`. `GPUI.Stream.await_presented/3`
+returns once a window has finished drawing the stream frame, so a read after it sees the
+layout that frame gave its image. A change the app makes later on its own (a message it
+sends itself, a timer, a task's result) needs `wait_for` or `expect`.
+
+An element's bounds always come from the frame that drew the tree its id, role and state
+come from, never from a frame of another tree (which would give elements their
+neighbours' ids, as when pictures or icons arrive just after start). The native display
+says which tree each frame drew, so a read is that frame with that tree, also while the
+app keeps changing its view; it may then be a frame behind the newest change, which the
+next read or `expect` sees. With a display that can't say, a read during which the
+window's tree changed is made again. A read fails, saying why, once its `--timeout`
+(5000 ms for reads without one) passes without such a frame: when the window doesn't
+draw (minimized, or hidden where the system stops drawing it), or, with a display that
+can't say which tree it drew, when the app changed the window's tree during every read
+until then. The recorder (`record_start`, `mix gpui.record`) resolves clicks the same
+way; a window it can't read as drawn keeps the last one it could for resolving input,
+and reports no field values from it.
+
 ### Dialogs
 
 The content of an open `GPUI.UI.Overlay.dialog` is part of the window's layout and its

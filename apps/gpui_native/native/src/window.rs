@@ -219,6 +219,9 @@ pub(crate) struct WindowState {
     tree: Mutex<ElementNode>,
     /// The sequence of the last event the view had handled when it rendered `tree`.
     acknowledged_events: std::sync::atomic::AtomicU64,
+    /// The window's tree generation `tree` is (a dialog's content: of the window's tree it
+    /// is part of), written with `tree` under its lock: what a frame drawing it drew.
+    tree_generation: std::sync::atomic::AtomicU64,
     commands: Vec<CommandBinding>,
     requested_generation: std::sync::atomic::AtomicU64,
     rendered_generation: std::sync::atomic::AtomicU64,
@@ -242,6 +245,7 @@ impl WindowState {
         Self {
             tree: Mutex::new(tree),
             acknowledged_events: std::sync::atomic::AtomicU64::new(0),
+            tree_generation: std::sync::atomic::AtomicU64::new(1),
             commands,
             requested_generation: std::sync::atomic::AtomicU64::new(1),
             rendered_generation: std::sync::atomic::AtomicU64::new(0),
@@ -261,23 +265,57 @@ impl WindowState {
     }
 
     /// Takes the view's latest tree, rendered after it handled the events up to
-    /// `acknowledged_events`.
-    pub(crate) fn set_tree(&self, tree: ElementNode, acknowledged_events: u64) -> bool {
+    /// `acknowledged_events`, as the window's next generation: returns it (None when the
+    /// tree's lock is poisoned).
+    pub(crate) fn replace_tree(&self, tree: ElementNode, acknowledged_events: u64) -> Option<u64> {
+        use std::sync::atomic::Ordering;
+
+        let mut current = self.tree.lock().ok()?;
+        let generation = self.requested_generation.fetch_add(1, Ordering::AcqRel) + 1;
+        *current = tree;
+        self.acknowledged_events
+            .store(acknowledged_events, Ordering::Release);
+        self.tree_generation.store(generation, Ordering::Release);
+        Some(generation)
+    }
+
+    /// Takes `tree`, part of the window's tree of `generation` (a dialog's content).
+    #[cfg(feature = "components")]
+    pub(crate) fn set_tree(
+        &self,
+        tree: ElementNode,
+        acknowledged_events: u64,
+        generation: u64,
+    ) -> bool {
+        use std::sync::atomic::Ordering;
+
         let Ok(mut current) = self.tree.lock() else {
             return false;
         };
         *current = tree;
         self.acknowledged_events
-            .store(acknowledged_events, std::sync::atomic::Ordering::Release);
+            .store(acknowledged_events, Ordering::Release);
+        self.tree_generation.store(generation, Ordering::Release);
         true
     }
 
-    /// The latest tree and the sequence of the last event its view had handled.
-    pub(crate) fn tree(&self) -> (ElementNode, u64) {
+    /// The latest tree, the sequence of the last event its view had handled and its
+    /// generation.
+    pub(crate) fn tree(&self) -> (ElementNode, u64, u64) {
         match self.tree.lock() {
-            Ok(tree) => (tree.clone(), self.acknowledged_events()),
-            Err(_) => (ElementNode::empty_root(), 0),
+            Ok(tree) => (
+                tree.clone(),
+                self.acknowledged_events(),
+                self.tree_generation(),
+            ),
+            Err(_) => (ElementNode::empty_root(), 0, 0),
         }
+    }
+
+    /// The generation of the latest tree.
+    pub(crate) fn tree_generation(&self) -> u64 {
+        self.tree_generation
+            .load(std::sync::atomic::Ordering::Acquire)
     }
 
     /// The sequence of the last event the view had handled when it rendered the tree.
@@ -665,7 +703,7 @@ impl gpui::Render for ElixirRoot {
         self.observe_window_appearance(_window, cx);
         scale_rem_size(self.runtime.ui_scale(), _window, cx);
 
-        let (tree, acknowledged_events) = self.window_state.tree();
+        let (tree, acknowledged_events, generation) = self.window_state.tree();
         let mut active_input_ids = HashSet::new();
         #[cfg(feature = "components")]
         self.components.begin_render();
@@ -673,7 +711,7 @@ impl gpui::Render for ElixirRoot {
         if layer != crate::inspect::DIALOG_LAYER {
             crate::stream::window_draw_started(&self.runtime, self.window_id, _window);
         }
-        let element = crate::inspect::in_layer(layer, || {
+        let element = crate::inspect::in_layer(layer, generation, || {
             tree.render(&mut ElementRenderContext {
                 runtime: self.runtime.clone(),
                 window_id: self.window_id,
@@ -727,7 +765,7 @@ impl gpui::Render for ElixirRoot {
                 .child(element)
                 .children(gpui_component::Root::render_dialog_layer(_window, cx))
                 .into_any_element();
-            return acknowledge_frame(element, self, _window, frame_started);
+            return acknowledge_frame(element, self, _window, frame_started, generation);
         }
 
         #[cfg(feature = "components")]
@@ -742,10 +780,10 @@ impl gpui::Render for ElixirRoot {
                 .on_key_down(move |event, window, cx| key_handler(event, window, cx))
                 .child(element)
                 .into_any_element();
-            return acknowledge_frame(element, self, _window, frame_started);
+            return acknowledge_frame(element, self, _window, frame_started, generation);
         }
 
-        acknowledge_frame(element, self, _window, frame_started)
+        acknowledge_frame(element, self, _window, frame_started, generation)
     }
 }
 
@@ -767,11 +805,14 @@ fn scale_rem_size(scale: f32, window: &mut gpui::Window, cx: &gpui::App) {
 }
 
 #[cfg(feature = "real-gpui")]
+/// Completes `element`, the root's content drawn from its tree of `generation`: the
+/// inspector's frame bracket around it, the frame barrier, focus release.
 fn acknowledge_frame(
     element: gpui::AnyElement,
     root: &ElixirRoot,
     window: &gpui::Window,
     frame_started: std::time::Instant,
+    generation: u64,
 ) -> gpui::AnyElement {
     use gpui::{IntoElement, ParentElement, Styled};
     use std::sync::atomic::Ordering;
@@ -781,6 +822,7 @@ fn acknowledge_frame(
         root.runtime.clone(),
         root.window_id,
         root.inspect_layer(),
+        generation,
     );
     let window_state = root.window_state.clone();
     let content_root = root.inspect_layer() != crate::inspect::DIALOG_LAYER;
@@ -1122,7 +1164,8 @@ pub(crate) enum WindowCommand {
         window_id: u64,
         tree: Box<ElementNode>,
         acknowledged_events: u64,
-        reply: WindowCommandReply,
+        /// Answered with the tree's generation.
+        reply: WindowGenerationReply,
     },
     Close {
         runtime_id: u64,
@@ -1459,7 +1502,7 @@ fn handle_window_command(
                 acknowledged_events,
                 cx,
             );
-            send_reply(reply, result);
+            let _ = reply.send(result);
         }
         WindowCommand::Close {
             runtime_id,
@@ -2034,23 +2077,21 @@ fn send_reply(reply: WindowCommandReply, result: Result<(), String>) {
 }
 
 #[cfg(feature = "real-gpui")]
+/// Gives the window its new tree; returns the tree's generation.
 fn update_gpui_window(
     windows: &mut HashMap<WindowKey, ManagedWindow>,
     key: WindowKey,
     tree: ElementNode,
     acknowledged_events: u64,
     cx: &mut gpui::App,
-) -> Result<(), String> {
+) -> Result<u64, String> {
     let window = windows
         .get(&key)
         .ok_or_else(|| "unknown_window".to_string())?;
-    if !window.state.set_tree(tree, acknowledged_events) {
-        return Err("runtime_lock_failed".to_string());
-    }
-    window
+    let generation = window
         .state
-        .requested_generation
-        .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        .replace_tree(tree, acknowledged_events)
+        .ok_or_else(|| "runtime_lock_failed".to_string())?;
 
     let view = window.view.clone();
 
@@ -2061,7 +2102,9 @@ fn update_gpui_window(
             cx.refresh_windows();
         });
     });
-    result.map_err(|error| error.to_string())
+    result
+        .map(|()| generation)
+        .map_err(|error| error.to_string())
 }
 
 #[cfg(feature = "real-gpui")]
