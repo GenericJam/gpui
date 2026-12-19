@@ -35,7 +35,8 @@
 
 - Held keys: `shortcut(id, key, repeat: true | false)` / `GPUI.Command`'s `repeat:`
   says whether a key held down runs a window command again. By default `space`,
-  `enter` and `escape` commands run once per press (activation keys) and others repeat;
+  `enter` and `escape` commands run once per press (activation keys) and others repeat
+  (a behaviour change for the first three, see Changed);
   a repeated command's event carries `value: %{repeat: true}`. `GPUI.Test.press(ui,
   key, repeat: n)` sends `n` auto-repeated key downs before the release, and the
   inspector's `press KEY --hold MS` / `--repeat N` (`hold`/`repeat` in flows and MCP)
@@ -300,6 +301,12 @@
 
 ### Changed
 
+- Behaviour change: a window shortcut on `space`, `enter` or `escape` no longer repeats
+  while the key is held down: it runs once per press (the new per-key `repeat:`
+  default, see Added). An app whose shortcut on one of these keys relied on repeating
+  while held now gets one command per press; opt back in with `repeat: true`
+  (`shortcut("next", "space", repeat: true)`, or `GPUI.Command`'s `repeat:`). Other
+  keys repeat as before, their repeats now marked `value: %{repeat: true}`. (#38)
 - Screenshot baselines are per display scale as well as per platform:
   `<name>-<platform>.png` at scale 1 and `<name>-<platform>@2x.png` (`@1.5x`, ...) at
   others, so a capture on a 2× display is compared with a 2× baseline (and a missing one
