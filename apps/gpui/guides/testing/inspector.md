@@ -938,6 +938,54 @@ Replay it with `run_flow` or `mix gpui.smoke`, and add `expect` steps for what s
 hold. From Elixir: `{:ok, recorder} = GPUI.Inspector.record_start(runtime, path: ...)`,
 `GPUI.Inspector.record_stop(recorder)`.
 
+### As an ExUnit test
+
+A flow can also become an ExUnit test, for an app that keeps its tests in ExUnit, as a
+browser test recorder's code generator writes a test file from a recording.
+`mix gpui.gen.flow_test` (in `gpui_dev`) writes one from any flow file (a recording, a
+trace's `flow.json`, a smoke flow):
+
+```sh
+mix gpui.gen.flow_test smoke/save_profile.json               # test/e2e/save_profile_test.exs
+mix gpui.gen.flow_test smoke/save_profile.json --app MyApp.App --module MyApp.ProfileTest
+GPUI_HEADLESS=1 mix test --only e2e test/e2e/save_profile_test.exs
+```
+
+```elixir
+# Generated from the GPUI flow smoke/save_profile.json.
+# Run it with the windows kept off the screen: GPUI_HEADLESS=1 mix test --only e2e
+defmodule MyApp.SaveProfileTest do
+  use ExUnit.Case, async: false
+
+  alias GPUI.Inspector
+
+  @moduletag :e2e
+
+  setup do
+    %{runtime: start_supervised!(MyApp.App)}
+  end
+
+  test "save profile", %{runtime: runtime} do
+    Inspector.fill(runtime, %{role: "textbox", name: "Display name"}, "Grace Hopper")
+    Inspector.click(runtime, "save")
+
+    assert %{pass: true} =
+             Inspector.expect(runtime, %{text: "Saved", exact: true}, visible: true)
+  end
+end
+```
+
+The test starts the app (`--app`, by default the project's only `GPUI.Application`;
+`--args` gives its mount argument as Elixir source) as a supervised runtime on the native
+display, and makes one `GPUI.Inspector` call per step, in order, with the same targets:
+an id, label or text as a string, a point as `{x, y}`, a selector as a map. Each
+`expect` is an `assert`, so a failing one reports what it expected and observed last
+at its line. An `eval` step's code is written into the test as it is, with `runtime`
+bound; steps that only look (`aria_snapshot`, `find`, ...) are kept as comments. An app
+that starts its own runtime when the project starts shouldn't do so in the test
+environment, or the test drives a second copy. From Elixir:
+`GPUI.Inspector.Flow.Codegen.to_exunit(flow, app: MyApp.App)`.
+
 ## Monkey testing and parallel runs
 
 `mix gpui.monkey [APP_DIR] --duration 5m --seed N` (in `gpui_dev`) launches the app

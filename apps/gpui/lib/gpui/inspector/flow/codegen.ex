@@ -1,0 +1,390 @@
+defmodule GPUI.Inspector.Flow.Codegen do
+  @moduledoc """
+  Turns a flow (`GPUI.Inspector.Flow`) into an ExUnit test that drives the same steps
+  through `GPUI.Inspector`, as a browser test recorder's code generator writes a test
+  file from a recording. `mix gpui.gen.flow_test` (in `gpui_dev`) writes one from a
+  flow file.
+
+  The test starts the app the way the repository's desktop tests do, as a supervised
+  `GPUI.Runtime` on the native display (`start_supervised!/1` with the app's
+  `child_spec`), and makes one call per step in the flow's order:
+
+    * actions become the `GPUI.Inspector` function of the same name with the step's
+      target written as the same locator: an id, label or text stays a string, `[x, y]`
+      becomes `{x, y}` and a selector a map in `GPUI.Inspector.Locator`'s key order
+      (`%{role: "button", name: "Save"}`);
+    * `expect` becomes `assert %{pass: true} = GPUI.Inspector.expect(...)`, so the test
+      fails with the expectation's message (what was expected and what was observed
+      last) at that step's line;
+    * `clock`, environment changes (`ui_scale`, `text_scale`, `appearance`,
+      `clipboard`), `perf` marks, `announcements` clears and `file_chooser` answers become
+      their `GPUI.Inspector` calls; `eval` code is written into the test as it is (it
+      runs with `runtime` bound, as the endpoint runs it);
+    * steps that only look at the app (`aria_snapshot`, `find`, ...) are kept as
+      comments.
+  """
+
+  alias GPUI.Inspector.{Flow, Locator}
+
+  @option_keys ~w(button click_count modifiers exact force timeout window)
+  @expect_option_keys @option_keys -- ["exact"]
+  @target_only ~w(dblclick hover clear check uncheck focus scroll_to move down up)
+  @no_target ~w(blur activate close settle)
+
+  # Assertion kinds first, in `GPUI.Inspector.expect/4`'s order, then their options.
+  @assertion_order ~w(text value visible hidden enabled disabled checked focused interaction
+                      count assigns equals tab_order a11y announced perf screenshot)
+
+  @typedoc """
+  Options: `:app` (required), the `GPUI.Application` module the test starts; `:args`,
+  Elixir source for its mount argument (`"%{title: \\"Test\\"}"`), none by default;
+  `:module`, the test module's name (default: the app's top namespace and the flow's
+  name, `MyApp.SaveProfileTest`); `:source`, the flow file's path, named in the header.
+  """
+  @type option ::
+          {:app, module() | String.t()}
+          | {:args, String.t()}
+          | {:module, module() | String.t()}
+          | {:source, Path.t()}
+
+  @doc """
+  The formatted source of an ExUnit test module replaying `flow` (from `Flow.load/1` or
+  `Flow.parse/2`); see the module documentation. Raises `ArgumentError` for an `eval`
+  step whose code isn't Elixir, or `:args` that aren't.
+  """
+  @spec to_exunit(Flow.t(), [option()]) :: String.t()
+  def to_exunit(%{name: name, steps: steps}, opts) do
+    app = opts |> Keyword.fetch!(:app) |> module_name()
+    module = module_name(opts[:module] || default_module(app, name))
+
+    body =
+      steps
+      |> Enum.with_index(1)
+      |> Enum.map_join("\n", fn {step, index} -> step(step, index, name) end)
+
+    """
+    #{header(name, opts[:source])}
+    defmodule #{module} do
+      use ExUnit.Case, async: false
+
+      alias GPUI.Inspector
+
+      @moduletag :e2e
+
+      setup do
+        %{runtime: start_supervised!(#{child_spec(app, opts[:args])})}
+      end
+
+      test #{inspect(name)}, %{runtime: runtime} do
+    #{body}
+      end
+    end
+    """
+    |> Code.format_string!()
+    |> IO.iodata_to_binary()
+    |> Kernel.<>("\n")
+  end
+
+  @doc """
+  The default test module for a flow named `name` testing `app`: the app's top namespace
+  and the flow's name in CamelCase with `Test` (`MyApp.SaveProfileTest`).
+  """
+  @spec default_module(module() | String.t(), String.t()) :: String.t()
+  def default_module(app, name) do
+    [namespace | _] = app |> module_name() |> String.split(".")
+    "#{namespace}.#{Macro.camelize(slug(name))}Test"
+  end
+
+  @doc "The flow's name as a file name: lowercase words joined by underscores."
+  @spec slug(String.t()) :: String.t()
+  def slug(name) do
+    slug =
+      name
+      |> String.downcase()
+      |> String.replace(~r/[^a-z0-9]+/, "_")
+      |> String.trim("_")
+
+    cond do
+      slug == "" -> "flow"
+      slug =~ ~r/^[0-9]/ -> "flow_" <> slug
+      true -> slug
+    end
+  end
+
+  defp module_name(module) when is_atom(module), do: inspect(module)
+
+  defp module_name(module) when is_binary(module) do
+    name = String.trim_leading(module, "Elixir.")
+
+    if name =~ ~r/^[A-Z][A-Za-z0-9_]*(\.[A-Z][A-Za-z0-9_]*)*$/,
+      do: name,
+      else: raise(ArgumentError, "#{inspect(module)} is not a module name")
+  end
+
+  defp header(name, nil),
+    do: "# Generated from the GPUI flow #{inspect(name)}.\n" <> run_hint()
+
+  defp header(_name, source),
+    do: "# Generated from the GPUI flow #{source}.\n" <> run_hint()
+
+  defp run_hint,
+    do: "# Run it with the windows kept off the screen: GPUI_HEADLESS=1 mix test --only e2e"
+
+  defp child_spec(app, nil), do: app
+
+  defp child_spec(app, args) do
+    case Code.string_to_quoted(args) do
+      {:ok, _quoted} -> "{#{app}, args: #{args}}"
+      {:error, _} -> raise ArgumentError, "args must be Elixir source, got: #{inspect(args)}"
+    end
+  end
+
+  ## Steps
+
+  defp step(%{cmd: "eval", args: args}, index, name) do
+    code = args["code"]
+
+    case is_binary(code) and Code.string_to_quoted(code) do
+      {:ok, _quoted} -> code
+      _invalid -> raise ArgumentError, "#{name}: step #{index}: eval code isn't Elixir"
+    end
+  end
+
+  defp step(%{cmd: cmd, args: args}, _index, _name) do
+    case call(cmd, args) do
+      {:looking, cmd} -> "# #{cmd} #{JSON.encode!(args)} only looks at the app; not replayed"
+      quoted -> Macro.to_string(quoted)
+    end
+  end
+
+  defp call("click", args),
+    do: inspector(:click, [target(fetch(args, "target"))], given(args, ~w(option)) ++ opts(args))
+
+  defp call(cmd, args) when cmd in @target_only,
+    do: inspector(String.to_atom(cmd), [target(fetch(args, "target"))], opts(args))
+
+  defp call(cmd, args) when cmd in @no_target,
+    do: inspector(String.to_atom(cmd), [], opts(args))
+
+  defp call("fill", args),
+    do: inspector(:fill, [target(fetch(args, "target")), fetch(args, "text")], opts(args))
+
+  defp call("select_option", args),
+    do:
+      inspector(
+        :select_option,
+        [target(fetch(args, "target")), fetch(args, "option")],
+        opts(args)
+      )
+
+  defp call("press", args) do
+    target = if t = args["target"], do: [target: target(t)], else: []
+
+    # `release: false` is an option too: keep false, drop only what wasn't given.
+    held = for key <- ~w(hold repeat held release), args[key] != nil, do: option(key, args[key])
+    inspector(:press, [fetch(args, "key")], target ++ held ++ opts(args))
+  end
+
+  defp call("type", args) do
+    into = if t = args["into"], do: [into: target(t)], else: []
+    inspector(:type, [fetch(args, "text")], into ++ opts(args))
+  end
+
+  defp call("drag", args),
+    do:
+      inspector(
+        :drag,
+        [target(fetch(args, "from")), target(fetch(args, "to"))],
+        given(args, ~w(steps)) ++ opts(args)
+      )
+
+  defp call("drop_files", args),
+    do:
+      inspector(
+        :drop_files,
+        [target(fetch(args, "target")), fetch(args, "paths")],
+        given(args, ~w(steps cancel)) ++ opts(args)
+      )
+
+  defp call("scroll", args),
+    do:
+      inspector(
+        :scroll,
+        [target(fetch(args, "target")), {args["dx"] || 0, args["dy"] || 0}],
+        opts(args)
+      )
+
+  defp call("pinch", args),
+    do:
+      inspector(
+        :pinch,
+        [target(fetch(args, "target")), fetch(args, "factor")],
+        given(args, ~w(steps cancel)) ++ opts(args)
+      )
+
+  defp call("resize", args),
+    do: inspector(:resize, [{fetch(args, "width"), fetch(args, "height")}], opts(args))
+
+  defp call("menu", args), do: inspector(:menu, [fetch(args, "path")], opts(args))
+
+  defp call("file_chooser", args) do
+    cond do
+      args["clear"] == true -> inspector(:file_chooser, [:clear], [])
+      args["cancel"] == true -> inspector(:file_chooser, [:cancel], [])
+      is_list(args["paths"]) -> inspector(:file_chooser, [args["paths"]], [])
+      true -> {:looking, "file_chooser"}
+    end
+  end
+
+  defp call(cmd, %{"scale" => scale}) when cmd in ~w(ui_scale text_scale) and scale != nil,
+    do: inspector(String.to_atom(cmd), [scale(scale)], [])
+
+  defp call("appearance", %{"mode" => mode}) when mode in ~w(light dark system),
+    do: inspector(:appearance, [String.to_atom(mode)], [])
+
+  defp call("clipboard", args) do
+    cond do
+      args["clear"] == true -> inspector(:clipboard, [:clear], [])
+      is_binary(args["set"]) -> inspector(:clipboard, [{:set, args["set"]}], [])
+      true -> {:looking, "clipboard"}
+    end
+  end
+
+  # A display without an animation clock answers `{:error, :unsupported}`: the match fails.
+  defp call("clock", args) do
+    caret = if c = args["caret"], do: [caret: String.to_atom(c)], else: []
+
+    case clock_action(args) do
+      :status -> {:looking, "clock"}
+      action -> assert_match(quote(do: %{state: _}), inspector(:clock, [action], caret))
+    end
+  end
+
+  defp call("announcements", %{"clear" => true} = args),
+    do: inspector(:announcements, [], given(args, ~w(since clear)) ++ opts(args))
+
+  defp call("perf", %{"mark" => mark} = args) when mark not in [nil, false],
+    do: inspector(:perf, [], given(args, ~w(since mark slow_ms gc)) ++ opts(args))
+
+  defp call("opened", %{"clear" => true}), do: inspector(:opened, [], clear: true)
+
+  defp call("screenshot", args) do
+    target = if t = args["target"], do: [target: target(t)], else: []
+    inspector(:screenshot, [args["path"]], target ++ opts(args))
+  end
+
+  defp call("expect", args) do
+    assertion =
+      args
+      |> Map.drop(["target" | @expect_option_keys])
+      |> Enum.sort_by(&assertion_rank/1)
+      |> Enum.map(fn {key, value} -> {String.to_atom(key), assertion_value(key, value)} end)
+
+    target = if t = args["target"], do: target(t)
+
+    opts =
+      for key <- @expect_option_keys, args[key] not in [nil, false], do: option(key, args[key])
+
+    args = if opts == [], do: [target, assertion], else: [target, assertion, opts]
+    assert_match(quote(do: %{pass: true}), inspector(:expect, args, []))
+  end
+
+  defp call("wait_for", args) do
+    gone = if args["gone"] == true, do: [gone: true], else: []
+    inspector(:wait_for, [target(fetch(args, "query"))], gone ++ opts(args))
+  end
+
+  defp call(cmd, _args), do: {:looking, cmd}
+
+  defp clock_action(args) do
+    case Enum.filter(~w(pause resume finish advance), &(args[&1] not in [nil, false])) do
+      [] -> :status
+      ["advance"] -> {:advance, args["advance"]}
+      [action] -> String.to_atom(action)
+      actions -> raise ArgumentError, "clock takes one action, got: #{Enum.join(actions, ", ")}"
+    end
+  end
+
+  defp scale("system"), do: :system
+  defp scale(scale), do: scale
+
+  defp fetch(args, key) do
+    case Map.fetch(args, key) do
+      {:ok, value} when value != nil -> value
+      _missing -> raise ArgumentError, "#{key} is required"
+    end
+  end
+
+  defp given(args, keys),
+    do: for(key <- keys, args[key] not in [nil, false], do: option(key, args[key]))
+
+  # As the endpoint reads them: a false option is left out.
+  defp opts(args),
+    do: for(key <- @option_keys, args[key] not in [nil, false], do: option(key, args[key]))
+
+  defp option(key, value), do: {String.to_atom(key), literal(value)}
+
+  ## Values
+
+  # `GPUI.Inspector.function(runtime, args..., opts)`, the options left out when none.
+  defp inspector(function, args, opts) do
+    args = Enum.map(args, &literal/1) ++ if(opts == [], do: [], else: [opts])
+    alias = {:__aliases__, [alias: false], [:Inspector]}
+    {{:., [], [alias, function]}, [], [Macro.var(:runtime, nil) | args]}
+  end
+
+  defp assert_match(pattern, call), do: quote(do: assert(unquote(pattern) = unquote(call)))
+
+  # A target as the same locator in Elixir: a string as it is, a point as a tuple, a
+  # selector as a map in the locator's key order. An unknown selector key is kept as it
+  # was, so the test fails the way the flow does.
+  defp target([x, y]) when is_number(x) and is_number(y), do: {x, y}
+
+  defp target(%{} = selector) do
+    keys = Map.new(Locator.keys(), &{Atom.to_string(&1), &1})
+
+    if Enum.all?(Map.keys(selector), &Map.has_key?(keys, &1)) do
+      fields =
+        for key <- Locator.keys(),
+            Map.has_key?(selector, Atom.to_string(key)),
+            value = selector[Atom.to_string(key)],
+            do: {key, if(key == :within, do: target(value), else: literal(value))}
+
+      {:%{}, [], fields}
+    else
+      Macro.escape(selector)
+    end
+  end
+
+  defp target(other), do: other
+
+  defp assertion_rank({key, _value}) do
+    case Enum.find_index(@assertion_order, &(&1 == key)) do
+      nil -> {1, key}
+      rank -> {0, rank}
+    end
+  end
+
+  # Limits read as options: atom keys. Masks are targets.
+  defp assertion_value(key, %{} = limits) when key in ~w(perf a11y),
+    do: {:%{}, [], Enum.map(limits, fn {k, v} -> {String.to_atom(k), literal(v)} end)}
+
+  defp assertion_value("mask", targets) when is_list(targets), do: Enum.map(targets, &target/1)
+  defp assertion_value(_key, value), do: literal(value)
+
+  # Values already quoted (selectors, tuples, keyword options) stay as they are; JSON
+  # values are escaped.
+  defp literal({:%{}, _, _} = quoted), do: quoted
+  defp literal({a, b}) when is_atom(a) or is_number(a), do: {a, literal(b)}
+  defp literal(value) when is_map(value), do: Macro.escape(value)
+  defp literal(value) when is_list(value), do: Enum.map(value, &literal/1)
+
+  # Written with underscores, as `mix format` users and Credo expect (`10_000`).
+  defp literal(value) when is_integer(value) and value >= 10_000 do
+    digits = value |> Integer.to_string() |> String.reverse() |> String.graphemes()
+    token = digits |> Enum.chunk_every(3) |> Enum.map_join("_", &Enum.join/1) |> String.reverse()
+    {:__block__, [token: token], [value]}
+  end
+
+  defp literal(value), do: value
+end
