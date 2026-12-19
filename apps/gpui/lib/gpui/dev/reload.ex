@@ -109,7 +109,7 @@ defmodule GPUI.Dev.Reload do
   end
 
   defp normalize_files(files) when is_list(files) and files != [] do
-    files = files |> Enum.map(&(&1 |> canonical_path() |> long_path())) |> Enum.uniq()
+    files = files |> Enum.map(&canonical_path/1) |> long_paths() |> Enum.uniq()
 
     case Enum.reject(files, &File.regular?/1) do
       [] -> {:ok, files}
@@ -146,29 +146,63 @@ defmodule GPUI.Dev.Reload do
 
   # Windows also names a file or directory whose name doesn't fit 8.3 by a short name
   # (C:/Users/RUNNER~1 for runneradmin; TEMP has it for long user names), but file events
-  # name it by its long one: watched files are kept by their long names. Windows has no
-  # call for it Erlang exposes; PowerShell's Get-Item reports the long name.
-  defp long_path(path) do
-    with {:win32, _} <- :os.type(),
-         true <- String.contains?(path, "~"),
-         powershell when is_binary(powershell) <- System.find_executable("powershell"),
-         {long, 0} <-
-           System.cmd(
-             powershell,
-             [
-               "-NoProfile",
-               "-NonInteractive",
-               "-Command",
-               "[Console]::OutputEncoding = [Text.Encoding]::UTF8; " <>
-                 "(Get-Item -LiteralPath $env:GPUI_RELOAD_PATH).FullName"
-             ],
-             env: [{"GPUI_RELOAD_PATH", path}]
-           ),
-         long when long != "" <- String.trim(long) do
-      Path.expand(long)
-    else
-      _not_short_or_unresolved -> path
+  # name it by its long one: watched files are kept by their long names. Erlang exposes no
+  # call for it; one PowerShell run (Get-Item) resolves every path that has a short name,
+  # one line each (empty for one it can't). Any other failure, or no answer within
+  # @long_name_timeout ms, keeps the paths as given.
+  @long_name_timeout 10_000
+  @long_name_script """
+  $ProgressPreference = 'SilentlyContinue'
+  $ErrorActionPreference = 'Stop'
+  try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch { exit 1 }
+  foreach ($path in $env:GPUI_RELOAD_PATHS -split "`n") {
+    try { (Get-Item -LiteralPath $path).FullName } catch { '' }
+  }
+  """
+
+  defp long_paths(paths) do
+    short = paths |> Enum.filter(&String.contains?(&1, "~")) |> Enum.uniq()
+
+    long =
+      with {:win32, _} <- :os.type(),
+           [_ | _] <- short,
+           powershell when is_binary(powershell) <- System.find_executable("powershell") do
+        task = Task.async(fn -> resolve_long_names(powershell, short) end)
+        names = Task.yield(task, @long_name_timeout) || Task.shutdown(task, :brutal_kill)
+
+        case names do
+          {:ok, names} -> names
+          _timed_out -> %{}
+        end
+      else
+        _no_short_names -> %{}
+      end
+
+    Enum.map(paths, &Map.get(long, &1, &1))
+  end
+
+  defp resolve_long_names(powershell, paths) do
+    script = :unicode.characters_to_binary(@long_name_script, :utf8, {:utf16, :little})
+
+    case System.cmd(
+           powershell,
+           ["-NoProfile", "-NonInteractive", "-EncodedCommand", Base.encode64(script)],
+           env: [{"GPUI_RELOAD_PATHS", Enum.join(paths, "\n")}]
+         ) do
+      {output, 0} ->
+        lines = String.split(output, ~r/\r?\n/)
+
+        for {path, long} <- Enum.zip(paths, lines),
+            (long = String.trim(long)) != "",
+            into: %{},
+            do: {path, Path.expand(long)}
+
+      _failed ->
+        %{}
     end
+  rescue
+    # PowerShell couldn't be started.
+    ErlangError -> %{}
   end
 
   defp reload_event?(events), do: Enum.any?(events, &(&1 in [:closed, :modified, :renamed]))

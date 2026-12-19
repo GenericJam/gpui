@@ -2,25 +2,39 @@ defmodule GPUI.Dev.ReloadTest do
   use ExUnit.Case, async: false
 
   # A directory whose name doesn't fit 8.3, and its short name (`GPUI-D~1`) where the
-  # volume keeps them: Windows, whose system drive does by default. nil elsewhere.
+  # volume keeps them: Windows, whose system drive does by default. nil elsewhere, or when
+  # PowerShell can't tell.
   @long_dir Path.join(System.tmp_dir!(), "gpui-dev-reload-long-directory")
-  @short_dir (if match?({:win32, _}, :os.type()) do
-                File.mkdir_p!(@long_dir)
-
-                {short, 0} =
-                  System.cmd(
-                    "powershell",
-                    [
-                      "-NoProfile",
-                      "-NonInteractive",
-                      "-Command",
-                      "(New-Object -ComObject Scripting.FileSystemObject).GetFolder($env:GPUI_TEST_DIR).ShortPath"
-                    ],
-                    env: [{"GPUI_TEST_DIR", @long_dir}]
-                  )
-
-                short = short |> String.trim() |> Path.expand()
-                if short != Path.expand(@long_dir), do: short
+  @short_name_script """
+  $ProgressPreference = 'SilentlyContinue'
+  $ErrorActionPreference = 'Stop'
+  try {
+    [Console]::OutputEncoding = [Text.Encoding]::UTF8
+    (New-Object -ComObject Scripting.FileSystemObject).GetFolder($env:GPUI_TEST_DIR).ShortPath
+  } catch { exit 1 }
+  """
+  @short_dir (with {:win32, _} <- :os.type(),
+                   powershell when is_binary(powershell) <- System.find_executable("powershell"),
+                   :ok <- File.mkdir_p(@long_dir),
+                   script =
+                     :unicode.characters_to_binary(@short_name_script, :utf8, {:utf16, :little}),
+                   {output, 0} <-
+                     System.cmd(
+                       powershell,
+                       [
+                         "-NoProfile",
+                         "-NonInteractive",
+                         "-EncodedCommand",
+                         Base.encode64(script)
+                       ],
+                       env: [{"GPUI_TEST_DIR", @long_dir}]
+                     ),
+                   short when short != "" <- String.trim(output),
+                   short = Path.expand(short),
+                   true <- short != Path.expand(@long_dir) do
+                short
+              else
+                _no_short_name -> nil
               end)
 
   defmodule ReloadApp do
