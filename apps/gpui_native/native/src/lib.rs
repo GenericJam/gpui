@@ -95,6 +95,8 @@ mod text_buffer;
 mod ui_scale;
 #[cfg(feature = "real-gpui")]
 mod window_codec;
+#[cfg(feature = "real-gpui")]
+mod window_state;
 #[cfg(not(feature = "real-gpui"))]
 use disabled::*;
 #[cfg(feature = "components")]

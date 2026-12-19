@@ -17,18 +17,20 @@ const QUEUE_LIMIT: usize = 10_000;
 #[derive(Clone, Debug, PartialEq, NifMap)]
 pub(crate) struct ObservedInput {
     pub(crate) window_id: u64,
-    /// `down`, `up`, `scroll`, `pinch`, `key`, `key_up`, `file_enter`, `file_drop` or
-    /// `file_exit`.
+    /// `down`, `up`, `scroll`, `pinch`, `touch`, `key`, `key_up`, `file_enter`, `file_drop`
+    /// or `file_exit`.
     pub(crate) kind: String,
     pub(crate) x: f64,
     pub(crate) y: f64,
     /// `left`, `right` or `middle` (a press or release), else empty.
     pub(crate) button: String,
-    /// A press or release's click count: 2 for the second click of a double click.
+    /// A press or release's click count: 2 for the second click of a double click; a
+    /// touch's finger.
     pub(crate) clicks: u64,
     /// Held modifiers: `ctrl`, `alt`, `shift`, `cmd`, `fn`.
     pub(crate) modifiers: Vec<String>,
-    /// A keystroke's (or a released key's) key (`a`, `enter`, `tab`, `left`, ...).
+    /// A keystroke's (or a released key's) key (`a`, `enter`, `tab`, `left`, ...); a pinch
+    /// or touch step's phase (`start`, `move`, `end`, `cancel`).
     pub(crate) key: String,
     /// The text the keystroke types, if any.
     pub(crate) text: Option<String>,
@@ -44,7 +46,13 @@ pub(crate) struct ObservedInput {
     /// The text of the focused text field before the input was handled (none: no text
     /// field has the focus): what a person typed up to a key or click that ends it.
     pub(crate) value: Option<String>,
+    /// When it arrived, in milliseconds from a moment fixed for the process: how long a
+    /// press or touch was held.
+    pub(crate) time_ms: u64,
 }
+
+/// The moment `ObservedInput::time_ms` counts from.
+static EPOCH: LazyLock<std::time::Instant> = LazyLock::new(std::time::Instant::now);
 
 /// A runtime's observation: on or off, and what was observed since the last drain.
 pub(crate) struct Recorder {
@@ -156,6 +164,7 @@ fn observe(event: &gpui::PlatformInput, window: &gpui::Window) {
     if let Some(mut input) = observed(event, origin, window.line_height()) {
         input.window_id = window_id;
         input.frame = runtime.inspector.frame(window_id);
+        input.time_ms = EPOCH.elapsed().as_millis() as u64;
         input.value = focused_text(&runtime, window_id, window);
         runtime.recorder.push(input);
     }
@@ -224,6 +233,16 @@ fn input(kind: &str, position: gpui::Point<gpui::Pixels>) -> ObservedInput {
         paths: Vec::new(),
         frame: 0,
         value: None,
+        time_ms: 0,
+    }
+}
+
+fn phase_name(phase: gpui::TouchPhase) -> &'static str {
+    match phase {
+        gpui::TouchPhase::Started => "start",
+        gpui::TouchPhase::Moved => "move",
+        gpui::TouchPhase::Ended => "end",
+        gpui::TouchPhase::Cancelled => "cancel",
     }
 }
 
@@ -262,15 +281,15 @@ pub(crate) fn observed(
         // A step of a trackpad pinch: its phase as `key`, its magnification as `dx`.
         PlatformInput::Pinch(event) => Some(ObservedInput {
             dx: f64::from(event.delta),
-            key: match event.phase {
-                gpui::TouchPhase::Started => "start",
-                gpui::TouchPhase::Moved => "move",
-                gpui::TouchPhase::Ended => "end",
-                gpui::TouchPhase::Cancelled => "cancel",
-            }
-            .to_string(),
+            key: phase_name(event.phase).to_string(),
             modifiers: modifier_names(&event.modifiers),
             ..input("pinch", at(event.position))
+        }),
+        // A finger on a touch screen: its phase as `key`, which finger as `clicks`.
+        PlatformInput::Touch(event) => Some(ObservedInput {
+            key: phase_name(event.phase).to_string(),
+            clicks: event.id.0,
+            ..input("touch", at(event.position))
         }),
         PlatformInput::KeyDown(event) => Some(ObservedInput {
             modifiers: modifier_names(&event.keystroke.modifiers),
@@ -334,6 +353,22 @@ mod tests {
 
     fn origin() -> gpui::Point<gpui::Pixels> {
         point(px(0.0), px(28.0))
+    }
+
+    #[test]
+    fn a_touch_is_at_content_points_with_its_phase_and_finger() {
+        let touch = gpui::PlatformInput::Touch(gpui::TouchEvent {
+            id: gpui::TouchId(2),
+            phase: gpui::TouchPhase::Moved,
+            position: point(px(40.0), px(78.0)),
+            force: None,
+        });
+        let observed = observed(&touch, origin(), px(16.0)).unwrap();
+        assert_eq!(
+            (observed.kind.as_str(), observed.x, observed.y),
+            ("touch", 40.0, 50.0)
+        );
+        assert_eq!((observed.key.as_str(), observed.clicks), ("move", 2));
     }
 
     #[test]

@@ -38,6 +38,9 @@
   instance, merged: handlers never reached, elements never acted on, views never
   rendered) and prints its summary line; `mix gpui.monkey` prints its trace's. Both take
   `--cover` for Erlang `:cover` line coverage of the app's modules. (#61)
+- Tools for the window's state, `minimize`, `restore`, `maximize`, `unmaximize`,
+  `fullscreen`, `move_window`, `displays` and `display_scale` (#57), and for gestures,
+  `swipe`, `long_press` and `touch` (#58).
 - A launched app that exits cleanly before it opens its endpoint while another copy runs
   in the same directory (an app that allows one instance hands off to its running copy
   and exits) says so: `launch` fails with `the launched process … exited; endpoint …

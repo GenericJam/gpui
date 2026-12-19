@@ -57,9 +57,56 @@ defmodule GPUI.InspectorTest do
        }}
     end
 
+    # The window on a 1440×900 primary display and a 1920×1080 one to its right; a test may
+    # put other values in `{LayoutDisplay, :window}`.
+    @impl GPUI.Display
+    def inspect_window(_display, window_id) do
+      displays = [
+        %{
+          id: 1,
+          bounds: [0.0, 0.0, 1440.0, 900.0],
+          visible: [0.0, 25.0, 1440.0, 875.0],
+          primary: true
+        },
+        %{
+          id: 7,
+          bounds: [1440.0, 0.0, 1920.0, 1080.0],
+          visible: [1440.0, 0.0, 1920.0, 1040.0],
+          primary: false
+        }
+      ]
+
+      {:ok,
+       Map.merge(
+         %{
+           id: window_id,
+           x: 100.0,
+           y: 80.0,
+           width: 400.0,
+           height: 300.0,
+           scale: 2.0,
+           scale_simulated: false,
+           dpi: 192,
+           minimized: false,
+           maximized: false,
+           fullscreen: false,
+           display: 1,
+           displays: displays
+         },
+         :persistent_term.get({__MODULE__, :window}, %{})
+       )}
+    end
+
     @impl GPUI.Display
     # A test scripts what the window does with input of a kind: `fail` (as when the window
-    # has closed) or `vanish` (the "files" drop target is gone from the next layouts).
+    # has closed) or `vanish` (the "files" drop target is gone from the next layouts). A
+    # window placed somewhere is there at once.
+    def inject_input(_display, _window_id, %{kind: "place", x: x, y: y} = input) do
+      send(:persistent_term.get({__MODULE__, :owner}), {:injected, input})
+      window = :persistent_term.get({__MODULE__, :window}, %{})
+      :persistent_term.put({__MODULE__, :window}, Map.merge(window, %{x: x / 1, y: y / 1}))
+    end
+
     def inject_input(_display, _window_id, input) do
       send(:persistent_term.get({__MODULE__, :owner}), {:injected, input})
 
@@ -133,6 +180,7 @@ defmodule GPUI.InspectorTest do
     :persistent_term.put({LayoutDisplay, :script}, %{})
     :persistent_term.put({LayoutDisplay, :vanished}, false)
     :persistent_term.erase({LayoutDisplay, :scroll})
+    :persistent_term.erase({LayoutDisplay, :window})
     %{runtime: start_runtime!(ListApp, display: LayoutDisplay)}
   end
 
@@ -271,6 +319,116 @@ defmodule GPUI.InspectorTest do
       {:injected, %{kind: kind}} -> [kind | injected_kinds()]
     after
       0 -> []
+    end
+  end
+
+  # The input injected since the last look, in order, with the keys that matter.
+  defp injected(keys) do
+    receive do
+      {:injected, input} -> [Map.take(input, keys) | injected(keys)]
+    after
+      0 -> []
+    end
+  end
+
+  test "a swipe is a scroll gesture that starts, moves the content with the fingers and ends",
+       %{runtime: runtime} do
+    Inspector.swipe(runtime, {200, 150}, :up, distance: 90, steps: 3)
+
+    assert [
+             %{kind: "move"},
+             %{kind: "scroll", key: "start"},
+             %{kind: "scroll", key: "move", delta_y: -30.0, delta_x: +0.0},
+             %{kind: "scroll", key: "move", delta_y: -30.0},
+             %{kind: "scroll", key: "move", delta_y: -30.0},
+             %{kind: "scroll", key: "end"}
+           ] = injected([:kind, :key, :delta_x, :delta_y])
+
+    Inspector.swipe(runtime, {200, 150}, :left, distance: 40, steps: 1)
+
+    assert [_move, _start, %{delta_x: -40.0, delta_y: +0.0}, _end] =
+             injected([:delta_x, :delta_y])
+
+    assert_raise ArgumentError, ~r/swipe needs a direction/, fn ->
+      Inspector.swipe(runtime, {200, 150}, :up, distance: 0)
+    end
+  end
+
+  test "a touch taps where it lands, or drags the finger and lifts it where it stopped",
+       %{runtime: runtime} do
+    Inspector.touch(runtime, {200, 150})
+
+    assert [
+             %{kind: "touch", key: "start", x: 200.0, y: 150.0, clicks: 1},
+             %{kind: "touch", key: "end", x: 200.0, y: 150.0, clicks: 1}
+           ] = injected([:kind, :key, :x, :y, :clicks])
+
+    Inspector.touch(runtime, {200, 150}, by: {0, -90}, steps: 3)
+
+    assert [
+             %{key: "start", y: 150.0},
+             %{key: "move", y: 120.0},
+             %{key: "move", y: 90.0},
+             %{key: "move", y: 60.0},
+             %{key: "end", y: 60.0}
+           ] = injected([:key, :y])
+  end
+
+  test "a long press holds the press for its duration before the release",
+       %{runtime: runtime} do
+    started = System.monotonic_time(:millisecond)
+    assert %{held_ms: 120} = Inspector.long_press(runtime, "remove-1", duration: 120)
+    assert System.monotonic_time(:millisecond) - started >= 120
+    assert [%{kind: "move"}, %{kind: "down"}, %{kind: "up"}] = injected([:kind])
+
+    Inspector.long_press(runtime, "remove-1", duration: 0, touch: true)
+
+    assert [%{kind: "touch", key: "start"}, %{kind: "touch", key: "end"}] =
+             injected([:kind, :key])
+  end
+
+  test "a window moves to screen points, or into a display's corner or centre",
+       %{runtime: runtime} do
+    assert %{screen: %{x: 140.0, y: 90.0}} = Inspector.move_window(runtime, {140, 90})
+    assert [%{kind: "place", x: 140, y: 90}] = injected([:kind, :x, :y])
+
+    # From the other display's top-left corner.
+    Inspector.move_window(runtime, {10, 20}, display: 7)
+    assert [%{x: 1450.0, y: 20.0}] = injected([:x, :y])
+
+    # Centred in its visible area: (1920 - 400) / 2 right of it, (1040 - 300) / 2 down.
+    Inspector.move_window(runtime, nil, display: 7)
+    assert [%{x: 2200.0, y: 370.0}] = injected([:x, :y])
+
+    assert_raise ArgumentError, ~r/no display 3; displays: 1, 7/, fn ->
+      Inspector.move_window(runtime, nil, display: 3)
+    end
+
+    assert [%{id: 1, primary: true}, %{id: 7}] = Inspector.displays(runtime)
+  end
+
+  test "a window state the window system never reports fails naming where the window is",
+       %{runtime: runtime} do
+    assert_raise ArgumentError,
+                 ~r/maximize: .*didn't get the window there.*maximized: false/,
+                 fn ->
+                   Inspector.maximize(runtime, timeout: 200)
+                 end
+
+    assert [%{kind: "maximize"}] = injected([:kind])
+
+    # Already there: it returns the state.
+    :persistent_term.put({LayoutDisplay, :window}, %{minimized: true})
+    assert %{minimized: true, display: 1, scale: 2.0, events: []} = Inspector.minimize(runtime)
+  end
+
+  test "a simulated display scale reads back as simulated", %{runtime: runtime} do
+    :persistent_term.put({LayoutDisplay, :window}, %{scale: 1.5, dpi: 144, scale_simulated: true})
+    assert %{scale: 1.5, dpi: 144, simulated: true} = Inspector.display_scale(runtime, 1.5)
+    assert [%{kind: "display_scale", x: 1.5}] = injected([:kind, :x])
+
+    assert_raise ArgumentError, ~r/display_scale must be a positive number/, fn ->
+      Inspector.display_scale(runtime, 0)
     end
   end
 

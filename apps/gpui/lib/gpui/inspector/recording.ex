@@ -5,8 +5,10 @@ defmodule GPUI.Inspector.Recording do
   into an input becomes one `fill` with the text it ended up showing, typing elsewhere one
   `type`, other keys `press` (see "Keys" below), wheel turns over one area one `scroll`
   (with the modifiers held, as Ctrl/Cmd + wheel zooming), a trackpad pinch one `pinch`,
-  choosing in a select `select_option`, files dragged in `drop_files`, and a system file
-  dialog's answer a `file_chooser` step queued before the action that opened it.
+  a press held still for half a second or more `long_press`, a finger on a touch screen
+  `touch` (a tap, or with `by` a pan), choosing in a select `select_option`, files dragged
+  in `drop_files`, and a system file dialog's answer a `file_chooser` step queued before
+  the action that opened it.
 
   `GPUI.Inspector.Recorder` feeds it observations, each an input already resolved against
   the window the person saw (pure data, so the conversion is testable on its own):
@@ -25,10 +27,17 @@ defmodule GPUI.Inspector.Recording do
     * `%{kind: :pinch, target:, position:, phase:, delta:, modifiers:}`: a step of a
       trackpad pinch, `phase` `"start"`, `"move"` (magnifying by `1 + delta`), `"end"` or
       `"cancel"`;
+    * `%{kind: :touch, target:, position:, phase:}`: a finger on a touch screen, `phase`
+      `"start"`, `"move"`, `"end"` or `"cancel"` (one finger at a time);
     * `%{kind: :file_enter, paths:}`, `%{kind: :file_drop, target:}`, `%{kind: :file_exit}`;
     * `%{kind: :answer, value: paths | nil}`: a system file dialog was answered;
     * `%{kind: :value, target:, value:}`: what an element (the input being typed into, a
       select being chosen in) shows now.
+
+  Presses, releases and touches may carry `time_ms`, when they arrived (milliseconds on
+  any one clock): a left press released unmodified where it began at least 500 ms later
+  is a `long_press` held that long, and a touch held as long without moving a `touch`
+  with that `hold`.
 
   A press or keystroke may carry `field_value`: the text of the focused text field just
   before it was handled. When it ends what was being typed, that is the text typed: the
@@ -69,10 +78,13 @@ defmodule GPUI.Inspector.Recording do
   """
 
   @drag_threshold 4
+  # How long a press is held before it is a long press (GPUI's touch long press time).
+  @long_press_ms 500
   @select_steps 12
   @editing_keys ~w(backspace delete left right home end up down)
   @editing_shortcuts ~w(a c x v z)
-  @acting ~w(click dblclick fill type press drag scroll pinch select_option drop_files)
+  @acting ~w(click dblclick fill type press drag scroll pinch long_press touch select_option
+             drop_files)
 
   alias GPUI.Inspector
 
@@ -166,13 +178,52 @@ defmodule GPUI.Inspector.Recording do
   def add(%{pending: %{kind: :press, down: down}} = state, %{kind: :up} = up) do
     state = %{state | pending: nil}
 
-    if distance(down.point, up.point) >= @drag_threshold,
-      do: state |> unwatch_select() |> push(drag(down, up)),
-      else: click(state, down, up)
+    cond do
+      distance(down.point, up.point) >= @drag_threshold ->
+        state |> unwatch_select() |> push(drag(down, up))
+
+      held = long_press(down, up) ->
+        args = with_window(%{"target" => click_target(down), "duration" => held}, down)
+        push(state, step("long_press", args))
+
+      true ->
+        click(state, down, up)
+    end
   end
 
   # A release whose press began outside the window.
   def add(state, %{kind: :up}), do: state
+
+  def add(state, %{kind: :touch, phase: "start"} = touch),
+    do: state |> flush() |> Map.put(:pending, %{kind: :touch, start: touch})
+
+  def add(%{pending: %{kind: :touch, start: start}} = state, %{kind: :touch, phase: "end"} = lift) do
+    {x, y} = start.point
+    {to_x, to_y} = lift.point
+
+    args =
+      if distance(start.point, lift.point) >= @drag_threshold,
+        do: %{"target" => positioned(start), "by" => [round1(to_x - x), round1(to_y - y)]},
+        else: %{"target" => click_target(start)}
+
+    args =
+      case held(start, lift) do
+        held when is_integer(held) and held >= @long_press_ms and not is_map_key(args, "by") ->
+          Map.put(args, "hold", held)
+
+        _quick ->
+          args
+      end
+
+    %{state | pending: nil} |> push(step("touch", with_window(args, start)))
+  end
+
+  # A cancelled touch did nothing; moves only lead to where it lifts.
+  def add(%{pending: %{kind: :touch}} = state, %{kind: :touch, phase: "cancel"}),
+    do: %{state | pending: nil}
+
+  # Moves, and the rest of a touch that began before the recording.
+  def add(state, %{kind: :touch}), do: state
 
   def add(state, %{kind: :key} = key), do: keystroke(state, key)
   def add(state, %{kind: :key_up} = up), do: release(state, up)
@@ -315,6 +366,23 @@ defmodule GPUI.Inspector.Recording do
     do: [run * factor | earlier]
 
   defp add_pinch_run(runs, factor), do: [factor | runs]
+
+  # How long a left press released unmodified, once, was held when that makes it a long
+  # press; nil otherwise.
+  defp long_press(%{button: "left", modifiers: []} = down, %{clicks: clicks} = up)
+       when clicks <= 1 do
+    case held(down, up) do
+      held when is_integer(held) and held >= @long_press_ms -> held
+      _quick -> nil
+    end
+  end
+
+  defp long_press(_down, _up), do: nil
+
+  defp held(%{time_ms: from}, %{time_ms: to}) when is_integer(from) and is_integer(to),
+    do: to - from
+
+  defp held(_start, _end), do: nil
 
   defp click_target(%{target: nil, point: {x, y}}), do: [round1(x), round1(y)]
 
@@ -669,6 +737,8 @@ defmodule GPUI.Inspector.Recording do
 
   defp flush(%{pending: nil} = state), do: state
   defp flush(%{pending: %{kind: :press}} = state), do: state
+  # A touch still down when something else came is no step.
+  defp flush(%{pending: %{kind: :touch}} = state), do: %{state | pending: nil}
 
   defp flush(%{pending: %{kind: :scroll} = scroll} = state) do
     args =

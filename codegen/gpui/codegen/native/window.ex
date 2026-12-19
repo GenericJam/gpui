@@ -10,7 +10,7 @@ defmodule GPUI.Codegen.Native.Window do
   alias RustQ.Type, as: R
 
   @type chrome :: :system | :content
-  @type lifecycle :: :close_request | :focus | :blur | :appearance
+  @type lifecycle :: :close_request | :focus | :blur | :appearance | :state
   @type theme :: :light | :dark
 
   @type close_request :: %{
@@ -348,6 +348,7 @@ defmodule GPUI.Codegen.Native.Window do
           required(:focus) => boolean(),
           required(:blur) => boolean(),
           required(:appearance) => boolean(),
+          required(:state) => boolean(),
           required(:commands) => [{String.t(), String.t(), boolean(), boolean()}],
           required(:release_focus) => boolean(),
           required(:tree) => term()
@@ -377,7 +378,9 @@ defmodule GPUI.Codegen.Native.Window do
         blur = Enum.any?(decoded.lifecycle.clone(), fn event -> event == lifecycle_blur() end)
 
         appearance =
-          Enum.any?(decoded.lifecycle, fn event -> event == lifecycle_appearance() end)
+          Enum.any?(decoded.lifecycle.clone(), fn event -> event == lifecycle_appearance() end)
+
+        state = Enum.any?(decoded.lifecycle, fn event -> event == lifecycle_state() end)
 
         {:ok,
          %{
@@ -393,6 +396,7 @@ defmodule GPUI.Codegen.Native.Window do
            focus: focus,
            blur: blur,
            appearance: appearance,
+           state: state,
            commands: decoded.commands,
            release_focus: decoded.release_focus,
            tree: decoded.root.tree

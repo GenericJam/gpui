@@ -52,6 +52,17 @@ defmodule GPUI.Codegen.Native.Event.Contract do
          [:env, atom(:window_closed), :window_id]},
         {:WindowAppearance, "real-gpui", [dark: quote(do: boolean())] ++ window,
          :encode_window_appearance_event, [:env, :window_id, :dark]},
+        {:WindowState, "real-gpui",
+         window ++
+           [
+             minimized: quote(do: RustQ.Type.option(boolean())),
+             maximized: quote(do: boolean()),
+             fullscreen: quote(do: boolean()),
+             display: quote(do: RustQ.Type.option(RustQ.Type.u64())),
+             scale: quote(do: RustQ.Type.f64())
+           ],
+         :encode_window_state_event,
+         [:env, :window_id, :minimized, :maximized, :fullscreen, :display, :scale]},
         {:VirtualRange, "components",
          named ++ [first: quote(do: RustQ.Type.u64()), last: quote(do: RustQ.Type.u64())],
          :encode_virtual_range_event, [:env, :window_id, :event, :first, :last]},

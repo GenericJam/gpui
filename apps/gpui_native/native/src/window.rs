@@ -362,9 +362,14 @@ pub(crate) struct ElixirRoot {
     tab_subscription: Option<gpui::Subscription>,
     activation_subscription: Option<gpui::Subscription>,
     appearance_subscription: Option<gpui::Subscription>,
+    state_subscriptions: Vec<gpui::Subscription>,
     focus_window: bool,
     blur_window: bool,
     appearance_window: bool,
+    /// Whether the root view hears the window's state change (`:state`).
+    state_window: bool,
+    /// The window's state as last reported (or seen first).
+    reported_state: Option<crate::window_state::WindowState>,
     observe_commands: bool,
     #[cfg(feature = "components")]
     render_dialog_layer: bool,
@@ -399,9 +404,12 @@ impl ElixirRoot {
             tab_subscription: None,
             activation_subscription: None,
             appearance_subscription: None,
+            state_subscriptions: Vec::new(),
             focus_window,
             blur_window,
             appearance_window,
+            state_window: false,
+            reported_state: None,
             observe_commands: true,
             #[cfg(feature = "components")]
             render_dialog_layer: true,
@@ -412,6 +420,53 @@ impl ElixirRoot {
             #[cfg(feature = "components")]
             menu_bar: None,
         }
+    }
+
+    /// Has the root view hear the window's state change (`:state`).
+    pub(crate) fn reporting_state(mut self, report: bool) -> Self {
+        self.state_window = report;
+        self
+    }
+
+    /// Watches the window's state: GPUI reports a change of its size, place or scale (as
+    /// maximizing, fullscreen and a DPI change make) through its bounds and minimizing
+    /// through its activation; the inspector checks again after it changes the state or
+    /// reads it (`report_window_state`).
+    fn observe_window_state(&mut self, window: &mut gpui::Window, cx: &mut gpui::Context<Self>) {
+        if !self.state_window || !self.state_subscriptions.is_empty() {
+            return;
+        }
+        self.reported_state = Some(crate::window_state::state(window, cx));
+        self.state_subscriptions = vec![
+            cx.observe_window_bounds(window, |root, window, cx| {
+                root.report_window_state(window, cx)
+            }),
+            cx.observe_window_activation(window, |root, window, cx| {
+                root.report_window_state(window, cx)
+            }),
+        ];
+    }
+
+    /// Tells the root view the window's state when it changed since it was last told.
+    pub(crate) fn report_window_state(&mut self, window: &gpui::Window, cx: &gpui::App) {
+        if !self.state_window {
+            return;
+        }
+        let state = crate::window_state::state(window, cx);
+        if self.reported_state.replace(state) == Some(state) {
+            return;
+        }
+        let _ = push_event(
+            &self.runtime,
+            NativeEvent::WindowState {
+                window_id: self.window_id,
+                minimized: state.minimized,
+                maximized: state.maximized,
+                fullscreen: state.fullscreen,
+                display: state.display,
+                scale: state.scale as f64,
+            },
+        );
     }
 
     #[cfg(feature = "components")]
@@ -725,6 +780,7 @@ impl gpui::Render for ElixirRoot {
         self.observe_tab_traversal(_window, cx);
         self.observe_window_activation(_window, cx);
         self.observe_window_appearance(_window, cx);
+        self.observe_window_state(_window, cx);
         scale_rem_size(self.runtime.ui_scale(), _window, cx);
 
         let (tree, acknowledged_events, generation) = self.window_state.tree();
@@ -1190,6 +1246,7 @@ pub(crate) enum WindowCommand {
         focus: bool,
         blur: bool,
         appearance: bool,
+        state_changes: bool,
         window_state: SharedWindow,
         runtime: SharedRuntime,
         reply: WindowCommandReply,
@@ -1487,6 +1544,7 @@ fn handle_window_command(
             focus,
             blur,
             appearance,
+            state_changes,
             window_state,
             runtime,
             reply,
@@ -1516,6 +1574,7 @@ fn handle_window_command(
                     focus,
                     blur,
                     appearance,
+                    state_changes,
                     app_id: identity.as_ref().map(|(id, _name)| id.clone()),
                     icon,
                 },
@@ -1770,8 +1829,12 @@ fn handle_window_command(
                 .ok_or_else(|| "unknown_window".to_string())
                 .and_then(|window| {
                     let handle: gpui::AnyWindowHandle = window.handle.into();
+                    let view = window.view.clone();
                     handle
                         .update(cx, |_root, native_window, cx| {
+                            // A minimize the window system reported to no GPUI callback
+                            // shows here first.
+                            view.update(cx, |root, cx| root.report_window_state(native_window, cx));
                             crate::inspect::window_info(
                                 native_window,
                                 cx,
@@ -2410,6 +2473,10 @@ fn inject_gpui_input(
                         focus.focus(native_window, cx);
                     }
                     InjectedAction::Blur => native_window.blur(cx),
+                    InjectedAction::Window(op) => {
+                        crate::window_state::apply(native_window, cx, op)?;
+                        view.update(cx, |root, cx| root.report_window_state(native_window, cx));
+                    }
                     // The collection scrolls when it next renders.
                     InjectedAction::Reveal {
                         collection,
@@ -2556,6 +2623,8 @@ struct WindowOpenConfig {
     focus: bool,
     blur: bool,
     appearance: bool,
+    /// The root view hears the window's state change (`:state`).
+    state_changes: bool,
     /// The application identity's id: the X11 WM_CLASS / Wayland app_id a Linux desktop
     /// entry's StartupWMClass matches.
     app_id: Option<String>,
@@ -2593,6 +2662,7 @@ fn open_gpui_window(
         focus,
         blur,
         appearance,
+        state_changes,
         app_id,
         icon,
     } = config;
@@ -2640,6 +2710,7 @@ fn open_gpui_window(
             blur,
             appearance,
         )
+        .reporting_state(state_changes)
     });
     let view_for_root = view.clone();
 
@@ -2658,6 +2729,7 @@ fn open_gpui_window(
             },
             |native_window, cx| {
                 native_window.set_window_title(&title);
+                crate::window_state::opened(native_window, cx);
                 crate::record::register(
                     native_window.window_handle().window_id(),
                     &runtime,

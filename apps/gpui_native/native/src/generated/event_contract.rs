@@ -61,6 +61,15 @@ pub(crate) enum NativeEvent {
     WindowClosed { window_id: u64 },
     #[cfg(feature = "real-gpui")]
     WindowAppearance { dark: bool, window_id: u64 },
+    #[cfg(feature = "real-gpui")]
+    WindowState {
+        window_id: u64,
+        minimized: Option<bool>,
+        maximized: bool,
+        fullscreen: bool,
+        display: Option<u64>,
+        scale: f64,
+    },
     #[cfg(feature = "components")]
     VirtualRange { window_id: u64, event: String, first: u64, last: u64 },
     #[cfg(feature = "components")]
@@ -197,6 +206,25 @@ pub(crate) fn encode_native_event<'a>(
         #[cfg(feature = "real-gpui")]
         NativeEvent::WindowAppearance { dark, window_id } => {
             encode_window_appearance_event(env, window_id, dark)
+        }
+        #[cfg(feature = "real-gpui")]
+        NativeEvent::WindowState {
+            window_id,
+            minimized,
+            maximized,
+            fullscreen,
+            display,
+            scale,
+        } => {
+            encode_window_state_event(
+                env,
+                window_id,
+                minimized,
+                maximized,
+                fullscreen,
+                display,
+                scale,
+            )
         }
         #[cfg(feature = "components")]
         NativeEvent::VirtualRange { window_id, event, first, last } => {

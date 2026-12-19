@@ -182,6 +182,9 @@ pub struct X11ClientState {
     pub(crate) compositor_gpu: Option<CompositorGpuHint>,
 
     pub(crate) scale_factor: f32,
+    // GPUI-ELIXIR PATCH: the scale read from the server, while `simulate_scale_factor`
+    // puts another in `scale_factor`.
+    platform_scale_factor: f32,
 
     xkb_context: xkbc::Context,
     pub(crate) xcb_connection: Rc<XCBConnection>,
@@ -266,6 +269,34 @@ pub fn draw_if_obscured(x_window: u32) -> bool {
         force_render: false,
     });
     true
+}
+
+// GPUI-ELIXIR PATCH: the client and its windows take `scale` (`None`: the one read from
+// the server again) as if the display's scale had changed (`gpui_nif`'s
+// `window_state.rs`, the inspector's display scale simulation): input is read at it,
+// windows open at it, and each open window keeps its content's size in points, so it is
+// resized to that in device pixels at the new scale, and hears the new scale at once
+// (`X11WindowStatePtr::set_scale_factor`). Call it outside any update of the app.
+pub fn simulate_x11_scale_factor(scale: Option<f32>) {
+    let Some(client) = CLIENT.with_borrow(Weak::upgrade) else {
+        return;
+    };
+    let (scale, windows) = {
+        let Ok(mut state) = client.try_borrow_mut() else {
+            return;
+        };
+        let scale = scale.unwrap_or(state.platform_scale_factor);
+        state.scale_factor = scale;
+        let windows = state
+            .windows
+            .values()
+            .map(|window_ref| window_ref.window.clone())
+            .collect::<Vec<_>>();
+        (scale, windows)
+    };
+    for window in windows {
+        window.set_scale_factor(scale);
+    }
 }
 
 #[derive(Clone)]
@@ -605,6 +636,7 @@ impl X11Client {
             gpu_context: Rc::new(RefCell::new(None)),
             compositor_gpu,
             scale_factor,
+            platform_scale_factor: scale_factor,
 
             xkb_context,
             xcb_connection,

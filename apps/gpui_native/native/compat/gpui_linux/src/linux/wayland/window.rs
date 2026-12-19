@@ -111,6 +111,8 @@ pub struct WaylandWindowState {
     renderer: WgpuRenderer,
     bounds: Bounds<Pixels>,
     scale: f32,
+    // GPUI-ELIXIR PATCH: the compositor's scale, while a simulated one is in `scale`.
+    platform_scale: f32,
     input_handler: Option<PlatformInputHandler>,
     decorations: WindowDecorations,
     background_appearance: WindowBackgroundAppearance,
@@ -533,6 +535,23 @@ impl WaylandSurfaceState {
     }
 }
 
+// GPUI-ELIXIR PATCH: the scale `simulate_wayland_scale_factor` puts in the compositor's place.
+thread_local! {
+    static SIMULATED_SCALE: Cell<Option<f32>> = const { Cell::new(None) };
+}
+
+// GPUI-ELIXIR PATCH: see `SIMULATED_SCALE`.
+pub(crate) fn set_simulated_scale(scale: Option<f32>) {
+    SIMULATED_SCALE.set(scale);
+}
+
+// GPUI-ELIXIR PATCH: the simulated scale, where `state` can draw at it.
+fn simulated_scale(state: &WaylandWindowState) -> Option<f32> {
+    SIMULATED_SCALE
+        .get()
+        .filter(|_| state.viewport.is_some() && state.globals.fractional_scale_manager.is_some())
+}
+
 #[derive(Clone)]
 pub struct WaylandWindowStatePtr {
     state: Rc<RefCell<WaylandWindowState>>,
@@ -608,6 +627,7 @@ impl WaylandWindowState {
             renderer,
             bounds: options.bounds,
             scale: 1.0,
+            platform_scale: 1.0,
             input_handler: None,
             decorations: WindowDecorations::Client,
             background_appearance: WindowBackgroundAppearance::Opaque,
@@ -1487,6 +1507,24 @@ impl WaylandWindowStatePtr {
     }
 
     pub fn rescale(&self, scale: f32) {
+        // GPUI-ELIXIR PATCH: a simulated scale stands in for the compositor's.
+        let scale = {
+            let mut state = self.state.borrow_mut();
+            state.platform_scale = scale;
+            simulated_scale(&state).unwrap_or(scale)
+        };
+        self.set_size_and_scale(None, Some(scale));
+    }
+
+    // GPUI-ELIXIR PATCH: takes the simulated scale (`simulate_wayland_scale_factor`), or the
+    // compositor's again. Only where the window draws through a viewport at a fractional
+    // scale: the compositor fits any buffer to the viewport, where an integer buffer scale
+    // would have to divide the buffer's size.
+    pub(crate) fn simulate_scale(&self) {
+        let scale = {
+            let state = self.state.borrow();
+            simulated_scale(&state).unwrap_or(state.platform_scale)
+        };
         self.set_size_and_scale(None, Some(scale));
     }
 
