@@ -892,6 +892,8 @@ pub(crate) fn window_info(window: &gpui::Window, cx: &gpui::App) -> WindowInfo {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
     let bounds = window.bounds();
+    let (x, y) = crate::ui_scale::content_origin(window)
+        .unwrap_or((f32::from(bounds.origin.x), f32::from(bounds.origin.y)));
     let content = window.viewport_size();
     // gpui's inherent `Window::window_handle` returns its own handle type; the platform
     // handle comes from the raw-window-handle trait. A window without one is the
@@ -909,8 +911,8 @@ pub(crate) fn window_info(window: &gpui::Window, cx: &gpui::App) -> WindowInfo {
     };
     WindowInfo {
         platform,
-        x: f32::from(bounds.origin.x) as f64,
-        y: f32::from(bounds.origin.y) as f64,
+        x: x as f64,
+        y: y as f64,
         width: f32::from(bounds.size.width) as f64,
         height: f32::from(bounds.size.height) as f64,
         content_width: f32::from(content.width) as f64,

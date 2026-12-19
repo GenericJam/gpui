@@ -104,8 +104,9 @@ defmodule GPUI.Inspector do
   The runtime's windows: `id`, `title`, `size` (its content's `[width, height]` now, in
   window points, as `layout/2` measures; without a display that knows, the template's
   `size`) and, from the display, `platform`, its `screen` bounds (points, the frame
-  around the content included where the platform reports it), `scale` and whether it is
-  `focused`.
+  around the content included where the platform reports it; where the window is now,
+  also after GPUI moved it, on X11 its content's top-left corner as `xwininfo` gives
+  it), `scale` and whether it is `focused`.
   """
   @spec windows(GenServer.server()) :: [map()]
   def windows(runtime) do
