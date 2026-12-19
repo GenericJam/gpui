@@ -229,6 +229,134 @@ defmodule GPUI.Inspector.Flow.CodegenTest do
            """
   end
 
+  test "gestures become swipe, long_press and touch calls" do
+    steps = [
+      {"swipe", %{"target" => "gallery", "direction" => "left"}},
+      {"swipe", %{"target" => "list", "direction" => "up", "distance" => 320, "steps" => 8}},
+      {"long_press", %{"target" => "pad", "duration" => 750}},
+      {"long_press", %{"target" => [40, 50], "touch" => true, "window" => 2}},
+      {"touch", %{"target" => "list"}},
+      {"touch", %{"target" => "list", "hold" => 600}},
+      {"touch",
+       %{"target" => %{"test_id" => "list", "position" => [5, 5]}, "by" => [0, -90], "steps" => 3}}
+    ]
+
+    assert body(steps) == """
+           Inspector.swipe(runtime, "gallery", :left)
+           Inspector.swipe(runtime, "list", :up, distance: 320, steps: 8)
+           Inspector.long_press(runtime, "pad", duration: 750)
+           Inspector.long_press(runtime, {40, 50}, touch: true, window: 2)
+           Inspector.touch(runtime, "list")
+           Inspector.touch(runtime, "list", hold: 600)
+           Inspector.touch(runtime, %{test_id: "list", position: [5, 5]}, by: {0, -90}, steps: 3)\
+           """
+  end
+
+  test "window states become their calls" do
+    steps = [
+      {"minimize", %{}},
+      {"restore", %{"timeout" => 10_000}},
+      {"maximize", %{"window" => 2}},
+      {"unmaximize", %{}},
+      {"fullscreen", %{}},
+      {"fullscreen", %{"exit" => true}}
+    ]
+
+    assert body(steps) == """
+           Inspector.minimize(runtime)
+           Inspector.restore(runtime, timeout: 10_000)
+           Inspector.maximize(runtime, window: 2)
+           Inspector.unmaximize(runtime)
+           Inspector.fullscreen(runtime, true)
+           Inspector.fullscreen(runtime, false)\
+           """
+  end
+
+  test "move_window keeps its point and display" do
+    steps = [
+      {"move_window", %{"x" => 120, "y" => 80}},
+      {"move_window", %{"x" => 10.5, "y" => 0, "display" => 2}},
+      {"move_window", %{"display" => 2}}
+    ]
+
+    assert body(steps) == """
+           Inspector.move_window(runtime, {120, 80})
+           Inspector.move_window(runtime, {10.5, 0}, display: 2)
+           Inspector.move_window(runtime, nil, display: 2)\
+           """
+  end
+
+  test "the gesture and window calls name GPUI.Inspector functions with their arities" do
+    steps = [
+      {"swipe", %{"target" => "list", "direction" => "down", "distance" => 120}},
+      {"long_press", %{"target" => "pad", "duration" => 750}},
+      {"touch", %{"target" => "list", "by" => [0, -90]}},
+      {"minimize", %{}},
+      {"restore", %{}},
+      {"maximize", %{}},
+      {"unmaximize", %{}},
+      {"fullscreen", %{"exit" => true}},
+      {"move_window", %{"x" => 1, "y" => 2, "display" => 1}}
+    ]
+
+    {:defmodule, _, _} = quoted = Code.string_to_quoted!(generate(steps, []))
+
+    {_quoted, calls} =
+      Macro.prewalk(quoted, [], fn
+        {{:., _, [{:__aliases__, _, [:Inspector]}, fun]}, _, args} = call, calls ->
+          {call, [{fun, length(args)} | calls]}
+
+        other, calls ->
+          {other, calls}
+      end)
+
+    Code.ensure_loaded!(GPUI.Inspector)
+    assert length(calls) == length(steps)
+
+    for {fun, arity} <- calls,
+        do: assert(function_exported?(GPUI.Inspector, fun, arity), "#{fun}/#{arity}")
+  end
+
+  test "a step a flow replays but codegen has no call for fails instead of a comment" do
+    for {step, message} <- [
+          {{"swipe", %{"target" => "list", "direction" => "sideways"}},
+           ~s(unknown swipe direction "sideways")},
+          {{"touch", %{"target" => "list", "by" => [1]}}, "by must be [dx, dy] points, got: [1]"},
+          {{"move_window", %{"x" => 5}}, "move_window needs both x and y, got: {5, nil}"},
+          {{"appearance", %{"mode" => "sepia"}}, ~s(unknown appearance mode "sepia")}
+        ] do
+      assert_raise ArgumentError, "save: step 2: " <> message, fn ->
+        Codegen.to_exunit(flow([{"settle", %{}}, step], "save"), app: MyApp.App)
+      end
+    end
+
+    # Every command a flow replays (Flow.replayable?/2) has a call: none is left as a
+    # comment or fails for want of one, so a new command can't fall through silently.
+    for cmd <- GPUI.Inspector.Server.commands(),
+        args = replay_args(cmd),
+        Flow.replayable?(cmd, args) do
+      source =
+        try do
+          Codegen.to_exunit(%{name: "every", steps: [%{cmd: cmd, args: args}]}, app: MyApp.App)
+        rescue
+          error in ArgumentError -> Exception.message(error)
+        end
+
+      refute source =~ "not replayed", "#{cmd} became a comment"
+      refute source =~ "no GPUI.Inspector call", "#{cmd} has no call"
+    end
+  end
+
+  # Arguments that make a command a replayed step (the ones that only look without them).
+  defp replay_args("file_chooser"), do: %{"cancel" => true}
+  defp replay_args("announcements"), do: %{"clear" => true}
+  defp replay_args("clock"), do: %{"pause" => true}
+  defp replay_args("perf"), do: %{"mark" => "m"}
+  defp replay_args(cmd) when cmd in ~w(ui_scale text_scale), do: %{"scale" => 1.5}
+  defp replay_args("appearance"), do: %{"mode" => "dark"}
+  defp replay_args("clipboard"), do: %{"clear" => true}
+  defp replay_args(_cmd), do: %{}
+
   test "steps that only look at the app are kept as comments" do
     steps = [
       {"aria_snapshot", %{"format" => "yaml"}},

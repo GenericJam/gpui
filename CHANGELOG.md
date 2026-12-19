@@ -37,7 +37,11 @@
   `GPUI.Inspector`, with the flow's targets as the same locators and each `expect` kept
   as an `assert` (#59). `--app`, `--args`, `--module` and `--out` (default
   `test/e2e/<flow>_test.exs`) choose what it starts and writes. The recorder's input
-  method `compose` steps (#56) become `GPUI.Inspector.compose/4` calls.
+  method `compose` steps (#56) become `GPUI.Inspector.compose/4` calls, and gestures
+  (`swipe`, `long_press`, `touch`, #58) and window states (`minimize`, `restore`,
+  `maximize`, `unmaximize`, `fullscreen`, `move_window`, #57) their calls (#100). A step
+  that changes or checks the app but has no call fails the export naming it, instead of
+  becoming a comment the test skips.
 - Window states for the inspector (#57): `minimize`, `restore`, `maximize`,
   `unmaximize`, `fullscreen` (enter or leave) and `move_window` (to screen points, or
   onto another display) go through the platform window and wait for the window system
@@ -52,6 +56,16 @@
   a tap, or a pan), dispatched through GPUI as the platforms deliver them. The recorder
   writes a held press as `long_press` and touches as `touch`. Rotate isn't possible: GPUI
   has no rotation event.
+- `os_a11y` (`GPUI.Inspector.os_a11y/2`, `mix gpui.inspect os_a11y`): reads a window's
+  accessibility tree as the operating system exposes it to screen readers and compares
+  it with `aria_snapshot`. It reports nodes missing or extra on either side, and role,
+  name, description, value, state and live differences, reading order and keyboard
+  focus (#62).
+  - On Windows it reads UI Automation, through a UI Automation client in the NIF; visible
+    and headless windows both work. The tree format and the comparison
+    (`GPUI.Inspector.OSA11y`) are platform-neutral, and the AT-SPI and AXUIElement
+    readers plug into `c:GPUI.Display.os_accessibility/2`.
+  - `mix gpui.test.e2e` now runs on Windows, with the Windows E2E tests.
 
 ### Changed
 

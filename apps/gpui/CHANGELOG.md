@@ -66,6 +66,13 @@
 
 ### Fixed
 
+- `GPUI.Inspector.Flow.Codegen.to_exunit/2` (`mix gpui.gen.flow_test`) writes a flow's
+  `swipe`, `long_press`, `touch`, `minimize`, `restore`, `maximize`, `unmaximize`,
+  `fullscreen` and `move_window` steps as their `GPUI.Inspector` calls with their
+  options; before, each became a comment saying it only looks at the app, and the
+  generated test silently skipped it. A step that changes or checks the app but has no
+  call there now fails the export naming the step and its command; steps that only look
+  stay comments. (#100)
 - `a11y_audit` no longer reports contrast for text behind an open modal dialog: it
   measured the colours the dialog's overlay dims it to (CaraScan's search field behind
   the Rename dialog). With a modal open, contrast is measured in the dialog only, the

@@ -32,7 +32,8 @@ defmodule GPUI.Inspector.Server do
       `menus`, `menu`, `file_chooser`, `opened`;
     * asserting and waiting: `expect`, `settle`, `wait_for`;
     * accessibility: `tab_order`, `a11y_audit`, `announcements` (live regions are
-      recorded from the endpoint's start, `GPUI.Inspector.Announcements`);
+      recorded from the endpoint's start, `GPUI.Inspector.Announcements`), `os_a11y`
+      (the operating system's accessibility tree against `aria_snapshot`);
     * animation time: `clock` (pause, advance, finish or resume animations);
     * the app's environment: `ui_scale`, `text_scale` (simulates the system's text size
       setting), `display_scale` (simulates the displays' scale factor, DPI),
@@ -524,6 +525,24 @@ defmodule GPUI.Inspector.Server do
           "type" => "boolean",
           "description" => "Measure contrast in a capture where styles can't tell (default true)."
         },
+        "window" => @window
+      }
+    },
+    %{
+      name: "os_a11y",
+      description:
+        "What the operating system's accessibility API gives screen readers for the " <>
+          "window (UI Automation on Windows; other platforms not yet), compared with " <>
+          "aria_snapshot. Returns {platform, api, window, snapshot (the OS tree as an " <>
+          "aria_snapshot outline; format \"tree\" returns {nodes} with each node's native " <>
+          "role and rect), differences: [{kind, element {role, name, id}, inspector, os, " <>
+          "message}], counts, compared {inspector, os, paired}, focus {compared, reason}}. " <>
+          "Kinds: missing (not exposed to the OS), extra (only the OS has it), role, name, " <>
+          "description, value, state, live, order (read in another place), focus (OS focus " <>
+          "elsewhere; compared only while the window is the foreground one). Turns the " <>
+          "app's accessibility on, as a screen reader does.",
+      args: %{
+        "format" => %{"type" => "string", "enum" => ~w(yaml tree)},
         "window" => @window
       }
     },
@@ -1756,6 +1775,9 @@ defmodule GPUI.Inspector.Server do
   defp command(runtime, "a11y_audit", args, opts),
     do: Inspector.a11y_audit(runtime, given(args, ~w(rules exclude within pixels)a) ++ opts)
 
+  defp command(runtime, "os_a11y", args, opts),
+    do: Inspector.os_a11y(runtime, given(args, ~w(format)a) ++ opts)
+
   defp command(runtime, "announcements", args, opts),
     do: Inspector.announcements(runtime, given(args, ~w(since clear)a) ++ opts)
 
@@ -2035,6 +2057,9 @@ defmodule GPUI.Inspector.Server do
 
   # An accessibility outline is text an agent reads whole, however long.
   defp reply("aria_snapshot", %{snapshot: snapshot}), do: %{snapshot: snapshot}
+
+  defp reply("os_a11y", %{snapshot: snapshot} = report),
+    do: report |> Map.delete(:snapshot) |> jsonable() |> Map.put(:snapshot, snapshot)
 
   defp reply(_cmd, result), do: jsonable(result)
 

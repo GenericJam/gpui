@@ -1377,6 +1377,14 @@ pub(crate) enum WindowCommand {
         window_id: u64,
         reply: std::sync::mpsc::SyncSender<Result<crate::inspect::WindowInfo, String>>,
     },
+    /// A window's native handle and whether its last frame was drawn with accessibility on
+    /// (`crate::os_accessibility`); with `redraw`, it is asked to draw again first.
+    OsAccessibilityTarget {
+        runtime_id: u64,
+        window_id: u64,
+        redraw: bool,
+        reply: std::sync::mpsc::SyncSender<Result<crate::os_accessibility::Target, String>>,
+    },
     /// Renders a window's last frame offscreen and reads its pixels (`GPUI.Inspector`).
     Capture {
         runtime_id: u64,
@@ -1846,6 +1854,33 @@ fn handle_window_command(
                             )
                         })
                         .map_err(|error| error.to_string())
+                });
+            let _ = reply.send(result);
+        }
+        WindowCommand::OsAccessibilityTarget {
+            runtime_id,
+            window_id,
+            redraw,
+            reply,
+        } => {
+            let result = windows
+                .get(&(runtime_id, window_id))
+                .ok_or_else(|| "unknown_window".to_string())
+                .and_then(|window| {
+                    let handle: gpui::AnyWindowHandle = window.handle.into();
+                    let target = handle
+                        .update(cx, |_root, native_window, _cx| {
+                            if redraw {
+                                native_window.refresh();
+                            }
+                            crate::os_accessibility::target(native_window)
+                        })
+                        .map_err(|error| error.to_string());
+                    if redraw {
+                        let until = std::time::Instant::now() + std::time::Duration::from_secs(1);
+                        crate::covered::drive(handle, &window.state, until, cx);
+                    }
+                    target
                 });
             let _ = reply.send(result);
         }
