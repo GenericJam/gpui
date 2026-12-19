@@ -2935,9 +2935,10 @@ fn is_auto_repeat_release(
 //
 // The input method answers the events forwarded to it in order, so one coming back also
 // accounts for those forwarded before it that haven't: it consumed them. The rest wait,
-// however many (a key held through a slow input method), until it answers them, the
-// window loses the focus (`clear`), or the input method goes away
-// (`forget_forwarded`); the protocol (xim's client) says nothing when it consumes one.
+// however many (a key held through a slow input method), until it answers them or goes
+// away (`forget_forwarded`); the protocol (xim's client) says nothing when it consumes
+// one. The window losing the focus (`clear`) doesn't forget them: a busy input method
+// still sends back a repeat forwarded before, which is still held.
 #[derive(Default)]
 pub(crate) struct HeldKeys {
     down: HashSet<xproto::Keycode>,
@@ -2997,10 +2998,9 @@ impl HeldKeys {
     }
 
     // No key down: the keys that come up next go unheard. The events still with the
-    // input method are forgotten too.
+    // input method keep their held state.
     fn clear(&mut self) {
         self.down.clear();
-        self.forget_forwarded();
     }
 
     // No event is with the input method (it went away).
@@ -3184,8 +3184,8 @@ mod tests {
     }
 
     // GPUI-ELIXIR PATCH: see `HeldKeys`. Events the input method consumed (composing)
-    // never come back; the next it sends back accounts for them, as do the focus leaving
-    // and the input method going away. One sent back that matches nothing is no new input.
+    // never come back; the next it sends back accounts for them, as does the input
+    // method going away. One sent back that matches nothing is no new input.
     #[test]
     fn events_the_input_method_consumed_are_forgotten() {
         let (a, b) = (38, 56);
@@ -3197,9 +3197,7 @@ mod tests {
         assert!(!held_keys.press_returned(&key(b, 1_200)));
         assert!(held_keys.forwarded.is_empty());
 
-        held_keys.forward(&Event::KeyPress(key(a, 2_000)));
-        held_keys.clear();
-        assert!(held_keys.forwarded.is_empty());
+        held_keys.forward(&Event::KeyRelease(key(b, 2_000)));
         held_keys.forward(&Event::KeyPress(key(a, 3_000)));
         held_keys.forget_forwarded();
         assert!(held_keys.forwarded.is_empty());
@@ -3210,6 +3208,26 @@ mod tests {
         held_keys.release_returned(&key(a, 2_200));
         assert!(held_keys.forward_press_is_held(key(a, 3_033)));
         assert!(!held_keys.forward_press_is_held(key(b, 3_100)));
+    }
+
+    // GPUI-ELIXIR PATCH: see `HeldKeys`. A held key's repeat forwarded to a busy input
+    // method, the focus moving away, then the repeat coming back: still held, not a new
+    // press (nor one after the focus returns, its KeymapNotify listing no key).
+    #[test]
+    fn a_repeat_coming_back_after_the_focus_left_is_still_held() {
+        let left = 113;
+        let mut held_keys = HeldKeys::default();
+        let (press, repeat, later) = (key(left, 1_000), key(left, 1_500), key(left, 1_533));
+
+        held_keys.forward(&Event::KeyPress(press));
+        assert!(!held_keys.press_returned(&press));
+        held_keys.forward(&Event::KeyPress(repeat));
+        held_keys.forward(&Event::KeyPress(later));
+        held_keys.clear();
+        assert!(held_keys.press_returned(&repeat));
+        held_keys.set([]);
+        assert!(held_keys.press_returned(&later));
+        assert!(held_keys.forwarded.is_empty());
     }
 
     impl HeldKeys {
