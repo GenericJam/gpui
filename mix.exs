@@ -94,14 +94,16 @@ defmodule GPUI.Umbrella.MixProject do
         "gpui.test.native"
       ],
       "rustq.check": &rustq_check/1,
-      "rust.fmt": &rust_fmt/1,
-      "rust.check": &rust_check/1,
-      "rust.clippy": &rust_clippy/1,
-      "rust.headless.clippy": &rust_headless_clippy/1,
-      "rust.core.clippy": &rust_core_clippy/1,
+      # These run GPUI.Maintainer modules, which gpui_native compiles from dev/; inside
+      # `mix ci` the compile has already run and isn't repeated.
+      "rust.fmt": ["compile", &rust_fmt/1],
+      "rust.check": ["compile", &rust_check/1],
+      "rust.clippy": ["compile", &rust_clippy/1],
+      "rust.headless.clippy": ["compile", &rust_headless_clippy/1],
+      "rust.core.clippy": ["compile", &rust_core_clippy/1],
       "rust.e2e.fmt": &rust_e2e_fmt/1,
       "rust.e2e.clippy": &rust_e2e_clippy/1,
-      "rust.test": &rust_test/1
+      "rust.test": ["compile", &rust_test/1]
     ]
   end
 
