@@ -2,7 +2,8 @@ name: Windows agent driving
 
 # Builds the development NIF on Windows and drives a real app through the inspector
 # endpoint (`mix gpui.inspect`): the library-level input, state and capture an agent
-# uses, on the one desktop OS the maintainers can't run locally.
+# uses, on the one desktop OS the maintainers can't run locally. `suites` runs the
+# repository's own test suites there.
 
 on:
   push:
@@ -25,6 +26,37 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  suites:
+    runs-on: windows-2022
+    timeout-minutes: 120
+    env:
+      MIX_ENV: test
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.95.0
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: windows-agent
+          workspaces: . -> target
+      - uses: elixir-vibe/actions/setup-elixir@v1
+        with:
+          otp-version: "29.0.2"
+          elixir-version: "1.20.2"
+          cache-prefix: windows-agent-v1
+          restore-plt-cache: "false"
+      - run: mix compile
+      - name: Elixir tests
+        run: mix test --exclude native
+      # The maintainer aliases (rust.test) load the dev/ modules a compile in the same
+      # run puts on the code path.
+      - name: Rust tests
+        run: mix do compile + rust.test
+      - name: Native harness tests
+        run: mix gpui.test.native
+
   drive:
     runs-on: windows-2022
     timeout-minutes: 120
