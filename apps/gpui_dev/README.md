@@ -259,6 +259,12 @@ as it grows, and an app it launched stops with it. Agents have the same as the
 `record_start` / `record_stop` tools (see "Recording a person's session" in the
 inspector guide). Recording needs a visible window: a headless app gets no real input.
 
+For an app whose tests are ExUnit, `mix gpui.gen.flow_test smoke/save_profile.json`
+writes the flow as an ExUnit test (`test/e2e/save_profile_test.exs`) that starts the app
+and drives the same steps through `GPUI.Inspector`, each `expect` an assertion; run it
+with `GPUI_HEADLESS=1 mix test --only e2e`. See "As an ExUnit test" in the inspector
+guide.
+
 ## Monkey testing: `mix gpui.monkey`
 
 ```bash

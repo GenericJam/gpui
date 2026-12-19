@@ -94,6 +94,7 @@ defmodule GPUI.DevServer.MixProject do
         Mix.Tasks.Gpui.Server,
         Mix.Tasks.Gpui.Smoke,
         Mix.Tasks.Gpui.Record,
+        Mix.Tasks.Gpui.Gen.FlowTest,
         Mix.Tasks.Gpui.Monkey
       ]
 end
