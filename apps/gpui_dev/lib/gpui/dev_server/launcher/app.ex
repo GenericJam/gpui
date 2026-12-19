@@ -75,7 +75,8 @@ defmodule GPUI.DevServer.Launcher.App do
     {:reply, describe(state), state}
   end
 
-  def handle_call({:await_ready, timeout}, from, %{status: :starting} = state) do
+  def handle_call({:await_ready, timeout}, from, %{status: status, handoff: handoff} = state)
+      when status == :starting or handoff == :checking do
     timer = Process.send_after(self(), {:ready_timeout, from}, timeout)
     {:noreply, %{state | ready_waiters: [{from, timer} | state.ready_waiters]}}
   end
@@ -151,6 +152,12 @@ defmodule GPUI.DevServer.Launcher.App do
 
   def handle_info({port, {:exit_status, code}}, %{port: port} = state),
     do: {:noreply, exited(state, code)}
+
+  def handle_info({:handoff, seq, handoff}, %{handoff: :checking, start_seq: seq} = state) do
+    state = %{state | handoff: handoff}
+    broadcast(state, :changed)
+    {:noreply, reply_ready(state)}
+  end
 
   def handle_info(:poll, %{status: :starting, port: port} = state) when is_port(port) do
     case Client.endpoint(file: state.file) do
@@ -275,25 +282,40 @@ defmodule GPUI.DevServer.Launcher.App do
       )
 
     state = if exit, do: crashed(state, exit), else: state
-    state = if status == :exited, do: %{state | handoff: handoff(state)}, else: state
     File.rm(state.file)
     Enum.each(state.stop_waiters, &GenServer.reply(&1, {:ok, describe(state)}))
+    state = %{state | stop_waiters: []}
     broadcast(state, :changed)
-    reply_ready(%{state | stop_waiters: []})
+
+    if handed_off?(state, code) do
+      check_handoff(state)
+    else
+      reply_ready(state)
+    end
   end
 
-  # A running copy of the application when the launched one exited: an application that
-  # allows one instance hands off to its running copy and exits, and driving "the app"
-  # would drive that copy. The same application when its endpoint was seen, else one
-  # started in the same directory.
+  # An application that allows one instance hands off to its running copy and exits
+  # cleanly before it opens an endpoint; driving "the app" would then drive that copy. A
+  # crash or a failed start is reported as such.
+  defp handed_off?(state, code), do: state.status == :exited and code == 0 and !state.endpoint
+
+  # Looks for the running copy off this process (probing endpoints can take seconds),
+  # replying to those waiting for the launch once it is known.
+  defp check_handoff(state) do
+    owner = self()
+    seq = state.start_seq
+    Task.start(fn -> send(owner, {:handoff, seq, handoff(state)}) end)
+    %{state | handoff: :checking}
+  end
+
+  # A running copy of the application started in the same directory.
   defp handoff(state) do
     own = state |> app_pids() |> Enum.map(&to_string/1)
-    app = state.endpoint && state.endpoint["app"]
 
     other =
       Client.endpoints()
       |> Enum.reject(&(to_string(&1["os_pid"]) in own))
-      |> Enum.filter(&if(app, do: &1["app"] == app, else: same_dir?(&1["cwd"], state.run.cwd)))
+      |> Enum.filter(&same_dir?(&1["cwd"], state.run.cwd))
       |> Enum.max_by(& &1["started_at"], fn -> nil end)
 
     if other do
@@ -384,7 +406,7 @@ defmodule GPUI.DevServer.Launcher.App do
 
   defp ready_reply(state) do
     tail = state.lines |> :queue.to_list() |> Enum.take(-30) |> Enum.map_join("\n", &elem(&1, 1))
-    handoff = if state.handoff, do: "#{state.handoff.message}.\n", else: ""
+    handoff = if is_map(state.handoff), do: "#{state.handoff.message}.\n", else: ""
 
     {:error,
      "#{handoff}#{state.handle} #{state.status} with status #{state.exit_status}:\n#{tail}"}
@@ -433,7 +455,7 @@ defmodule GPUI.DevServer.Launcher.App do
       started_at: state.started_at,
       exit_status: state.exit_status,
       crash: state.crash,
-      handoff: state.handoff,
+      handoff: if(is_map(state.handoff), do: state.handoff),
       output_mark: state.seq
     }
   end

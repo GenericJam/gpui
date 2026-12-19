@@ -170,6 +170,22 @@ defmodule GPUI.DevServer.LauncherTest do
     Launcher.stop("running-copy")
   end
 
+  test "a launch that crashes while a copy of the app runs is reported as a crash" do
+    running = launch!(%{"command" => "elixir #{@fake_app}", "name" => "running-copy"})
+
+    assert {:error, message} =
+             Launcher.launch(%{
+               "command" => ["elixir", "-e", "System.halt(3)"],
+               "name" => "crashed",
+               "timeout" => 30_000
+             })
+
+    assert message =~ "crashed exited with status 3"
+    refute message =~ "belongs to pid #{running.os_pid}"
+    assert {:ok, %{handoff: nil}} = Launcher.info("crashed")
+    Launcher.stop("running-copy")
+  end
+
   test "an app that never opens an endpoint is killed on stop" do
     command = ["elixir", "-e", "IO.puts(\"compiling\"); Process.sleep(:infinity)"]
 
