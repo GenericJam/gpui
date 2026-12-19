@@ -967,6 +967,9 @@ pub(crate) fn window_info(
 }
 
 /// The platform's handle for a window, in hex.
+// An X11 window id is a `c_ulong`: 64 bits on Linux, where the cast does nothing, and 32
+// on Windows, where `cargo check` of every target needs it.
+#[allow(clippy::unnecessary_cast)]
 fn native_handle(raw: raw_window_handle::RawWindowHandle) -> Option<String> {
     use raw_window_handle::RawWindowHandle;
 
