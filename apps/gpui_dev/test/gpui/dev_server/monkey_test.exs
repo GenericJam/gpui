@@ -35,6 +35,50 @@ defmodule GPUI.DevServer.MonkeyTest do
     refute Monkey.job_seed(42, 2) in [42, Monkey.job_seed(42, 3), Monkey.job_seed(43, 2)]
   end
 
+  test "jobs: the first launches alone, the rest once it is up, then all are driven at once" do
+    {:ok, events} = Agent.start_link(fn -> [] end)
+    record = fn event -> Agent.update(events, &[event | &1]) end
+    # More jobs than schedulers: every one still runs at once.
+    jobs = System.schedulers_online() + 2
+    test = self()
+
+    launch = fn job ->
+      record.({:launch, job})
+      # A first instance compiling the app.
+      if job == 1, do: Process.sleep(100)
+      record.({:up, job})
+      {:target, job}
+    end
+
+    drive = fn {:target, job} ->
+      record.({:drive, job})
+      send(test, {:driving, job, self()})
+
+      receive do
+        :stop -> job * 10
+      end
+    end
+
+    run = Task.async(fn -> Monkey.run_jobs(jobs, launch, drive) end)
+
+    # Every job is being driven before any stops.
+    drivers =
+      for _job <- 1..jobs do
+        assert_receive {:driving, _job, pid}, 2_000
+        pid
+      end
+
+    Enum.each(drivers, &send(&1, :stop))
+    assert Task.await(run) == Enum.map(1..jobs, &(&1 * 10))
+
+    order = events |> Agent.get(&Enum.reverse/1) |> Enum.with_index() |> Map.new()
+    others = for job <- 2..jobs, do: order[{:launch, job}]
+    assert order[{:up, 1}] < Enum.min(others)
+
+    last_up = Enum.max(for job <- 1..jobs, do: order[{:up, job}])
+    assert last_up < Enum.min(for job <- 1..jobs, do: order[{:drive, job}])
+  end
+
   test "only enabled elements that take input are targets, by id, else role, name and nth" do
     targets = Enum.map(Monkey.candidates(@nodes), & &1.target)
 
