@@ -749,7 +749,9 @@ defmodule Mix.Tasks.Gpui.Doctor do
   defp icon_check(icon, module, probes) do
     case probes.icon_files.(icon, module) do
       {:ok, [path]} ->
-        icon_result(icon.source, probes.check_icon.(path))
+        if icon_file?(path, icon.source),
+          do: icon_result(icon.source, probes.check_icon.(path)),
+          else: icon_set_check(icon.source, [path], probes)
 
       {:ok, paths} ->
         icon_set_check(icon.source, paths, probes)
@@ -758,6 +760,14 @@ defmodule Mix.Tasks.Gpui.Doctor do
         {:fail, "icon", "#{icon.source}: #{inspect(reason)}",
          "Point the identity's icon at a PNG, or leave it out to use #{@icon}"}
     end
+  end
+
+  # `GPUI.Application.Icon.files/2` answers `[path]` both for a PNG source and for a
+  # directory holding one PNG; a PNG source's path is the source itself (joined to the
+  # application directory), a directory's is the source followed by the file's name.
+  defp icon_file?(path, source) do
+    source = Path.split(source)
+    Enum.take(Path.split(path), -length(source)) == source
   end
 
   # An asset set holds the artwork at several sizes, small ones included, and the runtime
@@ -784,19 +794,22 @@ defmodule Mix.Tasks.Gpui.Doctor do
   defp largest_check(source, _largest, {width, height}, count, _probes)
        when width < 256 or height < 256 do
     {:warn, "icon",
-     "#{source} (#{count} sizes): the largest is #{width}×#{height}, so large icons are blurry",
+     "#{source} (#{sizes(count)}): the largest is #{width}×#{height}, so large icons are blurry",
      "Add a 1024×1024 image to #{source}"}
   end
 
   defp largest_check(source, largest, _size, count, probes) do
     case probes.check_icon.(largest) do
       {:ok, {width, height}, nil} ->
-        {:ok, "icon", "#{source} (#{count} sizes, the largest #{width}×#{height})", nil}
+        {:ok, "icon", "#{source} (#{sizes(count)}, the largest #{width}×#{height})", nil}
 
       result ->
         icon_result(source, result)
     end
   end
+
+  defp sizes(1), do: "1 size"
+  defp sizes(count), do: "#{count} sizes"
 
   defp default_icon_check(probes) do
     path = Path.join(probes.root, @icon)

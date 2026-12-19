@@ -521,6 +521,33 @@ defmodule Mix.Tasks.Gpui.DoctorTest do
                check(broken, "Project", "icon")
     end
 
+    test "a directory holding one PNG is a set, not a master icon", %{probes: probes} do
+      app_dir = "/srv/app/lib/doctor_app"
+
+      one =
+        Keyword.merge(probes,
+          application_modules: fn _app -> {:ok, [WithIconSet]} end,
+          icon_files: fn _icon, WithIconSet ->
+            {:ok, [Path.join(app_dir, "priv/branding/icons/128.png")]}
+          end,
+          decode_icon: fn _path -> {:ok, {128, 128}} end,
+          check_icon: fn _path -> {:error, "is 128×128; an icon must be at least 256×256"} end
+        )
+
+      # The runtime takes a 128×128 set; only large icons are blurry.
+      assert {:warn, "icon", "priv/branding/icons (1 size): the largest is 128×128" <> _, _fix} =
+               check(one, "Project", "icon")
+
+      # A source naming the PNG itself gets mix gpui.icon's check.
+      file =
+        Keyword.put(one, :icon_files, fn _icon, _module ->
+          {:ok, [Path.join(app_dir, "priv/branding/icons")]}
+        end)
+
+      assert {:fail, "icon", "is 128×128; an icon must be at least 256×256", _fix} =
+               check(file, "Project", "icon")
+    end
+
     test "an application needs an identity, and a valid one", %{probes: probes} do
       without = Keyword.put(probes, :application_modules, fn _app -> {:ok, [WithoutIdentity]} end)
 
