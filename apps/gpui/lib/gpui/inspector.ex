@@ -320,8 +320,8 @@ defmodule GPUI.Inspector do
   text contains it (case-insensitive; `#id` matches ids containing `id`): the element
   with exactly that id first, then those whose label, name or text it is, then the rest,
   each in paint order. A selector (see `GPUI.Inspector.Locator`) matches as it does for
-  actions: every match, or with `nth:` only the one actions take (`[]` when there is no
-  such match).
+  actions: every match, or with `nth:` only the one actions take, counted among a virtual
+  list's undrawn items too, once it is drawn (`[]` until then, or when there is none).
   """
   @spec find(GenServer.server(), String.t() | target(), keyword()) :: [map()]
   def find(runtime, query, opts \\ []) do
@@ -352,12 +352,21 @@ defmodule GPUI.Inspector do
     end)
   end
 
+  # A selector's `nth` counts as actions count it (`resolve/3`): among every item, drawn or
+  # not (a virtual list's items out of view, `Model.offstage/1`), so it names the same
+  # element an action on it takes; that element only when it is drawn.
   defp matching(model, selector) do
-    found = Locator.all(model, selector)
-
     case Locator.parse(selector) do
-      {:selector, %{nth: nth}} when is_integer(nth) -> found |> Enum.at(nth) |> List.wrap()
-      _point_or_all -> found
+      {:selector, %{nth: nth}} when is_integer(nth) ->
+        everything = %{model | elements: model.elements ++ Model.offstage(model)}
+
+        case everything |> Locator.all(selector) |> Enum.at(nth) do
+          nil -> []
+          element -> Enum.filter(model.elements, &(&1.index == element.index))
+        end
+
+      _point_or_all ->
+        Locator.all(model, selector)
     end
   end
 

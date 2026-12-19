@@ -420,8 +420,10 @@
 ### Changed
 
 - Behaviour change: `find` (and `wait_for`) with a selector's `nth` give that one match,
-  as actions and `expect` take it (`[]` when there is no such match). Before, `nth` was
-  ignored and every match came back, so reading `.[0]` silently gave match 0. (#73)
+  as actions take it: counted among every item, a virtual list's items out of view
+  included, and returned once it is drawn (`[]` before, or when there is no such match).
+  Before, `nth` was ignored and every match came back, so reading `.[0]` silently gave
+  match 0. (#73)
 - Behaviour change: the inspector's JSON (`assigns`, `expect`'s `observed`, traces, the
   MCP tools, the CLI) writes a `DateTime`, `Date`, `Time` or `NaiveDateTime` as ISO 8601
   text instead of its struct fields; `expect assigns` compares one with its ISO 8601

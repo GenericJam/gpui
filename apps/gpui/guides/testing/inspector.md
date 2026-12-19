@@ -33,8 +33,9 @@ library, the same on macOS, Windows and Linux.
 
    `find` returns the matching elements with bounds and state (`visible`, `enabled`,
    `checked`, `selected`, `expanded`, `value`, `focused`, `editable`), the one whose id
-   is exactly the text first. A selector with `nth` gives only that match, as an action
-   would take it (`[]` when there is none).
+   is exactly the text first. A selector with `nth` gives only the match an action
+   would take (counting a virtual list's items out of view too), once it is drawn (`[]`
+   until then, or when there is none).
 3. **Act** on a target taken from what you saw, preferably a selector:
    `fill '{"role": "textbox", "name": "Title"}' "Invoice 8"`, `check "Send copy"`,
    `click language --option Zig`, `click '{"role": "button", "name": "Save"}'`,
