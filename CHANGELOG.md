@@ -58,6 +58,16 @@
 
 ### Fixed
 
+- The inspector reaches a sidebar's items out of its view (#74). `UI.sidebar` draws its
+  groups in a list of its own, only those in or near its view, so items further down
+  (the component gallery's `story-tree` in its default window) were in no layout and
+  actions on them said nothing matches. The sidebar is now a scrollable area (its
+  `scroll` `offset` and `max`; `scroll` over it reports `scrolled`), its groups and menus
+  are in the layout, and an action or `scroll_to` on an item in a group it doesn't draw
+  scrolls that group into view first, as for the virtual lists. A virtual collection's
+  and a sidebar's `scroll` and bounds are read after the list has laid out its items in
+  the frame, not before (when a scroll to an item near the end could still read past
+  `max`).
 - The inspector's layout stands at the rendered tree's positions on every screen (#63).
   Components that draw their children themselves (a virtual list's items as they come
   into view, a sidebar's header, groups and items, a status bar's items, an accordion's

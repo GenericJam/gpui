@@ -415,6 +415,37 @@ impl Inspector {
         }
     }
 
+    /// Sets the bounds and scroll of the scrollable element at tree position `index` in
+    /// `key`'s last record of it (a list's, once it has been laid out).
+    fn set_scroll(
+        &self,
+        key: LayerKey,
+        index: u32,
+        bounds: gpui::Bounds<gpui::Pixels>,
+        scroll: Vec<f64>,
+    ) {
+        if let Ok(mut layers) = self.layers.lock() {
+            if let Some(layout) = layers.get_mut(&key) {
+                let target = if layout.closed {
+                    &mut layout.published
+                } else {
+                    &mut layout.building
+                };
+                if let Some(element) = target
+                    .iter_mut()
+                    .rev()
+                    .find(|e| e.index == index && e.owner.is_none())
+                {
+                    element.x = f32::from(bounds.origin.x) as f64;
+                    element.y = f32::from(bounds.origin.y) as f64;
+                    element.width = f32::from(bounds.size.width) as f64;
+                    element.height = f32::from(bounds.size.height) as f64;
+                    element.scroll = Some(scroll);
+                }
+            }
+        }
+    }
+
     /// Ends `key`'s frame; `focus` is whether anything in the window has keyboard focus,
     /// a fact of the window rather than of the layer that drew last.
     fn end_frame(&self, key: LayerKey, focus: bool) {
@@ -675,12 +706,7 @@ fn observe(
             (rows.bounds(), Some(scroll), None)
         }
         Some(view @ InspectScroll::List(list)) => {
-            // It scrolls vertically only and draws no scrollbar.
-            let offset = -f32::from(list.scroll_px_offset_for_scrollbar().y);
-            let max = f32::from(list.max_offset_for_scrollbar().y);
-            let positive = |value: f32| if value > 0.0 { value as f64 } else { 0.0 };
-            let scroll = vec![0.0, positive(offset), 0.0, positive(max)];
-            (view.view(bounds), Some(scroll), None)
+            (view.view(bounds), Some(list_scroll(list)), None)
         }
         None => (bounds, None, None),
     };
@@ -825,6 +851,14 @@ pub(crate) fn element_observer(
     layer_observer(meta, runtime, (window_id, current_layer()))
 }
 
+/// A list's scroll record (`InspectElement::scroll`): it scrolls vertically only.
+fn list_scroll(list: &gpui::ListState) -> Vec<f64> {
+    let offset = -f32::from(list.scroll_px_offset_for_scrollbar().y);
+    let max = f32::from(list.max_offset_for_scrollbar().y);
+    let positive = |value: f32| if value > 0.0 { value as f64 } else { 0.0 };
+    vec![0.0, positive(offset), 0.0, positive(max)]
+}
+
 /// An `element_observer` recording into `key`'s layer: for what is drawn outside the
 /// render of the root that owns it (an open select's options).
 pub(crate) fn layer_observer(
@@ -834,9 +868,31 @@ pub(crate) fn layer_observer(
 ) -> gpui::AnyElement {
     use gpui::IntoElement;
 
+    // A list recorded before its items (under them) is laid out after its record: it
+    // measures the items it brings into view and keeps its scroll within them then. Its
+    // view and scroll are read again once it has been, as it is painted.
+    let list = match &meta.scroll {
+        Some(InspectScroll::List(list)) => Some((meta.index, list.clone())),
+        _ => None,
+    };
+    let paint_runtime = runtime.clone();
     gpui::canvas(
         move |bounds, window, _cx| observe(&runtime, key, &meta, bounds, window, Vec::new()),
-        |_bounds, _prepaint, _window, _cx| {},
+        move |bounds, _prepaint, window, _cx| {
+            if let Some((index, list)) = &list {
+                let origin = crate::window::content_bounds(window).origin;
+                let view = InspectScroll::List(list.clone()).view(bounds);
+                paint_runtime.inspector.set_scroll(
+                    key,
+                    *index,
+                    gpui::Bounds {
+                        origin: view.origin - origin,
+                        size: view.size,
+                    },
+                    list_scroll(list),
+                );
+            }
+        },
     )
     .absolute()
     .inset_0()

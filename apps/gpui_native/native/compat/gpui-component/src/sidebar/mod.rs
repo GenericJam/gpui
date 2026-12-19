@@ -231,6 +231,10 @@ pub struct Sidebar<E: SidebarItem + 'static> {
     side: Side,
     collapsible: SidebarCollapsible,
     collapsed: bool,
+    // GPUI-ELIXIR PATCH: the content list's state, when the app keeps it (to scroll it and
+    // read where it is), and an element drawn first inside the sidebar, under the rest.
+    list_state: Option<ListState>,
+    underlay: Option<AnyElement>,
 }
 
 impl<E: SidebarItem> Sidebar<E> {
@@ -245,7 +249,24 @@ impl<E: SidebarItem> Sidebar<E> {
             side: Side::Left,
             collapsible: SidebarCollapsible::Icon,
             collapsed: false,
+            list_state: None,
+            underlay: None,
         }
+    }
+
+    // GPUI-ELIXIR PATCH: `list_state` and `underlay`.
+    /// Use `state` for the list the groups are drawn in, so the caller can scroll it and
+    /// read its scroll position; else the sidebar keeps its own.
+    pub fn list_state(mut self, state: ListState) -> Self {
+        self.list_state = Some(state);
+        self
+    }
+
+    /// Draw `element` first inside the sidebar (while its content is shown), under the
+    /// header and groups.
+    pub fn underlay(mut self, element: impl IntoElement) -> Self {
+        self.underlay = Some(element.into_any_element());
+        self
     }
 
     /// Set the side of the sidebar.
@@ -383,14 +404,18 @@ impl<E: SidebarItem> RenderOnce for Sidebar<E> {
         let id = self.id;
         let content_len = self.content.len();
         let overdraw = px(window.viewport_size().height.as_f32() * 0.3);
-        let list_state = window
-            .use_keyed_state(
-                SharedString::from(format!("{}-list-state", id)),
-                cx,
-                |_, _| ListState::new(content_len, ListAlignment::Top, overdraw),
-            )
-            .read(cx)
-            .clone();
+        // GPUI-ELIXIR PATCH: the caller's list state, when it gives one.
+        let list_state = match self.list_state.take() {
+            Some(state) => state,
+            None => window
+                .use_keyed_state(
+                    SharedString::from(format!("{}-list-state", id)),
+                    cx,
+                    |_, _| ListState::new(content_len, ListAlignment::Top, overdraw),
+                )
+                .read(cx)
+                .clone(),
+        };
         if list_state.item_count() != content_len {
             list_state.reset(content_len);
         }
@@ -424,6 +449,8 @@ impl<E: SidebarItem> RenderOnce for Sidebar<E> {
             .when(layout.icon_collapsed, |this| {
                 this.w(COLLAPSED_WIDTH).gap_2()
             })
+            // GPUI-ELIXIR PATCH: the underlay, first.
+            .when_some(self.underlay.take(), |this, underlay| this.child(underlay))
             .when_some(self.header.take(), |this, header| {
                 this.child(
                     h_flex()

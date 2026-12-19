@@ -45,6 +45,10 @@ Changes from upstream (each marked `// GPUI-ELIXIR PATCH:`):
   observer a popup menu calls as it renders itself and each item (`MenuPart`); the
   element it returns is added inside, where `gpui_nif` records the menu and its items'
   bounds, roles and names for the inspector.
+- `src/sidebar/mod.rs`: `Sidebar::list_state` takes the state of the list the groups are
+  drawn in from the caller, so `gpui_nif` can scroll a group into view and record the
+  sidebar's scroll position for the inspector; `Sidebar::underlay` draws an element first
+  inside the sidebar, where `gpui_nif` records it.
 - `Cargo.toml`: workspace inheritance replaced by the values the gpui-component workspace
   gave (`edition`, `[workspace.lints]`, dependency versions and features; its sibling
   crates as `git = "https://github.com/longbridge/gpui-component"` at the pinned `rev`,

@@ -873,8 +873,8 @@ defmodule GPUI.Inspector.Server do
       name: "scroll_to",
       description:
         "Scroll the scrollable areas holding the target until it is in view (an item a " <>
-          "virtual list doesn't draw too: the list scrolls to it); returns its bounds and " <>
-          "the scrolled area's target, offset and max.",
+          "virtual list or sidebar doesn't draw too: the list scrolls to it); returns its " <>
+          "bounds and the scrolled area's target, offset and max.",
       args: %{"target" => @target, "timeout" => @timeout, "window" => @window},
       required: ["target"]
     },

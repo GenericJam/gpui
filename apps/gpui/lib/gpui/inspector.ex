@@ -179,7 +179,8 @@ defmodule GPUI.Inspector do
   `checked`, `selected`, `value`, `focused`, `editable` (each when it applies), and state
   styles: `states` and `interaction` (see "Elements and their state"). A scrollable area
   (a `<scroll>`, or a list that draws only the items in view, such as
-  `GPUI.UI.virtual_collection/1`) has `scroll`: its `offset` (how far its content is
+  `GPUI.UI.virtual_collection/1` or a `GPUI.UI.sidebar/1`'s groups, whose bounds are
+  those of the list below its header) has `scroll`: its `offset` (how far its content is
   scrolled) and `max` (how far it can be), `[x, y]` in points, and its scrollbar's
   `thumb` `[x, y, width, height]` while one is drawn (drag it to scroll).
   """
@@ -929,8 +930,8 @@ defmodule GPUI.Inspector do
   wheel zooms a pan/zoom viewport (`GPUI.UI.pan_zoom/1`) around the pointer, in for a
   negative `dy`, as Ctrl or Cmd with the wheel does; without, it pans it.
 
-  Over a scrollable area (a `<scroll>` or a virtual list; see the `scroll` of `layout/2`'s
-  elements) it
+  Over a scrollable area (a `<scroll>`, a virtual list or a sidebar; see the `scroll` of
+  `layout/2`'s elements) it
   checks where the wheel took it: `scrolled` gives its `target`, `offset`, `max` and how
   far it `moved` (`[0, 0]` when it was already at that end). It raises when the area
   could scroll that way but its offset didn't follow: it didn't move, or not by
@@ -1101,8 +1102,8 @@ defmodule GPUI.Inspector do
   Scrolls the scrollable areas holding `target` until it is in view; returns its bounds,
   whether it is `visible` and, inside a scrollable area that reports it, `scrolled`: that
   area's `target`, `offset` and `max`. A target in an item a virtual list doesn't draw
-  (far out of view, so not in the layout) is reached too: the list scrolls to that item
-  first.
+  (far out of view, so not in the layout), or in a sidebar's group it doesn't draw, is
+  reached too: the list scrolls to that item first.
   """
   @spec scroll_to(GenServer.server(), target(), keyword()) :: map()
   def scroll_to(runtime, target, opts \\ []) do
