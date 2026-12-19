@@ -176,6 +176,7 @@ defmodule GPUI.MixProject do
           GPUI.Inspector.Screenshot,
           GPUI.Inspector.PNG,
           GPUI.Inspector.Perf,
+          GPUI.Inspector.Coverage,
           Mix.Tasks.Gpui.Inspect
         ]
       ]
@@ -260,6 +261,7 @@ defmodule GPUI.MixProject do
       GPUI.Inspector.Screenshot,
       GPUI.Inspector.PNG,
       GPUI.Inspector.Perf,
+      GPUI.Inspector.Coverage,
       GPUI.Inspector.A11y,
       GPUI.Inspector.Announcements,
       GPUI.Inspector.Recorder,

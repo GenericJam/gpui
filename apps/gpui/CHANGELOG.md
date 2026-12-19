@@ -87,6 +87,11 @@
 
 ### Added
 
+- `GPUI.Inspector.Coverage` and the inspector's `coverage` command: the `phx-*` events
+  each rendered view bound against those it handled, elements with handlers never acted
+  on and view modules never rendered, since a named start, with optional Erlang `:cover`
+  line coverage of the app's modules. Traces write it to `coverage.json`; `mix
+  gpui.inspect coverage start|stop [NAME] [--cover] [--out FILE]`. (#61)
 - Held keys: `shortcut(id, key, repeat: true | false)` / `GPUI.Command`'s `repeat:`
   says whether a key held down runs a window command again. By default `space`,
   `enter` and `escape` commands run once per press (activation keys) and others repeat

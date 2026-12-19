@@ -35,6 +35,9 @@ defmodule GPUI.Inspector.Server do
     * the app's environment: `ui_scale`, `text_scale` (simulates the system's text size
       setting), `appearance` (light or dark, without the OS setting) and `clipboard`;
     * performance: `perf` (frame times per window and memory since a mark);
+    * coverage: `coverage` (the `phx-*` events the rendered views bound and those
+      handled, elements never acted on and views never rendered since a start,
+      `GPUI.Inspector.Coverage`);
     * the application: `logs`, `mark`, `health`, `attest`, `reload`, `eval`,
       `capabilities`, `specs`;
     * recording and replaying: `trace_start` / `trace_stop` record every command the
@@ -53,7 +56,7 @@ defmodule GPUI.Inspector.Server do
   require Logger
 
   alias GPUI.Inspector
-  alias GPUI.Inspector.{Diagnostics, Flow, Trace}
+  alias GPUI.Inspector.{Coverage, Diagnostics, Flow, Trace}
 
   @doc "Starts an endpoint for `runtime` when inspection is turned on; otherwise nothing."
   @spec maybe_start(pid(), module()) :: :ok
@@ -125,7 +128,12 @@ defmodule GPUI.Inspector.Server do
 
   def handle_call({:trace_start, args}, _from, state) do
     opts =
-      [path: args["path"], screenshots: args["screenshots"] != false, app: state.app]
+      [
+        path: args["path"],
+        screenshots: args["screenshots"] != false,
+        app: state.app,
+        cover: args["cover"] == true
+      ]
       |> Keyword.merge(if args["name"], do: [name: args["name"]], else: [])
       |> Keyword.merge(if args["video"] == true, do: [video: video_opts(args)], else: [])
 
@@ -980,6 +988,44 @@ defmodule GPUI.Inspector.Server do
       }
     },
     %{
+      name: "coverage",
+      description:
+        "What testing touched and what it never did. start: NAME (true: \"default\") begins " <>
+          "a collection: from then on every tree the app renders and every event its views " <>
+          "handle is counted. Without start or stop it reports collection since (default " <>
+          "\"default\") so far; stop: NAME reports and ends it. The report, per window root " <>
+          "view module: events (each phx-* event its templates bound, with bindings, " <>
+          "elements and times handled), never_handled (bound handlers nothing reached), " <>
+          "never_acted (elements with handlers none of whose events ran, with a target), " <>
+          "handled_unbound; never_rendered (the app's view modules never a window's root); " <>
+          "summary and summary_line. cover: true on start also runs the app's compiled " <>
+          "modules under Erlang's :cover (slower; one collection at a time): cover.modules " <>
+          "lists lines run, uncovered_lines and functions_never_called. Traces write one " <>
+          "to <dir>/coverage.json; mix gpui.smoke and mix gpui.monkey print its summary line.",
+      args: %{
+        "start" => %{
+          "type" => ["string", "boolean"],
+          "description" => "Start (or restart) this collection (true: \"default\")."
+        },
+        "stop" => %{
+          "type" => ["string", "boolean"],
+          "description" => "Report this collection and end it (true: \"default\")."
+        },
+        "since" => %{
+          "type" => "string",
+          "description" => "The collection to report (default \"default\")."
+        },
+        "cover" => %{
+          "type" => "boolean",
+          "description" => "With start: also cover-compile the app's modules (Erlang :cover)."
+        },
+        "path" => %{
+          "type" => "string",
+          "description" => "Absolute path to also write the report to as JSON."
+        }
+      }
+    },
+    %{
       name: "clock",
       description:
         "Control animation time for stable screenshots: pause (animations hold their frame, " <>
@@ -1271,6 +1317,12 @@ defmodule GPUI.Inspector.Server do
           "type" => "integer",
           "minimum" => 1,
           "description" => "Stop recording video after this many seconds (default 120)."
+        },
+        "cover" => %{
+          "type" => "boolean",
+          "description" =>
+            "Also run the app's compiled modules under Erlang's :cover for the trace's " <>
+              "coverage.json (slower)."
         }
       }
     },
@@ -1579,6 +1631,21 @@ defmodule GPUI.Inspector.Server do
 
   defp command(runtime, "perf", args, opts),
     do: Inspector.perf(runtime, given(args, ~w(since mark slow_ms gc)a) ++ opts)
+
+  defp command(runtime, "coverage", args, _opts) do
+    path = if args["path"], do: [path: args["path"]], else: []
+
+    cond do
+      args["start"] not in [nil, false] ->
+        Coverage.start(runtime, name: args["start"], cover: args["cover"] == true)
+
+      args["stop"] not in [nil, false] ->
+        Coverage.stop(runtime, args["stop"], path)
+
+      true ->
+        Coverage.report(runtime, args["since"] || "default", path)
+    end
+  end
 
   defp command(runtime, "expect", args, opts) do
     assertion = Map.drop(args, ~w(target window timeout force modifiers button click_count))

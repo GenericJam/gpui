@@ -146,6 +146,9 @@ mix ci
   describing it: `mix gpui.record --out smoke/<name>.json` (visible window; or
   `record_start` / `record_stop` on a running app) writes their clicks and typing as a
   flow with `#id` targets; add the `expect` steps and keep it.
+- To see what testing never touched, read the coverage summary `mix gpui.smoke` and
+  `mix gpui.monkey` print (and their `coverage.json`), or `coverage start` / `coverage`
+  while exploring: handlers never reached, elements never acted on, views never rendered.
 - After a UI change, `mix gpui.monkey APP_DIR --duration 2m` throws random input at the
   app headless and stops at the first logged error, crash, dead process or hung
   command, printing the seed and failing step and writing a trace and a `flow.json`

@@ -45,12 +45,22 @@ defmodule Mix.Tasks.Gpui.Smoke do
     * `--update-screenshots` — screenshot expectations (`expect` with `screenshot`,
       `GPUI.Inspector.Screenshot`) write the capture as their baseline where it doesn't
       match or is missing, and pass; commit the baselines that changed
+    * `--cover` — also run the app's compiled modules under Erlang's `:cover` for the
+      coverage report (slower)
     * `--junit PATH` — a JUnit XML report
     * `--fail-fast` — stop at the first flow that fails
     * `--no-health` — skip the health check
 
   Paths given are flow files or directories of them (`*.json`); without any,
   `smoke/*.json`.
+
+  ## Coverage
+
+  What the flows exercised is collected on each app instance for the whole run
+  (`GPUI.Inspector.Coverage`) and written to `ARTIFACTS/coverage.json`: per view, the
+  `phx-*` events its rendered templates bound and those handled, the elements with
+  handlers never acted on and the app's views never rendered (`--cover` adds the lines
+  that ran). Its summary line is printed after the flows.
 
   ## Exit status
 
@@ -76,7 +86,8 @@ defmodule Mix.Tasks.Gpui.Smoke do
     junit: :string,
     fail_fast: :boolean,
     health: :boolean,
-    update_screenshots: :boolean
+    update_screenshots: :boolean,
+    cover: :boolean
   ]
 
   @handle "smoke"
@@ -98,11 +109,13 @@ defmodule Mix.Tasks.Gpui.Smoke do
 
     try do
       targets = targets!(opts, artifacts)
+      coverage = GPUI.DevServer.Coverage.start(targets, opts[:cover] == true)
 
       results =
         try do
           run_flows(flows, targets, opts, artifacts)
         after
+          coverage(coverage, targets, artifacts)
           Enum.each(targets, &Targets.stop/1)
         end
 
@@ -255,6 +268,14 @@ defmodule Mix.Tasks.Gpui.Smoke do
         %{name: flow.name, file: flow.file, status: :failed, attempts: 1, error: message}
       end
     )
+  end
+
+  defp coverage({[], [error | _]}, _targets, _artifacts),
+    do: info("Coverage: not collected (#{error})")
+
+  defp coverage({started, _failed}, targets, artifacts) do
+    path = Path.join(artifacts, "coverage.json")
+    if line = GPUI.DevServer.Coverage.finish(started, length(targets), path), do: info(line)
   end
 
   defp context(opts, artifacts),

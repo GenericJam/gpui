@@ -218,8 +218,22 @@ defmodule GPUI.Inspector.TraceTest do
       assert [%{"level" => "warning", "message" => "careful"}] = eval["logs"]
 
       assert %{dir: ^dir, steps: 5, failed: 1, screenshots: 6} = summary = Trace.stop(trace)
-      assert summary.files == ["trace.jsonl", "index.html", "flow.json", "shots/"]
+
+      assert summary.files == [
+               "trace.jsonl",
+               "index.html",
+               "flow.json",
+               "shots/",
+               "coverage.json"
+             ]
+
       assert %{"type" => "end", "reason" => "stopped", "steps" => 5} = List.last(lines(dir))
+
+      # The trace's coverage: the checkbox's handler was never reached.
+      assert %{"views" => [view]} = summary.coverage |> File.read!() |> JSON.decode!()
+      assert view["module"] == inspect(FormView)
+      assert view["never_handled"] == ["toggle"]
+      assert [%{"target" => "#agree", "label" => "Agree"}] = view["never_acted"]
 
       html = File.read!(summary.index)
       assert html =~ ~s(<img src="shots/0001-before.png")
