@@ -77,12 +77,70 @@ defmodule GPUI.Native.DialogInspectorE2ETest do
     end
   end
 
-  setup %{desktop: desktop} do
-    runtime = start_runtime!(desktop, app: RenameApp)
+  # A notice with nothing to Tab to: no close button, only text.
+  defmodule NoticeView do
+    use GPUI.View
+
+    alias GPUI.UI
+
+    @impl GPUI.View
+    def render(assigns) do
+      ~GPUI"""
+      <div class="flex flex-col w-full h-full gap-3 p-4 bg-white text-slate-900">
+        <UI.button id="open" label="Notice" phx-click="open" />
+        <UI.Overlay.dialog id="notice" open={assigns.open} title="Notice" close_button={false} width={320} phx-change="changed">
+          <:content>
+            <text>Saved.</text>
+          </:content>
+        </UI.Overlay.dialog>
+      </div>
+      """
+    end
+
+    @impl GPUI.View
+    def handle_event("open", _event, assigns), do: {:noreply, %{assigns | open: true}}
+    def handle_event("changed", %{value: open}, assigns), do: {:noreply, %{assigns | open: open}}
+  end
+
+  defmodule NoticeApp do
+    use GPUI.Application
+
+    @impl GPUI.Application
+    def mount(_args) do
+      {:ok,
+       [
+         window "GPUI Dialog Notice E2E #{System.unique_integer([:positive])}" do
+           size(480, 420)
+           root(NoticeView, open: false)
+         end
+       ]}
+    end
+  end
+
+  setup %{desktop: desktop} = context do
+    runtime = start_runtime!(desktop, app: context[:app] || RenameApp)
     Inspector.settle(runtime)
     Inspector.click(runtime, "open")
-    assert [%{id: "rename", title: "Rename"}] = Inspector.dialogs(runtime)
+    assert [_dialog] = Inspector.dialogs(runtime)
     %{runtime: runtime}
+  end
+
+  test "the dialog has focus as it opens, and tab_order leaves it there",
+       %{runtime: runtime} do
+    assert [%{focused: true}] = Inspector.find(runtime, test_id: "rename")
+    assert %{restored: true} = Inspector.tab_order(runtime)
+    assert [%{focused: true}] = Inspector.find(runtime, test_id: "rename")
+  end
+
+  @tag app: NoticeApp
+  test "a dialog with nothing to Tab to keeps focus through Tab and Shift+Tab; Escape closes it",
+       %{runtime: runtime} do
+    for key <- ["tab", "shift-tab"] do
+      assert %{focused: ~s(dialog "Notice" #notice)} = Inspector.press(runtime, key)
+    end
+
+    Inspector.press(runtime, "escape")
+    assert %{pass: true} = Inspector.expect(runtime, nil, assigns: [:open], equals: false)
   end
 
   test "an open dialog is a modal node holding its controls and its close button, by id",
@@ -108,11 +166,12 @@ defmodule GPUI.Native.DialogInspectorE2ETest do
     order = Inspector.tab_order(runtime)
     assert %{complete: true, modal: %{id: "rename"}} = order
 
+    # The dialog itself is a stop (it keeps the focus trap when there is nothing else).
     assert Enum.map(order.stops, & &1.id) ==
-             ~w(rename-name rename-cancel rename-save rename-close)
+             ~w(rename-name rename-cancel rename-save rename-close rename)
 
     assert Enum.map(order.reverse, & &1.id) ==
-             ~w(rename-close rename-save rename-cancel rename-name)
+             ~w(rename rename-close rename-save rename-cancel rename-name)
 
     assert order.problems == []
 

@@ -212,8 +212,9 @@ defmodule GPUI.Native.A11yE2ETest do
 
     order = Inspector.tab_order(runtime)
     assert %{complete: true, modal: %{id: "ask-dialog", title: "Sure?"}} = order
-    # The dialog's own close button has an id of its own: every stop is named.
-    assert Enum.map(order.stops, & &1[:id]) == ~w(ask-no ask-yes ask-dialog-close)
+    # The dialog's own close button has an id of its own, and the dialog is a stop itself:
+    # every stop is named.
+    assert Enum.map(order.stops, & &1[:id]) == ~w(ask-no ask-yes ask-dialog-close ask-dialog)
     assert order.problems == []
 
     assert %{findings: []} =

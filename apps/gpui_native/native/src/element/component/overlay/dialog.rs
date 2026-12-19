@@ -179,6 +179,7 @@ pub(crate) fn render_dialog(
     let trigger_focus = dialog.overlay.trigger_focus.clone();
     let trigger_present = dialog.trigger_present.clone();
     let content_focus = dialog.overlay.content_focus.clone();
+    let opened_focus = content_focus.clone();
     let close_focus = dialog.close_focus.clone();
     let content_view = dialog.content.clone();
     let config = dialog.config.clone();
@@ -340,8 +341,21 @@ pub(crate) fn render_dialog(
         );
     }
 
-    crate::element::register_test_target(element, dialog_id, Some(trigger_focus), context)
-        .into_any_element()
+    let element = crate::element::register_test_target(
+        element,
+        dialog_id.clone(),
+        Some(trigger_focus),
+        context,
+    );
+    // Open, its id stands for the dialog (`GPUI.Inspector` focuses it there, as when it
+    // opened) rather than its trigger in the page behind, which would let go of its focus
+    // trap.
+    if open {
+        if let Ok(mut handles) = context.runtime.focus_handles.lock() {
+            handles.insert((window_id, dialog_id), opened_focus);
+        }
+    }
+    element.into_any_element()
 }
 
 /// The id of dialog `id`'s close button (×), which the dialog draws itself.
