@@ -23,5 +23,15 @@ Changes from upstream:
 - `src/linux/x11/window.rs`: `PlatformWindow::activate` with no window manager running
   (none lists `_NET_ACTIVE_WINDOW` in the root window's `_NET_SUPPORTED`, as on a bare
   Xvfb) raises the window and gives it the input focus itself, so it becomes active;
-  upstream's `_NET_ACTIVE_WINDOW` request went unanswered.
+  upstream's `_NET_ACTIVE_WINDOW` request went unanswered. `map_window` with no window
+  manager likewise gives a newly opened (shown) window the input focus, as a window
+  manager gives it to a new window, so it is active and its focus events fire without
+  an `activate`; headless windows are never mapped and never get it.
+- `src/linux/x11/client.rs`: key auto-repeat is reported as `KeyDownEvent::is_held`, as
+  on macOS, Windows and Wayland (upstream always said `false` on X11). The client turns
+  on XKB's detectable auto-repeat, so the server sends a held key's repeats as presses
+  without the release before each, and `held_keys` tracks the keys down: a press of a
+  key already down is a repeat; a release, or the window losing the keyboard focus,
+  forgets it. A server without detectable auto-repeat keeps reporting repeats as new
+  presses (logged once at start).
 - `LICENSE-APACHE`: a copy of Zed's root `LICENSE-APACHE` in place of upstream's symlink to it.

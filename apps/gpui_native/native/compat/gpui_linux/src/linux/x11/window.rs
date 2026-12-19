@@ -1642,6 +1642,25 @@ impl PlatformWindow for X11Window {
             || "X11 MapWindow failed.",
             self.0.xcb.map_window(self.0.x_window),
         )?;
+        // GPUI-ELIXIR PATCH: with no window manager (Xvfb in CI) a newly opened window
+        // gets the input focus, as a window manager gives it to a new window, so it is
+        // active and its focus events fire without an explicit `activate`. Mapped without
+        // a window manager redirecting it, the window is viewable at once.
+        let (root, atoms) = {
+            let state = self.0.state.borrow();
+            (state.x_root_window, state.atoms)
+        };
+        if !window_manager_activates(&self.0.xcb, root, &atoms) {
+            self.0
+                .xcb
+                .set_input_focus(
+                    xproto::InputFocus::PARENT,
+                    self.0.x_window,
+                    xproto::Time::CURRENT_TIME,
+                )
+                .log_err();
+            xcb_flush(&self.0.xcb);
+        }
         Ok(())
     }
 

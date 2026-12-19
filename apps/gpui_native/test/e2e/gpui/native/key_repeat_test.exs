@@ -1,0 +1,77 @@
+defmodule GPUI.Native.KeyRepeatE2ETest do
+  use ExUnit.Case, async: false
+
+  alias GPUI.TestSupport.Desktop
+
+  import GPUI.TestSupport.Desktop, only: [start_runtime!: 2]
+
+  @moduletag :e2e
+  @moduletag timeout: 120_000
+
+  setup context do
+    Desktop.setup(context, [])
+  end
+
+  defmodule PagesView do
+    use GPUI.View
+
+    @impl GPUI.View
+    def render(_assigns) do
+      ~GPUI"""
+      <div class="flex w-full h-full p-4 bg-slate-900 text-white">Pages</div>
+      """
+    end
+
+    @impl GPUI.View
+    def handle_event(event, payload, assigns) do
+      send(assigns.test, {:command, event, Map.get(payload, :value)})
+      {:noreply, assigns}
+    end
+  end
+
+  defmodule PagesApp do
+    use GPUI.Application
+
+    @impl GPUI.Application
+    def mount(%{title: title, test: test}) do
+      {:ok,
+       [
+         window title do
+           size(320, 140)
+           shortcut("scan", "space")
+           shortcut("next_page", "right")
+           root(PagesView, test: test)
+         end
+       ]}
+    end
+  end
+
+  # The X server's own auto-repeat of a key held down (XTest), not simulated repeats: X11
+  # reported every repeat as a new press, so a held Space scanned once per repeat.
+  @tag skip: not match?({:unix, :linux}, :os.type()) && "X11 key auto-repeat"
+  test "a key held down on X11 repeats as held key downs: once per press, or flagged",
+       %{desktop: desktop} do
+    title = "GPUI Key Repeat E2E #{System.unique_integer([:positive])}"
+    runtime = start_runtime!(desktop, app: PagesApp, args: %{title: title, test: self()})
+    window = Desktop.window!(desktop, title)
+    Desktop.await_frame!(desktop, runtime, 1, window)
+
+    # Past the X server's repeat delay (660 ms by default), with repeats every 40 ms.
+    Desktop.hold_key!(desktop, window, "Right", 1_500)
+    assert_receive {:command, "next_page", nil}, 3_000
+    assert_receive {:command, "next_page", %{repeat: true}}, 3_000
+
+    Desktop.hold_key!(desktop, window, "space", 1_500)
+    assert_receive {:command, "scan", nil}, 3_000
+    flush_next_pages()
+    refute_receive {:command, "scan", _value}, 500
+  end
+
+  defp flush_next_pages do
+    receive do
+      {:command, "next_page", _value} -> flush_next_pages()
+    after
+      0 -> :ok
+    end
+  end
+end

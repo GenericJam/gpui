@@ -208,6 +208,9 @@ pub struct X11ClientState {
     pub(crate) pre_edit_text: Option<String>,
     pub(crate) composing: bool,
     pub(crate) pre_key_char_down: Option<Keystroke>,
+    // GPUI-ELIXIR PATCH: the keys held down (keycodes), so a key press of a key already
+    // down is reported as an auto-repeat (`KeyDownEvent::is_held`).
+    pub(crate) held_keys: HashSet<xproto::Keycode>,
     pub(crate) cursor_handle: cursor::Handle,
     pub(crate) cursor_styles: HashMap<xproto::Window, CursorStyle>,
     pub(crate) cursor_cache: HashMap<CursorStyle, Option<xproto::Cursor>>,
@@ -424,6 +427,31 @@ impl X11Client {
             ),
         )?;
 
+        // GPUI-ELIXIR PATCH: detectable auto-repeat. By default the X server reports an
+        // auto-repeating key as a release and a press for every repeat, which can't be
+        // told apart from the user pressing the key again; with this flag it sends only the
+        // presses, and the release when the key really comes up. A press of a key already
+        // down (`held_keys`) is then a repeat. A server without the flag keeps reporting
+        // every repeat as a new press, as upstream does.
+        let auto_repeat = xkb::PerClientFlag::DETECTABLE_AUTO_REPEAT;
+        match get_reply(
+            || "Failed to set XKB detectable auto-repeat",
+            xcb_connection.xkb_per_client_flags(
+                xkb::ID::USE_CORE_KBD.into(),
+                auto_repeat,
+                auto_repeat,
+                xkb::BoolCtrl::default(),
+                xkb::BoolCtrl::default(),
+                xkb::BoolCtrl::default(),
+            ),
+        ) {
+            Ok(reply) if reply.value.contains(auto_repeat) => {}
+            Ok(_reply) => {
+                log::warn!("x11: no XKB detectable auto-repeat; held keys repeat as presses")
+            }
+            Err(error) => log::warn!("x11: {error:#}"),
+        }
+
         let xkb_context = new_xkb_context()?;
         let xkb_device_id = xkbc::x11::get_core_keyboard_device_id(&xcb_connection);
         let xkb_state = {
@@ -547,6 +575,7 @@ impl X11Client {
             compose_state,
             pre_edit_text: None,
             pre_key_char_down: None,
+            held_keys: HashSet::new(),
             composing: false,
 
             cursor_handle,
@@ -990,6 +1019,9 @@ impl X11Client {
                 // Set last scroll values to `None` so that a large delta isn't created if scrolling is done outside the window (the valuator is global)
                 reset_all_pointer_device_scroll_positions(&mut state.pointer_device_states);
                 state.keyboard_focused_window = None;
+                // GPUI-ELIXIR PATCH: keys released while another window has the focus send
+                // this one no release.
+                state.held_keys.clear();
                 if let Some(compose_state) = state.compose_state.as_mut() {
                     compose_state.reset();
                 }
@@ -1063,6 +1095,8 @@ impl X11Client {
 
                 let modifiers = modifiers_from_state(event.state);
                 state.modifiers = modifiers;
+                // GPUI-ELIXIR PATCH: a press of a key already down is an auto-repeat.
+                let is_held = !state.held_keys.insert(event.detail);
                 state.pre_key_char_down.take();
                 let key_event_state = xkb_state_for_key_event(&state.xkb, event.state);
 
@@ -1117,7 +1151,7 @@ impl X11Client {
                 drop(state);
                 window.handle_input(PlatformInput::KeyDown(gpui::KeyDownEvent {
                     keystroke,
-                    is_held: false,
+                    is_held,
                     prefer_character_input: false,
                 }));
             }
@@ -1127,6 +1161,8 @@ impl X11Client {
 
                 let modifiers = modifiers_from_state(event.state);
                 state.modifiers = modifiers;
+                // GPUI-ELIXIR PATCH: the key is up (see `held_keys`).
+                state.held_keys.remove(&event.detail);
                 let key_event_state = xkb_state_for_key_event(&state.xkb, event.state);
 
                 let keystroke = {

@@ -4,6 +4,13 @@
 
 ### Fixed
 
+- X11 reports a key's auto-repeat as a held key down (XKB detectable auto-repeat), as
+  macOS, Windows and Wayland do, so a window shortcut with `repeat: false` runs once per
+  physical press and a repeating one is flagged `repeat: true`; before, one held Space
+  sent a new press per repeat (47 scans in 2 s). (#38)
+- Under X11 with no window manager (Xvfb), a newly shown window gets the input focus
+  as a window manager would give it, so it is active and its focus events fire without
+  the inspector's `activate`. Headless windows are never shown and never get it. (#37)
 - A controlled `UI.input` (and select, combobox, slider, popover, dialog and dropdown
   menu) shows the value the view renders after handling an edit, also when the view
   answers with its previous value to refuse or normalise it. Renders drawn before the

@@ -70,7 +70,11 @@ defmodule GPUI.Native.FocusEventsE2ETest do
     first = window_id!(runtime, title <> " first")
     second = window_id!(runtime, title <> " second")
 
-    # Without a window manager (Xvfb) nobody else would make the window active.
+    # A newly opened window is active, as a window manager makes it, also with none (Xvfb):
+    # the second, opened last, has the focus without an `activate`.
+    if match?({:unix, :linux}, :os.type()),
+      do: assert(await_focused(runtime, second) == %{first => false, second => true})
+
     Inspector.activate(runtime, window: first)
     assert focused(runtime) == %{first => true, second => false}
 
@@ -94,6 +98,18 @@ defmodule GPUI.Native.FocusEventsE2ETest do
   defp window_id!(runtime, title) do
     %{id: id} = Enum.find(Inspector.windows(runtime), &(&1.title == title))
     id
+  end
+
+  # The window manager (or the X server) reports focus asynchronously: bounded discovery.
+  defp await_focused(runtime, window, attempts \\ 40) do
+    state = focused(runtime)
+
+    if state[window] or attempts == 0 do
+      state
+    else
+      Process.sleep(50)
+      await_focused(runtime, window, attempts - 1)
+    end
   end
 
   defp focused(runtime), do: Map.new(Inspector.windows(runtime), &{&1.id, &1.focused})

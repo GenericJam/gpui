@@ -116,6 +116,12 @@ defmodule GPUI.TestSupport.Desktop do
   def press!(%__MODULE__{} = desktop, %Window{} = window, key),
     do: call(desktop, {:press, window, key})
 
+  # Holds `key` down for `ms` in the focused window through the OS's input, so the
+  # system's key auto-repeat applies (Linux only).
+  def hold_key!(%__MODULE__{} = desktop, %Window{} = window, key, ms)
+      when is_integer(ms) and ms > 0,
+      do: call(desktop, {:hold_key, window, key, ms})
+
   def close_window!(%__MODULE__{} = desktop, %Window{} = window),
     do: call(desktop, {:close_window, window})
 
@@ -250,6 +256,9 @@ defmodule GPUI.TestSupport.Desktop do
 
   defp command({:type, window, text}, state), do: backend_reply(state, window, :type!, [text])
   defp command({:press, window, key}, state), do: backend_reply(state, window, :key!, [key])
+
+  defp command({:hold_key, window, key, ms}, state),
+    do: backend_reply(state, window, :hold_key!, [key, ms])
 
   defp command({:close_window, window}, state),
     do: backend_reply(state, window, :close_window!, [])

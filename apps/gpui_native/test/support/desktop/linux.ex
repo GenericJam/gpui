@@ -58,6 +58,16 @@ defmodule GPUI.TestSupport.Desktop.Linux do
     do: command!(["type", "--window", window_id, "--delay", "30", text])
 
   def key!(window_id, key), do: command!(["key", "--window", window_id, linux_key(key)])
+
+  # Through XTest to the focused window (a key sent with --window isn't auto-repeated by
+  # the X server).
+  def hold_key!(window_id, key, ms) do
+    focus!(window_id)
+    command!(["keydown", linux_key(key)])
+    Process.sleep(ms)
+    command!(["keyup", linux_key(key)])
+  end
+
   def close_window!(window_id), do: driver!("close-window", [window_id])
   def capture!(window_id, path), do: driver!("capture-window", [window_id, path])
 
