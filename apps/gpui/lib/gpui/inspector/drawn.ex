@@ -76,8 +76,13 @@ defmodule GPUI.Inspector.Drawn do
        when is_map(drawn),
        do: {:ok, drawn(drawn, Map.delete(layout, :tree), {:generation, generation})}
 
-  defp pair(_runtime, _window_id, _tree, %{tree: nil, generation: generation}),
-    do: {:again, {:forgotten, generation}}
+  # A tree the display no longer keeps; when its synchronization fails, that is why.
+  defp pair(runtime, _window_id, _tree, %{tree: nil, generation: generation}) do
+    case Runtime.info(runtime) do
+      %{synchronized?: false} -> {:again, :unsynchronized}
+      _synchronized -> {:again, {:forgotten, generation}}
+    end
+  end
 
   # It didn't: the window's tree, unchanged since before the wait, is the one drawn.
   defp pair(runtime, window_id, before, layout) do

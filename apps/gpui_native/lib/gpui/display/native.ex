@@ -76,9 +76,10 @@ defmodule GPUI.Display.Native do
   # A sync that opens a window waits (natively, up to 30 s) for it to be created, which
   # software rendering can be slow at; every other native command keeps its own 5 s limit.
   @sync_timeout 40_000
-  # Trees kept per window for layouts to name the one their frame drew: a frame drawing a
-  # tree reports it at most a few synchronizations later.
-  @kept_trees 8
+  # Trees kept per window for layouts to name the one their frame drew: every tree since
+  # the one the window's last layout read drew (a later layout draws one of those), up to
+  # this many.
+  @kept_trees 64
 
   @impl GPUI.Display
   def sync(display, snapshot), do: GenServer.call(display, {:sync, snapshot}, @sync_timeout)
@@ -598,18 +599,17 @@ defmodule GPUI.Display.Native do
   end
 
   # The layout of the window's last frame with the tree that frame drew (`:tree`, nil when
-  # no longer kept), for `GPUI.Inspector` to pair the two exactly.
+  # no longer kept), for `GPUI.Inspector` to pair the two exactly. Trees older than that
+  # one are no frame's any more: they go.
   def handle_call({:inspect_layout, window_id}, _from, state) do
-    reply =
-      case GPUI.Native.Backend.inspect_layout(state.runtime, window_id) do
-        {:ok, %{generation: generation} = layout} when generation > 0 ->
-          {:ok, Map.put(layout, :tree, drawn_tree(state, window_id, generation))}
+    case GPUI.Native.Backend.inspect_layout(state.runtime, window_id) do
+      {:ok, %{generation: generation} = layout} when generation > 0 ->
+        layout = Map.put(layout, :tree, drawn_tree(state, window_id, generation))
+        {:reply, {:ok, layout}, forget_trees_before(state, window_id, generation)}
 
-        other ->
-          other
-      end
-
-    {:reply, reply, state}
+      other ->
+        {:reply, other, state}
+    end
   end
 
   def handle_call({:inspect_window, window_id}, _from, state) do
@@ -1137,6 +1137,17 @@ defmodule GPUI.Display.Native do
     Enum.find_value(Map.get(state.trees, window_id, []), fn {kept, tree} ->
       if kept == generation, do: tree
     end)
+  end
+
+  defp forget_trees_before(state, window_id, generation) do
+    case Map.fetch(state.trees, window_id) do
+      {:ok, kept} ->
+        kept = Enum.filter(kept, fn {kept, _tree} -> kept >= generation end)
+        %{state | trees: Map.put(state.trees, window_id, kept)}
+
+      :error ->
+        state
+    end
   end
 
   defp close_window(runtime, window_id) do

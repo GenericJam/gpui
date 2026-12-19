@@ -52,6 +52,50 @@ defmodule GPUI.Native.LayoutSyncE2ETest do
     end
   end
 
+  defmodule DialogView do
+    use GPUI.View
+
+    @impl GPUI.View
+    def render(assigns) do
+      ~GPUI"""
+      <div class="flex flex-col w-full h-full p-[10px] gap-[6px] bg-[#202020]">
+        <text id="ticks">Ticks: {assigns.ticks}</text>
+        <GPUI.UI.Overlay.dialog id="ask-dialog" open={assigns.asking} title="Sure?" width={240} phx-change="ask_changed">
+          <:content>
+            <GPUI.UI.button id="ask-yes" label="Yes" phx-click="answered" />
+          </:content>
+        </GPUI.UI.Overlay.dialog>
+      </div>
+      """
+    end
+
+    @impl GPUI.View
+    def handle_event("ask_changed", %{value: open}, assigns),
+      do: {:noreply, %{assigns | asking: open}}
+
+    def handle_event("answered", _event, assigns), do: {:noreply, %{assigns | asking: false}}
+
+    @impl GPUI.View
+    def handle_info(:ask, assigns), do: {:noreply, %{assigns | asking: true}}
+    def handle_info(:answered, assigns), do: {:noreply, %{assigns | asking: false}}
+    def handle_info(:tick, assigns), do: {:noreply, %{assigns | ticks: assigns.ticks + 1}}
+  end
+
+  defmodule DialogApp do
+    use GPUI.Application
+
+    @impl GPUI.Application
+    def mount(_args) do
+      {:ok,
+       [
+         window "GPUI Layout Sync Dialog E2E #{System.unique_integer([:positive])}" do
+           size(320, 240)
+           root(DialogView, asking: false, ticks: 0)
+         end
+       ]}
+    end
+  end
+
   setup do
     runtime =
       start_supervised!({GPUI.Runtime, app: CameraApp, display: GPUI.Display.Native})
@@ -150,6 +194,47 @@ defmodule GPUI.Native.LayoutSyncE2ETest do
     send(changer.pid, :stop)
     assert Task.await(changer) > @rounds
     assert misses == [], "#{length(misses)} mismatched reads in #{@rounds}: #{inspect(misses)}"
+  end
+
+  test "after a dialog closes, its content leaves the layout and reads still get exact pairs" do
+    runtime =
+      start_supervised!({GPUI.Runtime, app: DialogApp, display: GPUI.Display.Native},
+        id: :dialog_runtime
+      )
+
+    [%{id: window_id}] = GPUI.Runtime.snapshot!(runtime).windows
+
+    {:ok, _snapshot} = GPUI.Runtime.send_view(runtime, window_id, :ask)
+    assert %{found: [_yes]} = Inspector.wait_for(runtime, "#ask-yes")
+    {:ok, _snapshot} = GPUI.Runtime.send_view(runtime, window_id, :answered)
+    assert %{gone: true} = Inspector.wait_for(runtime, "#ask-yes", gone: true)
+
+    ticker =
+      Task.async(fn ->
+        Enum.reduce_while(Stream.cycle([:tick]), 0, fn :tick, sent ->
+          {:ok, _snapshot} = GPUI.Runtime.send_view(runtime, window_id, :tick)
+
+          receive do
+            :stop -> {:halt, sent + 1}
+          after
+            1 -> {:cont, sent + 1}
+          end
+        end)
+      end)
+
+    # Each read is a frame paired with the tree it drew (the display names it), and the
+    # closed dialog's content is no part of it.
+    misses =
+      Enum.flat_map(1..@rounds, fn round ->
+        stale = for %{id: "ask-yes"} <- Inspector.layout(runtime).elements, do: :stale
+        {:ok, layout} = GPUI.Runtime.inspect_layout(runtime, window_id)
+        named = layout.generation > 0 and is_map(layout.tree)
+        if stale == [] and named, do: [], else: [{round, stale, layout.generation}]
+      end)
+
+    send(ticker.pid, :stop)
+    assert Task.await(ticker) > @rounds
+    assert misses == [], "#{length(misses)} bad reads in #{@rounds}: #{inspect(misses)}"
   end
 
   defp text(runtime, id) do
