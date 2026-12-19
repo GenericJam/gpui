@@ -155,6 +155,7 @@ use window_codec::*;
 
 fn load(env: Env, _load_info: Term) -> bool {
     crash::install();
+    native_build::record_loaded_file();
     runtime::stop_gpui_on_halt(env);
     true
 }

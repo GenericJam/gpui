@@ -17,12 +17,14 @@ pub(crate) struct NativeBuild {
     pub(crate) profile: String,
     /// The crate's directory when it was built: which checkout it came from.
     pub(crate) source: String,
-    /// The checkout's `HEAD` when `GPUI.Native.NIF` built it; `nil` when unknown (no git,
-    /// not a checkout, built without it).
+    /// The checkout's `git describe --always --dirty` when `GPUI.Native.NIF` built it;
+    /// `nil` when unknown (no git, a repository that doesn't track the crate, built
+    /// without it).
     pub(crate) commit: Option<String>,
-    /// The file the library was loaded from, as the operating system reports it.
+    /// The file the library was loaded from, as the operating system reported it then.
     pub(crate) path: Option<String>,
-    /// That file's modification time (seconds since the Unix epoch): when the build wrote it.
+    /// That file's modification time when the library loaded (seconds since the Unix
+    /// epoch): when the build wrote it.
     pub(crate) modified: Option<u64>,
 }
 
@@ -36,14 +38,31 @@ const FEATURES: [(&str, bool); 7] = [
     ("native-test", cfg!(feature = "native-test")),
 ];
 
+/// The file the library was loaded from and its modification time, read once when it
+/// loads: a rebuild renames a new file over that path while the app keeps the one it
+/// mapped, and must not be reported as the loaded one.
+static LOADED_FILE: std::sync::LazyLock<(Option<String>, Option<u64>)> =
+    std::sync::LazyLock::new(|| {
+        let path = library_path();
+        let modified = path
+            .as_ref()
+            .and_then(|path| std::fs::metadata(path).ok())
+            .and_then(|metadata| metadata.modified().ok())
+            .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|elapsed| elapsed.as_secs());
+        (
+            path.map(|path| path.to_string_lossy().into_owned()),
+            modified,
+        )
+    });
+
+/// Notes the loaded file. Called from the NIF's `load`.
+pub(crate) fn record_loaded_file() {
+    std::sync::LazyLock::force(&LOADED_FILE);
+}
+
 pub(crate) fn native_build() -> NativeBuild {
-    let path = library_path();
-    let modified = path
-        .as_ref()
-        .and_then(|path| std::fs::metadata(path).ok())
-        .and_then(|metadata| metadata.modified().ok())
-        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
-        .map(|elapsed| elapsed.as_secs());
+    let (path, modified) = LOADED_FILE.clone();
 
     NativeBuild {
         variant: option_env!("GPUI_NIF_VARIANT").map(str::to_string),
@@ -62,7 +81,7 @@ pub(crate) fn native_build() -> NativeBuild {
         commit: option_env!("GPUI_NIF_COMMIT")
             .filter(|commit| !commit.is_empty())
             .map(str::to_string),
-        path: path.map(|path| path.to_string_lossy().into_owned()),
+        path,
         modified,
     }
 }

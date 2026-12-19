@@ -18,9 +18,11 @@
 ### Added
 
 - The `native_build` NIF describes the loaded library: its `GPUI.Native.NIF` variant,
-  cargo features and profile, the crate directory it was built in, the checkout's commit
-  then (passed in by `GPUI.Native.NIF` at build time), and the file the operating system
-  loaded it from with its modification time. The inspector's `health` reports it.
+  cargo features and profile, the crate directory it was built in, the commit of the
+  gpui checkout it was built in (`git describe --always --dirty`, passed in by
+  `GPUI.Native.NIF` when that checkout's repository tracks the crate), and the file the
+  operating system loaded it from with its modification time, both read when it loads.
+  The inspector's `health` reports it.
 - `inspect_window` reports the window's native handle, the process id, its DPI (Windows:
   `GetDpiForWindow`), the application icon it shows (Windows: the big and small icon read
   back with `WM_GETICON`) and the application id the platform applied (Windows: the

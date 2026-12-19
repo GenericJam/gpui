@@ -123,12 +123,19 @@ defmodule GPUI.Native.NIF do
     rustler_opts =
       if force_build? do
         # The library reports these (`native_build`, the inspector's `health`): this build's
-        # name and the checkout's commit as it builds, empty when that isn't known.
+        # name and the commit of the checkout it is built in (`-dirty` with uncommitted
+        # changes), empty when that isn't known. Only a repository that tracks this crate
+        # counts: gpui_native in a project's deps/ sits inside the project's repository.
+        git = source_checkout? && System.find_executable("git")
+        in_root = &System.cmd(git, &1, cd: project_root, stderr_to_stdout: true)
+        tracked = ~w(ls-files --error-unmatch native/Cargo.toml)
+        describe = ~w(describe --always --dirty --abbrev=40)
+
         commit =
-          with true <- source_checkout?,
-               git when is_binary(git) <- System.find_executable("git"),
-               {rev, 0} <- System.cmd(git, ["rev-parse", "HEAD"], cd: project_root) do
-            String.trim(rev)
+          with git when is_binary(git) <- git,
+               {_tracked, 0} <- in_root.(tracked),
+               {described, 0} <- in_root.(describe) do
+            String.trim(described)
           else
             _unknown -> ""
           end

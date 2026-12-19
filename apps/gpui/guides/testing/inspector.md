@@ -229,8 +229,13 @@ one answering: when the `--pid` (or the app that wrote the `--file`) has exited,
 `mix gpui.inspect` fails saying so and names the running copies (`process 123 has exited;
 endpoint …/456-1.json belongs to pid 456 (MyApp), which is running`) instead of driving
 one, and when an app that exited left a newer endpoint than the one it drives, a note on
-stderr says so. An app `mix gpui.server` launched that exits while another copy runs
-reports that copy in the same words (`launch`'s error, the app's `handoff`).
+stderr says so. Naming the app that exited needs the endpoint file it left: the first
+command that finds it dead (any `mix gpui.inspect`, `list` included) deletes it, so later
+ones only say that no app matches; a `--pid` that exited is still reported as exited,
+with every running copy listed. An app `mix gpui.server` launched that exits cleanly
+before it opens its endpoint while another copy runs in the same directory reports that
+copy in the same words (`launch`'s error, the app's `handoff`); a crash or a non-zero
+exit is reported as one.
 
 ### What an action did
 
@@ -306,9 +311,11 @@ page behind it doesn't take input: an action aimed there fails, naming the dialo
   logged errors and warnings, and whether the display is in step with the runtime. Its
   `native` is the native library the app loaded: `variant` (`GPUI.Native.NIF`'s build,
   e.g. `gpui-component-inspect`), cargo `features`, `profile`, the `source` checkout it
-  was built in and that checkout's `commit` then (`nil` when unknown), the `path` the
-  operating system loaded it from and `built_at`. With a main checkout and a worktree both
-  built and running, it says which one an app runs.
+  was built in and that checkout's `commit` then (`git describe`, with `-dirty` for
+  uncommitted changes; `nil` when unknown), the `path` the operating system loaded it
+  from and `built_at` (that file's time when it loaded: a rebuild while the app runs
+  doesn't change it). With a main checkout and a worktree both built and running, it says
+  which one an app runs.
 - `windows`: each window's id, title, size, platform, screen bounds, scale and focus, and
   what the operating system knows it by: `handle` (the `HWND`, X11 window, Wayland
   surface or `NSView`, in hex), the process's `pid`, `dpi` (Windows: the window's;
