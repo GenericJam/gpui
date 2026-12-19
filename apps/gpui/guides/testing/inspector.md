@@ -284,7 +284,11 @@ bindings, to `--target` when given. `press KEY --hold MS` holds it down for `MS`
 its auto-repeated key downs and its release through the same input path as a real held
 key, so "holding Space scans once" is a flow step
 (`{"cmd": "press", "args": {"key": "space", "hold": 2000}}`), with no xdotool or visible
-display. The result gives the `repeats` sent and `held_ms`.
+display. The result gives the `repeats` sent and `held_ms`. One press holds a key for at
+most 60 s. A hold can span presses with other steps between them, as a click while
+holding a key does: `--no-release` (`"release": false`) leaves the key down, and the next
+`press KEY --held` (`"held": true`) goes on holding it without a new key down, its
+repeats every 33 ms from its start, then releases it (unless it too has `--no-release`).
 
 ### Waiting
 
@@ -740,7 +744,9 @@ What becomes a step:
   one `type`;
 - other keys: `press`, with the platform's command modifier written `primary`
   (`primary-s`), so the flow replays on every platform; a key held down is one `press`
-  with the `repeat` count of its auto-repeats, so the replay holds it as long;
+  with the `repeat` count of its auto-repeats, so the replay holds it as long (a click
+  during the hold, or a hold over 60 s, splits it: `release: false`, then `held: true`
+  presses going on with it);
 - wheel turns over one scrollable area: one `scroll` with their sum;
 - the clicks or keys that chose another option in a select or combobox: one
   `select_option`;

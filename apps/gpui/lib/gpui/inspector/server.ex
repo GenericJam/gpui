@@ -679,7 +679,8 @@ defmodule GPUI.Inspector.Server do
           "tab, down, backspace, shift-tab, ctrl-s, cmd-s, primary-s (cmd on macOS, ctrl " <>
           "elsewhere). With target, focus that element first. hold (ms) or repeat (count) " <>
           "holds the key down with the OS's auto-repeat (first repeat after 500 ms, then " <>
-          "every 33 ms) before releasing it. #{@action_result}",
+          "every 33 ms, at most 60 s) before releasing it; release: false leaves it down " <>
+          "and a later press of it with held: true continues that hold. #{@action_result}",
       args: %{
         "key" => %{"type" => "string"},
         "target" => @target,
@@ -691,6 +692,18 @@ defmodule GPUI.Inspector.Server do
         "repeat" => %{
           "type" => "integer",
           "description" => "Hold the key down for this many auto-repeated key downs."
+        },
+        "held" => %{
+          "type" => "boolean",
+          "description" =>
+            "The key is still down from a press with release: false: no new key down, its " <>
+              "auto-repeats continue every 33 ms."
+        },
+        "release" => %{
+          "type" => "boolean",
+          "description" =>
+            "false: leave the key down after the hold, for a later press with held: true " <>
+              "(default true)."
         },
         "window" => @window
       },
@@ -1405,7 +1418,14 @@ defmodule GPUI.Inspector.Server do
 
   defp command(runtime, "press", args, opts) do
     target = if args["target"], do: [target: args["target"]], else: []
-    held = for key <- [:hold, :repeat], value = args[Atom.to_string(key)], do: {key, value}
+
+    # `release: false` is an option too: keep false, drop only what wasn't given.
+    held =
+      for key <- ~w(hold repeat held release)a,
+          value <- [Map.get(args, Atom.to_string(key))],
+          value != nil,
+          do: {key, value}
+
     Inspector.press(runtime, fetch!(args, "key"), target ++ held ++ opts)
   end
 

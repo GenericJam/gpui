@@ -30,6 +30,7 @@ defmodule Mix.Tasks.Gpui.Inspect do
       mix gpui.inspect select_option TARGET OPTION
       mix gpui.inspect press KEY [--target TARGET] [--modifiers shift]  # enter, ctrl-s, primary-s
          [--hold MS | --repeat N]                # held down: the OS's auto-repeat
+         [--no-release] [--held]                 # left down / still down from the last press
       mix gpui.inspect type TEXT [--into TARGET] # typed into the focused (or clicked) input
       mix gpui.inspect drag FROM TO [--steps 12] # reports where it dropped, or why not
       mix gpui.inspect drop_files TARGET PATH... [--steps 12] [--cancel]
@@ -144,6 +145,8 @@ defmodule Mix.Tasks.Gpui.Inspect do
     steps: :integer,
     hold: :integer,
     repeat: :integer,
+    held: :boolean,
+    release: :boolean,
     modifiers: :string,
     button: :string,
     option: :string,
@@ -230,7 +233,9 @@ defmodule Mix.Tasks.Gpui.Inspect do
       target: opts[:target] && target(opts[:target]),
       modifiers: press(opts).modifiers,
       hold: opts[:hold],
-      repeat: opts[:repeat]
+      repeat: opts[:repeat],
+      held: opts[:held],
+      release: opts[:release]
     }
 
   defp command_args("drag", [from, to], opts),
