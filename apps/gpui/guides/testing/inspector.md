@@ -103,6 +103,11 @@ mix gpui.inspect click '{"role": "menuitem", "name": "Select All"}'
 mix gpui.inspect press escape             # closes an open menu
 ```
 
+The app never opens a system alert (macOS's alert sheet, a Windows message box), so none
+can hold up a visible app the inspector drives: confirmations are `GPUI.UI.Overlay.dialog`s
+drawn in the window (see [Dialogs](#dialogs)). The only system dialogs are the file
+dialogs above; queue their answers.
+
 ### What the app opened
 
 `opened` lists what the app handed to the system, oldest first (the last 100), while

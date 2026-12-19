@@ -51,6 +51,10 @@
   `CFBundleIconFile`) and Linux `hicolor/<N>x<N>/apps/<id>.png` (16–512 px) named after
   the identity's id. The native library scales them (new `package_app_icon` NIF) as the
   running app scales the icon, and nothing is written when the master is refused.
+- The inspector guide says which system dialogs can hold up an app the inspector drives:
+  only file dialogs with no queued answer. GPUI apps never open a system alert, and
+  `mix rust.clippy` rejects native code that would call GPUI's `prompt`, whose system
+  alert would block an inspector-driven app the way the context menu did (#55).
 
 ### Fixed
 

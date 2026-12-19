@@ -1,0 +1,10 @@
+disallowed-methods = [
+  # A visible window's prompt is the system alert (NSAlert, a Windows message box, the
+  # portal/zenity dialog on Linux), whose modal loop blocks the app until a person answers
+  # it, so an inspector-driven app would stop answering (#55). Nothing here opens one; a new
+  # caller has to render the prompt inside the window (`App::set_prompt_builder` with
+  # `gpui::fallback_prompt_renderer`, as headless windows do) and make it visible to the
+  # inspector first.
+  { path = "gpui::Window::prompt", reason = "the system alert blocks an inspector-driven app (#55)" },
+  { path = "gpui::AsyncWindowContext::prompt", reason = "the system alert blocks an inspector-driven app (#55)" },
+]
