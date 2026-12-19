@@ -6,7 +6,7 @@ defmodule GPUI.DevServer.Launcher do
 
   use Supervisor
 
-  alias GPUI.DevServer.Launcher.App
+  alias GPUI.DevServer.Launcher.{App, WindowsElixir}
 
   @registry GPUI.DevServer.Launcher.Registry
   @apps GPUI.DevServer.Launcher.Apps
@@ -163,17 +163,28 @@ defmodule GPUI.DevServer.Launcher do
          {:ok, executable} <- executable(program, cwd),
          {:ok, env} <- env(spec["env"]),
          {:ok, env} <- headless(env, spec["headless"]) do
-      {executable, args} = batch_through_cmd(executable, args)
+      {executable, args} = windows_batch(executable, args, env)
       {:ok, %{cwd: cwd, argv: argv, executable: executable, args: args, env: env}}
     end
   end
 
   # Windows can't start a batch file (`mix.bat`) directly; its command interpreter runs it.
-  defp batch_through_cmd(executable, args) do
-    if match?({:win32, _}, :os.type()) and
-         String.downcase(Path.extname(executable)) in [".bat", ".cmd"],
-       do: {System.find_executable("cmd") || "cmd.exe", ["/c", executable | args]},
-       else: {executable, args}
+  # `elixir` and `mix` start erl.exe directly instead: cmd.exe would parse their arguments
+  # again and break on quotes and parentheses.
+  defp windows_batch(executable, args, env) do
+    cond do
+      not match?({:win32, _}, :os.type()) ->
+        {executable, args}
+
+      erl = WindowsElixir.command(executable, args, env) ->
+        erl
+
+      String.downcase(Path.extname(executable)) in [".bat", ".cmd"] ->
+        {System.find_executable("cmd") || "cmd.exe", ["/c", executable | args]}
+
+      true ->
+        {executable, args}
+    end
   end
 
   defp headless(env, headless) when headless in [nil, false], do: {:ok, env}
