@@ -91,12 +91,13 @@ Changes from upstream (each marked `// GPUI-ELIXIR PATCH:`):
   overflowed as the next one's predecessor (upstream kept the one before it, so the next
   character's break opportunity was judged wrongly). Unit-tested in `gpui_nif`
   (`src/line_wrap_tests.rs`, on gpui's `NoopTextSystem`).
-- `src/window.rs`, `src/elements/div.rs`: rounded overflow clips. Content masks are
-  rectangles (every renderer's shaders clip to one), so a div that hides its overflow
-  and rounds its corners also pushes a `RoundedClip` (`Window::with_overflow_clip`, its
-  inner radii less the border) while its children paint; `paint_image` and `paint_quad`
-  take extra corner radii from it (`RoundedClip::round`). A corner that coincides with the
-  clip's (within half a pixel) gets the clip's radius, so a picture or a panel filling a
+- `src/window.rs`, `src/elements/div.rs`, `src/view.rs`: rounded overflow clips. Content
+  masks are rectangles (every renderer's shaders clip to one), so a div that hides its
+  overflow and rounds its corners also pushes a `RoundedClip` (`Window::with_overflow_clip`,
+  its inner radii less the border) while its children prepaint and paint; `paint_image`
+  and `paint_quad` take extra corner radii from it (`RoundedClip::round`). A corner that
+  coincides with the clip's (within half a pixel) gets the clip's radius, so a picture
+  or a panel filling a
   `rounded-[8px] overflow-hidden` frame gets its corners. A corner that lies outside the
   clip's arc but further in gets the largest radius that cuts nothing inside the arc
   (`u - sqrt(R² - v²)` for the corner's offsets `u`, `v` from the arc's centre); a corner
@@ -111,12 +112,21 @@ Changes from upstream (each marked `// GPUI-ELIXIR PATCH:`):
   the arc, so it cuts nothing inside the (convex) rounded shape, and the arc's ends are
   exact, so arcs meeting on an edge (pills, circles) leave no sliver of a side; the
   rectangle is the content mask's to cut. Triangles that don't reach a rounded corner,
-  or whose corners all lie inside the shape, are left alone, and a path that reaches
-  none costs a bounds check. The path keeps its bounds, where renderers place its
-  gradient. Text, SVGs and a quad or image extending past the clip's edge (more than
-  half a pixel) are still clipped to the rectangle only. `RoundedClip` is public so
-  `gpui_nif` can unit-test it (`src/rounded_clip_tests.rs`, with an ignored timing
-  report, `clip_path_timing`); covered end to end by `gpui_native`'s
+  or whose corners all lie inside the shape, are kept as they are: a path none of whose
+  triangles is cut keeps its mesh (a path reaching no corner costs one bounds check),
+  while one with any cut triangle gets a new mesh, the kept triangles copied into it.
+  The path keeps its bounds, where renderers place its gradient. A cached view
+  (`ViewElement`) keeps the rounded clips around it in its cache key, next to its
+  bounds, content mask and text style, so a change of one (an ancestor's radius) paints
+  it again instead of replaying primitives cut or rounded for the old one; this is why
+  the clip is pushed during prepaint too. `Window::rendered_scene` (test-support) lets
+  tests look at the frame drawn last. Text, SVGs and a quad or image extending past the
+  clip's edge (more than half a pixel) are still clipped to the rectangle only.
+  Deferred draws (overlays) paint after the tree, outside every rounded clip, as they
+  paint outside content masks. `RoundedClip` is public so `gpui_nif` can unit-test it
+  (`src/rounded_clip_tests.rs`: corner radii, cuts to rounded, pill, circular,
+  unequal and nested clips, cached views following an ancestor's radius, and an ignored
+  timing report, `clip_path_timing`); covered end to end by `gpui_native`'s
   `rounded_clip_test.exs` E2E.
 
 Not routed through the clock: input timing (gesture momentum, the input-rate tracker,

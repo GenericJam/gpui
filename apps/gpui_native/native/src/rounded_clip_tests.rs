@@ -88,53 +88,65 @@ fn a_primitive_sticking_out_of_the_clip_keeps_its_corners() {
 /// How far outside the clip's arcs a cut path may reach.
 const TOLERANCE: f32 = 0.05;
 
-/// A clip at `(x, y)`, `width` × `height`, every corner rounded `radius`.
+/// A clip at `(x, y)`, `width` × `height`, its corners rounded `radii` (top-left,
+/// top-right, bottom-right, bottom-left; each at most half the shorter side).
 #[derive(Clone, Copy, Debug)]
 struct Shape {
     x: f32,
     y: f32,
     width: f32,
     height: f32,
-    radius: f32,
+    radii: [f32; 4],
 }
 
 impl Shape {
-    const SQUARE: Shape = Shape {
-        x: 0.,
-        y: 0.,
-        width: 100.,
-        height: 100.,
-        radius: 20.,
-    };
+    const SQUARE: Shape = Shape::rounded(0., 0., 100., 100., 20.);
+
+    const fn rounded(x: f32, y: f32, width: f32, height: f32, radius: f32) -> Shape {
+        Shape {
+            x,
+            y,
+            width,
+            height,
+            radii: [radius; 4],
+        }
+    }
 
     fn clip(self) -> RoundedClip {
+        let [top_left, top_right, bottom_right, bottom_left] = self.radii.map(px);
         RoundedClip::new(
             Bounds::new(
                 point(px(self.x), px(self.y)),
                 size(px(self.width), px(self.height)),
             ),
-            Corners::all(px(self.radius)),
+            Corners {
+                top_left,
+                top_right,
+                bottom_right,
+                bottom_left,
+            },
         )
     }
 
     /// How far `(x, y)` lies outside the shape (negative inside it).
     fn outside(self, x: f32, y: f32) -> f32 {
-        let (left, top) = (self.x + self.radius, self.y + self.radius);
-        let (right, bottom) = (
-            self.x + self.width - self.radius,
-            self.y + self.height - self.radius,
+        let (right, bottom) = (self.x + self.width, self.y + self.height);
+        let (left_half, top_half) = (x < self.x + self.width / 2., y < self.y + self.height / 2.);
+        let radius = match (left_half, top_half) {
+            (true, true) => self.radii[0],
+            (false, true) => self.radii[1],
+            (false, false) => self.radii[2],
+            (true, false) => self.radii[3],
+        };
+        let (cx, cy) = (
+            x.clamp(self.x + radius, right - radius),
+            y.clamp(self.y + radius, bottom - radius),
         );
-        let (cx, cy) = (x.clamp(left, right), y.clamp(top, bottom));
         if (cx, cy) == (x, y) {
-            let edges = [
-                x - self.x,
-                y - self.y,
-                self.x + self.width - x,
-                self.y + self.height - y,
-            ];
+            let edges = [x - self.x, y - self.y, right - x, bottom - y];
             return -edges.into_iter().fold(f32::INFINITY, f32::min);
         }
-        (x - cx).hypot(y - cy) - self.radius
+        (x - cx).hypot(y - cy) - radius
     }
 
     /// Two triangles filling the clip's rectangle.
@@ -159,14 +171,17 @@ fn path(triangles: &[[(f32, f32); 3]]) -> Path<Pixels> {
     path
 }
 
-fn cut_to(shape: Shape, triangles: &[[(f32, f32); 3]]) -> Path<Pixels> {
+/// `triangles` cut by each of `shapes` in turn, as nested clips cut a path.
+fn cut_to(shapes: &[Shape], triangles: &[[(f32, f32); 3]]) -> Path<Pixels> {
     let mut path = path(triangles);
-    shape.clip().clip_path(&mut path, px(TOLERANCE));
+    for shape in shapes {
+        shape.clip().clip_path(&mut path, px(TOLERANCE));
+    }
     path
 }
 
 fn cut(triangles: &[[(f32, f32); 3]]) -> Path<Pixels> {
-    cut_to(Shape::SQUARE, triangles)
+    cut_to(&[Shape::SQUARE], triangles)
 }
 
 /// Whether one of `path`'s triangles covers `(x, y)`.
@@ -179,20 +194,37 @@ fn covers(path: &Path<Pixels>, (x, y): (f32, f32)) -> bool {
     })
 }
 
-/// Every sample point of the clip's rectangle (what the content mask leaves) is covered
-/// by the cut path exactly when the uncut path covers it and it lies inside the rounded
-/// shape (points within the tolerance of the arcs may go either way). The samples are
-/// off the half-pixel grid, so none lies on a triangle's side, where floating point
-/// decides.
-fn assert_cut_to(shape: Shape, triangles: &[[(f32, f32); 3]]) {
-    let (uncut, cut) = (path(triangles), cut_to(shape, triangles));
+/// Every sample point inside all of `shapes`' rectangles (what their content masks leave)
+/// is covered by the path cut by all of them exactly when the uncut path covers it and it
+/// lies inside every rounded shape (points within the tolerance of an arc may go either
+/// way). The samples are off the half-pixel grid, so none lies on a triangle's side,
+/// where floating point decides.
+fn assert_cut_to(shapes: &[Shape], triangles: &[[(f32, f32); 3]]) {
+    let (uncut, cut) = (path(triangles), cut_to(shapes, triangles));
+    let left = shapes.iter().map(|shape| shape.x).fold(f32::MIN, f32::max);
+    let top = shapes.iter().map(|shape| shape.y).fold(f32::MIN, f32::max);
+    let right = shapes
+        .iter()
+        .map(|shape| shape.x + shape.width)
+        .fold(f32::MAX, f32::min);
+    let bottom = shapes
+        .iter()
+        .map(|shape| shape.y + shape.height)
+        .fold(f32::MAX, f32::min);
+
     let mut inside = 0;
-    for step_x in 0..(shape.width * 2.) as usize {
-        for step_y in 0..(shape.height * 2.) as usize {
-            let x = shape.x + step_x as f32 / 2. + 0.237;
-            let y = shape.y + step_y as f32 / 2. + 0.261;
-            let distance = shape.outside(x, y);
-            if distance.abs() <= TOLERANCE {
+    for step_x in 0..((right - left) * 2.) as usize {
+        for step_y in 0..((bottom - top) * 2.) as usize {
+            let x = left + step_x as f32 / 2. + 0.237;
+            let y = top + step_y as f32 / 2. + 0.261;
+            let distance = shapes
+                .iter()
+                .map(|shape| shape.outside(x, y))
+                .fold(f32::MIN, f32::max);
+            if shapes
+                .iter()
+                .any(|shape| shape.outside(x, y).abs() <= TOLERANCE)
+            {
                 continue;
             }
             let expected = covers(&uncut, (x, y)) && distance < 0.;
@@ -200,20 +232,20 @@ fn assert_cut_to(shape: Shape, triangles: &[[(f32, f32); 3]]) {
             assert_eq!(
                 covers(&cut, (x, y)),
                 expected,
-                "({x}, {y}), {distance} px outside {shape:?}, of {triangles:?}"
+                "({x}, {y}), {distance} px outside {shapes:?}, of {triangles:?}"
             );
         }
     }
-    assert!(inside > 0, "nothing of {triangles:?} is inside {shape:?}");
+    assert!(inside > 0, "nothing of {triangles:?} is inside {shapes:?}");
 }
 
 #[test]
 fn a_path_is_cut_to_the_rounded_shape() {
     let shape = Shape::SQUARE;
-    assert_cut_to(shape, &shape.fill());
+    assert_cut_to(&[shape], &shape.fill());
     // A 6 px outline along the clip's edges, as a stroked line is triangles.
     assert_cut_to(
-        shape,
+        &[shape],
         &[
             [(-3., -3.), (103., -3.), (103., 3.)],
             [(-3., -3.), (103., 3.), (-3., 3.)],
@@ -222,7 +254,7 @@ fn a_path_is_cut_to_the_rounded_shape() {
         ],
     );
     // A triangle crossing a corner, its corners given the other way round.
-    assert_cut_to(shape, &[[(-10., 30.), (40., 40.), (30., -10.)]]);
+    assert_cut_to(&[shape], &[[(-10., 30.), (40., 40.), (30., -10.)]]);
 }
 
 #[test]
@@ -230,18 +262,11 @@ fn a_path_is_cut_to_pills_and_circles() {
     // Arcs meeting on the clip's edges (a pill's ends, a circle's quarters).
     for (x, y) in [(0., 0.), (0.3, 0.7), (1000.5, 700.25)] {
         for (width, height) in [(100., 60.), (60., 100.), (60., 60.), (7., 7.)] {
-            let radius = f32::min(width, height) / 2.;
-            let shape = Shape {
-                x,
-                y,
-                width,
-                height,
-                radius,
-            };
-            assert_cut_to(shape, &shape.fill());
+            let shape = Shape::rounded(x, y, width, height, f32::min(width, height) / 2.);
+            assert_cut_to(&[shape], &shape.fill());
             // A line across it, wider than the clip.
             assert_cut_to(
-                shape,
+                &[shape],
                 &[
                     [
                         (x - 5., y + 2.),
@@ -253,6 +278,47 @@ fn a_path_is_cut_to_pills_and_circles() {
             );
         }
     }
+}
+
+#[test]
+fn a_path_is_cut_to_unequal_corners() {
+    // Each corner its own radius, one square, two meeting on the left edge.
+    let shape = Shape {
+        x: 10.,
+        y: 5.,
+        width: 100.,
+        height: 80.,
+        radii: [40., 0., 12.5, 40.],
+    };
+    assert_cut_to(&[shape], &shape.fill());
+    assert_cut_to(
+        &[shape],
+        &[
+            [(0., 0.), (120., 40.), (0., 90.)],
+            [(60., 0.), (120., 0.), (120., 90.)],
+        ],
+    );
+}
+
+#[test]
+fn nested_clips_cut_a_path_to_every_shape() {
+    // An inner frame narrower than the outer one, its arcs crossing the outer's, and one
+    // inside it with unequal corners.
+    let outer = Shape::SQUARE;
+    let inner = Shape::rounded(10., 0., 80., 100., 30.);
+    let innermost = Shape {
+        x: 10.,
+        y: 10.,
+        width: 80.,
+        height: 80.,
+        radii: [5., 35., 0., 20.],
+    };
+    assert_cut_to(&[outer, inner], &outer.fill());
+    assert_cut_to(&[outer, inner, innermost], &outer.fill());
+    assert_cut_to(
+        &[outer, inner, innermost],
+        &[[(-10., 30.), (40., 40.), (30., -10.)]],
+    );
 }
 
 #[test]
@@ -323,20 +389,8 @@ fn clip_path_timing() {
         for radius in [16., 64., 256.] {
             for scale in [1., 2.] {
                 let width = 600.;
-                let shape = Shape {
-                    x: 0.,
-                    y: 0.,
-                    width,
-                    height: 600.,
-                    radius,
-                };
-                let nested = Shape {
-                    x: 2.,
-                    y: 0.,
-                    width: width - 4.,
-                    height: 600.,
-                    radius: radius / 2.,
-                };
+                let shape = Shape::rounded(0., 0., width, 600., radius);
+                let nested = Shape::rounded(2., 0., width - 4., 600., radius / 2.);
                 for (case, triangles, clips) in [
                     ("edge", strip(count, width, -1.), vec![shape]),
                     ("inside", strip(count, width, 300.), vec![shape]),
@@ -368,5 +422,146 @@ fn clip_path_timing() {
                 }
             }
         }
+    }
+}
+
+/// A view painting a blue quad and a green path over all of its bounds, counting its
+/// paints.
+struct Painter {
+    paints: std::rc::Rc<std::cell::Cell<usize>>,
+}
+
+impl crate::gpui::Render for Painter {
+    fn render(
+        &mut self,
+        _window: &mut crate::gpui::Window,
+        _cx: &mut crate::gpui::Context<Self>,
+    ) -> impl crate::gpui::IntoElement {
+        use crate::gpui::{canvas, fill, rgb, PathBuilder, Styled};
+
+        let paints = self.paints.clone();
+        canvas(
+            |_, _, _| {},
+            move |bounds, _, window, _| {
+                paints.set(paints.get() + 1);
+                window.paint_quad(fill(bounds, rgb(0x0000ff)));
+                let mut path = PathBuilder::fill();
+                path.move_to(bounds.origin);
+                path.line_to(bounds.top_right());
+                path.line_to(bounds.bottom_right());
+                path.line_to(bounds.bottom_left());
+                path.close();
+                window.paint_path(path.build().unwrap(), rgb(0x008000));
+            },
+        )
+        .size_full()
+    }
+}
+
+/// A 100 × 100 frame at the window's origin rounded `radius`, hiding its overflow, around
+/// a cached `Painter`.
+struct Frame {
+    radius: f32,
+    painter: crate::gpui::Entity<Painter>,
+}
+
+impl crate::gpui::Render for Frame {
+    fn render(
+        &mut self,
+        _window: &mut crate::gpui::Window,
+        _cx: &mut crate::gpui::Context<Self>,
+    ) -> impl crate::gpui::IntoElement {
+        use crate::gpui::{div, ParentElement, StyleRefinement, Styled};
+
+        div().size_full().child(
+            div()
+                .w(px(100.))
+                .h(px(100.))
+                .rounded(px(self.radius))
+                .overflow_hidden()
+                .child(
+                    self.painter
+                        .clone()
+                        .cached(StyleRefinement::default().size_full()),
+                ),
+        )
+    }
+}
+
+mod cached_views {
+    use super::*;
+    use crate::gpui;
+    use crate::gpui::AppContext;
+
+    /// The window's last frame: whether its paths cover `(x, y)` (window points), and its
+    /// quads' top-left radii (points).
+    fn drawn(cx: &mut gpui::VisualTestContext) -> (impl Fn((f32, f32)) -> bool, Vec<f32>) {
+        cx.update(|window, _cx| {
+            let scale = window.scale_factor();
+            let scene = window.rendered_scene();
+            let triangles: Vec<[Point<f32>; 3]> = scene
+                .paths
+                .iter()
+                .flat_map(|path| path.vertices.chunks_exact(3))
+                .map(|triangle| {
+                    [0, 1, 2].map(|index| {
+                        let at = triangle[index].xy_position;
+                        point(at.x.0 / scale, at.y.0 / scale)
+                    })
+                })
+                .collect();
+            let radii = scene
+                .quads
+                .iter()
+                .map(|quad| quad.corner_radii.top_left.0 / scale)
+                .collect();
+            let covers = move |(x, y): (f32, f32)| {
+                triangles.iter().any(|[a, b, c]| {
+                    let side = |p: &Point<f32>, q: &Point<f32>| {
+                        (q.x - p.x) * (y - p.y) - (q.y - p.y) * (x - p.x)
+                    };
+                    let sides = [side(a, b), side(b, c), side(c, a)];
+                    sides.iter().all(|side| *side >= 0.) || sides.iter().all(|side| *side <= 0.)
+                })
+            };
+            (covers, radii)
+        })
+    }
+
+    #[gpui::test]
+    fn a_cached_view_follows_the_rounded_clip_around_it(cx: &mut gpui::TestAppContext) {
+        let paints = std::rc::Rc::new(std::cell::Cell::new(0));
+        let (frame, cx) = cx.add_window_view(|_window, cx| Frame {
+            radius: 20.,
+            painter: cx.new(|_cx| Painter {
+                paints: paints.clone(),
+            }),
+        });
+        let draw = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+        };
+
+        draw(cx);
+        draw(cx);
+        // Nothing changed: the second frame reused the first one's paint.
+        assert_eq!(paints.get(), 1);
+        let (covers, radii) = drawn(cx);
+        assert!(!covers((1., 1.)) && covers((8., 8.)) && covers((50., 1.)));
+        assert_eq!(radii, [20.]);
+
+        // Only the frame's radius changes; the painter isn't notified.
+        for (radius, corner, inside_the_old_arc) in [(0., true, true), (30., false, false)] {
+            frame.update(cx, |frame, cx| {
+                frame.radius = radius;
+                cx.notify();
+            });
+            draw(cx);
+            let (covers, radii) = drawn(cx);
+            assert_eq!(covers((1., 1.)), corner, "radius {radius}");
+            assert_eq!(covers((8., 8.)), inside_the_old_arc, "radius {radius}");
+            assert!(covers((50., 1.)) && covers((50., 50.)));
+            assert_eq!(radii, [radius]);
+        }
+        assert_eq!(paints.get(), 3);
     }
 }

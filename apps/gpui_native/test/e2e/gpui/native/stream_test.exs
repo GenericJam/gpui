@@ -203,6 +203,8 @@ defmodule GPUI.Native.StreamE2ETest do
     image = capture(runtime)
     for point <- [{32, 24}, {2, 2}, {61, 45}], do: assert_pixel(image, point, background)
 
+    assert {:ok, _events} = GPUI.Runtime.drain_events(runtime)
+
     assert Enum.any?(
              GPUI.Runtime.events(runtime),
              &match?(%{type: :missing_resource, id: "camera"}, &1)

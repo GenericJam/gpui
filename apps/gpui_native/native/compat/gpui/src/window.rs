@@ -1150,7 +1150,7 @@ pub fn observe_platform_input(observer: fn(&PlatformInput, &Window)) {
 ///
 /// Content masks are rectangles, so primitives painted inside take extra corner radii
 /// from it instead (`round`), and paths are cut to it (`clip_path`).
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RoundedClip {
     bounds: Bounds<Pixels>,
     corner_radii: Corners<Pixels>,
@@ -1513,8 +1513,9 @@ pub struct Window {
     pub(crate) element_offset_stack: Vec<Point<Pixels>>,
     pub(crate) element_opacity: f32,
     pub(crate) content_mask_stack: Vec<ContentMask<Pixels>>,
-    // GPUI-ELIXIR PATCH: rounded overflow clips around what is being painted.
-    rounded_clip_stack: Vec<RoundedClip>,
+    // GPUI-ELIXIR PATCH: rounded overflow clips around what is being drawn (prepaint
+    // and paint); part of a cached view's cache key.
+    pub(crate) rounded_clip_stack: Vec<RoundedClip>,
     pub(crate) requested_autoscroll: Option<Bounds<Pixels>>,
     /// The [`TextInputConfiguration`] most recently forwarded to the platform
     /// window, so that only actual changes are forwarded (reconfiguring a live
@@ -4098,12 +4099,13 @@ impl Window {
     }
 
     // GPUI-ELIXIR PATCH: rounded overflow clips.
-    /// Paint with `style`'s overflow clip for an element at `bounds`: its content mask
-    /// (`Style::overflow_mask`) and, when the style also rounds its corners, a rounded
-    /// clip. Content masks are rectangles, so images and quads painted inside take their
-    /// corner radii from the rounded clip where they reach into its corners
+    /// Prepaint or paint with `style`'s overflow clip for an element at `bounds`: its
+    /// content mask (`Style::overflow_mask`) and, when the style also rounds its corners, a
+    /// rounded clip. Content masks are rectangles, so images and quads painted inside take
+    /// their corner radii from the rounded clip where they reach into its corners
     /// (`clipped_corner_radii`), and paths are cut to it (`RoundedClip::clip_path`);
-    /// other primitives are clipped to the rectangle only.
+    /// other primitives are clipped to the rectangle only. Cached views inside compare the
+    /// rounded clips around them at prepaint, so a change of one repaints them.
     pub(crate) fn with_overflow_clip<R>(
         &mut self,
         style: &Style,
@@ -4136,6 +4138,13 @@ impl Window {
         self.rounded_clip_stack
             .iter()
             .fold(corner_radii, |radii, clip| clip.round(bounds, radii))
+    }
+
+    // GPUI-ELIXIR PATCH: rounded overflow clips (tests).
+    /// The scene of the frame drawn last, for tests to look at what was painted.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn rendered_scene(&self) -> &crate::Scene {
+        &self.rendered_frame.scene
     }
 
     /// Obtain the current content mask. This method should only be called during element drawing.
