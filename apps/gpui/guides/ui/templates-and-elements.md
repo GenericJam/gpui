@@ -79,7 +79,9 @@ alias GPUI.UI
   - the first item with a key keeps it as its id; each later item with the same key
     gets the first free `key~2`, `key~3`, ... (never another item's key), so no row of
     the data goes missing, ids stay unique, and the same data always gets the same ids;
-  - an item whose key is `nil` gets no id, as in a `:for` without `:key`.
+  - each item whose key is `nil` gets the first free `nil~1`, `nil~2`, ... in item
+    order (never another item's key or derived id), so components such as `UI.button`
+    and focusable elements, which need an id, render too.
 
   Set it explicitly with `config :gpui, :strict_keys, true` (or `false`).
 

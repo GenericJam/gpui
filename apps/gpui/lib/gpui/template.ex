@@ -310,10 +310,12 @@ defmodule GPUI.Template do
   # A keyed `:for`'s `{key, render}` pairs, as nodes: each `render` gets its item's id,
   # the key as a string. A nil or repeated key raises when keys are strict (the default
   # under Mix's dev and test environments, see `strict_keys?/0`). Otherwise it logs a
-  # warning once per template site and every item still renders: the first item with a
-  # key keeps it, later repeats get the first free `key~2`, `key~3`, ... (never another
-  # item's key), and an item whose key is nil gets no id, like an unkeyed `:for` item.
-  @spec __keyed__([{term(), (String.t() | nil -> term())}], String.t()) :: [term()]
+  # warning once per template site and every item still renders under a unique id: the
+  # first item with a key keeps it, later repeats get the first free `key~2`, `key~3`,
+  # ..., and items whose key is nil the first free `nil~1`, `nil~2`, ... (never another
+  # item's key or derived id), so components and focusable elements, which need an id,
+  # render too.
+  @spec __keyed__([{term(), (String.t() -> term())}], String.t()) :: [term()]
   def __keyed__(pairs, location) do
     ids = Enum.map(pairs, fn {key, _render} -> if key != nil, do: to_string(key) end)
     ids = if valid_keys?(ids), do: ids, else: repair_keys(ids, location)
@@ -332,19 +334,20 @@ defmodule GPUI.Template do
     strict? = strict_keys?()
     taken = ids |> Enum.reject(&is_nil/1) |> MapSet.new()
 
-    {ids, {_seen, _taken, repeated}} =
-      Enum.map_reduce(ids, {MapSet.new(), taken, []}, fn
+    {ids, {_seen, _taken, repeated, nils}} =
+      Enum.map_reduce(ids, {MapSet.new(), taken, [], 0}, fn
         nil, _acc when strict? ->
           raise ArgumentError,
                 ":key evaluated to nil at #{location}; give every item a key, as in :key={item.id}"
 
-        nil, acc ->
-          {nil, acc}
+        nil, {seen, taken, repeated, nils} ->
+          fallback = derived_key("nil", 1, taken)
+          {fallback, {seen, MapSet.put(taken, fallback), repeated, nils + 1}}
 
-        id, {seen, taken, repeated} ->
+        id, {seen, taken, repeated, nils} ->
           cond do
             not MapSet.member?(seen, id) ->
-              {id, {MapSet.put(seen, id), taken, repeated}}
+              {id, {MapSet.put(seen, id), taken, repeated, nils}}
 
             strict? ->
               raise ArgumentError,
@@ -352,16 +355,11 @@ defmodule GPUI.Template do
 
             true ->
               derived = derived_key(id, 2, taken)
-              {derived, {seen, MapSet.put(taken, derived), [id | repeated]}}
+              {derived, {seen, MapSet.put(taken, derived), [id | repeated], nils}}
           end
       end)
 
-    warn_keys_once(
-      location,
-      repeated |> Enum.reverse() |> Enum.uniq(),
-      Enum.count(ids, &is_nil/1)
-    )
-
+    warn_keys_once(location, repeated |> Enum.reverse() |> Enum.uniq(), nils)
     ids
   end
 
@@ -390,7 +388,8 @@ defmodule GPUI.Template do
         location,
         " ",
         Enum.intersperse(problems, " and "),
-        "; repeats were rendered under ids key~2, key~3, ... and nil keys without an id. ",
+        "; repeats were rendered under ids key~2, key~3, ... and nil keys under ids nil~1, ",
+        "nil~2, ... ",
         "Keys must be unique and non-nil: this raises where :gpui, :strict_keys is true ",
         "(by default under Mix's dev and test environments). Warned once per template."
       ])

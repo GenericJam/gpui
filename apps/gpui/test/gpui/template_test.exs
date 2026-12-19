@@ -1234,7 +1234,7 @@ defmodule GPUI.TemplateTest do
                    fn -> render.([%{id: 1, name: "One"}, %{id: "1", name: "Also one"}]) end
     end
 
-    test "with strict_keys off, every item renders: repeats under derived ids, nil keys without, one warning per site" do
+    test "with strict_keys off, every item renders: repeats and nil keys under free derived ids, one warning per site" do
       Application.put_env(:gpui, :strict_keys, false)
       on_exit(fn -> Application.delete_env(:gpui, :strict_keys) end)
 
@@ -1253,7 +1253,9 @@ defmodule GPUI.TemplateTest do
         %{id: "1", name: "Again"},
         %{id: "1~2", name: "Taken"},
         %{id: nil, name: "New"},
-        %{id: 1, name: "Third"}
+        %{id: "nil~1", name: "Named nil~1"},
+        %{id: 1, name: "Third"},
+        %{id: nil, name: "Newer"}
       ]
 
       log =
@@ -1263,13 +1265,15 @@ defmodule GPUI.TemplateTest do
                      {"1", ["One"]},
                      {"1~3", ["Again"]},
                      {"1~2", ["Taken"]},
-                     {nil, ["New"]},
-                     {"1~4", ["Third"]}
+                     {"nil~2", ["New"]},
+                     {"nil~1", ["Named nil~1"]},
+                     {"1~4", ["Third"]},
+                     {"nil~3", ["Newer"]}
                    ]
           end
         end)
 
-      assert log =~ ~r/:key at .*template_test.exs:#{line} repeats "1" and is nil for 1 item/
+      assert log =~ ~r/:key at .*template_test.exs:#{line} repeats "1" and is nil for 2 item/
       assert length(String.split(log, "template_test.exs:#{line}")) == 2
 
       Application.put_env(:gpui, :strict_keys, true)
