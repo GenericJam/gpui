@@ -199,8 +199,9 @@ Supported groups include:
 - borders, border colors, and radius, including exact arbitrary pixel radii;
 - hidden overflow clipping and native cursor feedback. With `rounded-*`,
   `overflow-hidden` also rounds the corners of pictures and backgrounds that fill
-  the element's corners (text, icons and content larger than the element are
-  clipped to its rectangle), and `rounded-*` on an `img` rounds the picture.
+  the element's corners and clips lines painted inside it (`UI.paint`) to its
+  rounded shape (text, icons, and pictures or backgrounds larger than the element
+  are clipped to its rectangle), and `rounded-*` on an `img` rounds the picture.
 
 ```elixir
 <div class="relative flex flex-1 basis-1/2 min-h-0 gap-1.5 p-4 overflow-hidden bg-[#101828]">

@@ -102,10 +102,16 @@ Changes from upstream (each marked `// GPUI-ELIXIR PATCH:`):
   (`u - sqrt(R² - v²)` for the corner's offsets `u`, `v` from the arc's centre); a corner
   rounding can't follow the clip's circle exactly, so a sliver outside the arc may stay
   visible there, but no content inside the rounded shape is ever cut. A primitive inside
-  the rounded shape is untouched. Text, paths, SVGs and a primitive extending past the
-  clip's edge (more than half a pixel) are still clipped to the rectangle only.
-  `RoundedClip` is public so `gpui_nif` can unit-test it (`src/rounded_clip_tests.rs`);
-  covered end to end by `gpui_native`'s `rounded_clip_test.exs` E2E.
+  the rounded shape is untouched. `paint_path` cuts the path's triangles to the clip
+  instead (`RoundedClip::clip_path`), on the CPU so every renderer draws the same: each
+  triangle reaching into a rounded corner is cut (Sutherland–Hodgman) to a polygon
+  circumscribing the clip's arcs, at most a tenth of a device pixel outside them, and
+  fanned into triangles again with its curve coordinates interpolated; the renderers'
+  path anti-aliasing (MSAA) smooths the cut edges. Text, SVGs and a quad or image
+  extending past the clip's edge (more than half a pixel) are still clipped to the
+  rectangle only. `RoundedClip` is public so `gpui_nif` can unit-test it
+  (`src/rounded_clip_tests.rs`); covered end to end by `gpui_native`'s
+  `rounded_clip_test.exs` E2E.
 
 Not routed through the clock: input timing (gesture momentum, the input-rate tracker,
 double-click detection) and executor timers in general.
