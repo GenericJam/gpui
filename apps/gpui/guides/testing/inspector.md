@@ -282,6 +282,14 @@ element that would receive the input. Don't sleep before an action; `expect` aft
 `wait_for QUERY` polls the layout until something matching appears (`--gone`:
 disappears), failing after `--timeout` milliseconds (default 5000).
 
+Reads (`find`, `layout`, `tree`, `aria_snapshot`, `at`, `expect`) look at the frame that
+drew the window's latest tree: a change the runtime has synchronized when they start
+(an `eval` of `GPUI.Runtime.send_view/3`, an event an action caused) is drawn first and
+is in what they see, without a `settle` or `wait_for`. `GPUI.Stream.await_presented/3`
+returns once a window has finished drawing the stream frame, so a read after it sees the
+layout that frame gave its image. A change the app makes later on its own (a message it
+sends itself, a timer, a task's result) needs `wait_for` or `expect`.
+
 ### Dialogs
 
 The content of an open `GPUI.UI.Overlay.dialog` is part of the window's layout and its

@@ -4,6 +4,12 @@
 
 ### Fixed
 
+- Inspector reads (`find`, `layout`, `tree`, `aria_snapshot`, `at`, `expect`, and the
+  checks actions wait on) right after `GPUI.Runtime.send_view/3`, or anything else the
+  runtime synchronized, see what the view rendered: they wait for the window to draw
+  the display's latest tree. Before, a read could get the frame before it, so an
+  element the message had just added was missing about one time in four (#33).
+  `send_view/3`'s documentation says what it waits for and what it doesn't.
 - The recorder (`record_start`/`record_stop`, `mix gpui.record`) writes a `fill` with
   the text the field held when Enter, Tab or a click ended the typing, also when that
   key comes right after the last keystroke or the field goes away with it; before, it

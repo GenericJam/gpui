@@ -1,0 +1,123 @@
+defmodule GPUI.Native.LayoutSyncE2ETest do
+  # What the inspector reads right after `GPUI.Runtime.send_view/3` or
+  # `GPUI.Stream.await_presented/3` returns is the frame that drew the change, not the one
+  # before it (#33). Each round races the window's next frame, so many rounds are run.
+  use ExUnit.Case, async: false
+
+  alias GPUI.Inspector
+
+  @moduletag :e2e
+  @moduletag timeout: 180_000
+
+  @rounds 50
+
+  defmodule CameraView do
+    use GPUI.View
+
+    @impl GPUI.View
+    def render(assigns) do
+      ~GPUI"""
+      <div class="flex flex-col items-start w-full h-full p-[10px] gap-[6px] bg-[#202020]">
+        <text id="status">{assigns.status}</text>
+        <div :if={assigns.live} id="live-large" class="w-[96px] h-[54px] bg-[#3060a0]">
+          <text>Live</text>
+        </div>
+        <div id="camera" class="flex">
+          <img raster={GPUI.ResourceRef.new("camera", :raster)} label="Camera" />
+        </div>
+      </div>
+      """
+    end
+
+    @impl GPUI.View
+    def handle_info({:camera_problem, problem}, assigns),
+      do: {:noreply, %{assigns | live: false, status: "Camera #{problem}"}}
+
+    def handle_info({:camera, _frame}, assigns),
+      do: {:noreply, %{assigns | live: true, status: "Live"}}
+  end
+
+  defmodule CameraApp do
+    use GPUI.Application
+
+    @impl GPUI.Application
+    def mount(_args) do
+      {:ok,
+       [
+         window "GPUI Layout Sync E2E #{System.unique_integer([:positive])}" do
+           size(240, 200)
+           root(CameraView, live: true, status: "Live")
+         end
+       ]}
+    end
+  end
+
+  setup do
+    runtime =
+      start_supervised!({GPUI.Runtime, app: CameraApp, display: GPUI.Display.Native})
+
+    [%{id: window_id}] = GPUI.Runtime.snapshot!(runtime).windows
+    # The first read turns layout recording on.
+    assert [_live] = Inspector.find(runtime, "#live-large")
+    %{runtime: runtime, window_id: window_id}
+  end
+
+  test "find, layout and aria_snapshot right after send_view see what the view rendered",
+       %{runtime: runtime, window_id: window_id} do
+    misses =
+      Enum.flat_map(1..@rounds, fn round ->
+        {:ok, _snapshot} = GPUI.Runtime.send_view(runtime, window_id, {:camera_problem, :blocked})
+        hidden = Inspector.find(runtime, "#live-large")
+        status = text(runtime, "status")
+
+        {:ok, _snapshot} =
+          GPUI.Runtime.send_view(runtime, window_id, {:camera, %{width: 960, height: 540}})
+
+        shown = Inspector.find(runtime, "#live-large")
+        aria = Inspector.aria_snapshot(runtime).snapshot
+
+        [
+          hidden != [] && {round, :still_shown},
+          status != "Camera blocked" && {round, {:status, status}},
+          shown == [] && {round, :not_shown},
+          not String.contains?(aria, "Live") && {round, :aria}
+        ]
+        |> Enum.filter(& &1)
+      end)
+
+    assert misses == [], "#{length(misses)} stale reads in #{@rounds} rounds: #{inspect(misses)}"
+  end
+
+  test "right after await_presented, the window's last complete frame is one that drew it",
+       %{runtime: runtime, window_id: window_id} do
+    {:ok, camera} =
+      GPUI.Runtime.stream_resource(runtime, "camera", format: :bgra, width: 64, height: 48)
+
+    # An image without a size takes its frame's: each frame here has a size of its own.
+    misses =
+      Enum.flat_map(1..@rounds, fn round ->
+        {width, height} = if rem(round, 2) == 0, do: {64, 48}, else: {32, 24}
+        frame = :binary.copy(<<40, 80, 160, 255>>, width * height)
+        {:ok, seq} = GPUI.Stream.push(camera, frame, width: width, height: height)
+        :ok = GPUI.Stream.await_presented(camera, seq)
+
+        # The display's layout as it stands (no waiting), then the inspector's.
+        {:ok, %{elements: elements}} = GPUI.Runtime.inspect_layout(runtime, window_id)
+        drawn = for %{id: "camera"} = element <- elements, do: {element.width, element.height}
+
+        found =
+          for element <- Inspector.find(runtime, "#camera"), do: {element.width, element.height}
+
+        if drawn == [{width / 1, height / 1}] and found == drawn,
+          do: [],
+          else: [{round, {width, height}, drawn, found}]
+      end)
+
+    assert misses == [], "#{length(misses)} stale reads in #{@rounds} rounds: #{inspect(misses)}"
+  end
+
+  defp text(runtime, id) do
+    [element] = Inspector.find(runtime, test_id: id)
+    element[:text] || element[:name]
+  end
+end

@@ -25,6 +25,12 @@ defmodule GPUI.Inspector do
   `value` (inputs and selects), `focused`, `editable`, its `role` and accessible `name`.
   `aria_snapshot/2` gives the same as a compact accessibility tree.
 
+  They read the frame that drew the window's latest tree: right after
+  `GPUI.Runtime.send_view/3` (or anything else the runtime synchronized, an event or a
+  resource) returns, they wait for the window to draw what the view rendered, so they
+  see it. A change the view makes later (a message sent with `send/2`, a timer, a
+  task's result) isn't there yet: `wait_for/3` or `expect/4` waits for it.
+
   ## Actions wait until they can act
 
   Before acting on an element target, an action waits (up to `:timeout` ms, 5000 by
@@ -122,12 +128,12 @@ defmodule GPUI.Inspector do
   defp content_size(_info), do: nil
 
   @doc """
-  The window's elements as laid out in the last complete frame (containers, text runs,
-  images, inputs and controls): `id` (when it has one), `index` (pre-order position in
-  the tree), `tag`, `x`, `y`, `width`, `height`, paint `order` (later is drawn over
-  earlier), `features` (`click`, `drag_source`, `drop_target`, `pointer`, `focus`,
-  `scroll`), `role`, `name`, `label`, `text`, and state: `visible`, `enabled`, `checked`,
-  `selected`, `value`, `focused`, `editable` (each when it applies).
+  The window's elements as laid out in the frame that drew its latest tree (containers,
+  text runs, images, inputs and controls): `id` (when it has one), `index` (pre-order
+  position in the tree), `tag`, `x`, `y`, `width`, `height`, paint `order` (later is
+  drawn over earlier), `features` (`click`, `drag_source`, `drop_target`, `pointer`,
+  `focus`, `scroll`), `role`, `name`, `label`, `text`, and state: `visible`, `enabled`,
+  `checked`, `selected`, `value`, `focused`, `editable` (each when it applies).
   """
   @spec layout(GenServer.server(), keyword()) :: map()
   def layout(runtime, opts \\ []) do
@@ -144,8 +150,17 @@ defmodule GPUI.Inspector do
   end
 
   defp model(runtime, window_id) do
-    layout = fresh_layout(runtime, window_id, @layout_attempts)
+    layout = fresh_layout(runtime, window_id)
     Model.build(layout, window(runtime, window: window_id).root.tree)
+  end
+
+  # A tree the display took just now (a view message, an event, a resource) is drawn on
+  # the window's next frame, and the layout is that of the last frame drawn: wait for the
+  # frame drawing the display's latest tree, so a read right after `Runtime.send_view/3`
+  # (or anything else that synchronized) sees what the view rendered.
+  defp fresh_layout(runtime, window_id) do
+    _ = Runtime.await_frame(runtime, window_id)
+    fresh_layout(runtime, window_id, @layout_attempts)
   end
 
   defp fresh_layout(runtime, window_id, attempts) do

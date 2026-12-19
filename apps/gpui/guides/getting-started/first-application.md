@@ -218,8 +218,10 @@ A supervised worker delivers the message through the runtime:
 ```
 
 `send_view/3` updates the selected root view, synchronizes the display, and
-publishes the same typed runtime update used by other state transitions. The
-Focus Timer shows this pattern with a `GenServer` using `Process.send_after/3`.
+publishes the same typed runtime update used by other state transitions. It
+returns once the display holds the new tree; the window draws it on its next frame
+(`GPUI.Runtime.await_frame/3` waits for that frame). The Focus Timer shows this
+pattern with a `GenServer` using `Process.send_after/3`.
 
 ## Test without a native window
 
