@@ -109,7 +109,7 @@ defmodule GPUI.Dev.Reload do
   end
 
   defp normalize_files(files) when is_list(files) and files != [] do
-    files = files |> Enum.map(&canonical_path/1) |> Enum.uniq()
+    files = files |> Enum.map(&(&1 |> canonical_path() |> long_path())) |> Enum.uniq()
 
     case Enum.reject(files, &File.regular?/1) do
       [] -> {:ok, files}
@@ -142,6 +142,33 @@ defmodule GPUI.Dev.Reload do
 
   defp resolve_link_target(target, current) do
     if Path.type(target) == :absolute, do: target, else: Path.expand(target, current)
+  end
+
+  # Windows also names a file or directory whose name doesn't fit 8.3 by a short name
+  # (C:/Users/RUNNER~1 for runneradmin; TEMP has it for long user names), but file events
+  # name it by its long one: watched files are kept by their long names. Windows has no
+  # call for it Erlang exposes; PowerShell's Get-Item reports the long name.
+  defp long_path(path) do
+    with {:win32, _} <- :os.type(),
+         true <- String.contains?(path, "~"),
+         powershell when is_binary(powershell) <- System.find_executable("powershell"),
+         {long, 0} <-
+           System.cmd(
+             powershell,
+             [
+               "-NoProfile",
+               "-NonInteractive",
+               "-Command",
+               "[Console]::OutputEncoding = [Text.Encoding]::UTF8; " <>
+                 "(Get-Item -LiteralPath $env:GPUI_RELOAD_PATH).FullName"
+             ],
+             env: [{"GPUI_RELOAD_PATH", path}]
+           ),
+         long when long != "" <- String.trim(long) do
+      Path.expand(long)
+    else
+      _not_short_or_unresolved -> path
+    end
   end
 
   defp reload_event?(events), do: Enum.any?(events, &(&1 in [:closed, :modified, :renamed]))

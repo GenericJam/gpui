@@ -1,6 +1,28 @@
 defmodule GPUI.Dev.ReloadTest do
   use ExUnit.Case, async: false
 
+  # A directory whose name doesn't fit 8.3, and its short name (`GPUI-D~1`) where the
+  # volume keeps them: Windows, whose system drive does by default. nil elsewhere.
+  @long_dir Path.join(System.tmp_dir!(), "gpui-dev-reload-long-directory")
+  @short_dir (if match?({:win32, _}, :os.type()) do
+                File.mkdir_p!(@long_dir)
+
+                {short, 0} =
+                  System.cmd(
+                    "powershell",
+                    [
+                      "-NoProfile",
+                      "-NonInteractive",
+                      "-Command",
+                      "(New-Object -ComObject Scripting.FileSystemObject).GetFolder($env:GPUI_TEST_DIR).ShortPath"
+                    ],
+                    env: [{"GPUI_TEST_DIR", @long_dir}]
+                  )
+
+                short = short |> String.trim() |> Path.expand()
+                if short != Path.expand(@long_dir), do: short
+              end)
+
   defmodule ReloadApp do
     use GPUI.Application
 
@@ -18,7 +40,18 @@ defmodule GPUI.Dev.ReloadTest do
   end
 
   test "reloads a changed source file and preserves window assigns" do
-    path = temporary_source_path()
+    assert_reloads(temporary_source_path())
+  end
+
+  @tag skip: is_nil(@short_dir) && "needs 8.3 short names (Windows, on a volume keeping them)"
+  test "reloads a file named through a directory's 8.3 short name" do
+    # File events name the directory by its long name.
+    assert_reloads(
+      Path.join(@short_dir, "gpui-dev-reload-#{System.unique_integer([:positive])}.exs")
+    )
+  end
+
+  defp assert_reloads(path) do
     module = Module.concat(__MODULE__, "Reloaded#{System.unique_integer([:positive])}")
     on_exit(fn -> File.rm(path) end)
 
