@@ -33,5 +33,8 @@ Changes from upstream:
   without the release before each, and `held_keys` tracks the keys down: a press of a
   key already down is a repeat; a release, or the window losing the keyboard focus,
   forgets it. A server without detectable auto-repeat keeps reporting repeats as new
-  presses (logged once at start).
+  presses (logged once at start). With it on (`detectable_auto_repeat`),
+  `process_x11_events` no longer drops a release queued at most 20 ms before a press of
+  the same key as a repeat's (`is_auto_repeat_release`, upstream's heuristic, kept
+  without it): every release is real, so a quick second press is a press, not a held key.
 - `LICENSE-APACHE`: a copy of Zed's root `LICENSE-APACHE` in place of upstream's symlink to it.

@@ -122,6 +122,10 @@ defmodule GPUI.TestSupport.Desktop do
       when is_integer(ms) and ms > 0,
       do: call(desktop, {:hold_key, window, key, ms})
 
+  # Sends key downs and ups (`[down: "space", up: "space"]`) through the OS's input to
+  # the window with the keyboard focus, all at once (Linux only).
+  def keys!(%__MODULE__{} = desktop, keys) when is_list(keys), do: call(desktop, {:keys, keys})
+
   def close_window!(%__MODULE__{} = desktop, %Window{} = window),
     do: call(desktop, {:close_window, window})
 
@@ -259,6 +263,8 @@ defmodule GPUI.TestSupport.Desktop do
 
   defp command({:hold_key, window, key, ms}, state),
     do: backend_reply(state, window, :hold_key!, [key, ms])
+
+  defp command({:keys, keys}, state), do: {:reply, state.backend.keys!(keys), state}
 
   defp command({:close_window, window}, state),
     do: backend_reply(state, window, :close_window!, [])

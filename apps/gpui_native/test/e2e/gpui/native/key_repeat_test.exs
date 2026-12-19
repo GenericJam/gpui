@@ -67,6 +67,23 @@ defmodule GPUI.Native.KeyRepeatE2ETest do
     refute_receive {:command, "scan", _value}, 500
   end
 
+  # A release and a second press of the same key less than 20 ms apart, read in one go
+  # (XTest, no delay between them). Upstream dropped such a release as the X server's
+  # auto-repeat; with detectable auto-repeat every release is real, and dropping it made
+  # the second press a held key that ran no once-per-press command.
+  @tag skip: not match?({:unix, :linux}, :os.type()) && "X11 key events"
+  test "a quick second press of a key is a press of its own", %{desktop: desktop} do
+    title = "GPUI Key Repeat E2E #{System.unique_integer([:positive])}"
+    runtime = start_runtime!(desktop, app: PagesApp, args: %{title: title, test: self()})
+    window = Desktop.window!(desktop, title)
+    Desktop.await_frame!(desktop, runtime, 1, window)
+    Desktop.focus!(desktop, window)
+
+    Desktop.keys!(desktop, down: "space", up: "space", down: "space", up: "space")
+    assert_receive {:command, "scan", nil}, 3_000
+    assert_receive {:command, "scan", nil}, 3_000
+  end
+
   defp flush_next_pages do
     receive do
       {:command, "next_page", _value} -> flush_next_pages()
