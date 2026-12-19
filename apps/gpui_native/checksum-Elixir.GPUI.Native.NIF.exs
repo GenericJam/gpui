@@ -1,0 +1,17 @@
+%{
+  "gpui_nif-v0.2.0-carascan.1-nif-2.15-x86_64-pc-windows-msvc--gpui-component-inspect.dll.tar.gz" => "sha256:27891c117ee97c5849232de118772d794ea1a281c93958d601d546e2d7da09de",
+  "gpui_nif-v0.2.0-carascan.1-nif-2.15-x86_64-pc-windows-msvc--gpui-component.dll.tar.gz" => "sha256:26b17abf0d86f4e14e382f65a8f75df8a08f45a021b28995f56307ca21614f4f",
+  "gpui_nif-v0.2.0-carascan.1-nif-2.15-x86_64-pc-windows-msvc--vanilla-inspect.dll.tar.gz" => "sha256:035c693eb6e75cac0a9fea91578360ea88dbd27e67c92f8e5fa26d566ecdda5a",
+  "gpui_nif-v0.2.0-carascan.1-nif-2.15-x86_64-pc-windows-msvc--vanilla.dll.tar.gz" => "sha256:66f65466e5b9c824a5f24d131d272c96e92ea82f7fcc0648fec4c23a11652363",
+  "gpui_nif-v0.2.0-carascan.1-nif-2.15-x86_64-pc-windows-msvc.dll.tar.gz" => "sha256:66f65466e5b9c824a5f24d131d272c96e92ea82f7fcc0648fec4c23a11652363",
+  "libgpui_nif-v0.2.0-carascan.1-nif-2.15-aarch64-apple-darwin--gpui-component-inspect.so.tar.gz" => "sha256:fa63e608fd2dda6f7aa4e27f8d4720c92d431e41eba21d879380fe31fbb6b106",
+  "libgpui_nif-v0.2.0-carascan.1-nif-2.15-aarch64-apple-darwin--gpui-component.so.tar.gz" => "sha256:40182e540d85778658b15a5391fa16fcb51db459a8882db579359b27835ccf37",
+  "libgpui_nif-v0.2.0-carascan.1-nif-2.15-aarch64-apple-darwin--vanilla-inspect.so.tar.gz" => "sha256:fbc7840b02f33428e9338dbb69b077753fac726bb2e58c74e6ca85d377ce8f70",
+  "libgpui_nif-v0.2.0-carascan.1-nif-2.15-aarch64-apple-darwin--vanilla.so.tar.gz" => "sha256:845f47a73dc473e605aa804205f093c3fa60ceebde6f4c12cc3dc6bf9f37948a",
+  "libgpui_nif-v0.2.0-carascan.1-nif-2.15-aarch64-apple-darwin.so.tar.gz" => "sha256:845f47a73dc473e605aa804205f093c3fa60ceebde6f4c12cc3dc6bf9f37948a",
+  "libgpui_nif-v0.2.0-carascan.1-nif-2.15-x86_64-unknown-linux-gnu--gpui-component-inspect.so.tar.gz" => "sha256:cc3947f56335565ae8eb82cfd1ec6834331e8e5d175a10b202f962a35624534e",
+  "libgpui_nif-v0.2.0-carascan.1-nif-2.15-x86_64-unknown-linux-gnu--gpui-component.so.tar.gz" => "sha256:14215b36da4df74f59827cce75c3cfc5aca5c9f483b7bfa50a4a0429c2e97fcc",
+  "libgpui_nif-v0.2.0-carascan.1-nif-2.15-x86_64-unknown-linux-gnu--vanilla-inspect.so.tar.gz" => "sha256:017806c2f4e0b8bcb3b717993ccadddc998f985e386702cc45dab095032ce1d1",
+  "libgpui_nif-v0.2.0-carascan.1-nif-2.15-x86_64-unknown-linux-gnu--vanilla.so.tar.gz" => "sha256:adb9b76ee488d1714a6d0ebe22037a46f946b5b4260b90553957c9d7f842e323",
+  "libgpui_nif-v0.2.0-carascan.1-nif-2.15-x86_64-unknown-linux-gnu.so.tar.gz" => "sha256:adb9b76ee488d1714a6d0ebe22037a46f946b5b4260b90553957c9d7f842e323",
+}
