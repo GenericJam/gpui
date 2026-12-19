@@ -240,6 +240,12 @@ A list fed a window of its items at a time (`total_count` and `offset` with `phx
 has only those in the tree: scroll it with `scroll` until the app loads the one you
 want.
 
+`UI.sidebar` draws its groups the same way, in a list below its header: the sidebar
+(`ui_sidebar`, its bounds the list's) is scrollable like the lists above, its groups and
+menus are in the layout while drawn, and an action or `scroll_to` on an item in a group
+it doesn't draw scrolls that group to its top first (`mix gpui.inspect click
+'#story-tree'` in the component gallery's default window).
+
 ### Pan and zoom
 
 A pan/zoom viewport (`GPUI.UI.pan_zoom/1`, a scanned page or an image) is driven
@@ -264,6 +270,91 @@ viewport has the feature `pan_zoom`, its zoom as its `value` (`"150%"`, which `e
 value` checks) and its view as `pan_zoom`: `pan_x`, `pan_y` and `scale` as the app
 gets them in `phx-change`, and `zoom` (1.0 is actual size). `pinch` returns that view
 as it is after the pinch.
+
+### Gestures
+
+Trackpad and touch-screen gestures reach the app as the platforms deliver them, through
+GPUI, the same on every platform and headless:
+
+```sh
+mix gpui.inspect swipe list up            # two fingers up a trackpad: the list scrolls down
+mix gpui.inspect swipe carousel left --distance 300   # pages a sideways area to the right
+mix gpui.inspect long_press pad --duration 800        # press, hold 800 ms, release
+mix gpui.inspect touch save               # a finger tap: GPUI makes it a click
+mix gpui.inspect touch list --by 0,-200   # a finger dragged up 200 points: a pan
+```
+
+- **`swipe`** is a two-finger scroll gesture: it starts, moves in `--steps` steps a frame
+  apart and ends, and the content follows the fingers (natural scrolling), so a `<scroll>`
+  or pan/zoom viewport follows it as it follows a wheel. Its result carries `scrolled`
+  as `scroll`'s does.
+- **`long_press`** presses, holds and releases: a `phx-pointer` container hears `:down`
+  and, the hold later, `:up`, and a click lands on the release. `--touch` holds a finger
+  instead.
+- **`touch`** puts a finger on a touch screen. GPUI recognizes a touch that stays put as
+  a tap (a click on the target) and one that moves as a pan (a scroll of what is under
+  where it started, the content following the finger); the finger lifts once it stopped,
+  so the pan doesn't fling. `--hold MS` keeps it down first.
+
+What GPUI can't deliver, so neither can the inspector: **rotate** (no platform crate turns
+a trackpad rotation into an event, and `PlatformInput` has none), a touch **long press**
+(GPUI's touch recognizer makes taps and pans; a held finger is a tap when it lifts),
+multi-finger touch gestures (it follows one finger at a time), and the back/forward
+**navigation swipe** as such: macOS reports one (three fingers, or one on a Magic Mouse) as
+a press of a navigation mouse button, which templates have no handler for. Desktop
+platforms report no touches; `touch` dispatches them into GPUI as a touch screen would.
+
+The recorder (`record_start`) writes a press held still for half a second or more as a
+`long_press` with its `duration`, and touches as `touch` steps (`by` for a pan, `hold` for
+a long one) on a platform that reports them. A trackpad swipe records as the `scroll` it
+is.
+
+### Window states
+
+Minimizing, maximizing, fullscreen and moving go through the platform window, as its
+buttons, title bar and the window manager do; each waits until the window system reports
+the change and the window stopped moving, then returns the window's state:
+
+```sh
+mix gpui.inspect minimize                 # {minimized: true, ...}; it draws nothing now
+mix gpui.inspect restore                  # as clicking it in the Dock or taskbar
+mix gpui.inspect maximize                 # macOS: zoom; it fills the display's visible area
+mix gpui.inspect unmaximize
+mix gpui.inspect fullscreen               # macOS: a Space of its own, about a second
+mix gpui.inspect fullscreen --exit
+mix gpui.inspect displays                 # [{id, bounds, visible, primary}], primary first
+mix gpui.inspect move_window 200 120      # its top-left corner to screen points
+mix gpui.inspect move_window --display 2  # centred on another display
+mix gpui.inspect display_scale 2          # as on a 200 % (192 DPI) display
+mix gpui.inspect display_scale system     # the displays' own scale again
+```
+
+`windows` reports each window's `minimized`, `maximized`, `fullscreen` and `display` (an
+id of `displays`) beside its `screen` bounds and `scale`. A view exporting
+`handle_window_event/3` hears `:state` with `%{minimized:, maximized:, fullscreen:,
+display:, scale:}` whenever these change, from the inspector or from a person. A
+minimized window draws nothing, so reading its layout fails saying so until `restore`.
+
+- **`move_window`** takes the window's top-left corner (its frame's, where the platform
+  reports one) in the screen points `windows` and `displays` use; with `--display` the
+  point is from that display's top-left corner, and without one the window is centred in
+  the display's visible area. A window moved onto a display of another scale takes it.
+- **`display_scale`** simulates the displays' scale factor (DPI / 96) without touching the
+  operating system: every window hears the change as from the platform (macOS: its
+  backing scale changes; Windows: the system's `WM_DPICHANGED`; Linux: gpui_linux's
+  windows take it), keeps its size in points, and lays out, rasterises and draws at it, so
+  screenshots come out at that density; views hear `:state` with the new `scale`, and
+  `windows` reports it with `dpi` 96 × it. It is the application's, for every window.
+
+Headless windows simulate the states: a minimized one goes inactive and stops drawing, a
+maximized or fullscreen one takes its display's visible or whole size and goes back to
+its earlier size, and it moves and takes a simulated scale as a visible one does.
+Platform limits: Wayland doesn't tell an app its window is minimized (`minimized` is
+`null`), has no request to restore one (the inspector asks to activate it, which some
+compositors honour) and doesn't let an app move its windows; a simulated scale applies
+there only where the compositor supports fractional scaling. X11 needs a window manager
+to minimize, maximize or make a window fullscreen (Xvfb alone has none); moving and the
+scale simulation work without one.
 
 ### State styles
 
@@ -342,8 +433,10 @@ What differs:
 - A system file dialog is never shown: queue the answer with `file_chooser` first;
   one that finds nothing queued reads as cancelled. Window prompts render inside the
   window.
-- Minimize, zoom, fullscreen and attention requests do nothing; the cursor and the
-  system bell are left alone. The clipboard is the process's own, not the system's.
+- The app's own minimize, zoom, fullscreen and attention requests do nothing; the
+  inspector's `minimize`, `maximize` and `fullscreen` simulate those states (see
+  "Window states"). The cursor and the system bell are left alone. The clipboard is the
+  process's own, not the system's.
 - Nothing is handed to the system to open: a URL, a file opened with its default
   application or a path revealed in the file manager opens no browser, app or file
   manager window. `opened` lists them instead. System notifications aren't posted,
@@ -694,7 +787,8 @@ during it.
 ## UI scale, text size, appearance and clipboard
 
 An agent checks how the app handles bigger text, dark mode and copy and paste without
-touching the computer's settings:
+touching the computer's settings (and another display's DPI with `display_scale`, see
+"Window states"):
 
 ```sh
 mix gpui.inspect ui_scale                # {ui_scale, system}: the app's scale, following the system's?
@@ -951,7 +1045,8 @@ The directory holds:
 - `index.html` — a viewer to open in a browser, with no server and nothing fetched from
   the network: each step with its screenshots, arguments, result or error, logs and
   frames drawn, failed steps expanded, and the video beside them;
-- `flow.json` — the steps worth replaying (below).
+- `flow.json` — the steps worth replaying (below);
+- `coverage.json` — what the trace exercised and never touched (see "Coverage").
 
 `index.html` and `flow.json` are written when the trace stops, and also when the app or
 the endpoint goes away mid-trace. `GPUI.Inspector.Trace.write_report/1` writes them
@@ -1083,6 +1178,54 @@ Replay it with `run_flow` or `mix gpui.smoke`, and add `expect` steps for what s
 hold. From Elixir: `{:ok, recorder} = GPUI.Inspector.record_start(runtime, path: ...)`,
 `GPUI.Inspector.record_stop(recorder)`.
 
+### As an ExUnit test
+
+A flow can also become an ExUnit test, for an app that keeps its tests in ExUnit, as a
+browser test recorder's code generator writes a test file from a recording.
+`mix gpui.gen.flow_test` (in `gpui_dev`) writes one from any flow file (a recording, a
+trace's `flow.json`, a smoke flow):
+
+```sh
+mix gpui.gen.flow_test smoke/save_profile.json               # test/e2e/save_profile_test.exs
+mix gpui.gen.flow_test smoke/save_profile.json --app MyApp.App --module MyApp.ProfileTest
+GPUI_HEADLESS=1 mix test --only e2e test/e2e/save_profile_test.exs
+```
+
+```elixir
+# Generated from the GPUI flow smoke/save_profile.json.
+# Run it with the windows kept off the screen: GPUI_HEADLESS=1 mix test --only e2e
+defmodule MyApp.SaveProfileTest do
+  use ExUnit.Case, async: false
+
+  alias GPUI.Inspector
+
+  @moduletag :e2e
+
+  setup do
+    %{runtime: start_supervised!(MyApp.App)}
+  end
+
+  test "save profile", %{runtime: runtime} do
+    Inspector.fill(runtime, %{role: "textbox", name: "Display name"}, "Grace Hopper")
+    Inspector.click(runtime, "save")
+
+    assert %{pass: true} =
+             Inspector.expect(runtime, %{text: "Saved", exact: true}, visible: true)
+  end
+end
+```
+
+The test starts the app (`--app`, by default the project's only `GPUI.Application`;
+`--args` gives its mount argument as Elixir source) as a supervised runtime on the native
+display, and makes one `GPUI.Inspector` call per step, in order, with the same targets:
+an id, label or text as a string, a point as `{x, y}`, a selector as a map. Each
+`expect` is an `assert`, so a failing one reports what it expected and observed last
+at its line. An `eval` step's code is written into the test as it is, with `runtime`
+bound; steps that only look (`aria_snapshot`, `find`, ...) are kept as comments. An app
+that starts its own runtime when the project starts shouldn't do so in the test
+environment, or the test drives a second copy. From Elixir:
+`GPUI.Inspector.Flow.Codegen.to_exunit(flow, app: MyApp.App)`.
+
 ## Monkey testing and parallel runs
 
 `mix gpui.monkey [APP_DIR] --duration 5m --seed N` (in `gpui_dev`) launches the app
@@ -1097,6 +1240,59 @@ and the `flow.json` begins with their steps. `--exclude` keeps it away from dest
 buttons and from select options (it then never types or presses keys into that select),
 `--window` to one window, `--jobs N` runs N instances. `mix gpui.smoke --jobs N`
 replays flows on N headless instances at once, each with its own data directories.
+
+## Coverage: what testing never touched
+
+`coverage` says what a run exercised and what it didn't, so an agent can see which
+handlers, controls and screens its flows, monkey runs or exploring never reached:
+
+```sh
+mix gpui.inspect coverage start              # count from now ([NAME], --cover)
+mix gpui.inspect click save                  # ... drive the app ...
+mix gpui.inspect coverage                    # the report so far ([NAME], --out FILE)
+mix gpui.inspect coverage stop               # the report, and stop counting
+```
+
+From `start` on, every tree the app renders and every event its views handle is
+counted. The report, per window root view module (`views`):
+
+- `events`: each `phx-*` event the view's rendered templates bound (`bindings`, the
+  attribute without `phx-`; `command` for a window command), how many `elements` bind
+  it and how often it was `handled` (with its `types` and the `errors` its handler
+  raised);
+- `never_handled`: bound events nothing reached;
+- `never_acted`: elements with handlers none of whose events ran, each with its `tag`,
+  `label` or `text`, `events` and a `target` (`#id`) to act on;
+- `handled_unbound`: events handled that no rendered template bound (sent by code).
+
+`never_rendered` lists the app's view modules (`use GPUI.View`, from its OTP application
+and the loaded modules) that were never a window's root, `summary` counts it all and
+`summary_line` says it in one line:
+
+```text
+Coverage: 2/3 views rendered, 7/12 bound events handled, 15/20 elements with handlers
+acted on; never handled: delete, export (Editor); never rendered: Settings
+```
+
+Events are matched by name within a view, so elements that bind the same event count as
+acted on together. Bindings the layout fires itself (`phx-bounds-change`,
+`phx-viewport-change`, `phx-geometry-change`, `phx-range-geometry-change`, `phx-range`,
+`phx-hit-test`) are listed with `observer: true` and never count as untouched.
+
+`coverage start --cover` (`{"start": true, "cover": true}`) also runs the app's compiled
+modules under Erlang's `:cover` until the collection stops: `cover.modules` gives each
+module's executable `lines`, how many ran, the `uncovered_lines` and the
+`functions_never_called`, `cover.total` the sum. The instrumented modules run slower,
+only one collection at a time can use `:cover`, and modules defined in a script have no
+compiled file to cover. Collections are named (`start: NAME`, then `since: NAME` or
+`stop: NAME`), so one can count a whole session and another one step of it.
+
+Every trace writes its own `coverage.json` when it stops (`trace_start --cover` adds
+`:cover`), so `mix gpui.monkey`'s trace has one and prints its summary line.
+`mix gpui.smoke` collects over the whole run, merges what every instance (`--jobs`)
+saw into `ARTIFACTS/coverage.json` and prints the line after the flows (`--cover` too).
+From Elixir: `GPUI.Inspector.Coverage.start(runtime)`, `report(runtime)`,
+`stop(runtime)`.
 
 ## From Elixir
 

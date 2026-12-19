@@ -17,6 +17,10 @@
 //!   inspector's `file_chooser`), prompts render inside the window, minimize, zoom,
 //!   fullscreen, attention requests, the cursor and the system bell are left alone,
 //!   and the clipboard is the process's own;
+//! - the inspector's window states are simulated (`set_minimized`, `set_maximized`,
+//!   `set_fullscreen`): a minimized window is inactive and draws nothing until restored,
+//!   as a minimized window on screen; a maximized or fullscreen one takes its display's
+//!   visible or whole size and goes back to its size before when it leaves both;
 //! - nothing outside the app is opened or changed: URLs and files the app opens or
 //!   reveals are not handed to the system (the display records them for the
 //!   inspector's `opened`), system notifications are not posted, and the Dock menu,
@@ -71,6 +75,7 @@ pub(crate) fn note_input(window: WindowId, input: &PlatformInput) {
         PlatformInput::MouseMove(event) => (Some(event.position), Some(event.modifiers), None),
         PlatformInput::MouseExited(event) => (Some(event.position), Some(event.modifiers), None),
         PlatformInput::ScrollWheel(event) => (Some(event.position), Some(event.modifiers), None),
+        PlatformInput::Touch(event) => (Some(event.position), None, None),
         PlatformInput::FileDrop(
             gpui::FileDropEvent::Entered { position, .. }
             | gpui::FileDropEvent::Pending { position }
@@ -142,6 +147,105 @@ fn activate_later(executor: &ForegroundExecutor, id: WindowId) {
         .detach();
 }
 
+/// Makes `id` inactive on a later turn of the main loop, as the operating system reports
+/// a window it minimized losing key status.
+fn deactivate_later(executor: &ForegroundExecutor, id: WindowId) {
+    executor
+        .spawn(async move {
+            if let Some(window) = find(id).filter(|window| window.active.get()) {
+                window.set_active(false);
+            }
+        })
+        .detach();
+}
+
+/// The window states a headless window simulates.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct SimulatedState {
+    pub(crate) minimized: bool,
+    pub(crate) maximized: bool,
+    pub(crate) fullscreen: bool,
+}
+
+/// The simulated state of headless window `id`; `None` for a window that isn't one.
+pub(crate) fn state(id: WindowId) -> Option<SimulatedState> {
+    find(id).map(|window| window.state.get())
+}
+
+/// Minimizes or restores headless window `id`: a minimized window goes inactive and draws
+/// nothing (a frame asked for meanwhile is drawn when it is restored); a restored one
+/// becomes the active window again.
+pub(crate) fn set_minimized(id: WindowId, minimized: bool) -> Result<(), String> {
+    let window = find(id).ok_or("unknown_window")?;
+    let mut state = window.state.get();
+    if state.minimized == minimized {
+        return Ok(());
+    }
+    state.minimized = minimized;
+    window.state.set(state);
+    if minimized {
+        deactivate_later(&window.executor, id);
+    } else {
+        if window.frame_wanted.take() {
+            let _ = window.wake.unbounded_send(());
+        }
+        activate_later(&window.executor, id);
+    }
+    Ok(())
+}
+
+/// Maximizes or unmaximizes headless window `window`.
+pub(crate) fn set_maximized(
+    window: &mut gpui::Window,
+    cx: &gpui::App,
+    maximized: bool,
+) -> Result<(), String> {
+    change_size_state(window, cx, |state| state.maximized = maximized)
+}
+
+/// Makes headless window `window` fullscreen or not.
+pub(crate) fn set_fullscreen(
+    window: &mut gpui::Window,
+    cx: &gpui::App,
+    fullscreen: bool,
+) -> Result<(), String> {
+    change_size_state(window, cx, |state| state.fullscreen = fullscreen)
+}
+
+/// Changes the maximized or fullscreen state and resizes the window as it changes: to its
+/// display's whole size (fullscreen) or visible size (maximized), else back to the size it
+/// had before it left the normal state.
+fn change_size_state(
+    window: &mut gpui::Window,
+    cx: &gpui::App,
+    change: impl FnOnce(&mut SimulatedState),
+) -> Result<(), String> {
+    let shared = find(window.window_handle().window_id()).ok_or("unknown_window")?;
+    let before = shared.state.get();
+    let mut state = before;
+    change(&mut state);
+    if state == before {
+        return Ok(());
+    }
+    let normal = |state: SimulatedState| !state.maximized && !state.fullscreen;
+    if normal(before) {
+        shared.restore_size.set(Some(window.viewport_size()));
+    }
+    let display = window.display(cx);
+    let size = if state.fullscreen {
+        display.map(|display| display.bounds().size)
+    } else if state.maximized {
+        display.map(|display| display.visible_bounds().size)
+    } else {
+        shared.restore_size.take()
+    };
+    shared.state.set(state);
+    if let Some(size) = size {
+        window.resize(size);
+    }
+    Ok(())
+}
+
 /// What a headless window shares with the app-wide window list.
 struct WindowShared {
     handle: AnyWindowHandle,
@@ -150,9 +254,25 @@ struct WindowShared {
     mouse: Cell<Point<Pixels>>,
     modifiers: Cell<Modifiers>,
     capslock: Cell<Capslock>,
+    state: Cell<SimulatedState>,
+    /// The content size before the window was maximized or made fullscreen.
+    restore_size: Cell<Option<Size<Pixels>>>,
+    /// A frame was asked for while the window was minimized.
+    frame_wanted: Cell<bool>,
+    wake: mpsc::UnboundedSender<()>,
+    executor: ForegroundExecutor,
 }
 
 impl WindowShared {
+    /// Asks for a frame, unless the window is minimized: then once it is restored.
+    fn wake(&self) {
+        if self.state.get().minimized {
+            self.frame_wanted.set(true);
+        } else {
+            let _ = self.wake.unbounded_send(());
+        }
+    }
+
     fn set_active(&self, active: bool) {
         self.active.set(active);
         // Called without the borrow held: GPUI's callback may ask this window anything.
@@ -277,6 +397,9 @@ impl Platform for HeadlessPlatform {
             inner.scale_factor(),
         );
 
+        let executor = self.inner.foreground_executor();
+        let request_frame: FrameCallback = Rc::default();
+        let (wake, wakes) = mpsc::unbounded();
         let shared = Rc::new(WindowShared {
             handle,
             active: Cell::new(false),
@@ -284,12 +407,14 @@ impl Platform for HeadlessPlatform {
             mouse: Cell::new(Point::default()),
             modifiers: Cell::new(Modifiers::default()),
             capslock: Cell::new(Capslock::default()),
+            state: Cell::default(),
+            restore_size: Cell::default(),
+            frame_wanted: Cell::new(false),
+            wake,
+            executor: executor.clone(),
         });
         WINDOWS.with_borrow_mut(|windows| windows.push(shared.clone()));
 
-        let executor = self.inner.foreground_executor();
-        let request_frame: FrameCallback = Rc::default();
-        let (wake, wakes) = mpsc::unbounded();
         let frames = executor.spawn(request_frames(
             wakes,
             request_frame.clone(),
@@ -302,7 +427,6 @@ impl Platform for HeadlessPlatform {
             inner,
             shared,
             request_frame,
-            wake,
             executor,
             _frames: frames,
         }))
@@ -599,7 +723,6 @@ struct HeadlessWindow {
     inner: Box<dyn PlatformWindow>,
     shared: Rc<WindowShared>,
     request_frame: FrameCallback,
-    wake: mpsc::UnboundedSender<()>,
     executor: ForegroundExecutor,
     _frames: Task<()>,
 }
@@ -644,11 +767,26 @@ impl PlatformWindow for HeadlessWindow {
     }
 
     fn is_maximized(&self) -> bool {
-        self.inner.is_maximized()
+        self.shared.state.get().maximized
     }
 
+    /// The simulated state, with the bounds the window goes back to.
     fn window_bounds(&self) -> WindowBounds {
-        self.inner.window_bounds()
+        let state = self.shared.state.get();
+        let restore = || {
+            let mut bounds = self.inner.bounds();
+            if let Some(size) = self.shared.restore_size.get() {
+                bounds.size = size;
+            }
+            bounds
+        };
+        if state.fullscreen {
+            WindowBounds::Fullscreen(restore())
+        } else if state.maximized {
+            WindowBounds::Maximized(restore())
+        } else {
+            self.inner.window_bounds()
+        }
     }
 
     fn content_size(&self) -> Size<Pixels> {
@@ -750,14 +888,12 @@ impl PlatformWindow for HeadlessWindow {
     fn toggle_fullscreen(&self) {}
 
     fn is_fullscreen(&self) -> bool {
-        false
+        self.shared.state.get().fullscreen
     }
 
     fn frame_waker(&self) -> Option<Rc<dyn Fn()>> {
-        let wake = self.wake.clone();
-        Some(Rc::new(move || {
-            let _ = wake.unbounded_send(());
-        }))
+        let shared = self.shared.clone();
+        Some(Rc::new(move || shared.wake()))
     }
 
     fn on_request_frame(&self, callback: Box<dyn FnMut(RequestFrameOptions)>) {
@@ -805,7 +941,7 @@ impl PlatformWindow for HeadlessWindow {
     fn draw(&self, _scene: &Scene) {}
 
     fn schedule_frame(&self) {
-        let _ = self.wake.unbounded_send(());
+        self.shared.wake();
     }
 
     fn sprite_atlas(&self) -> Arc<dyn PlatformAtlas> {

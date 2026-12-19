@@ -27,6 +27,10 @@ defmodule Mix.Tasks.Gpui.Monkey do
   picks the same actions against the same screens, so `--seed` reproduces a run. The
   seed and the failing step are printed, with the commands that reproduce it (with the
   run's `--command`, `--env`, `--setup`, `--exclude` and `--window`).
+  The trace's `coverage.json` (`GPUI.Inspector.Coverage`) says what the run exercised
+  and what it never touched: per view, the `phx-*` events bound and those handled, the
+  elements with handlers never acted on and the views never rendered; its summary line
+  is printed with the run's.
 
   ## Options
 
@@ -54,6 +58,8 @@ defmodule Mix.Tasks.Gpui.Monkey do
       `--timeout MS` (to start, default 120000), `--step-timeout MS` (a step not answered
       in this long is hung, default 15000)
     * `--screenshots` — screenshots before and after each step in the trace (slower)
+    * `--cover` — also run the app's compiled modules under Erlang's `:cover` for the
+      coverage report (slower)
     * `--out DIR` — where the trace and flow go
 
   ## Exit status
@@ -80,7 +86,8 @@ defmodule Mix.Tasks.Gpui.Monkey do
     timeout: :integer,
     step_timeout: :integer,
     screenshots: :boolean,
-    out: :string
+    out: :string,
+    cover: :boolean
   ]
 
   @no_effect "no effect: nothing handled"
@@ -247,7 +254,8 @@ defmodule Mix.Tasks.Gpui.Monkey do
     trace_args = %{
       "path" => Path.join(result.dir, "trace"),
       "name" => "monkey seed #{result.seed}",
-      "screenshots" => run.opts[:screenshots] == true
+      "screenshots" => run.opts[:screenshots] == true,
+      "cover" => run.opts[:cover] == true
     }
 
     {:ok, _} = Client.request(ep, "trace_start", trace_args, timeout)
@@ -403,6 +411,10 @@ defmodule Mix.Tasks.Gpui.Monkey do
       )
 
       if result.trace, do: info("#{result.tag}  trace: #{result.trace}")
+
+      if line = GPUI.DevServer.Coverage.line(Path.join([result.dir, "trace", "coverage.json"])),
+        do: info("#{result.tag}  #{line}")
+
       if result.flow, do: info("#{result.tag}  flow:  #{result.flow}")
     end
 

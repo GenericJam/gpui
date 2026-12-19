@@ -31,6 +31,7 @@ defmodule GPUI.Codegen.Native.Event.ContractTest do
              :WindowFocus,
              :WindowClosed,
              :WindowAppearance,
+             :WindowState,
              :VirtualRange,
              :FileDialog,
              :MissingResource

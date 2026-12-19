@@ -12,10 +12,14 @@ look at them, and read what the app printed — without anyone clicking around.
   `select_option`, `drag`, `drop_files` (files dragged in from outside the app, as from
   the file manager), `press`, `compose` (an input method's composition: marked text,
   commit, cancel, dead keys), `scroll` and `pinch` (trackpad panning and zooming,
-  `UI.pan_zoom`), `scroll_to`, `expect`, `wait_for`, `menu`,
+  `UI.pan_zoom`), `swipe`, `long_press` and `touch` (trackpad swipes, press and hold, a
+  finger on a touch screen), `minimize`, `restore`, `maximize`, `fullscreen` and
+  `move_window` (the window's state, onto another display too), `scroll_to`, `expect`,
+  `wait_for`, `menu`,
   `file_chooser`, `opened` (what the app opened with the system; a headless app opens
   nothing on the screen), `screenshot` (returned as an image), `clock` (pause, advance or
   finish animations), `ui_scale`, `text_scale` (bigger system text, simulated),
+  `display_scale` (another display's DPI, simulated),
   `appearance` (light or dark, simulated), `clipboard`, `a11y_audit` (accessibility
   findings with their fix: names,
   labels, roles, states, keyboard reach, contrast), `tab_order` (the Tab and Shift+Tab
@@ -268,6 +272,12 @@ name, else its text. Stop with Enter, Ctrl-C or by closing the app; the flow is 
 as it grows, and an app it launched stops with it. Agents have the same as the
 `record_start` / `record_stop` tools (see "Recording a person's session" in the
 inspector guide). Recording needs a visible window: a headless app gets no real input.
+
+For an app whose tests are ExUnit, `mix gpui.gen.flow_test smoke/save_profile.json`
+writes the flow as an ExUnit test (`test/e2e/save_profile_test.exs`) that starts the app
+and drives the same steps through `GPUI.Inspector`, each `expect` an assertion; run it
+with `GPUI_HEADLESS=1 mix test --only e2e`. See "As an ExUnit test" in the inspector
+guide.
 
 ## Monkey testing: `mix gpui.monkey`
 

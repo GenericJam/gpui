@@ -173,9 +173,11 @@ defmodule GPUI.MixProject do
           GPUI.Inspector.Log,
           GPUI.Inspector.Trace,
           GPUI.Inspector.Flow,
+          GPUI.Inspector.Flow.Codegen,
           GPUI.Inspector.Screenshot,
           GPUI.Inspector.PNG,
           GPUI.Inspector.Perf,
+          GPUI.Inspector.Coverage,
           Mix.Tasks.Gpui.Inspect
         ]
       ]
@@ -257,9 +259,11 @@ defmodule GPUI.MixProject do
       GPUI.Inspector.Log,
       GPUI.Inspector.Trace,
       GPUI.Inspector.Flow,
+      GPUI.Inspector.Flow.Codegen,
       GPUI.Inspector.Screenshot,
       GPUI.Inspector.PNG,
       GPUI.Inspector.Perf,
+      GPUI.Inspector.Coverage,
       GPUI.Inspector.A11y,
       GPUI.Inspector.Announcements,
       GPUI.Inspector.Recorder,

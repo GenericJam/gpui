@@ -94,6 +94,41 @@ pub(crate) fn encode_window_appearance_event<'a>(
     )
 }
 
+/// `%{type: :window_state, window_id:, value: %{minimized:, maximized:, fullscreen:,
+/// display:, scale:}}`: the window's state after the window system changed it.
+#[cfg(feature = "real-gpui")]
+pub(crate) fn encode_window_state_event<'a>(
+    env: Env<'a>,
+    window_id: u64,
+    minimized: Option<bool>,
+    maximized: bool,
+    fullscreen: bool,
+    display: Option<u64>,
+    scale: f64,
+) -> NifResult<Term<'a>> {
+    let value = encode_event_map(
+        env,
+        vec![
+            (Atom::from_str(env, "minimized")?, minimized.encode(env)),
+            (Atom::from_str(env, "maximized")?, maximized.encode(env)),
+            (Atom::from_str(env, "fullscreen")?, fullscreen.encode(env)),
+            (Atom::from_str(env, "display")?, display.encode(env)),
+            (Atom::from_str(env, "scale")?, scale.encode(env)),
+        ],
+    )?;
+    encode_event_map(
+        env,
+        vec![
+            (
+                atoms::type_atom(),
+                Atom::from_str(env, "window_state")?.to_term(env),
+            ),
+            (atoms::window_id(), window_id.encode(env)),
+            (atoms::value(), value),
+        ],
+    )
+}
+
 pub(crate) fn push_event(runtime: &SharedRuntime, event: NativeEvent) -> NifResult<()> {
     push_event_sequenced(runtime, event).map(|_sequence| ())
 }

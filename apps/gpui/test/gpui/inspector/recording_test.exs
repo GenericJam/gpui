@@ -41,11 +41,60 @@ defmodule GPUI.Inspector.RecordingTest do
 
   @email %{target: "email", editable: true, value: ""}
 
+  # Observations arriving `ms` apart, from 1000.
+  defp timed(observations, ms) do
+    observations
+    |> Enum.with_index()
+    |> Enum.map(fn {observation, index} -> Map.put(observation, :time_ms, 1000 + index * ms) end)
+  end
+
+  defp finger(phase, point, target \\ "list"),
+    do: %{kind: :touch, phase: phase, point: point, target: target, position: [5, 5]}
+
   describe "pointer input" do
     test "a press and release in place is a click on its target" do
       assert record(press("save", {10, 10})) == [
                %{"cmd" => "click", "args" => %{"target" => "save"}}
              ]
+    end
+
+    test "a left press held half a second or more is a long press held that long" do
+      assert record(timed(press("pad", {10, 10}), 750)) == [
+               %{"cmd" => "long_press", "args" => %{"target" => "pad", "duration" => 750}}
+             ]
+
+      # Quicker, modified or not the left button: a click.
+      assert [%{"cmd" => "click"}] = record(timed(press("pad", {10, 10}), 200))
+      assert [%{"cmd" => "click"}] = record(timed(press("pad", {10, 10}, button: "right"), 750))
+
+      assert [%{"cmd" => "click"}] =
+               record(timed(press("pad", {10, 10}, modifiers: ["shift"]), 750))
+    end
+
+    test "a finger is a touch: a tap, a held tap, or a pan by how far it went" do
+      assert record(timed([finger("start", {10, 10}), finger("end", {11, 10})], 80)) == [
+               %{"cmd" => "touch", "args" => %{"target" => "list"}}
+             ]
+
+      assert record(timed([finger("start", {10, 10}), finger("end", {10, 10})], 600)) == [
+               %{"cmd" => "touch", "args" => %{"target" => "list", "hold" => 600}}
+             ]
+
+      pan = [finger("start", {10, 100}), finger("move", {10, 60}), finger("end", {10, 10})]
+
+      assert record(timed(pan, 30)) == [
+               %{
+                 "cmd" => "touch",
+                 "args" => %{
+                   "target" => %{"test_id" => "list", "position" => [5, 5]},
+                   "by" => [0, -90]
+                 }
+               }
+             ]
+
+      # A cancelled touch, and the end of one that began before the recording, are no step.
+      assert record([finger("start", {10, 10}), finger("cancel", {10, 10})]) == []
+      assert record([finger("move", {10, 10}), finger("end", {10, 10})]) == []
     end
 
     test "right clicks and held modifiers are kept, the primary modifier portably" do

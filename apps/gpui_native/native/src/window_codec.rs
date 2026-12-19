@@ -19,3 +19,7 @@ pub(crate) fn lifecycle_blur() -> Lifecycle {
 pub(crate) fn lifecycle_appearance() -> Lifecycle {
     Lifecycle::Appearance
 }
+
+pub(crate) fn lifecycle_state() -> Lifecycle {
+    Lifecycle::State
+}

@@ -11,7 +11,7 @@ defmodule GPUI.View do
 
   alias GPUI.Element
 
-  @type window_event :: :close_request | :focus | :blur | :appearance
+  @type window_event :: :close_request | :focus | :blur | :appearance | :state
 
   @type callback_result ::
           {:noreply, map()}

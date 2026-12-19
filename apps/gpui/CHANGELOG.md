@@ -26,6 +26,28 @@
   is stopped and fails the flow at it, saying how long it had (a traced flow records it
   as that failed step); a step whose own `timeout` is longer gets that plus 5 s. No
   limit without it. (#65)
+- `GPUI.Inspector.Coverage` and the inspector's `coverage` command: the `phx-*` events
+  each rendered view bound against those it handled, elements with handlers never acted
+  on and view modules never rendered, since a named start, with optional Erlang `:cover`
+  line coverage of the app's modules. Traces write it to `coverage.json`; `mix
+  gpui.inspect coverage start|stop [NAME] [--cover] [--out FILE]`. (#61)
+- `GPUI.Inspector.minimize/2`, `restore/2`, `maximize/2`, `unmaximize/2`,
+  `fullscreen/3` and `move_window/3` (and on the endpoint, `mix gpui.inspect`): the
+  window's state changed through the platform window, waiting until the window system
+  reports it and the window stopped moving, returning `minimized`, `maximized`,
+  `fullscreen`, `display`, `scale`, `screen` and `size`. `move_window` takes screen
+  points, or with `display:` a point from that display's corner or none to centre the
+  window on it. `windows/1` reports each window's `minimized` (`nil` on Wayland),
+  `maximized`, `fullscreen` and `display`; `displays/1` lists the displays (`id`,
+  `bounds`, `visible`, `primary`). `display_scale/3` simulates the displays' scale factor
+  as the platform reports one (`:system` ends it) and reads it. Views exporting
+  `handle_window_event/3` hear `:state` with `%{minimized:, maximized:, fullscreen:,
+  display:, scale:}` when it changes (`GPUI.Event` type `:window_state`). (#57)
+- `GPUI.Inspector.swipe/4` (a two-finger trackpad swipe: a scroll gesture the content
+  follows), `long_press/3` (press, hold `:duration` ms, release; `touch: true` with a
+  finger) and `touch/3` (a finger on a touch screen: a tap, or with `by:` a pan), on the
+  endpoint and `mix gpui.inspect` too. The recorder writes a left press held still for
+  500 ms or more as `long_press` and touches as `touch` steps. (#58)
 
 ### Changed
 

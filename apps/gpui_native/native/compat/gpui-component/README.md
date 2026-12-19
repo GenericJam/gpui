@@ -56,6 +56,10 @@ Changes from upstream (each marked `// GPUI-ELIXIR PATCH:`):
   Upstream converted it against the whole document and added the replaced range's end
   to its end, so composing `に` after `ab` with the caret at its end put the caret at
   byte 3, inside `に`. Unit-tested in `gpui_nif` (`src/element/component/form.rs`).
+- `src/sidebar/mod.rs`: `Sidebar::list_state` takes the state of the list the groups are
+  drawn in from the caller, so `gpui_nif` can scroll a group into view and record the
+  sidebar's scroll position for the inspector; `Sidebar::underlay` draws an element first
+  inside the sidebar, where `gpui_nif` records it.
 - `Cargo.toml`: workspace inheritance replaced by the values the gpui-component workspace
   gave (`edition`, `[workspace.lints]`, dependency versions and features; its sibling
   crates as `git = "https://github.com/longbridge/gpui-component"` at the pinned `rev`,

@@ -128,6 +128,19 @@ mix ci
   {"target": ..., "factor": 2}` (aim at `[x, y]` to zoom around it), `scroll` to pan,
   `scroll` with `"modifiers": ["primary"]` for Ctrl/Cmd + wheel, `dblclick` to toggle
   fitted/actual size. `find` reports its view as `pan_zoom` and its zoom as `value`.
+- Drive gestures as the platform delivers them, not by asking a person: `swipe
+  {"target": ..., "direction": "up"}` (two fingers on a trackpad; the content follows
+  them), `long_press {"target": ..., "duration": 800}` (press, hold, release) and `touch
+  {"target": ...}` (a finger tap, a click; with `"by": [0, -200]` a pan). GPUI has no
+  rotate event and no touch long press; say so rather than faking one.
+- Test window states with the inspector: `minimize` / `restore`, `maximize` /
+  `unmaximize`, `fullscreen` (`{"exit": true}` leaves), `move_window {"x", "y"}` or
+  `{"display": ID}` (ids from `displays`); each waits for the window system and returns
+  the state `windows` also reports (`minimized`, `maximized`, `fullscreen`, `display`),
+  and views hear `handle_window_event(:state, ...)`. `display_scale 2` acts as moving the
+  windows to a 200 % display (the OS setting is never touched; `display_scale system`
+  ends it). Headless windows simulate the states; on Linux X11 they need a window manager,
+  and Wayland can't report minimized or move windows.
 - Scroll a `<scroll>` with `scroll {"target": ..., "dy": 300}`: it fails if the area
   could move that way and didn't, and its `scrolled` gives the new `offset` and `max`. `find`
   reports a scroll area's `scroll` (`offset`, `max`, the scrollbar `thumb` to `drag`);
@@ -165,6 +178,9 @@ mix ci
   describing it: `mix gpui.record --out smoke/<name>.json` (visible window; or
   `record_start` / `record_stop` on a running app) writes their clicks and typing as a
   flow with `#id` targets; add the `expect` steps and keep it.
+- To see what testing never touched, read the coverage summary `mix gpui.smoke` and
+  `mix gpui.monkey` print (and their `coverage.json`), or `coverage start` / `coverage`
+  while exploring: handlers never reached, elements never acted on, views never rendered.
 - After a UI change, `mix gpui.monkey APP_DIR --duration 2m` throws random input at the
   app headless and stops at the first logged error, crash, dead process or hung
   command, printing the seed and failing step and writing a trace and a `flow.json`

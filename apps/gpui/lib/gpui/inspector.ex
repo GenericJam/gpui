@@ -134,7 +134,9 @@ defmodule GPUI.Inspector do
   `size`) and, from the display, `platform`, its `screen` bounds (points, the frame
   around the content included where the platform reports it; where the window is now,
   also after GPUI moved it, on X11 its content's top-left corner as `xwininfo` gives
-  it), `scale` and whether it is `focused`; and what the operating system knows it by:
+  it), `scale` and whether it is `focused`; its state: `minimized` (`nil` on Wayland,
+  which doesn't tell an app), `maximized`, `fullscreen` and the `display` it is on (an id
+  of `displays/1`); and what the operating system knows it by:
   `handle` (the native window handle in hex: `HWND`, X11 window, Wayland surface,
   `NSView`), the process's `pid`, `dpi` (Windows: the window's; elsewhere 96 × `scale`),
   `icon` (`set`: whether it shows the application icon, the Dock on macOS; `sizes`: the
@@ -158,10 +160,28 @@ defmodule GPUI.Inspector do
             scale: info.scale,
             focused: info.focused
           })
+          |> Map.merge(Map.take(info, [:minimized, :maximized, :fullscreen, :display]))
 
         _unsupported ->
           base
       end
+    end
+  end
+
+  @doc """
+  The displays the app's windows can be on, the primary one first: each `id` (a window's
+  `display` in `windows/1`, and what `move_window/3` takes), its `bounds` `[x, y, width,
+  height]` in the screen points `windows/1` places windows in, the `visible` part of
+  them (without the menu bar, dock, taskbar or panels) and whether it is `primary`. `[]`
+  on a display without native windows.
+  """
+  @spec displays(GenServer.server()) :: [map()]
+  def displays(runtime) do
+    with [%{id: id} | _] <- snapshot!(runtime).windows,
+         {:ok, %{displays: displays}} <- Runtime.inspect_window(runtime, id) do
+      displays
+    else
+      _none -> []
     end
   end
 
@@ -181,7 +201,8 @@ defmodule GPUI.Inspector do
   `checked`, `selected`, `value`, `focused`, `editable` (each when it applies), and state
   styles: `states` and `interaction` (see "Elements and their state"). A scrollable area
   (a `<scroll>`, or a list that draws only the items in view, such as
-  `GPUI.UI.virtual_collection/1`) has `scroll`: its `offset` (how far its content is
+  `GPUI.UI.virtual_collection/1` or a `GPUI.UI.sidebar/1`'s groups, whose bounds are
+  those of the list below its header) has `scroll`: its `offset` (how far its content is
   scrolled) and `max` (how far it can be), `[x, y]` in points, and its scrollbar's
   `thumb` `[x, y, width, height]` while one is drawn (drag it to scroll).
   """
@@ -1125,8 +1146,8 @@ defmodule GPUI.Inspector do
   wheel zooms a pan/zoom viewport (`GPUI.UI.pan_zoom/1`) around the pointer, in for a
   negative `dy`, as Ctrl or Cmd with the wheel does; without, it pans it.
 
-  Over a scrollable area (a `<scroll>` or a virtual list; see the `scroll` of `layout/2`'s
-  elements) it
+  Over a scrollable area (a `<scroll>`, a virtual list or a sidebar; see the `scroll` of
+  `layout/2`'s elements) it
   checks where the wheel took it: `scrolled` gives its `target`, `offset`, `max` and how
   far it `moved` (`[0, 0]` when it was already at that end). It raises when the area
   could scroll that way but its offset didn't follow: it didn't move, or not by
@@ -1134,9 +1155,19 @@ defmodule GPUI.Inspector do
   """
   @spec scroll(GenServer.server(), target(), {number(), number()}, keyword()) :: map()
   def scroll(runtime, target, {dx, dy}, opts \\ []) do
+    modifiers = Keyword.get(opts, :modifiers, [])
+
+    wheel(runtime, target, {dx, dy}, opts, %{}, fn window_id, point ->
+      input!(runtime, window_id, :move, point)
+      input!(runtime, window_id, :scroll, point, delta_x: -dx, delta_y: -dy, modifiers: modifiers)
+    end)
+  end
+
+  # Scrolls what is under `target` by `{dx, dy}` (positive `dy` scrolls down) through
+  # `send`, and checks where it took the scroll areas there (`scrolled!`).
+  defp wheel(runtime, target, {dx, dy}, opts, result, send) do
     window_id = window_id(runtime, opts)
     {_element, point, model} = locate!(runtime, window_id, target, [], opts)
-    modifiers = Keyword.get(opts, :modifiers, [])
 
     # The areas the wheel reaches, innermost first: a pan/zoom viewport takes it first.
     areas =
@@ -1146,22 +1177,139 @@ defmodule GPUI.Inspector do
       |> Enum.filter(& &1[:scroll])
 
     result =
-      act(runtime, window_id, %{point: Tuple.to_list(point)}, fn ->
-        input!(runtime, window_id, :move, point)
-
-        input!(runtime, window_id, :scroll, point,
-          delta_x: -dx,
-          delta_y: -dy,
-          modifiers: modifiers
-        )
+      act(runtime, window_id, Map.put(result, :point, Tuple.to_list(point)), fn ->
+        send.(window_id, point)
       end)
 
-    if areas == [] do
+    if areas == [] or {dx, dy} == {0, 0} do
       result
     else
       now = Map.new(model(runtime, window_id).elements, &{&1.index, &1})
       Map.put(result, :scrolled, scrolled!(areas, now, {dx, dy}))
     end
+  end
+
+  @doc """
+  Swipes two fingers across a trackpad over `target`, as the platforms report the gesture:
+  a scroll that starts, moves in `:steps` steps (default 5, a frame apart) and ends, the
+  content following the fingers (natural scrolling). `direction` is where the fingers go:
+  `:left` pages a sideways scroll area or carousel to the right (as `scroll` with a
+  positive `dx`), `:up` scrolls down. `:distance` is how far, in points (default 200).
+  A `<scroll>` or `GPUI.UI.pan_zoom/1` follows it as it follows a wheel; returns what
+  `scroll/4` does.
+
+  A swipe that pages between documents (back and forward) isn't a scroll: macOS reports
+  it (three fingers, or one on a Magic Mouse) as a press of a navigation mouse button,
+  which templates have no handler for.
+  """
+  @spec swipe(GenServer.server(), target(), :left | :right | :up | :down, keyword()) :: map()
+  def swipe(runtime, target, direction, opts \\ []) do
+    distance = Keyword.get(opts, :distance, 200)
+    steps = max(Keyword.get(opts, :steps, 5), 1)
+    {dx, dy} = swipe_scroll!(direction, distance)
+    step = [delta_x: -dx / steps, delta_y: -dy / steps]
+
+    wheel(runtime, target, {dx, dy}, opts, %{direction: direction}, fn window_id, point ->
+      input!(runtime, window_id, :move, point)
+      input!(runtime, window_id, :scroll, point, key: "start")
+
+      for _step <- 1..steps do
+        input!(runtime, window_id, :scroll, point, [key: "move"] ++ step)
+        settle_frame(runtime, window_id, 16)
+      end
+
+      input!(runtime, window_id, :scroll, point, key: "end")
+    end)
+  end
+
+  # The scroll a swipe of the fingers `direction` makes: the content goes with them.
+  defp swipe_scroll!(direction, distance)
+       when direction in [:left, :right, :up, :down] and is_number(distance) and distance > 0 do
+    case direction do
+      :left -> {distance, 0}
+      :right -> {-distance, 0}
+      :up -> {0, distance}
+      :down -> {0, -distance}
+    end
+  end
+
+  defp swipe_scroll!(direction, distance),
+    do:
+      raise(
+        ArgumentError,
+        "swipe needs a direction (:left, :right, :up or :down) and a distance above 0, got: " <>
+          "#{inspect(direction)}, #{inspect(distance)}"
+      )
+
+  @doc """
+  Presses `target` and holds it for `:duration` milliseconds (default 800) before letting
+  go, as a person's long press (press and hold) does: the app gets the press, then the
+  release after the hold, so a `phx-pointer` container hears `:down` and, `:duration`
+  later, `:up`, and a click lands on the release. With `touch: true` it is a finger held
+  on a touch screen instead; GPUI recognizes taps and pans from touches but not long
+  presses, so the app gets that as a tap (a click) when the finger lifts.
+
+  Returns the result of an action with `held_ms`.
+  """
+  @spec long_press(GenServer.server(), target(), keyword()) :: map()
+  def long_press(runtime, target, opts \\ []) do
+    duration = Keyword.get(opts, :duration, 800)
+
+    unless is_integer(duration) and duration >= 0,
+      do: raise(ArgumentError, "long_press needs a duration in ms, got: #{inspect(duration)}")
+
+    window_id = window_id(runtime, opts)
+    {element, point, model} = locate!(runtime, window_id, target, @pointer_checks, opts)
+    result = Map.put(aimed(element, point, model), :held_ms, duration)
+
+    act(runtime, window_id, result, fn ->
+      if Keyword.get(opts, :touch, false) do
+        input!(runtime, window_id, :touch, point, key: "start", clicks: 1)
+        Process.sleep(duration)
+        input!(runtime, window_id, :touch, point, key: "end", clicks: 1)
+      else
+        input!(runtime, window_id, :move, point)
+        input!(runtime, window_id, :down, point, button: "left")
+        Process.sleep(duration)
+        input!(runtime, window_id, :up, point, button: "left")
+      end
+    end)
+  end
+
+  @doc """
+  Touches `target` with a finger on a touch screen, as the platform reports touches; GPUI
+  makes a tap of a touch that stays put (a click on `target`) and a pan of one that moves
+  (a scroll of what is under where it started, the content following the finger). `by:
+  {dx, dy}` moves the finger that many points in `:steps` steps (default 10, a frame
+  apart) before it lifts, once it stopped (so the pan doesn't fling); `hold:` keeps it
+  down that many milliseconds first. A finger moving up (`by: {0, -200}`) scrolls down.
+
+  Returns the result of an action and, after a pan over a scrollable area, `scrolled` as
+  `scroll/4` does.
+  """
+  @spec touch(GenServer.server(), target(), keyword()) :: map()
+  def touch(runtime, target, opts \\ []) do
+    {dx, dy} = Keyword.get(opts, :by, {0, 0})
+    steps = max(Keyword.get(opts, :steps, 10), 1)
+    hold = Keyword.get(opts, :hold, 0)
+
+    wheel(runtime, target, {-dx, -dy}, opts, %{}, fn window_id, {x, y} = point ->
+      input!(runtime, window_id, :touch, point, key: "start", clicks: 1)
+      if hold > 0, do: Process.sleep(hold)
+
+      if {dx, dy} != {0, 0} do
+        for step <- 1..steps do
+          at = {x + dx * step / steps, y + dy * step / steps}
+          input!(runtime, window_id, :touch, at, key: "move", clicks: 1)
+          settle_frame(runtime, window_id, 16)
+        end
+
+        # Lifted once it stopped: GPUI flings a pan the finger leaves moving.
+        Process.sleep(60)
+      end
+
+      input!(runtime, window_id, :touch, {x + dx, y + dy}, key: "end", clicks: 1)
+    end)
   end
 
   # Where the wheel took the areas under the pointer: the innermost one that moved must be
@@ -1297,8 +1445,8 @@ defmodule GPUI.Inspector do
   Scrolls the scrollable areas holding `target` until it is in view; returns its bounds,
   whether it is `visible` and, inside a scrollable area that reports it, `scrolled`: that
   area's `target`, `offset` and `max`. A target in an item a virtual list doesn't draw
-  (far out of view, so not in the layout) is reached too: the list scrolls to that item
-  first.
+  (far out of view, so not in the layout), or in a sidebar's group it doesn't draw, is
+  reached too: the list scrolls to that item first.
   """
   @spec scroll_to(GenServer.server(), target(), keyword()) :: map()
   def scroll_to(runtime, target, opts \\ []) do
@@ -2009,6 +2157,228 @@ defmodule GPUI.Inspector do
       System.monotonic_time(:millisecond) >= deadline -> false
       true -> Process.sleep(50) && await_closed(runtime, window_id, deadline)
     end
+  end
+
+  ## The window's state
+
+  @doc """
+  Minimizes the window, as its minimize button does (macOS: into the Dock; Windows: to
+  the taskbar; Linux: the window manager iconifies it). Returns once the window system
+  reports it minimized (within `:timeout`, default 5000 ms) with the window's state
+  (`minimized`, `maximized`, `fullscreen`, `display`, `scale`, `screen`) and the events
+  the app handled. A minimized window draws nothing: reading its layout fails saying so
+  until `restore/2`. Headless the state is simulated: the window goes inactive and stops
+  drawing. Wayland doesn't tell an app its window is minimized: there it returns at once
+  with `minimized: nil`; X11 needs a window manager.
+  """
+  @spec minimize(GenServer.server(), keyword()) :: map()
+  def minimize(runtime, opts \\ []),
+    do: change_window_state(runtime, :minimize, "minimize", &(&1.minimized != false), opts)
+
+  @doc """
+  Restores a minimized window, as clicking it in the Dock or taskbar does; it comes back
+  as it was (maximized or fullscreen too) and active. Wayland has no request for it:
+  the compositor restores the window only if it honours the app's activation request.
+  As `minimize/2`.
+  """
+  @spec restore(GenServer.server(), keyword()) :: map()
+  def restore(runtime, opts \\ []),
+    do: change_window_state(runtime, :restore, "restore", &(&1.minimized != true), opts)
+
+  @doc """
+  Maximizes the window, as its maximize (macOS: zoom) button does: it fills its display's
+  visible area. Headless it takes that size. As `minimize/2`.
+  """
+  @spec maximize(GenServer.server(), keyword()) :: map()
+  def maximize(runtime, opts \\ []),
+    do: change_window_state(runtime, :maximize, "maximize", & &1.maximized, opts)
+
+  @doc "Gives a maximized window its size before back. As `minimize/2`."
+  @spec unmaximize(GenServer.server(), keyword()) :: map()
+  def unmaximize(runtime, opts \\ []),
+    do: change_window_state(runtime, :unmaximize, "unmaximize", &(not &1.maximized), opts)
+
+  @doc """
+  Makes the window fullscreen (`true`, macOS: in a Space of its own) or leaves fullscreen
+  (`false`), as the platform's fullscreen control does. Headless it takes its display's
+  whole size. As `minimize/2`; macOS's transition takes about a second.
+  """
+  @spec fullscreen(GenServer.server(), boolean(), keyword()) :: map()
+  def fullscreen(runtime, on \\ true, opts \\ []) when is_boolean(on) do
+    {kind, what} =
+      if on, do: {:fullscreen, "fullscreen"}, else: {:exit_fullscreen, "exit_fullscreen"}
+
+    change_window_state(runtime, kind, what, &(&1.fullscreen == on), opts)
+  end
+
+  @doc """
+  Moves the window, as dragging its title bar does: its top-left corner (its frame's,
+  where the platform reports one; see `windows/1`'s `screen`) to `{x, y}` screen points.
+  With `display:` (an id of `displays/1`) `{x, y}` is from that display's top-left
+  corner, and without `{x, y}` the window is centred in its visible area: that moves the
+  window to another display. A window moved onto a display of another scale takes that
+  scale. Wayland compositors don't let an app move its windows: it fails there. As
+  `minimize/2`.
+  """
+  @spec move_window(GenServer.server(), {number(), number()} | nil, keyword()) :: map()
+  def move_window(runtime, to \\ nil, opts \\ []) do
+    window_id = window_id(runtime, opts)
+    info = window_info!(runtime, window_id)
+    {x, y} = destination!(info, to, Keyword.get(opts, :display))
+    reached? = &(abs(&1.x - x) <= 2 and abs(&1.y - y) <= 2)
+    change_window_state(runtime, :place, "move_window", reached?, opts, {x, y})
+  end
+
+  defp destination!(_info, {x, y}, nil) when is_number(x) and is_number(y), do: {x, y}
+
+  defp destination!(info, to, display_id) when not is_nil(display_id) do
+    display =
+      Enum.find(info.displays, &(&1.id == display_id)) ||
+        raise ArgumentError,
+              "no display #{inspect(display_id)}; displays: " <>
+                Enum.map_join(info.displays, ", ", &inspect(&1.id))
+
+    case {to, display} do
+      {{x, y}, %{bounds: [left, top | _]}} when is_number(x) and is_number(y) ->
+        {left + x, top + y}
+
+      {nil, %{visible: [left, top, width, height]}} ->
+        {left + max(width - info.width, 0) / 2, top + max(height - info.height, 0) / 2}
+
+      _invalid ->
+        raise ArgumentError, "move_window needs {x, y} points, got: #{inspect(to)}"
+    end
+  end
+
+  defp destination!(_info, to, nil),
+    do:
+      raise(
+        ArgumentError,
+        "move_window needs {x, y} screen points or a display, got: #{inspect(to)}"
+      )
+
+  @doc """
+  The scale factor of the displays as the app sees them (`1.0` at 96 DPI, `2.0` on a Retina
+  or 200 % display). Without `scale`, reads it (the window's, `:window`). A positive
+  number simulates every display changing to it, as moving the windows to a display of
+  that DPI does: the platform reports the new scale to each window (macOS: its backing
+  scale changes; Windows: it gets `WM_DPICHANGED`; Linux: gpui_linux's windows take it),
+  which lays out, rasterises and draws at it while keeping its size in points, and views
+  hearing their window's state (`handle_window_event(:state, ...)`) hear the new `scale`.
+  Screenshots come out at it. `:system` ends the simulation. The operating system's
+  setting is never touched, and the simulation is the native application's, so every
+  window in it takes it. On Wayland only a compositor with fractional scaling lets a
+  window draw at a simulated scale. Returns `%{scale:, dpi:, simulated:}` once the
+  windows have drawn at it.
+  """
+  @spec display_scale(GenServer.server(), number() | :system | nil, keyword()) :: %{
+          scale: float(),
+          dpi: non_neg_integer(),
+          simulated: boolean()
+        }
+  def display_scale(runtime, scale \\ nil, opts \\ [])
+
+  def display_scale(runtime, nil, opts),
+    do: runtime |> window_info!(window_id(runtime, opts)) |> scale_status()
+
+  def display_scale(runtime, :system, opts), do: set_display_scale(runtime, :system, 0, opts)
+
+  def display_scale(runtime, scale, opts) when is_number(scale) and scale > 0,
+    do: set_display_scale(runtime, scale, scale, opts)
+
+  def display_scale(_runtime, scale, _opts),
+    do:
+      raise(
+        ArgumentError,
+        "display_scale must be a positive number or :system, got: #{inspect(scale)}"
+      )
+
+  # `input` is what the display is sent: the scale, or 0 to end the simulation.
+  defp set_display_scale(runtime, scale, input, opts) do
+    window_id = window_id(runtime, opts)
+    input!(runtime, window_id, :display_scale, {input, 0})
+    deadline = System.monotonic_time(:millisecond) + Keyword.get(opts, :timeout, 5_000)
+
+    for %{id: id} <- Runtime.windows(runtime) do
+      if is_number(scale),
+        do: await_window_state!(runtime, id, "display_scale", &(&1.scale == scale), deadline)
+
+      settle(runtime, window: id)
+    end
+
+    runtime |> window_info!(window_id) |> scale_status()
+  end
+
+  defp scale_status(info),
+    do: %{scale: info.scale, dpi: info.dpi, simulated: info.scale_simulated}
+
+  # Asks the window system for a change of the window's state and waits until it reports
+  # the state `reached?` holds for and the window stopped moving: the platforms make most
+  # changes on a later turn of their loop and animate some (minimizing, maximizing,
+  # fullscreen), and macOS ignores a fullscreen change while one is under way.
+  defp change_window_state(runtime, kind, what, reached?, opts, point \\ {0, 0}) do
+    window_id = window_id(runtime, opts)
+    collector = start_collector(runtime)
+
+    try do
+      input!(runtime, window_id, kind, point)
+      deadline = System.monotonic_time(:millisecond) + Keyword.get(opts, :timeout, 5_000)
+      info = await_window_state!(runtime, window_id, what, reached?, deadline)
+      if info.minimized != true, do: settle_frame(runtime, window_id, @settle_ms)
+      info = window_info!(runtime, window_id)
+
+      info
+      |> window_state()
+      |> Map.merge(%{window: window_id, events: stop_collector(collector)})
+    after
+      stop_collector(collector)
+    end
+  end
+
+  @window_still_reads 3
+
+  defp await_window_state!(runtime, window_id, what, reached?, deadline, still \\ {nil, 0}) do
+    info = window_info!(runtime, window_id)
+    frame = Map.take(info, [:x, :y, :width, :height])
+
+    still =
+      case still do
+        {^frame, reads} -> {frame, reads + 1}
+        _moved -> {frame, 1}
+      end
+
+    cond do
+      reached?.(info) and elem(still, 1) >= @window_still_reads ->
+        info
+
+      System.monotonic_time(:millisecond) >= deadline ->
+        raise ArgumentError,
+              "#{what}: the window system didn't get the window there in time (on Linux it " <>
+                "needs a window manager); it is #{inspect(window_state(info))}"
+
+      true ->
+        Process.sleep(50)
+        await_window_state!(runtime, window_id, what, reached?, deadline, still)
+    end
+  end
+
+  defp window_info!(runtime, window_id) do
+    case Runtime.inspect_window(runtime, window_id) do
+      {:ok, info} ->
+        info
+
+      {:error, reason} ->
+        raise ArgumentError, "the window's state is unavailable: #{inspect(reason)}"
+    end
+  end
+
+  defp window_state(info) do
+    info
+    |> Map.take([:minimized, :maximized, :fullscreen, :display, :scale])
+    |> Map.merge(%{
+      screen: Map.take(info, [:x, :y, :width, :height]),
+      size: content_size(info)
+    })
   end
 
   ## Menus, file dialogs and what the app opens

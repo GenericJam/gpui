@@ -22,6 +22,35 @@
   the target shows, then drops there, as a person does; it reports the area's `scrolled`
   offset (#68). Before, scrolling the target into view first scrolled the source away
   and the drag reported `no drag started from grip-1 (no item_drag_start event)`.
+- Coverage of a run: what a smoke run, a monkey run, a trace or an agent exploring by
+  hand exercised and what it never touched (#61). Per window root view, the `phx-*`
+  events its rendered templates bound against those its handlers ran, the elements with
+  handlers never acted on, and the app's view modules never rendered; with `cover: true`
+  also the lines of the app's compiled modules that ran (Erlang's `:cover`). The
+  inspector's `coverage` command (`mix gpui.inspect coverage start|stop [NAME]`, the
+  `coverage` MCP tool) starts, reports and stops named collections; every trace writes
+  `coverage.json`; `mix gpui.smoke` writes `ARTIFACTS/coverage.json` for the whole run
+  and `mix gpui.monkey` prints the summary line (both take `--cover`).
+- Add `mix gpui.gen.flow_test FLOW.json` (in `gpui_dev`) and
+  `GPUI.Inspector.Flow.Codegen.to_exunit/2`: a recorded flow becomes an ExUnit test that
+  starts the app as a supervised runtime and drives the same steps through
+  `GPUI.Inspector`, with the flow's targets as the same locators and each `expect` kept
+  as an `assert` (#59). `--app`, `--args`, `--module` and `--out` (default
+  `test/e2e/<flow>_test.exs`) choose what it starts and writes.
+- Window states for the inspector (#57): `minimize`, `restore`, `maximize`,
+  `unmaximize`, `fullscreen` (enter or leave) and `move_window` (to screen points, or
+  onto another display) go through the platform window and wait for the window system
+  to report the change; `windows` reports each window's `minimized`, `maximized`,
+  `fullscreen` and `display`, and `displays` lists the displays. `display_scale`
+  simulates the displays' scale factor (DPI) as the platform would report another, without
+  touching the OS setting. Views exporting `handle_window_event/3` hear `:state` when a
+  window's state changes. Headless windows simulate the states. On the endpoint,
+  `mix gpui.inspect` and `mix gpui.server`'s tools.
+- Gestures beyond pinch for the inspector (#58): `swipe` (a two-finger trackpad scroll
+  gesture), `long_press` (press, hold, release) and `touch` (a finger on a touch screen:
+  a tap, or a pan), dispatched through GPUI as the platforms deliver them. The recorder
+  writes a held press as `long_press` and touches as `touch`. Rotate isn't possible: GPUI
+  has no rotation event.
 
 ### Fixed
 
@@ -43,6 +72,16 @@
 - A `drag` whose source moves when its target is brought into view presses where the
   source is now (found by its id, unaffected by elements added before it), or fails
   saying it scrolled out of view, instead of pressing where it was (#68).
+- The inspector reaches a sidebar's items out of its view (#74). `UI.sidebar` draws its
+  groups in a list of its own, only those in or near its view, so items further down
+  (the component gallery's `story-tree` in its default window) were in no layout and
+  actions on them said nothing matches. The sidebar is now a scrollable area (its
+  `scroll` `offset` and `max`; `scroll` over it reports `scrolled`), its groups and menus
+  are in the layout, and an action or `scroll_to` on an item in a group it doesn't draw
+  scrolls that group into view first, as for the virtual lists. A virtual collection's
+  and a sidebar's `scroll` and bounds are read after the list has laid out its items in
+  the frame, not before (when a scroll to an item near the end could still read past
+  `max`).
 
 ## 0.2.0-carascan.1 - 2026-12-19
 
