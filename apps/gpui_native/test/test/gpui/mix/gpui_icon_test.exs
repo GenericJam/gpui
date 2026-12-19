@@ -258,6 +258,13 @@ defmodule GPUI.Native.IconTaskTest do
       icon(project, ["--source", master(tmp), "--platforms", "--name", "../up"])
     end
 
+    # 252 + ".png" is over the 255 bytes a file name can have.
+    long = String.duplicate("a", 252)
+
+    assert_raise Mix.Error, ~r/--name a+ is too long for an icon name: .*at most 251/, fn ->
+      icon(project, ["--source", master(tmp), "--platforms", "--name", long])
+    end
+
     assert_raise Mix.Error, ~r/add --platforms/, fn ->
       icon(project, ["--source", master(tmp), "--name", "my-app"])
     end
@@ -265,39 +272,48 @@ defmodule GPUI.Native.IconTaskTest do
     assert File.ls!(project) == ["mix.exs"]
   end
 
-  test "--platforms names the Linux icons after the application's identity",
-       %{tmp_dir: tmp} do
-    project = Path.join(tmp, "identity_app")
+  # A project of its own (its build in its own _build), with a GPUI.Application whose
+  # identity id is `id`, that keeps GPUI on the code path while it compiles. Runs
+  # `mix gpui.icon` in it with `args`.
+  defp icon_in_identity_project(tmp, app, id, args) do
+    project = Path.join(tmp, Atom.to_string(app))
+    module = Macro.camelize(Atom.to_string(app))
     File.mkdir_p!(Path.join(project, "lib"))
 
-    # A project of its own (its build in its own _build) that keeps GPUI on the code
-    # path while it compiles.
     File.write!(Path.join(project, "mix.exs"), """
-    defmodule IconIdentityApp.MixProject do
+    defmodule #{module}.MixProject do
       use Mix.Project
-      def project, do: [app: :icon_identity_app, version: "0.1.0", prune_code_paths: false]
+      def project, do: [app: :#{app}, version: "0.1.0", prune_code_paths: false]
     end
     """)
 
     File.write!(Path.join(project, "lib/app.ex"), """
-    defmodule IconIdentityApp do
+    defmodule #{module} do
       use GPUI.Application
       @impl GPUI.Application
       def mount(_session), do: {:ok, []}
       @impl GPUI.Application
-      def identity,
-        do: GPUI.Application.Identity.new!(id: "com.example.identity-app", name: "Identity App")
+      def identity, do: GPUI.Application.Identity.new!(id: "#{id}", name: "Identity App")
     end
     """)
 
-    Mix.Project.in_project(:icon_identity_app, project, fn _module ->
-      Mix.Tasks.Gpui.Icon.run(["--source", master(tmp), "--platforms"])
+    on_exit(fn ->
+      Application.unload(app)
+      Code.delete_path(Path.join(project, "_build/test/lib/#{app}/ebin"))
     end)
 
-    on_exit(fn ->
-      Application.unload(:icon_identity_app)
-      Code.delete_path(Path.join(project, "_build/test/lib/icon_identity_app/ebin"))
-    end)
+    Mix.Project.in_project(app, project, fn _module -> Mix.Tasks.Gpui.Icon.run(args) end)
+    project
+  end
+
+  test "--platforms names the Linux icons after the application's identity",
+       %{tmp_dir: tmp} do
+    project =
+      icon_in_identity_project(tmp, :icon_identity_app, "com.example.identity-app", [
+        "--source",
+        master(tmp),
+        "--platforms"
+      ])
 
     for size <- @hicolor do
       assert File.regular?(
@@ -307,5 +323,20 @@ defmodule GPUI.Native.IconTaskTest do
                )
              )
     end
+  end
+
+  test "an identity id too long for an icon file name writes nothing", %{tmp_dir: tmp} do
+    # A valid identity id (at most 255 bytes) whose `.png` file name would be 256 bytes.
+    id = "com." <> String.duplicate("a", 248)
+
+    assert_raise Mix.Error, ~r/the identity id com\.a+ is too long for an icon name/, fn ->
+      icon_in_identity_project(tmp, :icon_long_identity_app, id, [
+        "--source",
+        master(tmp),
+        "--platforms"
+      ])
+    end
+
+    refute File.exists?(Path.join([tmp, "icon_long_identity_app", "priv"]))
   end
 end

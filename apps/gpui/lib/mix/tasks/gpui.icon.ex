@@ -36,8 +36,11 @@ defmodule Mix.Tasks.Gpui.Icon do
 
   `<id>` is the application's identity id (`GPUI.Application.Identity`), which the
   desktop entry and the Wayland app id use too; `--name` sets it when the project has no
-  single identity. They are made natively, scaled from the master as the running app
-  scales it, and only once the master has been accepted: a refused image writes nothing.
+  single identity (at most 251 characters, so `<id>.png` fits a file name). They are
+  made natively, scaled from the master as the running app scales it, and only once the
+  master and the name have been accepted: a refused image or name writes nothing. Files
+  are overwritten, never removed: after the name changes, delete the old
+  `hicolor/*/apps/<old id>.png` yourself.
   """
 
   use Mix.Task
@@ -151,11 +154,11 @@ defmodule Mix.Tasks.Gpui.Icon do
   end
 
   # The packaging icons' Linux name: `--name`, or the id of the project's application
-  # identity.
+  # identity. Either way `<name>.png` must be a file name every platform can write.
   defp package_name!(nil) do
     case identity_ids() do
       [id] ->
-        id
+        icon_name!(id, "the identity id #{id}")
 
       [] ->
         Mix.raise(
@@ -172,15 +175,28 @@ defmodule Mix.Tasks.Gpui.Icon do
     end
   end
 
-  defp package_name!(name) do
-    unless byte_size(name) <= 255 and Regex.match?(~r/^[A-Za-z0-9][A-Za-z0-9._-]*$/, name) do
-      Mix.raise(
-        "--name #{name} isn't an icon name: use letters, digits, '.', '_' and '-', " <>
-          "like an identity id (com.example.my-app)"
-      )
-    end
+  defp package_name!(name), do: icon_name!(name, "--name #{name}")
 
-    name
+  # File systems (NTFS, ext4, APFS) allow 255 bytes for a file name: the name and ".png".
+  @max_icon_name 255 - byte_size(".png")
+
+  defp icon_name!(name, origin) do
+    cond do
+      not Regex.match?(~r/^[A-Za-z0-9][A-Za-z0-9._-]*$/, name) ->
+        Mix.raise(
+          "#{origin} isn't an icon name: use letters, digits, '.', '_' and '-', " <>
+            "like an identity id (com.example.my-app)"
+        )
+
+      byte_size(name) > @max_icon_name ->
+        Mix.raise(
+          "#{origin} is too long for an icon name: <name>.png must fit a 255-byte file " <>
+            "name, so at most #{@max_icon_name} characters. Pass a shorter --name ID."
+        )
+
+      true ->
+        name
+    end
   end
 
   # The identity ids of the project's `GPUI.Application` modules (none in an umbrella's
