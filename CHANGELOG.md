@@ -24,6 +24,13 @@
   with the native decoder the running app uses (so it accepts only icons the app can
   show), checks it is square and at least 256×256 (warning below 1024×1024), and
   installs it as `priv/branding/icon.png`. It needs `gpui_native` in the project.
+- Add `mix gpui.doctor` (as `mix mob.doctor`): checks the tools a source build of the
+  NIF needs (`cargo`, the pinned Rust toolchain, on Windows the MSVC build tools, on
+  Linux a display, libxkbcommon and fontconfig, on macOS Xcode and Metal), CRLF
+  checkouts and Windows Developer Mode, the NIF libraries in `_build` and whether they
+  are older than the native sources and load, and the app's `GPUI.Application` module,
+  identity and `priv/branding/icon.png` (checked as `mix gpui.icon` checks it). It prints
+  ✓ / ⚠ / ✗ with a fix for each problem and exits non-zero when a check fails.
 
 ### Fixed
 
@@ -31,6 +38,9 @@
   content is the size requested and is no longer cut off at the right and bottom by the
   decorations drawn around it. Screenshots, inspector positions, input and `resize`
   all refer to that content: a screenshot shows no decoration shadow or frame.
+- The maintainer aliases backed by `dev/` modules (`mix rust.test`, `rust.fmt`,
+  `rust.check`, `rust.clippy`, `rust.headless.clippy`, `rust.core.clippy`) compile
+  first, so they work on their own and not only inside `mix ci`.
 
 ## 0.2.0 - 2026-09-08
 

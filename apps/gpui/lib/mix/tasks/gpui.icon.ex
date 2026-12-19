@@ -63,39 +63,55 @@ defmodule Mix.Tasks.Gpui.Icon do
   end
 
   defp check!(path) do
-    {width, height} =
-      case GPUI.Native.Backend.check_app_icon(Path.expand(path)) do
-        {:ok, {width, height}} ->
-          {width, height}
+    case check(path) do
+      {:ok, size, nil} ->
+        size
 
-        {:error, :native_backend_unavailable} ->
-          Mix.raise(
-            "mix gpui.icon decodes the image with GPUI's native library, which isn't " <>
-              "available. Add gpui_native to the project's dependencies and compile it."
-          )
+      {:ok, size, warning} ->
+        Mix.shell().info("#{IO.ANSI.yellow()}Warning: #{warning}#{IO.ANSI.reset()}")
+        size
 
-        {:error, reason} ->
-          Mix.raise("#{path} isn't a PNG GPUI can show: #{reason}")
-      end
+      {:error, :native_backend_unavailable} ->
+        Mix.raise(
+          "mix gpui.icon decodes the image with GPUI's native library, which isn't " <>
+            "available. Add gpui_native to the project's dependencies and compile it."
+        )
 
+      {:error, message} ->
+        Mix.raise(message)
+    end
+  end
+
+  @doc false
+  # The image at `path` as the running app would decode it: its size and `nil`, or a
+  # warning when it's usable but too small to stay sharp; or why it can't be the icon.
+  # `mix gpui.doctor` reports the installed icon with it.
+  @spec check(Path.t()) ::
+          {:ok, {pos_integer(), pos_integer()}, String.t() | nil}
+          | {:error, :native_backend_unavailable | String.t()}
+  def check(path) do
+    case GPUI.Native.Backend.check_app_icon(Path.expand(path)) do
+      {:ok, {width, height}} -> check_size(path, width, height)
+      {:error, :native_backend_unavailable} -> {:error, :native_backend_unavailable}
+      {:error, reason} -> {:error, "#{path} isn't a PNG GPUI can show: #{reason}"}
+    end
+  end
+
+  defp check_size(path, width, height) do
     cond do
       width != height ->
-        Mix.raise("#{path} must be square; it is #{width}×#{height}")
+        {:error, "#{path} must be square; it is #{width}×#{height}"}
 
       width < @minimum ->
-        Mix.raise(
-          "#{path} is #{width}×#{height}; an icon must be at least #{@minimum}×#{@minimum}"
-        )
+        {:error,
+         "#{path} is #{width}×#{height}; an icon must be at least #{@minimum}×#{@minimum}"}
 
       width < @recommended ->
-        Mix.shell().info(
-          "#{IO.ANSI.yellow()}Warning: #{path} is #{width}×#{height}; #{@recommended}×#{@recommended} is recommended so large icons stay sharp.#{IO.ANSI.reset()}"
-        )
+        {:ok, {width, height},
+         "#{path} is #{width}×#{height}; #{@recommended}×#{@recommended} is recommended so large icons stay sharp."}
 
       true ->
-        :ok
+        {:ok, {width, height}, nil}
     end
-
-    {width, height}
   end
 end

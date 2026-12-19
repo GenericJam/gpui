@@ -114,6 +114,14 @@ Before it starts Cargo, a source build checks that `cargo` is on `PATH` (and, on
 Windows, that the C++ build tools are installed) and otherwise stops with a message
 naming what to install.
 
+`mix gpui.doctor`, run from the application's directory, checks all of this at once
+and prints a fix for each problem: `cargo` and the Rust toolchain against
+`rust-toolchain.toml`, the platform's build tools (Windows' C++ build tools; Linux's
+display, libxkbcommon and fontconfig; macOS's Xcode and Metal), files checked out with
+CRLF line endings, the NIF libraries in `_build` (and whether one is older than the
+native sources or doesn't load), and the application's identity and icon. It exits
+non-zero when a check fails.
+
 ### Windows
 
 A source build on Windows needs:

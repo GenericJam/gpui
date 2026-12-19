@@ -29,6 +29,9 @@ with:
 RUST_FONTCONFIG_DLOPEN=1 mix compile
 ```
 
+`mix gpui.doctor` checks these prerequisites, the built NIF and the application's
+identity and icon, and prints a fix for each problem it finds.
+
 ## Run the examples
 
 The getting-started examples form a short progression:
