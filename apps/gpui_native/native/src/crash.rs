@@ -316,6 +316,8 @@ mod fatal {
         let found = unsafe {
             libc::pthread_getname_np(libc::pthread_self(), name.as_mut_ptr(), name.len())
         } == 0;
+        // `c_char` is i8 on x86_64 and macOS but already u8 on aarch64 Linux.
+        #[allow(clippy::unnecessary_cast)]
         let name = name.map(|byte| byte as u8);
         let length = name.iter().position(|byte| *byte == 0).unwrap_or(0);
         if found && length > 0 {

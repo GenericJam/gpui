@@ -10,6 +10,13 @@ mix ci
 ## Conventions
 
 - Use `mix ci` for the full development validation suite before finishing changes.
+- Before pushing to `carascan` (or a PR), run locally what CI runs, so CI only confirms:
+  - macOS: `mix ci`, `mix gpui.test.native`, `mix gpui.test.e2e`, and
+    `mix gpui.test.packages` when packaging changed.
+  - Linux, in a container with the CI packages (Xvfb, Lavapipe, `inotify-tools`):
+    `MIX_ENV=test mix ci`, `mix gpui.test.mode_switch` and `mix gpui.test.e2e`. Linux CI
+    is x86_64; an aarch64 container also catches lints that differ by `c_char` signedness.
+  - Windows can't be checked from macOS or Linux here: Windows CI on the push is the check.
 - Run `mix gpui.test.packages` for package-boundary changes. Before publishing,
   run `mix ci` and `mix gpui.release.check`; the release check includes clean
   package consumers, documentation, dependency audits, and license checks.
@@ -178,7 +185,8 @@ mix ci
   the app hosting the shell needs Accessibility and Screen Recording permission
   (System Settings › Privacy & Security). The suite says which one is missing.
 - The Linux desktop suite runs under Xvfb with Lavapipe (see Test structure); a
-  container with the CI packages works on macOS hosts.
+  container with the CI packages works on macOS hosts. Its dev-reload tests need
+  `inotify-tools`.
 - `mix gpui.doctor` checks the Rust and platform build tools, line endings, the NIF
   built in `_build` and an app's identity and icon, printing a fix for each problem.
   Run it first when a build or an app fails.
