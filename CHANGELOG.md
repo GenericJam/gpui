@@ -107,7 +107,9 @@
   macOS) while a screen reader is connected, so headings, status lines, field labels
   and validation messages are read, as the inspector's `aria_snapshot` already showed
   them. Text a button's, heading's or status's name already says isn't read twice, and
-  virtual list, tree and virtual collection items are named by their text.
+  virtual list, tree and virtual collection items are named by their text. `os_a11y` no
+  longer reports the controlled-form example's heading, field label and status line as
+  `missing` from UI Automation.
 
 ## 0.2.0-carascan.1 - 2026-12-19
 

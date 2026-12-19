@@ -278,11 +278,13 @@ that the validation rules above ask for.
   real tree on its next frame, so the harness redraws a window whose last frame was
   drawn with accessibility off before it reads that window.
 
-A first finding: standalone text (headings, status lines, validation messages written as
-plain `<text>`) has no accessibility node. A text run (`StyledText`) has no id or role,
-so GPUI never makes an AccessKit node of it. A control still carries its own name, as a
-text box keeps its label. `os_a11y` reads the control view; it doesn't read the text a
-TextPattern would give.
+The first finding of `os_a11y` was that standalone text (headings, status lines,
+validation messages written as plain `<text>`) had no accessibility node: a text run
+(`StyledText`) has no id or role, so GPUI never made an AccessKit node of it. Text runs
+are now labels named by their text (the "text" bullet under "What gpui_ex already
+maps", #102), which UI Automation exposes as Text elements in its control view. A
+control still carries its own name, as a text box keeps its label. `os_a11y` reads the
+control view; it doesn't read the text a TextPattern would give.
 
 ## Explicitly unsupported claims
 

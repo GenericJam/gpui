@@ -17,9 +17,9 @@ defmodule GPUI.DevServer.OSA11yE2ETest do
   @command "mix run --no-halt apps/gpui/examples/getting_started/04_controlled_form.exs"
 
   # The form's standalone text (its heading, the field's visible label and the status
-  # line) has no accessibility node: plain `<text>` has no id or role. The text box keeps
-  # "Display name" as its name.
-  @unexposed ["Profile", "Display name (required)", "Saved"]
+  # line) is a UI Automation Text element each, named by its text (#102: AccessKit
+  # static text, a label whose value is the text). The text box keeps "Display name" as
+  # its name, so the field's label is a node of its own.
 
   setup do
     start_supervised!({Phoenix.PubSub, name: GPUI.DevServer.PubSub})
@@ -50,43 +50,42 @@ defmodule GPUI.DevServer.OSA11yE2ETest do
     result
   end
 
-  defp missing(report),
-    do:
-      for(
-        %{"kind" => "missing", "element" => %{"name" => name}} <- report["differences"],
-        do: name
-      )
-
-  test "UI Automation follows the form; its text runs aren't exposed" do
+  test "UI Automation follows the form, its text included" do
     with_form("form", true, fn endpoint ->
       report = request!(endpoint, "os_a11y")
 
       assert %{"platform" => "windows", "api" => "uia", "window" => "Controlled Form"} = report
 
       assert report["snapshot"] ==
-               ~s(- textbox "Display name" #display-name: Ada Lovelace\n) <>
+               ~s(- text: Profile\n) <>
+                 ~s(- text: Display name \(required\)\n) <>
+                 ~s(- textbox "Display name" #display-name: Ada Lovelace\n) <>
                  ~s(- button "Desktop notifications" #notifications [checked]\n) <>
-                 ~s(- button "Save" #save\n)
+                 ~s(- button "Save" #save\n) <>
+                 ~s(- text: Saved\n)
 
-      assert missing(report) == @unexposed
-      assert report["counts"] == %{"missing" => 3}
+      assert report["differences"] == []
+      assert report["counts"] == %{}
 
       request!(endpoint, "fill", %{"target" => "display-name", "text" => "Grace Hopper"})
       request!(endpoint, "uncheck", %{"target" => "notifications"})
       report = request!(endpoint, "os_a11y", %{"format" => "tree"})
 
       assert [
+               %{"role" => "text", "name" => "Profile", "native" => %{"control_type" => "Text"}},
+               %{"role" => "text", "name" => "Display name (required)"},
                %{
                  "id" => "display-name",
                  "value" => "Grace Hopper",
                  "native" => %{"control_type" => "Edit"}
                },
                %{"id" => "notifications", "native" => %{"aria_role" => "switch"}} = switch,
-               %{"id" => "save", "role" => "button"}
+               %{"id" => "save", "role" => "button"},
+               %{"role" => "text", "name" => "Unsaved"}
              ] = report["nodes"]
 
       assert switch["checked"] == false
-      assert report["counts"] == %{"missing" => 3}
+      assert report["differences"] == []
 
       # A headless window is never the foreground one: focus isn't compared.
       assert %{"compared" => false, "reason" => "UI Automation reports" <> _} = report["focus"]
