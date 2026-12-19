@@ -25,6 +25,13 @@ defmodule GPUI.Umbrella.MixProject do
         "gpui.test.packages": :test,
         "gpui.test.precompiled": :release,
         "gpui.release.check": :release,
+        # The maintainer modules they run compile with the test NIF, which `mix ci` builds.
+        "rust.fmt": :test,
+        "rust.check": :test,
+        "rust.clippy": :test,
+        "rust.headless.clippy": :test,
+        "rust.core.clippy": :test,
+        "rust.test": :test,
         "gpui.test.e2e": :e2e,
         "gpui.test.mode_switch": :dev,
         "gpui.visual.capture": :e2e
