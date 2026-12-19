@@ -1345,6 +1345,46 @@ impl X11WindowStatePtr {
         bounds.map(|b| b.scale(scale_factor))
     }
 
+    // GPUI-ELIXIR PATCH: see `simulate_scale_factor` (client.rs). The window keeps its
+    // place and its content's size in points: it is asked for that size in device pixels
+    // at `scale`, and its renderer follows the ConfigureNotify (`set_bounds`).
+    pub(crate) fn set_scale_factor(&self, scale: f32) {
+        let (content_size, device_size) = {
+            let mut state = self.state.borrow_mut();
+            if state.destroyed || state.scale_factor == scale {
+                return;
+            }
+            let old = state.scale_factor;
+            state.bounds.origin = state.bounds.origin.map(|value| value * (old / scale));
+            state.scale_factor = scale;
+            if let Some(display) = X11Display::new(&self.xcb, scale, state.x_screen_index).log_err()
+            {
+                state.display = Rc::new(display);
+            }
+            (
+                state.content_size(),
+                state.bounds.size.to_device_pixels(scale),
+            )
+        };
+        check_reply(
+            || "X11 ConfigureWindow failed for a scale change.",
+            self.xcb.configure_window(
+                self.x_window,
+                &xproto::ConfigureWindowAux::new()
+                    .width(device_size.width.0 as u32)
+                    .height(device_size.height.0 as u32),
+            ),
+        )
+        .log_err();
+        xcb_flush(&self.xcb);
+
+        let callback = self.callbacks.borrow_mut().resize.take();
+        if let Some(mut fun) = callback {
+            fun(content_size, scale);
+            self.callbacks.borrow_mut().resize = Some(fun);
+        }
+    }
+
     pub fn set_bounds(&self, bounds: Bounds<i32>) -> anyhow::Result<()> {
         let (is_resize, content_size, scale_factor) = {
             let mut state = self.state.borrow_mut();

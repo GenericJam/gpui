@@ -195,7 +195,7 @@ defmodule GPUI.CommandTest do
     assert window.chrome == :content
 
     payload = GPUI.Session.Support.window_payload(window)
-    assert payload.lifecycle == [:close_request, :focus, :blur, :appearance]
+    assert payload.lifecycle == [:close_request, :focus, :blur, :appearance, :state]
 
     assert %{
              min_size: [320, 240],
@@ -253,6 +253,17 @@ defmodule GPUI.CommandTest do
     assert {:error, {:invalid_event, :value}} =
              GPUI.Event.normalize(%{type: :window_appearance, window_id: 1, value: :sepia})
 
+    window_state = %{minimized: nil, maximized: true, fullscreen: false, display: 1, scale: 2.0}
+
+    {:ok, state, snapshot} =
+      Session.dispatch_event(session, %{type: :window_state, window_id: 1, value: window_state})
+
+    assert state.value == window_state
+    assert [%{id: 1}] = snapshot.windows
+
+    assert {:error, {:invalid_event, :value}} =
+             GPUI.Event.normalize(%{type: :window_state, window_id: 1, value: %{scale: 2.0}})
+
     {:ok, plain} = Session.start_link(app: PlainApp)
 
     assert {:ok, _event, %{windows: [_window]}} =
@@ -260,6 +271,13 @@ defmodule GPUI.CommandTest do
                type: :window_appearance,
                window_id: 1,
                value: :light
+             })
+
+    assert {:ok, _event, %{windows: [_window]}} =
+             Session.dispatch_event(plain, %{
+               type: :window_state,
+               window_id: 1,
+               value: %{minimized: true, maximized: false, fullscreen: false, scale: 1.0}
              })
 
     {:ok, close, snapshot} =

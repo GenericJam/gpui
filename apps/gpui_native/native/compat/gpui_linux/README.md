@@ -12,6 +12,19 @@ patch entries, once upstream has an equivalent.
 
 Changes from upstream:
 
+- `src/linux.rs`, `src/gpui_linux.rs`, `src/linux/x11/client.rs`, `src/linux/x11/window.rs`,
+  `src/linux/wayland/client.rs`, `src/linux/wayland/window.rs`: `simulate_scale_factor`
+  (the inspector's `display_scale`, `gpui_nif`'s `window_state.rs`) has the running
+  client's windows take another scale factor, or the display's again, as if the display's
+  had changed. X11: the client keeps the scale it read from the server
+  (`platform_scale_factor`) and reads input at the simulated one; each window keeps its
+  place and its content's size in points, asks the server for that size in device pixels
+  at the new scale and calls its resize callback with it at once
+  (`X11WindowStatePtr::set_scale_factor`); its renderer follows the `ConfigureNotify`.
+  Wayland: the client is remembered in a thread-local (`CLIENT`, as X11's) and a window
+  keeps the compositor's scale (`platform_scale`); `rescale` and `simulate_scale` give it
+  the simulated scale where it draws through a viewport at a fractional scale (the
+  compositor fits any buffer to the viewport), else the compositor's.
 - `Cargo.toml`: workspace inheritance replaced by the values Zed's workspace gave
   (`edition`, `publish`, its `[workspace.lints]`, dependency versions and features;
   Zed crates as `git = "https://github.com/zed-industries/zed"`, the source ID the

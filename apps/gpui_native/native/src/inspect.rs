@@ -900,15 +900,17 @@ pub(crate) struct InjectedInput {
     pub(crate) button: String,
     pub(crate) modifiers: Vec<String>,
     /// A keystroke (`key`), the text to type (`text`), the id to focus (`focus`), the lazy
-    /// collection to scroll (`reveal`) or a pinch's phase (`pinch`: `start`, `move`, `end`
-    /// or `cancel`).
+    /// collection to scroll (`reveal`) or the phase of a gesture's step (`pinch`, `touch`
+    /// and `scroll`: `start`, `move`, `end` or `cancel`; a `scroll` without one is a
+    /// wheel's turn).
     pub(crate) key: String,
     /// A wheel turn in points; a pinch step's magnification in `delta_x` (0.1 enlarges
     /// by a tenth, -0.1 shrinks by a tenth), as the platform reports a trackpad pinch.
     pub(crate) delta_x: f64,
     pub(crate) delta_y: f64,
     /// A press or release's click count: 2 is the second click of a double click. For
-    /// `reveal`, the item's position among the collection's items.
+    /// `reveal`, the item's position among the collection's items; for `touch`, which
+    /// finger.
     pub(crate) clicks: usize,
     /// The files a file drag from outside the app carries (`file_enter`).
     pub(crate) paths: Vec<String>,
@@ -918,7 +920,8 @@ pub(crate) struct InjectedInput {
 /// would (key bindings first, then the focused text input, as typing does), a key going
 /// down without its release (`is_held`: an auto-repeat of a key held down), or what the
 /// window system does to a window: resize it (content size in points), bring it to the
-/// front, move keyboard focus to the element registered under an id, or clear focus.
+/// front, move keyboard focus to the element registered under an id, clear focus, or
+/// change its state (`crate::window_state`).
 pub(crate) enum InjectedAction {
     Platform(gpui::PlatformInput),
     Keystroke(gpui::Keystroke),
@@ -935,6 +938,18 @@ pub(crate) enum InjectedAction {
         collection: String,
         position: usize,
     },
+    Window(crate::window_state::WindowOp),
+}
+
+/// A gesture step's phase by name.
+fn touch_phase(name: &str) -> Result<gpui::TouchPhase, String> {
+    match name {
+        "start" => Ok(gpui::TouchPhase::Started),
+        "move" => Ok(gpui::TouchPhase::Moved),
+        "end" => Ok(gpui::TouchPhase::Ended),
+        "cancel" => Ok(gpui::TouchPhase::Cancelled),
+        other => Err(format!("unknown phase: {other}")),
+    }
 }
 
 fn mouse_button(name: &str) -> Option<gpui::MouseButton> {
@@ -962,12 +977,16 @@ fn modifiers(names: &[String]) -> gpui::Modifiers {
     modifiers
 }
 
-/// The actions `input` stands for: one pointer event (a trackpad pinch step among them),
-/// one keystroke, a keystroke per character of typed text, or a step of a file drag from
-/// outside the app, which the platform delivers as `FileDropEvent`s: `file_enter` (with
-/// the paths), `file_move`, `file_drop` (released) and `file_exit` (left without
-/// dropping).
+/// The actions `input` stands for: one pointer event (a trackpad pinch step, a step of a
+/// trackpad's two-finger scroll gesture or a finger on a touch screen among them), one
+/// keystroke, a keystroke per character of typed text, a step of a file drag from outside
+/// the app, which the platform delivers as `FileDropEvent`s: `file_enter` (with the paths),
+/// `file_move`, `file_drop` (released) and `file_exit` (left without dropping), or a change
+/// of the window's state: `minimize`, `restore`, `maximize`, `unmaximize`, `fullscreen`,
+/// `exit_fullscreen`, `place` (its top-left corner to `x`, `y` screen points) and
+/// `display_scale` (every display's scale factor simulated as `x`; 0 ends it).
 pub(crate) fn platform_inputs(input: &InjectedInput) -> Result<Vec<InjectedAction>, String> {
+    use crate::window_state::WindowOp;
     use InjectedAction::Platform;
 
     let position = gpui::point(gpui::px(input.x as f32), gpui::px(input.y as f32));
@@ -1000,6 +1019,8 @@ pub(crate) fn platform_inputs(input: &InjectedInput) -> Result<Vec<InjectedActio
                 click_count,
             },
         ))]),
+        // A wheel's turn, or with a phase a step of a two-finger scroll gesture on a
+        // trackpad (a swipe), as the platforms report one.
         "scroll" => Ok(vec![Platform(gpui::PlatformInput::ScrollWheel(
             gpui::ScrollWheelEvent {
                 position,
@@ -1008,26 +1029,29 @@ pub(crate) fn platform_inputs(input: &InjectedInput) -> Result<Vec<InjectedActio
                     gpui::px(input.delta_y as f32),
                 )),
                 modifiers: held,
-                touch_phase: gpui::TouchPhase::Moved,
+                touch_phase: match input.key.as_str() {
+                    "" => gpui::TouchPhase::Moved,
+                    phase => touch_phase(phase)?,
+                },
             },
         ))]),
-        "pinch" => {
-            let phase = match input.key.as_str() {
-                "start" => gpui::TouchPhase::Started,
-                "move" => gpui::TouchPhase::Moved,
-                "end" => gpui::TouchPhase::Ended,
-                "cancel" => gpui::TouchPhase::Cancelled,
-                other => return Err(format!("unknown pinch phase: {other}")),
-            };
-            Ok(vec![Platform(gpui::PlatformInput::Pinch(
-                gpui::PinchEvent {
-                    position,
-                    delta: input.delta_x as f32,
-                    modifiers: held,
-                    phase,
-                },
-            ))])
-        }
+        "pinch" => Ok(vec![Platform(gpui::PlatformInput::Pinch(
+            gpui::PinchEvent {
+                position,
+                delta: input.delta_x as f32,
+                modifiers: held,
+                phase: touch_phase(&input.key)?,
+            },
+        ))]),
+        // A finger on a touch screen: GPUI makes a tap of it a click and a drag a scroll.
+        "touch" => Ok(vec![Platform(gpui::PlatformInput::Touch(
+            gpui::TouchEvent {
+                id: gpui::TouchId(input.clicks as u64),
+                phase: touch_phase(&input.key)?,
+                position,
+                force: None,
+            },
+        ))]),
         "key" | "key_down" | "key_repeat" | "key_up" if input.key.trim().is_empty() => {
             Err("a key needs a keystroke".to_string())
         }
@@ -1060,6 +1084,19 @@ pub(crate) fn platform_inputs(input: &InjectedInput) -> Result<Vec<InjectedActio
             position: input.clicks,
         }]),
         "blur" => Ok(vec![InjectedAction::Blur]),
+        "minimize" => Ok(vec![InjectedAction::Window(WindowOp::Minimize)]),
+        "restore" => Ok(vec![InjectedAction::Window(WindowOp::Restore)]),
+        "maximize" => Ok(vec![InjectedAction::Window(WindowOp::Maximize(true))]),
+        "unmaximize" => Ok(vec![InjectedAction::Window(WindowOp::Maximize(false))]),
+        "fullscreen" => Ok(vec![InjectedAction::Window(WindowOp::Fullscreen(true))]),
+        "exit_fullscreen" => Ok(vec![InjectedAction::Window(WindowOp::Fullscreen(false))]),
+        "place" => Ok(vec![InjectedAction::Window(WindowOp::Place {
+            x: input.x as f32,
+            y: input.y as f32,
+        })]),
+        "display_scale" => Ok(vec![InjectedAction::Window(WindowOp::DisplayScale(
+            (input.x != 0.0).then_some(input.x as f32),
+        ))]),
         "file_enter" if input.paths.is_empty() => Err("a file drag needs paths".to_string()),
         "file_enter" => Ok(vec![Platform(gpui::PlatformInput::FileDrop(
             gpui::FileDropEvent::Entered {
@@ -1094,6 +1131,7 @@ pub(crate) fn to_window_position(
         gpui::PlatformInput::MouseMove(event) => event.position += content,
         gpui::PlatformInput::ScrollWheel(event) => event.position += content,
         gpui::PlatformInput::Pinch(event) => event.position += content,
+        gpui::PlatformInput::Touch(event) => event.position += content,
         gpui::PlatformInput::FileDrop(
             gpui::FileDropEvent::Entered { position, .. }
             | gpui::FileDropEvent::Pending { position }
@@ -1221,9 +1259,50 @@ pub(crate) fn inject_input_impl<'a>(
     )
 }
 
+/// A display: GPUI's id for it, its bounds in screen points (`[x, y, width, height]`),
+/// the part of them windows get (`visible`: less the menu bar, dock, taskbar or panels)
+/// and whether it is the primary one.
+#[derive(Clone, Debug, NifMap)]
+pub(crate) struct DisplayInfo {
+    pub(crate) id: u64,
+    pub(crate) bounds: Vec<f64>,
+    pub(crate) visible: Vec<f64>,
+    pub(crate) primary: bool,
+}
+
+fn rect(bounds: gpui::Bounds<gpui::Pixels>) -> Vec<f64> {
+    [
+        bounds.origin.x,
+        bounds.origin.y,
+        bounds.size.width,
+        bounds.size.height,
+    ]
+    .map(|value| f32::from(value) as f64)
+    .to_vec()
+}
+
+/// The app's displays, the primary one first.
+pub(crate) fn displays(cx: &gpui::App) -> Vec<DisplayInfo> {
+    let primary = cx.primary_display().map(|display| display.id());
+    let mut displays = cx
+        .displays()
+        .into_iter()
+        .map(|display| DisplayInfo {
+            id: u64::from(display.id()),
+            bounds: rect(display.bounds()),
+            visible: rect(display.visible_bounds()),
+            primary: Some(display.id()) == primary,
+        })
+        .collect::<Vec<_>>();
+    displays.sort_by_key(|display| !display.primary);
+    displays
+}
+
 /// Where a window is: its platform, its bounds on screen in points, the size of its
-/// content now (window points) and its scale factor; and what the platform knows it by:
-/// its native handle, the process, its DPI, the application icon it shows and the app id.
+/// content now (window points) and its scale factor; its state (minimized, maximized,
+/// fullscreen, the display it is on) and the app's displays; and what the platform knows
+/// it by: its native handle, the process, its DPI, the application icon it shows and the
+/// app id.
 #[derive(Clone, Debug, NifMap)]
 pub(crate) struct WindowInfo {
     pub(crate) platform: String,
@@ -1234,13 +1313,23 @@ pub(crate) struct WindowInfo {
     pub(crate) content_width: f64,
     pub(crate) content_height: f64,
     pub(crate) scale: f64,
+    /// Whether `scale` is simulated (`GPUI.Inspector.display_scale`).
+    pub(crate) scale_simulated: bool,
     pub(crate) focused: bool,
+    /// `nil` where the platform doesn't tell (Wayland).
+    pub(crate) minimized: Option<bool>,
+    pub(crate) maximized: bool,
+    pub(crate) fullscreen: bool,
+    /// The id of the display the window is on (see `displays`).
+    pub(crate) display: Option<u64>,
+    pub(crate) displays: Vec<DisplayInfo>,
     /// The platform's handle for the window in hex: the `HWND`, the X11 window id, the
     /// Wayland `wl_surface` or the macOS `NSView`; `nil` for a window without one.
     pub(crate) handle: Option<String>,
     /// The operating system process the window belongs to.
     pub(crate) pid: u32,
-    /// Windows: the window's DPI (`GetDpiForWindow`); elsewhere 96 × the scale factor.
+    /// Windows: the window's DPI (`GetDpiForWindow`); elsewhere, and while a scale is
+    /// simulated, 96 × the scale factor.
     pub(crate) dpi: u32,
     pub(crate) icon: crate::app_icon::WindowIcon,
     /// The id the platform knows the application by (`crate::app_identity::app_id`).
@@ -1278,6 +1367,8 @@ pub(crate) fn window_info(
         },
     };
     let scale = window.scale_factor() as f64;
+    let scale_simulated = crate::window_state::simulated_scale().is_some();
+    let state = crate::window_state::state(window, cx);
     WindowInfo {
         platform,
         x: x as f64,
@@ -1287,10 +1378,17 @@ pub(crate) fn window_info(
         content_width: f32::from(content.width) as f64,
         content_height: f32::from(content.height) as f64,
         scale,
+        scale_simulated,
         focused: window.is_window_active(),
+        minimized: state.minimized,
+        maximized: state.maximized,
+        fullscreen: state.fullscreen,
+        display: state.display,
+        displays: displays(cx),
         handle: raw.and_then(native_handle),
         pid: std::process::id(),
         dpi: raw
+            .filter(|_| !scale_simulated)
             .and_then(window_dpi)
             .unwrap_or((scale * 96.0).round() as u32),
         icon: crate::app_icon::on_window(icon, window),
@@ -1748,6 +1846,79 @@ mod tests {
             assert_eq!(pinch.phase, expected);
         }
         assert!(platform_inputs(&input("pinch", "", "twist", &[])).is_err());
+    }
+
+    #[test]
+    fn a_swipe_step_is_a_scroll_in_its_phase_and_a_wheel_turn_has_none() {
+        let mut step = input("scroll", "", "start", &[]);
+        step.delta_y = -12.0;
+        let [InjectedAction::Platform(gpui::PlatformInput::ScrollWheel(scroll))] =
+            &platform_inputs(&step).unwrap()[..]
+        else {
+            panic!("a swipe step is a scroll");
+        };
+        assert_eq!(scroll.touch_phase, gpui::TouchPhase::Started);
+        assert!(matches!(
+            scroll.delta,
+            gpui::ScrollDelta::Pixels(delta) if delta == gpui::point(gpui::px(0.0), gpui::px(-12.0))
+        ));
+
+        let [InjectedAction::Platform(gpui::PlatformInput::ScrollWheel(wheel))] =
+            &platform_inputs(&input("scroll", "", "", &[])).unwrap()[..]
+        else {
+            panic!("a wheel turn is a scroll");
+        };
+        assert_eq!(wheel.touch_phase, gpui::TouchPhase::Moved);
+        assert!(platform_inputs(&input("scroll", "", "fling", &[])).is_err());
+    }
+
+    #[test]
+    fn a_touch_step_is_a_finger_in_its_phase_at_a_window_position() {
+        let mut step = input("touch", "", "end", &[]);
+        step.clicks = 3;
+        let [InjectedAction::Platform(injected)] = &platform_inputs(&step).unwrap()[..] else {
+            panic!("a touch step is one platform input");
+        };
+        let content = gpui::point(gpui::px(0.0), gpui::px(28.0));
+        let gpui::PlatformInput::Touch(touch) = to_window_position(injected.clone(), content)
+        else {
+            panic!("a touch step is a touch");
+        };
+        assert_eq!(touch.position, gpui::point(gpui::px(10.0), gpui::px(48.0)));
+        assert_eq!(touch.phase, gpui::TouchPhase::Ended);
+        assert_eq!(touch.id, gpui::TouchId(3));
+        assert!(platform_inputs(&input("touch", "", "", &[])).is_err());
+    }
+
+    #[test]
+    fn window_states_and_the_display_scale_are_window_actions() {
+        use crate::window_state::WindowOp;
+
+        let op = |step: InjectedInput| match &platform_inputs(&step).unwrap()[..] {
+            [InjectedAction::Window(op)] => *op,
+            _ => panic!("{} is one window action", step.kind),
+        };
+        assert_eq!(op(input("minimize", "", "", &[])), WindowOp::Minimize);
+        assert_eq!(op(input("restore", "", "", &[])), WindowOp::Restore);
+        assert_eq!(
+            op(input("unmaximize", "", "", &[])),
+            WindowOp::Maximize(false)
+        );
+        assert_eq!(
+            op(input("exit_fullscreen", "", "", &[])),
+            WindowOp::Fullscreen(false)
+        );
+        assert_eq!(
+            op(input("place", "", "", &[])),
+            WindowOp::Place { x: 10.0, y: 20.0 }
+        );
+
+        let mut scale = input("display_scale", "", "", &[]);
+        scale.x = 1.5;
+        assert_eq!(op(scale), WindowOp::DisplayScale(Some(1.5)));
+        let mut system = input("display_scale", "", "", &[]);
+        system.x = 0.0;
+        assert_eq!(op(system), WindowOp::DisplayScale(None));
     }
 
     #[test]

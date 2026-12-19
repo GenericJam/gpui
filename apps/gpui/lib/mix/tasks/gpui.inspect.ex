@@ -16,7 +16,7 @@ defmodule Mix.Tasks.Gpui.Inspect do
       mix gpui.inspect find QUERY                # by id, label, name or text (or a selector)
       mix gpui.inspect layout | tree [--all]     # every element with bounds and state
       mix gpui.inspect at X Y                    # what a press / drag / drop at a point reaches
-      mix gpui.inspect windows | dialogs | assigns | events [N]
+      mix gpui.inspect windows | displays | dialogs | assigns | events [N]
       mix gpui.inspect screenshot PATH [--target TARGET]  # PNG of the window or an element
 
   Acting (each waits until TARGET is actionable, then returns the handled events and an
@@ -40,10 +40,26 @@ defmodule Mix.Tasks.Gpui.Inspect do
                                                  # a pan/zoom viewport zooms instead
       mix gpui.inspect pinch TARGET FACTOR [--steps 1] [--cancel]
                                                  # trackpad pinch: 2 zooms in twice as large
+      mix gpui.inspect swipe TARGET left|right|up|down [--distance 200] [--steps 5]
+                                                 # two fingers on a trackpad; the content
+                                                 # follows them (left pages to the right)
+      mix gpui.inspect long_press TARGET [--duration 800] [--touch]
+                                                 # press, hold, release
+      mix gpui.inspect touch TARGET [--by DX,DY] [--hold MS] [--steps 10]
+                                                 # a finger: a tap, or with --by a pan
       mix gpui.inspect scroll_to TARGET
       mix gpui.inspect move|down|up TARGET [--button left]  # low level, no waiting
       mix gpui.inspect blur | activate | close
       mix gpui.inspect resize WIDTH HEIGHT
+
+  The window's state (each waits until the window system reports it, then prints the
+  window's state; headless windows simulate it):
+
+      mix gpui.inspect minimize | restore | maximize | unmaximize
+      mix gpui.inspect fullscreen [--exit]
+      mix gpui.inspect move_window X Y [--display ID]  # top-left to screen points (with
+                                                 # --display, from that display's corner)
+      mix gpui.inspect move_window --display ID  # centred on another display
 
   Menus and file dialogs (queue the answer before the action that opens the dialog), and
   what the app opened with the system (a headless app opens nothing on the screen):
@@ -94,6 +110,8 @@ defmodule Mix.Tasks.Gpui.Inspect do
                                                  # setting (system: the real one again)
       mix gpui.inspect appearance [light | dark | system]  # the windows' appearance,
                                                  # without the OS setting
+      mix gpui.inspect display_scale [SCALE | system]  # simulate the displays' scale
+                                                 # factor (DPI / 96), as on another display
       mix gpui.inspect clipboard [get | set TEXT | clear]
 
   Accessibility (`GPUI.Inspector.A11y`, `GPUI.Inspector.Announcements`):
@@ -193,7 +211,13 @@ defmodule Mix.Tasks.Gpui.Inspect do
     slow_ms: :float,
     gc: :boolean,
     video: :boolean,
-    fps: :integer
+    fps: :integer,
+    distance: :float,
+    duration: :integer,
+    touch: :boolean,
+    by: :string,
+    display: :integer,
+    exit: :boolean
   ]
 
   @impl Mix.Task
@@ -278,6 +302,35 @@ defmodule Mix.Tasks.Gpui.Inspect do
       cancel: opts[:cancel]
     }
 
+  defp command_args("swipe", [target, direction], opts),
+    do: %{
+      target: target(target),
+      direction: direction,
+      distance: opts[:distance],
+      steps: opts[:steps]
+    }
+
+  defp command_args("long_press", [target], opts),
+    do: %{target: target(target), duration: opts[:duration], touch: opts[:touch]}
+
+  defp command_args("touch", [target], opts),
+    do: %{
+      target: target(target),
+      by: opts[:by] && opts[:by] |> String.split(",") |> Enum.map(&number/1),
+      hold: opts[:hold],
+      steps: opts[:steps]
+    }
+
+  defp command_args(cmd, [], _opts) when cmd in ~w(minimize restore maximize unmaximize),
+    do: %{}
+
+  defp command_args("fullscreen", [], opts), do: %{exit: opts[:exit] == true}
+
+  defp command_args("move_window", [], opts), do: %{display: opts[:display]}
+
+  defp command_args("move_window", [x, y], opts),
+    do: %{x: number(x), y: number(y), display: opts[:display]}
+
   defp command_args("type", [text], opts),
     do: %{text: text, into: opts[:into] && target(opts[:into])}
 
@@ -297,12 +350,12 @@ defmodule Mix.Tasks.Gpui.Inspect do
 
   defp command_args("opened", [], opts), do: %{clear: opts[:clear] == true}
 
-  defp command_args(cmd, [], _opts) when cmd in ~w(ui_scale text_scale), do: %{}
+  defp command_args(cmd, [], _opts) when cmd in ~w(ui_scale text_scale display_scale), do: %{}
 
-  defp command_args(cmd, ["system"], _opts) when cmd in ~w(ui_scale text_scale),
+  defp command_args(cmd, ["system"], _opts) when cmd in ~w(ui_scale text_scale display_scale),
     do: %{scale: "system"}
 
-  defp command_args(cmd, [scale], _opts) when cmd in ~w(ui_scale text_scale),
+  defp command_args(cmd, [scale], _opts) when cmd in ~w(ui_scale text_scale display_scale),
     do: %{scale: number(scale)}
 
   defp command_args("appearance", [], _opts), do: %{}
@@ -424,8 +477,8 @@ defmodule Mix.Tasks.Gpui.Inspect do
     }
 
   defp command_args(cmd, [], _opts)
-       when cmd in ~w(windows layout assigns dialogs settle mark health attest reload
-                      capabilities specs blur activate close menus),
+       when cmd in ~w(windows displays layout assigns dialogs settle mark health attest
+                      reload capabilities specs blur activate close menus),
        do: %{}
 
   defp command_args(cmd, args, _opts),

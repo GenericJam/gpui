@@ -11,10 +11,14 @@ look at them, and read what the app printed — without anyone clicking around.
   use every inspector command: `aria_snapshot`, `find`, `click`, `fill`, `check`,
   `select_option`, `drag`, `drop_files` (files dragged in from outside the app, as from
   the file manager), `press`, `scroll` and `pinch` (trackpad panning and zooming,
-  `UI.pan_zoom`), `scroll_to`, `expect`, `wait_for`, `menu`,
+  `UI.pan_zoom`), `swipe`, `long_press` and `touch` (trackpad swipes, press and hold, a
+  finger on a touch screen), `minimize`, `restore`, `maximize`, `fullscreen` and
+  `move_window` (the window's state, onto another display too), `scroll_to`, `expect`,
+  `wait_for`, `menu`,
   `file_chooser`, `opened` (what the app opened with the system; a headless app opens
   nothing on the screen), `screenshot` (returned as an image), `clock` (pause, advance or
   finish animations), `ui_scale`, `text_scale` (bigger system text, simulated),
+  `display_scale` (another display's DPI, simulated),
   `appearance` (light or dark, simulated), `clipboard`, `a11y_audit` (accessibility
   findings with their fix: names,
   labels, roles, states, keyboard reach, contrast), `tab_order` (the Tab and Shift+Tab

@@ -331,7 +331,13 @@ defmodule GPUI.Session do
          %{type: type, window_id: window_id} = native_event,
          state
        )
-       when type in [:window_close_request, :window_focus, :window_blur, :window_appearance] do
+       when type in [
+              :window_close_request,
+              :window_focus,
+              :window_blur,
+              :window_appearance,
+              :window_state
+            ] do
     case Enum.find(state.windows, &(&1.id == window_id)) do
       %WindowSpec{root: {module, assigns}} = window ->
         assigns = Map.new(assigns)
@@ -342,8 +348,8 @@ defmodule GPUI.Session do
             function_exported?(module, :handle_window_event, 3) ->
               module.handle_window_event(lifecycle, native_event, assigns)
 
-            # Appearance is informational; without a callback it changes nothing.
-            type == :window_appearance ->
+            # Appearance and state are informational; without a callback they change nothing.
+            type in [:window_appearance, :window_state] ->
               {:noreply, assigns}
 
             true ->
@@ -407,6 +413,7 @@ defmodule GPUI.Session do
   defp lifecycle_name(:window_focus), do: :focus
   defp lifecycle_name(:window_blur), do: :blur
   defp lifecycle_name(:window_appearance), do: :appearance
+  defp lifecycle_name(:window_state), do: :state
 
   defp handle_window_result(
          {:noreply, assigns},

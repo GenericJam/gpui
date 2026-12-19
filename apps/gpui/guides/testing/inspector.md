@@ -218,6 +218,91 @@ value` checks) and its view as `pan_zoom`: `pan_x`, `pan_y` and `scale` as the a
 gets them in `phx-change`, and `zoom` (1.0 is actual size). `pinch` returns that view
 as it is after the pinch.
 
+### Gestures
+
+Trackpad and touch-screen gestures reach the app as the platforms deliver them, through
+GPUI, the same on every platform and headless:
+
+```sh
+mix gpui.inspect swipe list up            # two fingers up a trackpad: the list scrolls down
+mix gpui.inspect swipe carousel left --distance 300   # pages a sideways area to the right
+mix gpui.inspect long_press pad --duration 800        # press, hold 800 ms, release
+mix gpui.inspect touch save               # a finger tap: GPUI makes it a click
+mix gpui.inspect touch list --by 0,-200   # a finger dragged up 200 points: a pan
+```
+
+- **`swipe`** is a two-finger scroll gesture: it starts, moves in `--steps` steps a frame
+  apart and ends, and the content follows the fingers (natural scrolling), so a `<scroll>`
+  or pan/zoom viewport follows it as it follows a wheel. Its result carries `scrolled`
+  as `scroll`'s does.
+- **`long_press`** presses, holds and releases: a `phx-pointer` container hears `:down`
+  and, the hold later, `:up`, and a click lands on the release. `--touch` holds a finger
+  instead.
+- **`touch`** puts a finger on a touch screen. GPUI recognizes a touch that stays put as
+  a tap (a click on the target) and one that moves as a pan (a scroll of what is under
+  where it started, the content following the finger); the finger lifts once it stopped,
+  so the pan doesn't fling. `--hold MS` keeps it down first.
+
+What GPUI can't deliver, so neither can the inspector: **rotate** (no platform crate turns
+a trackpad rotation into an event, and `PlatformInput` has none), a touch **long press**
+(GPUI's touch recognizer makes taps and pans; a held finger is a tap when it lifts),
+multi-finger touch gestures (it follows one finger at a time), and the back/forward
+**navigation swipe** as such: macOS reports one (three fingers, or one on a Magic Mouse) as
+a press of a navigation mouse button, which templates have no handler for. Desktop
+platforms report no touches; `touch` dispatches them into GPUI as a touch screen would.
+
+The recorder (`record_start`) writes a press held still for half a second or more as a
+`long_press` with its `duration`, and touches as `touch` steps (`by` for a pan, `hold` for
+a long one) on a platform that reports them. A trackpad swipe records as the `scroll` it
+is.
+
+### Window states
+
+Minimizing, maximizing, fullscreen and moving go through the platform window, as its
+buttons, title bar and the window manager do; each waits until the window system reports
+the change and the window stopped moving, then returns the window's state:
+
+```sh
+mix gpui.inspect minimize                 # {minimized: true, ...}; it draws nothing now
+mix gpui.inspect restore                  # as clicking it in the Dock or taskbar
+mix gpui.inspect maximize                 # macOS: zoom; it fills the display's visible area
+mix gpui.inspect unmaximize
+mix gpui.inspect fullscreen               # macOS: a Space of its own, about a second
+mix gpui.inspect fullscreen --exit
+mix gpui.inspect displays                 # [{id, bounds, visible, primary}], primary first
+mix gpui.inspect move_window 200 120      # its top-left corner to screen points
+mix gpui.inspect move_window --display 2  # centred on another display
+mix gpui.inspect display_scale 2          # as on a 200 % (192 DPI) display
+mix gpui.inspect display_scale system     # the displays' own scale again
+```
+
+`windows` reports each window's `minimized`, `maximized`, `fullscreen` and `display` (an
+id of `displays`) beside its `screen` bounds and `scale`. A view exporting
+`handle_window_event/3` hears `:state` with `%{minimized:, maximized:, fullscreen:,
+display:, scale:}` whenever these change, from the inspector or from a person. A
+minimized window draws nothing, so reading its layout fails saying so until `restore`.
+
+- **`move_window`** takes the window's top-left corner (its frame's, where the platform
+  reports one) in the screen points `windows` and `displays` use; with `--display` the
+  point is from that display's top-left corner, and without one the window is centred in
+  the display's visible area. A window moved onto a display of another scale takes it.
+- **`display_scale`** simulates the displays' scale factor (DPI / 96) without touching the
+  operating system: every window hears the change as from the platform (macOS: its
+  backing scale changes; Windows: the system's `WM_DPICHANGED`; Linux: gpui_linux's
+  windows take it), keeps its size in points, and lays out, rasterises and draws at it, so
+  screenshots come out at that density; views hear `:state` with the new `scale`, and
+  `windows` reports it with `dpi` 96 × it. It is the application's, for every window.
+
+Headless windows simulate the states: a minimized one goes inactive and stops drawing, a
+maximized or fullscreen one takes its display's visible or whole size and goes back to
+its earlier size, and it moves and takes a simulated scale as a visible one does.
+Platform limits: Wayland doesn't tell an app its window is minimized (`minimized` is
+`null`), has no request to restore one (the inspector asks to activate it, which some
+compositors honour) and doesn't let an app move its windows; a simulated scale applies
+there only where the compositor supports fractional scaling. X11 needs a window manager
+to minimize, maximize or make a window fullscreen (Xvfb alone has none); moving and the
+scale simulation work without one.
+
 ### State styles
 
 Elements with state styles (`hover:`, `active:`, `focus-visible:`, `group-hover:`…;
@@ -295,8 +380,10 @@ What differs:
 - A system file dialog is never shown: queue the answer with `file_chooser` first;
   one that finds nothing queued reads as cancelled. Window prompts render inside the
   window.
-- Minimize, zoom, fullscreen and attention requests do nothing; the cursor and the
-  system bell are left alone. The clipboard is the process's own, not the system's.
+- The app's own minimize, zoom, fullscreen and attention requests do nothing; the
+  inspector's `minimize`, `maximize` and `fullscreen` simulate those states (see
+  "Window states"). The cursor and the system bell are left alone. The clipboard is the
+  process's own, not the system's.
 - Nothing is handed to the system to open: a URL, a file opened with its default
   application or a path revealed in the file manager opens no browser, app or file
   manager window. `opened` lists them instead. System notifications aren't posted,
@@ -591,7 +678,8 @@ during it.
 ## UI scale, text size, appearance and clipboard
 
 An agent checks how the app handles bigger text, dark mode and copy and paste without
-touching the computer's settings:
+touching the computer's settings (and another display's DPI with `display_scale`, see
+"Window states"):
 
 ```sh
 mix gpui.inspect ui_scale                # {ui_scale, system}: the app's scale, following the system's?

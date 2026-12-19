@@ -46,6 +46,7 @@ defmodule GPUI.Event do
           | :window_focus
           | :window_blur
           | :window_appearance
+          | :window_state
           | :window_closed
           | :ui_scale
   @type payload :: %{
@@ -112,7 +113,7 @@ defmodule GPUI.Event do
     :keyup
   ]
   @injectable_types @injectable_routed_types ++ @lifecycle_types
-  @known_types @routed_types ++ @lifecycle_types ++ [:window_appearance, :ui_scale]
+  @known_types @routed_types ++ @lifecycle_types ++ [:window_appearance, :window_state, :ui_scale]
   @max_event_name_bytes 512
   @max_file_read_bytes 25 * 1_024 * 1_024
   @click_modifiers [:primary, :ctrl, :alt, :shift]
@@ -165,7 +166,7 @@ defmodule GPUI.Event do
   end
 
   defp validate_event_name(type, event)
-       when type in [:window_appearance, :ui_scale | @lifecycle_types] do
+       when type in [:window_appearance, :window_state, :ui_scale | @lifecycle_types] do
     if Map.has_key?(event, :event), do: invalid(:event), else: :ok
   end
 
@@ -218,6 +219,19 @@ defmodule GPUI.Event do
 
   defp normalize_value(:window_appearance, event),
     do: require_value(event, &(&1 in [:light, :dark]))
+
+  # The window's state after the window system changed it (`GPUI.View`'s `:state`).
+  defp normalize_value(:window_state, event),
+    do:
+      require_value(event, fn
+        %{minimized: minimized, maximized: maximized, fullscreen: fullscreen, scale: scale}
+        when minimized in [true, false, nil] and is_boolean(maximized) and
+               is_boolean(fullscreen) and is_number(scale) ->
+          true
+
+        _invalid ->
+          false
+      end)
 
   defp normalize_value(:ui_scale, event),
     do: require_value(event, &(is_number(&1) and &1 > 0))

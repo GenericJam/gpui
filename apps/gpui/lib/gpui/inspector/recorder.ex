@@ -379,7 +379,8 @@ defmodule GPUI.Inspector.Recorder do
       kind: String.to_existing_atom(input.kind),
       window: window,
       point: point,
-      modifiers: input.modifiers
+      modifiers: input.modifiers,
+      time_ms: Map.get(input, :time_ms)
     }
 
     case input.kind do
@@ -444,6 +445,15 @@ defmodule GPUI.Inspector.Recorder do
           position: position(element, point),
           phase: input.key,
           delta: input.dx
+        })
+
+      "touch" ->
+        element = model && pointer_element(model, point)
+
+        Map.merge(base, %{
+          phase: input.key,
+          target: model && locator(model, element),
+          position: element && [input.x - element.x, input.y - element.y]
         })
 
       "file_enter" ->

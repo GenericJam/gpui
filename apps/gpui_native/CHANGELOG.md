@@ -114,6 +114,19 @@
 
 ### Added
 
+- Window states (#57): `inject_input` kinds `minimize`, `restore`, `maximize`,
+  `unmaximize`, `fullscreen`, `exit_fullscreen`, `place` and `display_scale`, through
+  the platform window (macOS AppKit, Windows `ShowWindow` / `SetWindowPos`, X11 the
+  window manager and `ConfigureWindow`, Wayland `xdg_toplevel`), simulated on headless
+  windows; `inspect_window` reports `minimized`, `maximized`, `fullscreen`, `display`,
+  `displays` and `scale_simulated`; a window whose state changes sends `:window_state`
+  to a root view with the `:state` lifecycle. The display scale simulation reaches each
+  window as the platform's own change would: macOS screens answer `backingScaleFactor`
+  with it, Windows windows get `WM_DPICHANGED`, and gpui_linux's X11 and Wayland windows
+  take it (`gpui_linux::simulate_scale_factor`, a patch in `native/compat/gpui_linux`).
+- Gestures (#58): `inject_input` kind `touch` (a finger on a touch screen, which GPUI
+  makes a tap or a pan) and `scroll` steps with a phase (a two-finger trackpad swipe);
+  the recorder observes touches and the time of each input.
 - `GPUI.Native.NIF` loads the carascan fork's precompiled NIFs, from GenericJam/gpui
   releases, when the checksum manifest has this version's archive for the target and
   variant (`-inspect` outside `MIX_ENV=prod`/`release`) and the native sources (the

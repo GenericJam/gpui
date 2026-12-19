@@ -24,16 +24,18 @@ defmodule GPUI.Inspector.Server do
       base64-encoded);
     * acting (waiting until the target is actionable): `click`, `dblclick`, `hover`,
       `fill`, `clear`, `check`, `uncheck`, `select_option`, `press`, `type`, `focus`,
-      `blur`, `drag`, `drop_files`, `scroll`, `pinch`, `scroll_to`, and low-level `move` /
-      `down` / `up`;
-    * the window and the OS-drawn UI: `resize`, `activate`, `close`, `menus`, `menu`,
-      `file_chooser`, `opened`;
+      `blur`, `drag`, `drop_files`, `scroll`, `pinch`, `swipe`, `long_press`, `touch`,
+      `scroll_to`, and low-level `move` / `down` / `up`;
+    * the window and the OS-drawn UI: `resize`, `activate`, `close`, `minimize`,
+      `restore`, `maximize`, `unmaximize`, `fullscreen`, `move_window`, `displays`,
+      `menus`, `menu`, `file_chooser`, `opened`;
     * asserting and waiting: `expect`, `settle`, `wait_for`;
     * accessibility: `tab_order`, `a11y_audit`, `announcements` (live regions are
       recorded from the endpoint's start, `GPUI.Inspector.Announcements`);
     * animation time: `clock` (pause, advance, finish or resume animations);
     * the app's environment: `ui_scale`, `text_scale` (simulates the system's text size
-      setting), `appearance` (light or dark, without the OS setting) and `clipboard`;
+      setting), `display_scale` (simulates the displays' scale factor, DPI),
+      `appearance` (light or dark, without the OS setting) and `clipboard`;
     * performance: `perf` (frame times per window and memory since a mark);
     * the application: `logs`, `mark`, `health`, `attest`, `reload`, `eval`,
       `capabilities`, `specs`;
@@ -410,6 +412,11 @@ defmodule GPUI.Inspector.Server do
   }
   @action_result "Returns the events the app handled and an effect: {handled, assigns_changed, " <>
                    "redrawn, verdict}; a verdict of \"no effect: nothing handled\" means nothing answered."
+  @window_state_result "Waits (timeout, default 5000 ms) until the window system reports the " <>
+                         "change and returns the window's state {minimized, maximized, " <>
+                         "fullscreen, display, scale, screen, size} and the events the app " <>
+                         "handled; views hear handle_window_event(:state, ...). Headless " <>
+                         "windows simulate the state; on Linux X11 it needs a window manager."
   @waits "Waits (timeout, default 5000 ms) until the target"
 
   @specs [
@@ -425,7 +432,16 @@ defmodule GPUI.Inspector.Server do
           "bounds (points), scale and whether focused; the native handle, the process's pid, " <>
           "dpi, icon ({set, sizes}: whether it shows the application icon and its pixel " <>
           "sizes) and app_id (Windows AppUserModelID, Linux WM_CLASS / Wayland app_id, macOS " <>
-          "bundle id).",
+          "bundle id); its state: minimized (null on Wayland, which doesn't tell), maximized, " <>
+          "fullscreen and the display it is on (an id of displays).",
+      args: %{}
+    },
+    %{
+      name: "displays",
+      description:
+        "The displays windows can be on, primary first: id (what move_window takes), bounds " <>
+          "[x, y, width, height] in screen points, visible (without menu bar, dock, taskbar " <>
+          "or panels) and primary.",
       args: %{}
     },
     %{
@@ -870,6 +886,68 @@ defmodule GPUI.Inspector.Server do
       required: ["target", "factor"]
     },
     %{
+      name: "swipe",
+      description:
+        "Swipe two fingers across a trackpad over the target, as the platforms report it: a " <>
+          "scroll gesture that starts, moves in steps and ends, the content following the " <>
+          "fingers. direction is where the fingers go: left pages a sideways area to the " <>
+          "right, up scrolls down. A <scroll> or pan/zoom viewport follows it as a wheel; " <>
+          "the result carries scrolled as scroll's does. Back/forward page navigation swipes " <>
+          "reach GPUI as navigation-button presses, which templates don't handle. " <>
+          @action_result,
+      args: %{
+        "target" => @target,
+        "direction" => %{"type" => "string", "enum" => ~w(left right up down)},
+        "distance" => %{"type" => "number", "description" => "Points (default 200)."},
+        "steps" => %{"type" => "integer", "description" => "Default 5, a frame apart."},
+        "timeout" => @timeout,
+        "window" => @window
+      },
+      required: ["target", "direction"]
+    },
+    %{
+      name: "long_press",
+      description:
+        "Press the target and hold it for duration ms (default 800) before releasing, as a " <>
+          "person's press-and-hold: the app gets the press, then the release after the hold " <>
+          "(a phx-pointer container hears down, then up; a click lands on the release). " <>
+          "touch: true holds a finger on a touch screen instead, which GPUI makes a tap " <>
+          "when it lifts (it recognizes taps and pans, not long presses). " <> @action_result,
+      args: %{
+        "target" => @target,
+        "duration" => %{"type" => "integer", "minimum" => 0},
+        "touch" => %{"type" => "boolean"},
+        "timeout" => @timeout,
+        "force" => @force,
+        "window" => @window
+      },
+      required: ["target"]
+    },
+    %{
+      name: "touch",
+      description:
+        "Touch the target with a finger on a touch screen: GPUI makes a touch that stays " <>
+          "put a tap (a click) and one that moves a pan (a scroll of what is under where it " <>
+          "started, content following the finger). by [dx, dy] moves the finger that far " <>
+          "in steps a frame apart, lifting it once it stopped (no fling); hold keeps it down " <>
+          "ms first. A finger moving up scrolls down. Over a scrollable area the result " <>
+          "carries scrolled. " <> @action_result,
+      args: %{
+        "target" => @target,
+        "by" => %{
+          "type" => "array",
+          "items" => %{"type" => "number"},
+          "minItems" => 2,
+          "maxItems" => 2
+        },
+        "steps" => %{"type" => "integer", "description" => "Default 10."},
+        "hold" => %{"type" => "integer", "minimum" => 0},
+        "timeout" => @timeout,
+        "window" => @window
+      },
+      required: ["target"]
+    },
+    %{
       name: "scroll_to",
       description:
         "Scroll the scrollable areas holding the target until it is in view (an item a " <>
@@ -900,6 +978,57 @@ defmodule GPUI.Inspector.Server do
       description:
         "Ask to close the window, as its close button does; the view may refuse. Returns {closed, events}.",
       args: %{"timeout" => @timeout, "window" => @window}
+    },
+    %{
+      name: "minimize",
+      description:
+        "Minimize the window, as its minimize button does; it then draws nothing (reading " <>
+          "its layout fails) until restore. Wayland doesn't report it: minimized stays null. " <>
+          @window_state_result,
+      args: %{"timeout" => @timeout, "window" => @window}
+    },
+    %{
+      name: "restore",
+      description:
+        "Restore a minimized window, as clicking it in the Dock or taskbar does (Wayland: " <>
+          "only if the compositor honours the app's activation request). " <>
+          @window_state_result,
+      args: %{"timeout" => @timeout, "window" => @window}
+    },
+    %{
+      name: "maximize",
+      description:
+        "Maximize the window (macOS: zoom) to its display's visible area. " <>
+          @window_state_result,
+      args: %{"timeout" => @timeout, "window" => @window}
+    },
+    %{
+      name: "unmaximize",
+      description: "Give a maximized window its size before back. " <> @window_state_result,
+      args: %{"timeout" => @timeout, "window" => @window}
+    },
+    %{
+      name: "fullscreen",
+      description:
+        "Enter fullscreen (macOS: a Space of its own; about a second), or leave it with " <>
+          "exit: true. " <> @window_state_result,
+      args: %{"exit" => %{"type" => "boolean"}, "timeout" => @timeout, "window" => @window}
+    },
+    %{
+      name: "move_window",
+      description:
+        "Move the window's top-left corner (its frame's; see windows' screen) to x, y screen " <>
+          "points, as dragging its title bar does. With display (an id of displays) x, y " <>
+          "are from that display's top-left, and without them the window is centred in its " <>
+          "visible area: that moves it to another display, whose scale it takes. Wayland " <>
+          "doesn't let an app move its windows. " <> @window_state_result,
+      args: %{
+        "x" => %{"type" => "number"},
+        "y" => %{"type" => "number"},
+        "display" => %{"type" => "integer"},
+        "timeout" => @timeout,
+        "window" => @window
+      }
     },
     %{
       name: "menus",
@@ -1021,6 +1150,18 @@ defmodule GPUI.Inspector.Server do
           "new scale, root views hear {:ui_scale, scale}). The OS setting is never touched. " <>
           "Returns {text_scale, simulated, ui_scale, system} once the app is quiet and drawn.",
       args: %{"scale" => @environment_scale}
+    },
+    %{
+      name: "display_scale",
+      description:
+        "The displays' scale factor (DPI / 96: 2.0 on a Retina or 200 % display) as the app " <>
+          "sees it. scale simulates every display changing to it, as moving the windows to " <>
+          "a display of that DPI does: each window lays out, rasterises and draws at it " <>
+          "(screenshots too), keeping its size in points, and views hear " <>
+          "handle_window_event(:state, ...) with the new scale; \"system\" ends the " <>
+          "simulation; none reads it. The OS setting is never touched. Returns {scale, dpi, " <>
+          "simulated} once every window drew at it.",
+      args: %{"scale" => @environment_scale, "timeout" => @timeout, "window" => @window}
     },
     %{
       name: "appearance",
@@ -1393,6 +1534,12 @@ defmodule GPUI.Inspector.Server do
     command(runtime, cmd, args, opts(args) ++ context)
   end
 
+  defp swipe_direction(direction) when direction in ~w(left right up down),
+    do: String.to_existing_atom(direction)
+
+  defp swipe_direction(other),
+    do: raise(ArgumentError, "direction must be left, right, up or down, got: #{inspect(other)}")
+
   defp environment_scale(nil), do: nil
   defp environment_scale("system"), do: :system
   defp environment_scale(scale) when is_number(scale) and scale > 0, do: scale
@@ -1432,6 +1579,7 @@ defmodule GPUI.Inspector.Server do
 
   defp command(_runtime, "specs", _args, _opts), do: specs()
   defp command(runtime, "windows", _args, _opts), do: Inspector.windows(runtime)
+  defp command(runtime, "displays", _args, _opts), do: Inspector.displays(runtime)
   defp command(runtime, "layout", _args, opts), do: Inspector.layout(runtime, opts)
 
   defp command(runtime, "aria_snapshot", args, opts) do
@@ -1518,8 +1666,55 @@ defmodule GPUI.Inspector.Server do
         given(args, ~w(steps cancel)a) ++ opts
       )
 
+  defp command(runtime, "swipe", args, opts),
+    do:
+      Inspector.swipe(
+        runtime,
+        fetch!(args, "target"),
+        swipe_direction(fetch!(args, "direction")),
+        given(args, ~w(distance steps)a) ++ opts
+      )
+
+  defp command(runtime, "long_press", args, opts),
+    do:
+      Inspector.long_press(
+        runtime,
+        fetch!(args, "target"),
+        given(args, ~w(duration touch)a) ++ opts
+      )
+
+  defp command(runtime, "touch", args, opts) do
+    by =
+      case args["by"] do
+        nil -> []
+        [dx, dy] when is_number(dx) and is_number(dy) -> [by: {dx, dy}]
+        other -> raise ArgumentError, "by must be [dx, dy] points, got: #{inspect(other)}"
+      end
+
+    Inspector.touch(runtime, fetch!(args, "target"), by ++ given(args, ~w(steps hold)a) ++ opts)
+  end
+
   defp command(runtime, "resize", args, opts),
     do: Inspector.resize(runtime, {fetch!(args, "width"), fetch!(args, "height")}, opts)
+
+  defp command(runtime, "minimize", _args, opts), do: Inspector.minimize(runtime, opts)
+  defp command(runtime, "restore", _args, opts), do: Inspector.restore(runtime, opts)
+  defp command(runtime, "maximize", _args, opts), do: Inspector.maximize(runtime, opts)
+  defp command(runtime, "unmaximize", _args, opts), do: Inspector.unmaximize(runtime, opts)
+
+  defp command(runtime, "fullscreen", args, opts),
+    do: Inspector.fullscreen(runtime, args["exit"] != true, opts)
+
+  defp command(runtime, "move_window", args, opts) do
+    to =
+      case {args["x"], args["y"]} do
+        {nil, nil} -> nil
+        {x, y} when is_number(x) and is_number(y) -> {x, y}
+        other -> raise ArgumentError, "move_window needs both x and y, got: #{inspect(other)}"
+      end
+
+    Inspector.move_window(runtime, to, given(args, ~w(display)a) ++ opts)
+  end
 
   defp command(runtime, "activate", _args, opts), do: Inspector.activate(runtime, opts)
   defp command(runtime, "close", _args, opts), do: Inspector.close(runtime, opts)
@@ -1548,6 +1743,9 @@ defmodule GPUI.Inspector.Server do
 
   defp command(runtime, "text_scale", args, _opts),
     do: Inspector.text_scale(runtime, environment_scale(args["scale"]))
+
+  defp command(runtime, "display_scale", args, opts),
+    do: Inspector.display_scale(runtime, environment_scale(args["scale"]), opts)
 
   defp command(runtime, "appearance", args, _opts) do
     mode =

@@ -6,3 +6,6 @@ pub use linux::current_platform;
 // (`gpui_nif`'s `covered.rs`).
 #[cfg(feature = "x11")]
 pub use linux::draw_if_obscured_x11;
+// GPUI-ELIXIR PATCH: the inspector's display scale simulation (`gpui_nif`'s
+// `window_state.rs`).
+pub use linux::simulate_scale_factor;

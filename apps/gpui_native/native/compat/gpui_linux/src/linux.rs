@@ -27,6 +27,18 @@ pub(crate) use x11::*;
 #[cfg(feature = "x11")]
 pub use x11::draw_if_obscured as draw_if_obscured_x11;
 
+// GPUI-ELIXIR PATCH: the inspector's display scale simulation (`gpui_nif`'s
+// `window_state.rs`): the windows of whichever client runs take `scale` (`None`: the
+// display's again) as if the display's had changed. Call it outside any update of the app.
+pub fn simulate_scale_factor(scale: Option<f32>) {
+    #[cfg(feature = "x11")]
+    x11::simulate_x11_scale_factor(scale);
+    #[cfg(feature = "wayland")]
+    wayland::simulate_wayland_scale_factor(scale);
+    #[cfg(not(any(feature = "x11", feature = "wayland")))]
+    let _ = scale;
+}
+
 use std::rc::Rc;
 
 /// Returns the default platform implementation for the current OS.

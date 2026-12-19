@@ -55,6 +55,20 @@
   only file dialogs with no queued answer. GPUI apps never open a system alert, and
   `mix rust.clippy` rejects native code that would call GPUI's `prompt`, whose system
   alert would block an inspector-driven app the way the context menu did (#55).
+- Window states for the inspector (#57): `minimize`, `restore`, `maximize`,
+  `unmaximize`, `fullscreen` (enter or leave) and `move_window` (to screen points, or
+  onto another display) go through the platform window and wait for the window system
+  to report the change; `windows` reports each window's `minimized`, `maximized`,
+  `fullscreen` and `display`, and `displays` lists the displays. `display_scale`
+  simulates the displays' scale factor (DPI) as the platform would report another, without
+  touching the OS setting. Views exporting `handle_window_event/3` hear `:state` when a
+  window's state changes. Headless windows simulate the states. On the endpoint,
+  `mix gpui.inspect` and `mix gpui.server`'s tools.
+- Gestures beyond pinch for the inspector (#58): `swipe` (a two-finger trackpad scroll
+  gesture), `long_press` (press, hold, release) and `touch` (a finger on a touch screen:
+  a tap, or a pan), dispatched through GPUI as the platforms deliver them. The recorder
+  writes a held press as `long_press` and touches as `touch`. Rotate isn't possible: GPUI
+  has no rotation event.
 
 ### Fixed
 
