@@ -21,11 +21,12 @@ defmodule Mix.Tasks.Gpui.Monkey do
       mix gpui.monkey --jobs 4 --exclude "Delete" --exclude "/^danger-/"
 
   Every run writes, under `--out` (default `_build/gpui_monkey/seed-<seed>/`), a trace
-  of every step (`trace/index.html`) and `flow.json`: the steps that did something, up to
-  the failing one, replayable with `mix gpui.smoke flow.json --headless` or `run_flow`.
-  The run is seeded: the same seed picks the same actions against the same screens, so
-  `--seed` reproduces a run. The seed and the failing step are printed, with the commands
-  that reproduce it (with the run's `--command`, `--env`, `--exclude` and `--window`).
+  of every step (`trace/index.html`) and `flow.json`: the `--setup` flows' steps, then
+  the steps that did something, up to the failing one, replayable with
+  `mix gpui.smoke flow.json --headless` or `run_flow`. The run is seeded: the same seed
+  picks the same actions against the same screens, so `--seed` reproduces a run. The
+  seed and the failing step are printed, with the commands that reproduce it (with the
+  run's `--command`, `--env`, `--setup`, `--exclude` and `--window`).
 
   ## Options
 
@@ -44,6 +45,11 @@ defmodule Mix.Tasks.Gpui.Monkey do
       types and presses no keys into a select that has one (it chooses its other options
       with `select_option`); a key with no target never goes to an excluded element that
       has keyboard focus
+    * `--setup FLOW.json` (repeatable) — replays these flows (`GPUI.Inspector.Flow`) on
+      each instance once it is up, in order, before the first random step: `eval` steps
+      that put test data in place, a sign-in, a screen to start from. A setup flow that
+      fails (a step, or the app's health, as `mix gpui.smoke` checks it) is the run's
+      problem, named with its failing step; nothing random is done then
     * `--command CMD` (default `mix run --no-halt`), `--env K=V` (repeatable),
       `--timeout MS` (to start, default 120000), `--step-timeout MS` (a step not answered
       in this long is hung, default 15000)
@@ -68,6 +74,7 @@ defmodule Mix.Tasks.Gpui.Monkey do
     jobs: :integer,
     window: :integer,
     exclude: :keep,
+    setup: :keep,
     command: :string,
     env: :keep,
     timeout: :integer,
@@ -78,6 +85,8 @@ defmodule Mix.Tasks.Gpui.Monkey do
 
   @no_effect "no effect: nothing handled"
   @action_wait_ms 1_000
+  @step_timeout 15_000
+  @setup_timeout 600_000
 
   @impl Mix.Task
   def run(args) do
@@ -97,6 +106,7 @@ defmodule Mix.Tasks.Gpui.Monkey do
       out: out,
       jobs: jobs,
       duration: duration,
+      setups: Enum.map(Keyword.get_values(opts, :setup), &load_setup!/1),
       stop: :atomics.new(1, [])
     }
 
@@ -132,7 +142,21 @@ defmodule Mix.Tasks.Gpui.Monkey do
          {:error, message} <- Monkey.parse_duration(duration),
          do: Mix.raise(message)
 
+    # Absolute, as the app loads them and the reproduce command names them.
+    opts =
+      Enum.map(opts, fn
+        {:setup, path} -> {:setup, Path.expand(path)}
+        other -> other
+      end)
+
     {opts, app_dir}
+  end
+
+  defp load_setup!(path) do
+    case Flow.load(path) do
+      {:ok, flow} -> Map.put(flow, :file, path)
+      {:error, message} -> Mix.raise("--setup: #{message}")
+    end
   end
 
   # What an earlier run with this output left (never the directory itself, which may be
@@ -177,7 +201,14 @@ defmodule Mix.Tasks.Gpui.Monkey do
     case launched do
       {:ok, target} ->
         try do
-          drive(run, target, base)
+          case set_up(run, target) do
+            nil ->
+              drive(run, target, base)
+
+            finding ->
+              :atomics.put(run.stop, 1, 1)
+              Map.put(base, :finding, finding)
+          end
         after
           Targets.stop(target)
         end
@@ -187,8 +218,29 @@ defmodule Mix.Tasks.Gpui.Monkey do
     end
   end
 
+  # The setup flows, in order; the first that fails is the run's problem.
+  defp set_up(run, target) do
+    Enum.find_value(run.setups, fn flow ->
+      args = %{"path" => flow.file, "step_timeout" => step_timeout(run)}
+
+      case Client.request(target.endpoint, "run_flow", args, @setup_timeout, trace: false) do
+        {:ok, report} ->
+          if not Smoke.passed?(report),
+            do: setup_failed(flow, %{status: :failed, report: report})
+
+        {:error, message} ->
+          setup_failed(flow, %{status: :failed, error: message})
+      end
+    end)
+  end
+
+  defp setup_failed(flow, result),
+    do: %Finding{problem: "setup #{flow.file} failed", details: Smoke.failure_lines(result)}
+
+  defp step_timeout(run), do: run.opts[:step_timeout] || @step_timeout
+
   defp drive(run, target, result) do
-    timeout = run.opts[:step_timeout] || 15_000
+    timeout = step_timeout(run)
     ep = target.endpoint
     File.mkdir_p!(result.dir)
 
@@ -223,9 +275,12 @@ defmodule Mix.Tasks.Gpui.Monkey do
     trace = finish_trace(loop)
     flow = Path.join(result.dir, "flow.json")
 
+    setup_steps =
+      for setup <- run.setups, step <- setup.steps, do: %{"cmd" => step.cmd, "args" => step.args}
+
     Flow.write!(flow, %{
       "name" => "monkey seed #{result.seed}",
-      "steps" => Enum.reverse(loop.kept)
+      "steps" => setup_steps ++ Enum.reverse(loop.kept)
     })
 
     Map.merge(result, %{steps: loop.count, flow: flow, trace: trace, finding: finding})

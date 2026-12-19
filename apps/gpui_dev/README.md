@@ -52,6 +52,12 @@ end
 Bandit is an optional dependency of `gpui_dev`, so adding `gpui_dev` brings no HTTP
 server into your app; `mix gpui.server` says so when it's missing.
 
+With GPUI from a local checkout, depend on its `gpui_dev` the same way:
+`{:gpui_dev, path: "../gpui/apps/gpui_dev", only: :dev, runtime: false}`. Then
+`mix gpui.smoke`, `mix gpui.monkey`, `mix gpui.record` and `mix gpui.server` run in
+your app's directory. Without the dependency they run from the GPUI checkout's root,
+pointed at the app (`mix gpui.smoke APP/smoke --cwd APP`, `mix gpui.monkey APP`).
+
 Your app needs nothing else: apps the server launches run with `GPUI_INSPECT=1`, and
 `mix run` builds GPUI's native library in development mode, with window capture. To
 drive an app you start yourself, run it with `GPUI_INSPECT=1` (or put
