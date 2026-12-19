@@ -105,8 +105,8 @@ defmodule GPUI.Native.NIF do
         Map.new(targets, fn target ->
           {target,
            for(
-             name <- Precompiled.variants(),
-             do: {String.to_atom(name), fn -> name == variant end}
+             name <- Precompiled.variant_atoms(),
+             do: {name, fn -> Atom.to_string(name) == variant end}
            )}
         end),
       force_build: force_build?,

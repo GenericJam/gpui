@@ -168,8 +168,10 @@ defmodule Mix.Tasks.Gpui.Icon do
         )
 
       ids ->
+        ids = Enum.join(ids, ", ")
+
         Mix.raise(
-          "This project's applications have several identity ids (#{Enum.join(ids, ", ")}); " <>
+          "This project's applications have several identity ids (#{ids}); " <>
             "choose the icons' with --name ID."
         )
     end
@@ -253,5 +255,5 @@ defmodule Mix.Tasks.Gpui.Icon do
     Mix.shell().info("  Linux:   #{hicolor} (#{sizes(Enum.map(icons.hicolor, &elem(&1, 0)))})")
   end
 
-  defp sizes(sizes), do: Enum.join(sizes, ", ") <> " px"
+  defp sizes(sizes), do: "#{Enum.join(sizes, ", ")} px"
 end

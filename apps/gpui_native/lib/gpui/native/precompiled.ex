@@ -25,7 +25,8 @@ defmodule GPUI.Native.Precompiled do
   """
 
   @nif_version "2.15"
-  @variants ~w(vanilla gpui-component vanilla-inspect gpui-component-inspect)
+  @variant_atoms ~w(vanilla gpui-component vanilla-inspect gpui-component-inspect)a
+  @variants Enum.map(@variant_atoms, &Atom.to_string/1)
 
   # The crate and the path dependencies it builds with, relative to gpui_native's
   # directory: the same in the repository, a git dependency and unpacked Hex packages.
@@ -43,6 +44,10 @@ defmodule GPUI.Native.Precompiled do
   @doc "The build variants the workflow publishes for every target."
   @spec variants() :: [String.t()]
   def variants, do: @variants
+
+  @doc "`variants/0` as atoms, the names RustlerPrecompiled's `:variants` option takes."
+  @spec variant_atoms() :: [atom()]
+  def variant_atoms, do: @variant_atoms
 
   @doc "The file, beside the checksum manifest, holding the released sources' digest."
   @spec sources_file() :: String.t()
