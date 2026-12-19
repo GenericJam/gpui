@@ -1278,8 +1278,8 @@ struct ManagedWindow {
     min_size: Option<(f32, f32)>,
     /// What the window leaves free of the work area, opening and growing alike.
     allowance: Allowance,
-    /// How the UI scale last made the window larger, while that holds.
-    scale_growth: Option<crate::ui_scale::ScaleGrowth>,
+    /// How the UI scale last made the window larger, and its placement still to be made.
+    scaling: crate::ui_scale::Scaling,
 }
 
 #[cfg(feature = "real-gpui")]
@@ -1445,7 +1445,7 @@ fn handle_window_command(
                         runtime,
                         min_size,
                         allowance: Allowance::new(content_chrome),
-                        scale_growth: None,
+                        scaling: Default::default(),
                     },
                 );
             });
@@ -1724,7 +1724,7 @@ fn handle_window_command(
                         runtime,
                         min_size,
                         allowance,
-                        scale_growth,
+                        scaling,
                         ..
                     } = window;
                     let Some((width, height)) = *min_size else {
@@ -1739,7 +1739,7 @@ fn handle_window_command(
                                 width * scale,
                                 height * scale,
                                 *allowance,
-                                scale_growth,
+                                scaling,
                             )
                         })
                         .map_err(|error| error.to_string())
