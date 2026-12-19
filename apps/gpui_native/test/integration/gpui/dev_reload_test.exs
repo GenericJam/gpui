@@ -6,7 +6,6 @@ defmodule GPUI.Dev.ReloadTest do
   # PowerShell can't tell.
   @long_dir Path.join(System.tmp_dir!(), "gpui-dev-reload-long-directory")
   @short_name_script """
-  $ProgressPreference = 'SilentlyContinue'
   $ErrorActionPreference = 'Stop'
   try {
     [Console]::OutputEncoding = [Text.Encoding]::UTF8
@@ -14,20 +13,12 @@ defmodule GPUI.Dev.ReloadTest do
   } catch { exit 1 }
   """
   @short_dir (with {:win32, _} <- :os.type(),
-                   powershell when is_binary(powershell) <- System.find_executable("powershell"),
                    :ok <- File.mkdir_p(@long_dir),
-                   script =
-                     :unicode.characters_to_binary(@short_name_script, :utf8, {:utf16, :little}),
-                   {output, 0} <-
-                     System.cmd(
-                       powershell,
-                       [
-                         "-NoProfile",
-                         "-NonInteractive",
-                         "-EncodedCommand",
-                         Base.encode64(script)
-                       ],
-                       env: [{"GPUI_TEST_DIR", @long_dir}]
+                   {:ok, output} <-
+                     GPUI.Dev.PowerShell.run(
+                       @short_name_script,
+                       [{"GPUI_TEST_DIR", @long_dir}],
+                       10_000
                      ),
                    short when short != "" <- String.trim(output),
                    short = Path.expand(short),

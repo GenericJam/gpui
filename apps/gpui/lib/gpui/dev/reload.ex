@@ -148,14 +148,16 @@ defmodule GPUI.Dev.Reload do
   # (C:/Users/RUNNER~1 for runneradmin; TEMP has it for long user names), but file events
   # name it by its long one: watched files are kept by their long names. Erlang exposes no
   # call for it; one PowerShell run (Get-Item) resolves every path that has a short name,
-  # one line each (empty for one it can't). Any other failure, or no answer within
-  # @long_name_timeout ms, keeps the paths as given.
+  # read from a UTF-8 file, one line each (empty for one it can't). Any other failure, or
+  # no answer within @long_name_timeout ms, keeps the paths as given.
   @long_name_timeout 10_000
   @long_name_script """
-  $ProgressPreference = 'SilentlyContinue'
   $ErrorActionPreference = 'Stop'
-  try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch { exit 1 }
-  foreach ($path in $env:GPUI_RELOAD_PATHS -split "`n") {
+  try {
+    [Console]::OutputEncoding = [Text.Encoding]::UTF8
+    $paths = Get-Content -LiteralPath $env:GPUI_RELOAD_PATHS_FILE -Encoding UTF8
+  } catch { exit 1 }
+  foreach ($path in $paths) {
     try { (Get-Item -LiteralPath $path).FullName } catch { '' }
   }
   """
@@ -164,45 +166,43 @@ defmodule GPUI.Dev.Reload do
     short = paths |> Enum.filter(&String.contains?(&1, "~")) |> Enum.uniq()
 
     long =
-      with {:win32, _} <- :os.type(),
-           [_ | _] <- short,
-           powershell when is_binary(powershell) <- System.find_executable("powershell") do
-        task = Task.async(fn -> resolve_long_names(powershell, short) end)
-        names = Task.yield(task, @long_name_timeout) || Task.shutdown(task, :brutal_kill)
-
-        case names do
-          {:ok, names} -> names
-          _timed_out -> %{}
-        end
-      else
-        _no_short_names -> %{}
-      end
+      if match?({:win32, _}, :os.type()) and short != [],
+        do: resolve_long_names(short),
+        else: %{}
 
     Enum.map(paths, &Map.get(long, &1, &1))
   end
 
-  defp resolve_long_names(powershell, paths) do
-    script = :unicode.characters_to_binary(@long_name_script, :utf8, {:utf16, :little})
+  defp resolve_long_names(paths) do
+    file =
+      Path.join(System.tmp_dir!(), "gpui-reload-paths-#{System.unique_integer([:positive])}")
 
-    case System.cmd(
-           powershell,
-           ["-NoProfile", "-NonInteractive", "-EncodedCommand", Base.encode64(script)],
-           env: [{"GPUI_RELOAD_PATHS", Enum.join(paths, "\n")}]
-         ) do
-      {output, 0} ->
-        lines = String.split(output, ~r/\r?\n/)
-
-        for {path, long} <- Enum.zip(paths, lines),
-            (long = String.trim(long)) != "",
-            into: %{},
-            do: {path, Path.expand(long)}
-
-      _failed ->
-        %{}
+    try do
+      with :ok <- File.write(file, Enum.join(paths, "\n")),
+           {:ok, output} <-
+             GPUI.Dev.PowerShell.run(
+               @long_name_script,
+               [{"GPUI_RELOAD_PATHS_FILE", file}],
+               @long_name_timeout
+             ) do
+        long_names(paths, output)
+      else
+        _failed -> %{}
+      end
+    after
+      File.rm(file)
     end
-  rescue
-    # PowerShell couldn't be started.
-    ErlangError -> %{}
+  end
+
+  # The long name of each of `paths` that the lookup's `output` (one line per path, in
+  # order; empty when there is none) gives one.
+  @doc false
+  @spec long_names([Path.t()], String.t()) :: %{Path.t() => Path.t()}
+  def long_names(paths, output) do
+    for {path, long} <- Enum.zip(paths, String.split(output, ~r/\r?\n/)),
+        (long = String.trim(long)) != "",
+        into: %{},
+        do: {path, Path.expand(long)}
   end
 
   defp reload_event?(events), do: Enum.any?(events, &(&1 in [:closed, :modified, :renamed]))
