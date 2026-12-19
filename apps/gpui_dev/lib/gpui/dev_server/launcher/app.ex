@@ -75,11 +75,11 @@ defmodule GPUI.DevServer.Launcher.App do
     {:reply, describe(state), state}
   end
 
-  def handle_call({:await_ready, timeout}, from, %{status: status, handoff: handoff} = state)
-      when status == :starting or handoff == :checking do
-    timer = Process.send_after(self(), {:ready_timeout, from}, timeout)
-    {:noreply, %{state | ready_waiters: [{from, timer} | state.ready_waiters]}}
-  end
+  def handle_call({:await_ready, timeout}, from, %{status: :starting} = state),
+    do: wait_for_ready(timeout, from, state)
+
+  def handle_call({:await_ready, timeout}, from, %{handoff: :checking} = state),
+    do: wait_for_ready(timeout, from, state)
 
   def handle_call({:await_ready, _timeout}, _from, state), do: {:reply, ready_reply(state), state}
 
@@ -390,6 +390,11 @@ defmodule GPUI.DevServer.Launcher.App do
     Crash.trace(GPUI.DevServer.Traces.list(50), pids)
   rescue
     File.Error -> nil
+  end
+
+  defp wait_for_ready(timeout, from, state) do
+    timer = Process.send_after(self(), {:ready_timeout, from}, timeout)
+    {:noreply, %{state | ready_waiters: [{from, timer} | state.ready_waiters]}}
   end
 
   defp reply_ready(state) do

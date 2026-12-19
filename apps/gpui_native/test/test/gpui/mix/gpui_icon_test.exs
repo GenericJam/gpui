@@ -302,7 +302,14 @@ defmodule GPUI.Native.IconTaskTest do
       Code.delete_path(Path.join(project, "_build/test/lib/#{app}/ebin"))
     end)
 
-    Mix.Project.in_project(app, project, fn _module -> Mix.Tasks.Gpui.Icon.run(args) end)
+    Mix.Project.in_project(app, project, fn _module ->
+      # Under `mix test` from the umbrella root, Mix runs a non-recursive task such as
+      # `compile` at the root, where it has already run, so the task's own
+      # `Mix.Task.run("compile")` wouldn't build this project: build it here.
+      Mix.Tasks.Compile.run([])
+      Mix.Tasks.Gpui.Icon.run(args)
+    end)
+
     project
   end
 

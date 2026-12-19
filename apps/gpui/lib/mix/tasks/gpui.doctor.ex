@@ -766,10 +766,14 @@ defmodule Mix.Tasks.Gpui.Doctor do
     end
   end
 
+  # `Identity.new!/1` and `Icon.new!/1` raise ArgumentError for an invalid field or a
+  # missing one and KeyError for an unknown one; `GPUI.Application.identity/1` raises
+  # FunctionClauseError when identity/0 returns something other than an Identity.
   defp identity(module) do
     {:ok, GPUI.Application.identity(module)}
   rescue
-    error -> {:error, Exception.message(error)}
+    error in [ArgumentError, KeyError, FunctionClauseError] ->
+      {:error, Exception.message(error)}
   end
 
   defp icon_check(nil, _module, probes), do: default_icon_check(probes)

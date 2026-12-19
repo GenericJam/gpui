@@ -23,6 +23,18 @@ defmodule Mix.Tasks.Gpui.DoctorTest do
     def mount(_args), do: {:ok, []}
   end
 
+  defmodule UnknownIdentityField do
+    use GPUI.Application
+    def identity, do: GPUI.Application.Identity.new!(id: "com.example.x", name: "X", colour: 1)
+    def mount(_args), do: {:ok, []}
+  end
+
+  defmodule NotAnIdentity do
+    use GPUI.Application
+    def identity, do: %{id: "com.example.x", name: "X"}
+    def mount(_args), do: {:ok, []}
+  end
+
   defmodule WithIconSet do
     use GPUI.Application
 
@@ -606,9 +618,15 @@ defmodule Mix.Tasks.Gpui.DoctorTest do
 
       assert detail =~ "#{inspect(WithoutIdentity)} defines no identity/0"
 
-      bad = Keyword.put(probes, :application_modules, fn _app -> {:ok, [BadIdentity]} end)
-      assert {:fail, "identity", detail, _fix} = check(bad, "Project", "identity")
-      assert detail =~ "reverse-DNS"
+      for {module, message} <- [
+            {BadIdentity, "reverse-DNS"},
+            {UnknownIdentityField, "colour"},
+            {NotAnIdentity, "no function clause"}
+          ] do
+        bad = Keyword.put(probes, :application_modules, fn _app -> {:ok, [module]} end)
+        assert {:fail, "identity", detail, _fix} = check(bad, "Project", "identity")
+        assert detail =~ message
+      end
     end
 
     test "says when there is no application module to check", %{probes: probes} do

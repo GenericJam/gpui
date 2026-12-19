@@ -75,7 +75,7 @@ defmodule GPUI.Dev.ReloadTest do
     assert_receive {:gpui_snapshot, %{windows: [%{root: %{tree: before_tree}}]}}
     assert text(before_tree) == "before 7"
 
-    {:ok, watcher} = GPUI.Dev.Reload.watch(runtime, files: [path], debounce: 10)
+    watcher = watch!(runtime, files: [path], debounce: 10)
     assert Process.alive?(watcher)
     await_watcher(watcher, path)
     flush_snapshots()
@@ -119,7 +119,7 @@ defmodule GPUI.Dev.ReloadTest do
 
     {_event, %{windows: [%{id: 1}, %{id: 2}]}} = dispatch(runtime, 1, "close-transient")
 
-    {:ok, watcher} = GPUI.Dev.Reload.watch(runtime, files: [path], debounce: 10)
+    watcher = watch!(runtime, files: [path], debounce: 10)
     assert Process.alive?(watcher)
     await_watcher(watcher, path)
     flush_snapshots()
@@ -158,7 +158,7 @@ defmodule GPUI.Dev.ReloadTest do
     assert_receive {:gpui_snapshot, %{windows: [%{id: 1}]}}
     {_event, %{windows: [_, %{id: 2}]}} = dispatch(runtime, 1, "open-details")
 
-    {:ok, watcher} = GPUI.Dev.Reload.watch(runtime, files: [path], debounce: 10, notify: self())
+    watcher = watch!(runtime, files: [path], debounce: 10, notify: self())
     await_watcher(watcher, path)
     flush_snapshots()
     File.write!(path, "defmodule #{inspect(module)} do\n  def render(\nend")
@@ -337,6 +337,21 @@ defmodule GPUI.Dev.ReloadTest do
       {:gpui_snapshot, _snapshot} -> flush_snapshots()
     after
       0 -> :ok
+    end
+  end
+
+  # FileSystem's worker answers `:ignore` when its platform backend can't start, which on
+  # Linux means `inotifywait` (the inotify-tools package) isn't installed.
+  defp watch!(runtime, opts) do
+    case GPUI.Dev.Reload.watch(runtime, opts) do
+      {:ok, watcher} ->
+        watcher
+
+      :ignore ->
+        flunk(
+          "the file watcher didn't start: file_system has no backend for this system " <>
+            "(on Linux, install inotify-tools for inotifywait)"
+        )
     end
   end
 
