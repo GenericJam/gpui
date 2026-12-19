@@ -16,6 +16,7 @@ defmodule GPUI.Native.DoctorTaskTest do
       root: tmp,
       native_dir: tmp,
       nif_dir: tmp,
+      native_build: :source,
       app: nil
     ]
 

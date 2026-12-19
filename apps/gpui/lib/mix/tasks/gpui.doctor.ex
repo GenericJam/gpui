@@ -34,12 +34,13 @@ defmodule Mix.Tasks.Gpui.Doctor do
   use Mix.Task
 
   # gpui_native depends on gpui, so its modules are there only when an application
-  # includes it; every use is behind the `:native_dir` probe, which is `nil` otherwise.
+  # includes it and has compiled it; the `:missing_build_tools` probe is `nil` otherwise.
   @compile {:no_warn_undefined, GPUI.Native.Target}
 
   @icon "priv/branding/icon.png"
   @developer_mode_key "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\AppModelUnlock"
-  @recheckout "git rm --cached -r . -q && git reset --hard"
+  # Two commands rather than `&&`, which Windows PowerShell 5.1 rejects.
+  @recheckout "git rm --cached -r . -q\ngit reset --hard"
 
   @type level :: :ok | :warn | :fail
   @type check :: {level(), String.t(), String.t() | nil, String.t() | nil}
@@ -58,11 +59,14 @@ defmodule Mix.Tasks.Gpui.Doctor do
   # `:find_executable` (`System.find_executable/1`), `:env` (`System.get_env/1`), `:cmd`
   # (`System.cmd/3` with stderr merged, `{"", 127}` when the program is missing),
   # `:vc_tools?` (passed to `GPUI.Native.Target.missing_build_tools/1`),
-  # `:missing_build_tools`, `:root` (the project directory), `:native_dir`
-  # (`gpui_native`'s directory, `nil` when it isn't a dependency), `:nif_dir` (its
-  # `priv/native` in `_build`), `:native_status` (`{:loaded, host}`, `:not_compiled` or
-  # `:not_loaded`), `:app` (`nil` in an umbrella), `:application_modules` (`{:ok,
-  # modules}` or `:not_compiled`) and `:check_icon` (`mix gpui.icon`'s check).
+  # `:missing_build_tools` (`nil` when gpui_native isn't compiled), `:root` (the project
+  # directory), `:native_dir` (`gpui_native`'s directory, `nil` when it isn't a
+  # dependency), `:nif_dir` (its `priv/native` in `_build`), `:native_status`
+  # (`{:loaded, host}`, `:not_compiled` or `:not_loaded`), `:native_build` (`:source`,
+  # `:skipped` or `:precompiled`; see `native_build/1`), `:native_host` (the configured
+  # host), `:app` (`nil` in an umbrella), `:application_modules` (`{:ok, modules}` or
+  # `:not_compiled`), `:icon_files` (`GPUI.Application.Icon.files/2`), `:decode_icon`
+  # (`GPUI.Native.Backend.check_app_icon/1`) and `:check_icon` (`mix gpui.icon`'s check).
   @spec sections(keyword()) :: [{String.t(), [check()]}]
   def sections(opts \\ []) do
     probes = probes(opts)
@@ -124,16 +128,33 @@ defmodule Mix.Tasks.Gpui.Doctor do
     |> Map.put_new(:find_executable, &System.find_executable/1)
     |> Map.put_new(:env, &System.get_env/1)
     |> Map.put_new(:cmd, &cmd/3)
-    |> Map.put_new(:missing_build_tools, &GPUI.Native.Target.missing_build_tools/1)
+    |> Map.put_new_lazy(:missing_build_tools, fn ->
+      if Code.ensure_loaded?(GPUI.Native.Target),
+        do: &GPUI.Native.Target.missing_build_tools/1
+    end)
     |> Map.put_new_lazy(:root, &File.cwd!/0)
     |> Map.put_new_lazy(:native_dir, &native_dir/0)
     |> Map.put_new_lazy(:nif_dir, fn ->
       Path.join([Mix.Project.build_path(), "lib", "gpui_native", "priv", "native"])
     end)
     |> Map.put_new(:native_status, &native_status/0)
+    |> Map.put_new_lazy(:native_host, fn ->
+      Keyword.get(Application.get_env(:gpui_native, GPUI.Native, []), :host, :vanilla)
+    end)
     |> Map.put_new_lazy(:app, fn -> Mix.Project.config()[:app] end)
     |> Map.put_new(:application_modules, &application_modules/1)
+    |> Map.put_new(:icon_files, &GPUI.Application.Icon.files/2)
+    |> Map.put_new(:decode_icon, &GPUI.Native.Backend.check_app_icon/1)
     |> Map.put_new(:check_icon, &Mix.Tasks.Gpui.Icon.check/1)
+  end
+
+  # How this build gets its NIF: built from source, or not at all (`build_native: false`
+  # or `GPUI_SKIP_NATIVE=1`, so GPUI.Native.NIF has no native code). Precompiled NIFs
+  # (#41) are `:precompiled`: the build tools are then needed only to build from source.
+  defp native_build(probes) do
+    Map.get_lazy(probes, :native_build, fn ->
+      if probes.native_status.() == :not_compiled, do: :skipped, else: :source
+    end)
   end
 
   defp cmd(executable, args, opts) do
@@ -179,9 +200,29 @@ defmodule Mix.Tasks.Gpui.Doctor do
 
   defp tools(%{native_dir: nil}), do: [skipped("native build", "gpui_native isn't a dependency")]
 
+  defp tools(%{missing_build_tools: nil}),
+    do: [skipped("native build", "gpui_native isn't compiled")]
+
   defp tools(probes) do
-    List.flatten([cargo(probes), platform_tools(probes)])
+    build = native_build(probes)
+
+    [cargo(probes), platform_tools(probes)]
+    |> List.flatten()
+    |> Enum.map(&for_source_builds(&1, build))
   end
+
+  # A missing build tool fails only a build that compiles the NIF from source.
+  defp for_source_builds({:fail, label, detail, fix}, :skipped),
+    do:
+      {:warn, label,
+       "#{detail} (needed only to build from source; this build has no native code)", fix}
+
+  defp for_source_builds({:fail, label, detail, fix}, :precompiled),
+    do:
+      {:warn, label,
+       "#{detail} (needed only to build from source; this build uses a precompiled NIF)", fix}
+
+  defp for_source_builds(check, _build), do: check
 
   defp cargo(%{find_executable: find} = probes) do
     case find.("cargo") do
@@ -437,34 +478,42 @@ defmodule Mix.Tasks.Gpui.Doctor do
     end
   end
 
+  # A file is judged by its own attributes: one that asks for CRLF (`eol=crlf`) is meant
+  # to have it, and an `eol=lf` rule for some files (`*.sh`) says nothing about the rest.
   defp eol_check(files, autocrlf) do
-    eol_rule? = Enum.any?(files, fn [_index, _worktree, attr] -> attr =~ "eol=lf" end)
-    crlf = Enum.count(files, &match?(["lf", "crlf", _attr], &1))
+    text = Enum.reject(files, fn [_index, _worktree, attr] -> attr =~ "eol=crlf" end)
+    crlf = Enum.filter(text, &match?(["lf", "crlf", _attr], &1))
+
+    unpinned? =
+      Enum.any?(text, fn [index, _worktree, attr] -> index == "lf" and not (attr =~ "eol=lf") end)
 
     cond do
-      crlf > 0 ->
+      crlf != [] ->
         {:warn, "line endings",
-         "#{crlf} of #{length(files)} files are checked out with CRLF (core.autocrlf=#{autocrlf}) — " <>
-           "mix format --check-formatted and generated-file checks report them as changed",
-         crlf_fix(eol_rule?)}
+         "#{length(crlf)} of #{length(text)} files are checked out with CRLF " <>
+           "(core.autocrlf=#{autocrlf}) — mix format --check-formatted and generated-file " <>
+           "checks report them as changed",
+         crlf_fix(Enum.all?(crlf, fn [_index, _worktree, attr] -> attr =~ "eol=lf" end))}
 
-      autocrlf == "true" and not eol_rule? ->
+      autocrlf == "true" and unpinned? ->
         {:warn, "line endings",
-         "core.autocrlf=true and no .gitattributes eol rule — files checked out from now on get CRLF",
+         "core.autocrlf=true and not every text file has a .gitattributes eol=lf rule — " <>
+           "those checked out from now on get CRLF",
          "git config core.autocrlf input   (or add `* text=auto eol=lf` to .gitattributes)"}
 
       true ->
         {:ok, "line endings",
-         "LF (core.autocrlf=#{autocrlf}#{if eol_rule?, do: ", .gitattributes eol=lf"})", nil}
+         "LF (core.autocrlf=#{autocrlf}#{unless unpinned?, do: ", .gitattributes eol=lf"})", nil}
     end
   end
 
-  defp crlf_fix(true = _eol_rule?) do
+  # Every CRLF file has an eol=lf rule: checking the files out again is enough.
+  defp crlf_fix(true = _pinned?) do
     "Check the files out again with .gitattributes' LF (commit or stash your changes first):\n" <>
       @recheckout
   end
 
-  defp crlf_fix(false = _eol_rule?) do
+  defp crlf_fix(false = _pinned?) do
     "git config core.autocrlf input   (or add `* text=auto eol=lf` to .gitattributes)\n" <>
       "then check the files out again (commit or stash your changes first):\n" <> @recheckout
   end
@@ -507,9 +556,37 @@ defmodule Mix.Tasks.Gpui.Doctor do
 
       libraries ->
         newest = newest_source(Path.join(probes.native_dir, "native"))
-        Enum.map(libraries, &library_check(&1, newest, probes)) ++ [load_check(probes)]
+        loaded = if native_build(probes) == :source, do: "gpui_nif_#{nif_variant(probes)}"
+
+        Enum.map(libraries, &library_check(&1, loaded, newest, probes)) ++
+          unbuilt(libraries, loaded) ++ [load_check(probes)]
     end
   end
+
+  # The library this build loads, named as gpui_native's NIF module
+  # (apps/gpui_native/lib/gpui/native/nif.ex) names it: the host, or `native_test` /
+  # `desktop` for those builds, then `-inspect` for development builds.
+  defp nif_variant(%{env: env} = probes) do
+    target = env.("MIX_TARGET")
+    mix_env = env.("MIX_ENV") || "dev"
+
+    inspect? =
+      env.("ZED_HEADLESS") != "1" and
+        (target == "native_test" or mix_env not in ["prod", "release"])
+
+    variant =
+      cond do
+        target == "native_test" -> "native_test"
+        mix_env == "e2e" -> "desktop"
+        native_host(probes) == "gpui_component" -> "gpui-component"
+        true -> "vanilla"
+      end
+
+    if inspect?, do: variant <> "-inspect", else: variant
+  end
+
+  defp native_host(%{env: env, native_host: host}),
+    do: env.("GPUI_NATIVE_HOST") || to_string(host)
 
   defp libraries(nif_dir) do
     case File.ls(nif_dir) do
@@ -523,15 +600,38 @@ defmodule Mix.Tasks.Gpui.Doctor do
     end
   end
 
-  defp library_check({name, built}, {changed, source}, probes)
-       when is_tuple(changed) and built < changed do
-    {:warn, name,
-     "built #{format_time(built)}, before #{Path.relative_to(source, probes.root)} changed " <>
-       "(#{format_time(changed)})", "mix compile   (rebuilds it; several minutes)"}
+  # Only the library this build loads is compared with the sources: the others belong
+  # to other builds (another host, MIX_ENV or MIX_TARGET), which rebuild their own.
+  defp library_check({name, built}, loaded, {changed, source}, probes)
+       when is_tuple(changed) and built < changed and loaded != nil do
+    if Path.rootname(name) == loaded do
+      {:warn, name,
+       "built #{format_time(built)}, before #{Path.relative_to(source, probes.root)} changed " <>
+         "(#{format_time(changed)})", "mix compile   (rebuilds it; several minutes)"}
+    else
+      other_library(name, built)
+    end
   end
 
-  defp library_check({name, built}, _newest, _probes),
-    do: {:ok, name, "built #{format_time(built)}", nil}
+  defp library_check({name, built}, loaded, _newest, _probes) do
+    if Path.rootname(name) == loaded,
+      do: {:ok, name, "built #{format_time(built)}; this build loads it", nil},
+      else: other_library(name, built)
+  end
+
+  defp other_library(name, built),
+    do: {:ok, name, "present, built #{format_time(built)}; another build's library", nil}
+
+  defp unbuilt(_libraries, nil = _loaded), do: []
+
+  defp unbuilt(libraries, loaded) do
+    if Enum.any?(libraries, fn {name, _built} -> Path.rootname(name) == loaded end),
+      do: [],
+      else: [
+        {:warn, loaded, "not built yet; this build loads it",
+         "mix compile   (builds it; several minutes)"}
+      ]
+  end
 
   defp format_time(datetime), do: datetime |> NaiveDateTime.from_erl!() |> to_string()
 
@@ -647,15 +747,12 @@ defmodule Mix.Tasks.Gpui.Doctor do
   defp icon_check(nil, _module, probes), do: default_icon_check(probes)
 
   defp icon_check(icon, module, probes) do
-    case GPUI.Application.Icon.files(icon, module) do
+    case probes.icon_files.(icon, module) do
       {:ok, [path]} ->
         icon_result(icon.source, probes.check_icon.(path))
 
       {:ok, paths} ->
-        paths
-        |> Enum.map(probes.check_icon)
-        |> Enum.find({:ok, nil, nil}, &match?({:error, _}, &1))
-        |> icon_set_result(icon.source, length(paths))
+        icon_set_check(icon.source, paths, probes)
 
       {:error, reason} ->
         {:fail, "icon", "#{icon.source}: #{inspect(reason)}",
@@ -663,10 +760,43 @@ defmodule Mix.Tasks.Gpui.Doctor do
     end
   end
 
-  defp icon_set_result({:ok, _size, _warning}, source, count),
-    do: {:ok, "icon", "#{source} (#{count} sizes)", nil}
+  # An asset set holds the artwork at several sizes, small ones included, and the runtime
+  # takes the best fit for each use: every image must decode, and only the largest must
+  # be a usable master (square, at least 256×256).
+  defp icon_set_check(source, paths, probes) do
+    decoded = Enum.map(paths, &{&1, probes.decode_icon.(&1)})
 
-  defp icon_set_result(error, source, _count), do: icon_result(source, error)
+    case Enum.find(decoded, &match?({_path, {:error, _reason}}, &1)) do
+      nil ->
+        {largest, {:ok, {width, height}}} =
+          Enum.max_by(decoded, fn {_path, {:ok, {w, h}}} -> w * h end)
+
+        largest_check(source, largest, {width, height}, length(paths), probes)
+
+      {_path, {:error, :native_backend_unavailable} = error} ->
+        icon_result(source, error)
+
+      {path, {:error, reason}} ->
+        icon_result(source, {:error, "#{path} isn't a PNG GPUI can show: #{reason}"})
+    end
+  end
+
+  defp largest_check(source, _largest, {width, height}, count, _probes)
+       when width < 256 or height < 256 do
+    {:warn, "icon",
+     "#{source} (#{count} sizes): the largest is #{width}×#{height}, so large icons are blurry",
+     "Add a 1024×1024 image to #{source}"}
+  end
+
+  defp largest_check(source, largest, _size, count, probes) do
+    case probes.check_icon.(largest) do
+      {:ok, {width, height}, nil} ->
+        {:ok, "icon", "#{source} (#{count} sizes, the largest #{width}×#{height})", nil}
+
+      result ->
+        icon_result(source, result)
+    end
+  end
 
   defp default_icon_check(probes) do
     path = Path.join(probes.root, @icon)

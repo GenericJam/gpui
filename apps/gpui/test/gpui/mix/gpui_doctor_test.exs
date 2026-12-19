@@ -23,6 +23,20 @@ defmodule Mix.Tasks.Gpui.DoctorTest do
     def mount(_args), do: {:ok, []}
   end
 
+  defmodule WithIconSet do
+    use GPUI.Application
+
+    def identity,
+      do:
+        GPUI.Application.Identity.new!(
+          id: "com.example.icons",
+          name: "Icons",
+          icon: GPUI.Application.Icon.new!(source: "priv/branding/icons")
+        )
+
+    def mount(_args), do: {:ok, []}
+  end
+
   # A gpui checkout with gpui_native's crate, one built NIF and a toolchain pin, and an
   # application whose only module uses GPUI.Application, with an icon; every probe
   # answers as a healthy Linux machine would.
@@ -49,6 +63,7 @@ defmodule Mix.Tasks.Gpui.DoctorTest do
       native_dir: native_dir,
       nif_dir: nif_dir,
       native_status: fn -> {:loaded, :vanilla} end,
+      native_host: :vanilla,
       app: :doctor_app,
       application_modules: fn :doctor_app -> {:ok, [WithIdentity, __MODULE__]} end,
       check_icon: fn path ->
@@ -242,16 +257,48 @@ defmodule Mix.Tasks.Gpui.DoctorTest do
       assert [{:ok, "native library", "skipped (gpui_native isn't a dependency)", nil}] =
                checks(probes, "Build")
     end
+
+    test "are only a warning when nothing is built from source", %{probes: probes} do
+      skipped =
+        Keyword.merge(probes,
+          native_build: :skipped,
+          find_executable: fn _name -> nil end,
+          missing_build_tools: fn _opts -> "Install Rust with rustup." end
+        )
+
+      assert {:warn, "cargo", detail, "Install Rust with rustup."} =
+               check(skipped, "Tools", "cargo")
+
+      assert detail =~ "needed only to build from source; this build has no native code"
+
+      precompiled = Keyword.put(skipped, :native_build, :precompiled)
+      assert {:warn, "cargo", detail, _fix} = check(precompiled, "Tools", "cargo")
+      assert detail =~ "this build uses a precompiled NIF"
+
+      # The default: a NIF module compiled without native code (build_native: false or
+      # GPUI_SKIP_NATIVE=1) builds nothing from source.
+      no_native =
+        skipped
+        |> Keyword.delete(:native_build)
+        |> Keyword.put(:native_status, fn -> :not_compiled end)
+
+      assert {:warn, "cargo", _detail, _fix} = check(no_native, "Tools", "cargo")
+    end
+
+    test "are skipped while gpui_native isn't compiled", %{probes: probes} do
+      assert [{:ok, "native build", "skipped (gpui_native isn't compiled)", nil}] =
+               checks(Keyword.put(probes, :missing_build_tools, nil), "Tools")
+    end
   end
 
   describe "repository" do
-    # `eol` is mix.exs's line of `git ls-files --eol`; a text file checked out with LF
-    # and an image (neither LF nor CRLF) are tracked too.
-    defp eol(probes, eol, autocrlf) do
+    # `git ls-files --eol` listing `files` (`{index, worktree, attr, path}`), and an image
+    # (neither LF nor CRLF).
+    defp tracked(probes, files, autocrlf) do
       listing =
-        "#{eol}\tmix.exs\n" <>
-          "i/lf    w/lf    attr/                 \tREADME.md\n" <>
-          "i/-text w/-text attr/                 \tpriv/branding/icon.png\n"
+        Enum.map_join(files, fn {index, worktree, attr, path} ->
+          "i/#{index} w/#{worktree} attr/#{attr} \t#{path}\n"
+        end) <> "i/-text w/-text attr/                 \tpriv/branding/icon.png\n"
 
       with_cmd(probes, fn
         "git", ["ls-files" | _] -> {listing, 0}
@@ -261,34 +308,70 @@ defmodule Mix.Tasks.Gpui.DoctorTest do
     end
 
     test "a CRLF checkout says how to check the files out again", %{probes: probes} do
-      without_rule = eol(probes, "i/lf    w/crlf  attr/                 ", "true")
+      without_rule =
+        tracked(probes, [{"lf", "crlf", "", "mix.exs"}, {"lf", "lf", "", "README.md"}], "true")
 
       assert {:warn, "line endings", detail, fix} =
                check(without_rule, "Repository", "line endings")
 
       assert detail =~ "1 of 3 files are checked out with CRLF (core.autocrlf=true)"
       assert fix =~ "git config core.autocrlf input"
-      assert fix =~ "git rm --cached -r . -q && git reset --hard"
+      # Separate lines: Windows PowerShell 5.1 has no `&&`.
+      assert fix =~ "\ngit rm --cached -r . -q\ngit reset --hard"
 
-      with_rule = eol(probes, "i/lf    w/crlf  attr/text=auto eol=lf ", "true")
+      rule = "text=auto eol=lf"
+
+      with_rule =
+        tracked(
+          probes,
+          [{"lf", "crlf", rule, "mix.exs"}, {"lf", "lf", rule, "README.md"}],
+          "true"
+        )
 
       assert {:warn, "line endings", _detail, fix} =
                check(with_rule, "Repository", "line endings")
 
       refute fix =~ "core.autocrlf"
-      assert fix =~ "git rm --cached -r . -q && git reset --hard"
+      assert fix =~ "git rm --cached -r . -q\ngit reset --hard"
     end
 
-    test "autocrlf without an eol rule is a risk; with one it is fine", %{probes: probes} do
-      risky = eol(probes, "i/lf    w/lf    attr/                 ", "true")
+    test "an eol=lf rule covers only its own files", %{probes: probes} do
+      # `*.sh text eol=lf` alone: mix.exs has no rule, so checking out again isn't enough.
+      scripts_only =
+        tracked(
+          probes,
+          [{"lf", "crlf", "", "mix.exs"}, {"lf", "lf", "text eol=lf", "run.sh"}],
+          "true"
+        )
 
-      assert {:warn, "line endings", "core.autocrlf=true and no .gitattributes eol rule" <> _,
-              _fix} = check(risky, "Repository", "line endings")
+      assert {:warn, "line endings", _detail, fix} =
+               check(scripts_only, "Repository", "line endings")
 
-      pinned = eol(probes, "i/lf    w/lf    attr/text=auto eol=lf ", "true")
+      assert fix =~ "git config core.autocrlf input"
+
+      clean =
+        tracked(
+          probes,
+          [{"lf", "lf", "", "mix.exs"}, {"lf", "lf", "text eol=lf", "run.sh"}],
+          "true"
+        )
+
+      assert {:warn, "line endings", "core.autocrlf=true and not every text file" <> _, _fix} =
+               check(clean, "Repository", "line endings")
+    end
+
+    test "a file that asks for CRLF may have it", %{probes: probes} do
+      rule = "text=auto eol=lf"
+
+      batch =
+        tracked(
+          probes,
+          [{"lf", "lf", rule, "mix.exs"}, {"lf", "crlf", "text eol=crlf", "build.bat"}],
+          "true"
+        )
 
       assert {:ok, "line endings", "LF (core.autocrlf=true, .gitattributes eol=lf)", nil} =
-               check(pinned, "Repository", "line endings")
+               check(batch, "Repository", "line endings")
     end
 
     test "outside a git checkout line endings are skipped", %{probes: probes} do
@@ -327,22 +410,41 @@ defmodule Mix.Tasks.Gpui.DoctorTest do
   end
 
   describe "build" do
-    test "names each NIF in _build and one older than the native sources",
+    test "compares only the library this build loads with the native sources",
          %{probes: probes, native_dir: native_dir, nif_dir: nif_dir} do
       hour_ago = System.os_time(:second) - 3600
-      File.write!(Path.join(nif_dir, "gpui_nif_gpui-component-inspect.so"), "")
-      File.touch!(Path.join(nif_dir, "gpui_nif_gpui-component-inspect.so"), hour_ago)
+
+      for name <- ["gpui_nif_gpui-component-inspect.so", "gpui_nif_vanilla-inspect.so"] do
+        File.touch!(Path.join(nif_dir, name), hour_ago)
+      end
+
       # Rustler's own copy, which the build renames per variant, isn't one of them.
       File.write!(Path.join(nif_dir, "gpui_nif.so"), "")
       File.touch!(Path.join(native_dir, "native/src/lib.rs"), hour_ago + 60)
 
       assert [
-               {:warn, "gpui_nif_gpui-component-inspect.so", stale, "mix compile" <> _},
-               {:ok, "gpui_nif_vanilla-inspect.so", "built " <> _, nil},
+               {:ok, "gpui_nif_gpui-component-inspect.so", "present, built " <> _, nil},
+               {:warn, "gpui_nif_vanilla-inspect.so", stale, "mix compile" <> _},
                {:ok, "loads", "GPUI.Native.NIF (vanilla host)", nil}
              ] = checks(probes, "Build")
 
       assert stale =~ "native/src/lib.rs changed"
+
+      # GPUI_NATIVE_HOST, as for the NIF module, picks the other host's library.
+      component =
+        Keyword.put(probes, :env, &if(&1 == "GPUI_NATIVE_HOST", do: "gpui_component"))
+
+      assert [
+               {:warn, "gpui_nif_gpui-component-inspect.so", _stale, _fix},
+               {:ok, "gpui_nif_vanilla-inspect.so", "present, built " <> _, nil},
+               _loads
+             ] = checks(component, "Build")
+
+      # A production build loads the library without inspection, which isn't built.
+      prod = Keyword.put(probes, :env, &if(&1 == "MIX_ENV", do: "prod"))
+
+      assert {:warn, "gpui_nif_vanilla", "not built yet; this build loads it", _fix} =
+               check(prod, "Build", "gpui_nif_vanilla")
     end
 
     test "says when nothing is built or the library doesn't load",
@@ -384,6 +486,39 @@ defmodule Mix.Tasks.Gpui.DoctorTest do
         probes = Keyword.put(probes, :check_icon, fn _path -> result end)
         assert {^level, "icon", _detail, _fix} = check(probes, "Project", "icon")
       end
+    end
+
+    test "an icon set needs every image to decode and a master-sized largest one",
+         %{probes: probes} do
+      sizes = %{"16.png" => 16, "32.png" => 32, "128.png" => 128, "1024.png" => 1024}
+
+      set =
+        Keyword.merge(probes,
+          application_modules: fn _app -> {:ok, [WithIconSet]} end,
+          icon_files: fn _icon, WithIconSet -> {:ok, Map.keys(sizes)} end,
+          decode_icon: fn path -> {:ok, {sizes[path], sizes[path]}} end
+        )
+
+      # Small images are what the set is for; only the largest gets mix gpui.icon's check.
+      assert {:ok, "icon", "priv/branding/icons (4 sizes, the largest 1024×1024)", nil} =
+               check(set, "Project", "icon")
+
+      assert_received {:icon, "1024.png"}
+      refute_received {:icon, _other}
+
+      small = Keyword.put(set, :icon_files, fn _icon, _module -> {:ok, ["16.png", "128.png"]} end)
+
+      assert {:warn, "icon", "priv/branding/icons (2 sizes): the largest is 128×128" <> _, _fix} =
+               check(small, "Project", "icon")
+
+      broken =
+        Keyword.put(set, :decode_icon, fn
+          "32.png" -> {:error, "invalid PNG signature"}
+          path -> {:ok, {sizes[path], sizes[path]}}
+        end)
+
+      assert {:fail, "icon", "32.png isn't a PNG GPUI can show: invalid PNG signature", _fix} =
+               check(broken, "Project", "icon")
     end
 
     test "an application needs an identity, and a valid one", %{probes: probes} do
