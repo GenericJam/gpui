@@ -260,6 +260,23 @@ defmodule GPUI.InspectorTest do
     assert_received {:injected, %{kind: "down", x: 320.0, y: 30.0}}
   end
 
+  # The source moves up with the scroll that brings the target into view, still in view:
+  # the press lands where it is now, at the same place in it the drag asked for.
+  test "a drag whose source moved presses it where it is now, at its position",
+       %{runtime: runtime} do
+    :persistent_term.put({LayoutDisplay, :script}, %{shift: true})
+
+    :persistent_term.put({LayoutDisplay, :extra}, [
+      LayoutDisplay.element("pane", 30, "div", {300, 0, 100, 300}, 7, ["scroll"]),
+      LayoutDisplay.element("grip-9", 31, "div", {310, 200, 20, 20}, 8, ["drag_source"]),
+      LayoutDisplay.element("row-9", 32, "div", {10, 320, 280, 30}, 9, ["drop_target"])
+    ])
+
+    Inspector.drag(runtime, %{test_id: "grip-9", position: [4, 4]}, "row-9")
+    # Scrolled 58 up (the row's bottom past the view, and 8 more): from y 200 to 142.
+    assert_received {:injected, %{kind: "down", x: 314.0, y: 146.0}}
+  end
+
   test "a file drop enters at the nearest window edge with the paths, moves, then drops or leaves",
        %{runtime: runtime} do
     dir = Path.join(System.tmp_dir!(), "gpui-drop-files-#{System.unique_integer([:positive])}")

@@ -761,9 +761,9 @@ defmodule GPUI.Inspector do
 
   # Tree positions change when the app adds or removes elements before the source: an
   # element is the same source when it has the source's id, else when `from` still names
-  # it at the same place.
+  # it at the same place. Where in it `from` aims (`position`) still holds.
   defp source_now!(now, source, from, to) do
-    locator = if source.id, do: Locator.parse(%{test_id: source.id}), else: Locator.parse(from)
+    locator = same_source(source, Locator.parse(from))
     brought = "when #{Locator.describe(Locator.parse(to))} was brought into view"
 
     case Locator.one(now, locator) do
@@ -776,6 +776,12 @@ defmodule GPUI.Inspector do
         raise ArgumentError, "no drag: #{Model.describe(source)} went away #{brought}"
     end
   end
+
+  defp same_source(%{id: id}, {:selector, %{position: position}}) when is_binary(id),
+    do: Locator.parse(%{test_id: id, position: position})
+
+  defp same_source(%{id: id}, _from) when is_binary(id), do: Locator.parse(%{test_id: id})
+  defp same_source(_source, from), do: from
 
   defp same_place?(a, b) do
     a
