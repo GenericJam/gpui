@@ -9,6 +9,20 @@ defmodule Mix.Tasks.Gpui.Inspect do
 
   Start the application with `GPUI_INSPECT=1`, e.g. `GPUI_INSPECT=1 mix run --no-halt`.
 
+  In an application project Mix compiles changed dependencies before it runs this task,
+  a GPUI path dependency's native library included (minutes, with the build's output on
+  stdout). This alias in the app's `mix.exs` runs the GPUI the app was last built with
+  and compiles nothing (it builds the dependencies only where they never were built; see
+  "From a terminal" in the inspector guide):
+
+      aliases: ["gpui.inspect": &gpui_inspect/1]
+
+      defp gpui_inspect(args) do
+        Mix.Task.run("deps.loadpaths", ["--no-deps-check"])
+        if !Code.ensure_loaded?(Mix.Tasks.Gpui.Inspect), do: Mix.Task.rerun("deps.loadpaths")
+        Mix.Task.run("gpui.inspect", args)
+      end
+
   Looking:
 
       mix gpui.inspect list                      # running inspectable apps

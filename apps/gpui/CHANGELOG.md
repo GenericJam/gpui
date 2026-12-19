@@ -84,9 +84,26 @@
   keys no longer crash. `assigns`, `expect`'s `observed` and traces write sets as lists.
   A target with its shell quotes left on (`'#save'`, as Windows' `cmd.exe` passes it)
   means that id. (#37)
+- The inspector's `eval` honours `timeout` (`mix gpui.inspect eval CODE --timeout MS`):
+  code still running then is stopped and the command fails with `eval didn't return
+  within MS ms; it was stopped`. Before, the option was ignored and a stuck `eval`
+  never answered. With a timeout the code runs in a process of its own, killed even if
+  it traps exits; without one it runs as before, in the connection's process, as long
+  as it takes. What the code raises is still the error. (#65)
+- `mix gpui.inspect` in an application project can skip compiling dependencies first:
+  the `gpui.inspect` alias in the inspector guide ("From a terminal"), added to the
+  app's `mix.exs`, runs the GPUI the app was last built with (and builds it only in a
+  project where it never was), so a changed GPUI path dependency no longer rebuilds its
+  NIF before the command, or crashes the build with `:epipe` when stdout is piped to
+  `head`. (#64)
 
 ### Added
 
+- `run_flow`'s `step_timeout` (`mix gpui.inspect run_flow FLOW --step-timeout MS`,
+  `GPUI.Inspector.Flow.run/3`'s `:step_timeout`): a step still running after that long
+  is stopped and fails the flow at it, saying how long it had (a traced flow records it
+  as that failed step); a step whose own `timeout` is longer gets that plus 5 s. No
+  limit without it. (#65)
 - Held keys: `shortcut(id, key, repeat: true | false)` / `GPUI.Command`'s `repeat:`
   says whether a key held down runs a window command again. By default `space`,
   `enter` and `escape` commands run once per press (activation keys) and others repeat
