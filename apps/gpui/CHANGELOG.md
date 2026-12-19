@@ -8,6 +8,10 @@
   `accessibility_role="group"`) as `keyboard` findings: they count as reached by the
   arrow keys from the group's one Tab stop. Radios in no group, or in a group Tab never
   reaches, are still reported. (#34)
+- A `nil` or repeated `:key` in a template still raises under Mix's dev and test
+  environments. Elsewhere (a release, `MIX_ENV=prod`) it no longer crashes the view:
+  one warning is logged per template site, repeats render under derived ids (`key~2`,
+  ...) and nil keys without an id. Set it with `config :gpui, :strict_keys`. (#37)
 - The recorder (`record_start`/`record_stop`, `mix gpui.record`) writes a `fill` with
   the text the field held when Enter, Tab or a click ended the typing, also when that
   key comes right after the last keystroke or the field goes away with it; before, it

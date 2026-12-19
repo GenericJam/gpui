@@ -66,8 +66,22 @@ alias GPUI.UI
   `to_string/1`), in the place of the `:key` attribute, so the element is the same term
   as one written with `id={to_string(expr)}` there. Native controls are matched across
   renders by id, so keyed items keep their state (focus, scroll position, an open list)
-  when the list reorders or when unrelated assigns change. A key that is `nil`, or the
-  same as another item's, raises `ArgumentError` naming the template's file and line.
+  when the list reorders or when unrelated assigns change.
+
+  Keys must be unique among the items and not `nil`. Where keys are strict, a key that
+  is `nil`, or the same as another item's, raises `ArgumentError` naming the template's
+  file and line. Keys are strict by default when the app runs under Mix in the `:dev`
+  or `:test` environment, so the mistake is loud where it gets fixed; in a release or
+  under `MIX_ENV=prod` they are not, so data with a repeated key doesn't take the view
+  down. There the render logs one warning per template (file and line) and still shows
+  every item:
+
+  - the first item with a key keeps it as its id; each later item with the same key
+    gets the first free `key~2`, `key~3`, ... (never another item's key), so no row of
+    the data goes missing, ids stay unique, and the same data always gets the same ids;
+  - an item whose key is `nil` gets no id, as in a `:for` without `:key`.
+
+  Set it explicitly with `config :gpui, :strict_keys, true` (or `false`).
 
 To repeat or show a group of siblings without wrapping them in an element (which would
 change the layout), put them in a `<template>`. It takes only `:if`, `:else` and `:for`,
