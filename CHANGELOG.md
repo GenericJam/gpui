@@ -36,7 +36,8 @@
   starts the app as a supervised runtime and drives the same steps through
   `GPUI.Inspector`, with the flow's targets as the same locators and each `expect` kept
   as an `assert` (#59). `--app`, `--args`, `--module` and `--out` (default
-  `test/e2e/<flow>_test.exs`) choose what it starts and writes.
+  `test/e2e/<flow>_test.exs`) choose what it starts and writes. The recorder's input
+  method `compose` steps (#56) become `GPUI.Inspector.compose/4` calls.
 - Window states for the inspector (#57): `minimize`, `restore`, `maximize`,
   `unmaximize`, `fullscreen` (enter or leave) and `move_window` (to screen points, or
   onto another display) go through the platform window and wait for the window system
