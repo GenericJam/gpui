@@ -77,6 +77,9 @@ defmodule GPUI.Native.Backend do
   @doc "The size of an icon PNG as the native library decodes it, or why it can't."
   def check_app_icon(path), do: call(:check_app_icon, [path])
 
+  @doc "The packaging icons (`.ico`, `.icns`, hicolor PNGs) made from a master icon PNG."
+  def package_app_icon(path), do: call(:package_app_icon, [path])
+
   @doc "Starts one native runtime namespace."
   def start_runtime, do: call(:start_runtime, [])
 

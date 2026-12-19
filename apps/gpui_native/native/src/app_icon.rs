@@ -86,6 +86,202 @@ pub(crate) fn check(path: &str) -> Result<(u32, u32), String> {
     decode_png(&bytes).map(|image| image.dimensions())
 }
 
+/// The sizes of the Windows `.ico` (`mix gpui.icon --platforms`): the shell's small, list,
+/// large and extra-large icons at 100–200% scale. 256 is stored as a PNG, the rest as
+/// 32-bit bitmaps, as Visual Studio writes them; Explorer, rcedit and every icon API
+/// read both.
+pub(crate) const ICO_SIZES: [u32; 6] = [16, 24, 32, 48, 64, 256];
+
+/// The macOS `.icns` entries, each a PNG: `icp4`–`ic10` are 16–1024 pixels, and
+/// `ic11`–`ic14` the Retina (@2x) variants of 16–256 points, as `iconutil` writes them.
+pub(crate) const ICNS_ENTRIES: [(&str, u32); 11] = [
+    ("icp4", 16),
+    ("icp5", 32),
+    ("ic11", 32),
+    ("icp6", 64),
+    ("ic12", 64),
+    ("ic07", 128),
+    ("ic08", 256),
+    ("ic13", 256),
+    ("ic09", 512),
+    ("ic14", 512),
+    ("ic10", 1024),
+];
+
+/// The Linux hicolor theme sizes (`hicolor/<N>x<N>/apps/<id>.png`).
+pub(crate) const HICOLOR_SIZES: [u32; 7] = [16, 32, 48, 64, 128, 256, 512];
+
+/// The icons a packaged build needs, made from the master icon.
+pub(crate) struct PackageIcons {
+    /// A Windows `.ico` with an entry for each of [`ICO_SIZES`].
+    pub(crate) ico: Vec<u8>,
+    /// A macOS `.icns` with the [`ICNS_ENTRIES`].
+    pub(crate) icns: Vec<u8>,
+    /// A PNG for each of [`HICOLOR_SIZES`].
+    pub(crate) hicolor: Vec<(u32, Vec<u8>)>,
+}
+
+/// The packaging icons made from the master icon PNG at `path`, decoded as the app decodes
+/// it and scaled as the app scales it ([`square`]). Everything is made before anything is
+/// returned, so a master that can't be decoded yields only the error.
+pub(crate) fn package(path: &str) -> Result<PackageIcons, String> {
+    let bytes = std::fs::read(path).map_err(|error| error.to_string())?;
+    let master = decode_png(&bytes)?;
+    let sizes = ICO_SIZES
+        .iter()
+        .chain(ICNS_ENTRIES.iter().map(|(_kind, size)| size))
+        .chain(HICOLOR_SIZES.iter())
+        .copied()
+        .collect::<std::collections::BTreeSet<_>>();
+    let rendered = sizes
+        .into_iter()
+        .map(|size| (size, square(&master, size)))
+        .collect::<std::collections::BTreeMap<_, _>>();
+    // The `.icns` and hicolor sizes and the large `.ico` one are PNGs, each encoded once.
+    let mut pngs = rendered
+        .iter()
+        .filter(|(size, _image)| {
+            ICNS_ENTRIES.iter().any(|(_kind, icns)| icns == *size)
+                || HICOLOR_SIZES.contains(size)
+                || (ICO_SIZES.contains(size) && !ico_bitmap(**size))
+        })
+        .map(|(size, image)| Ok((*size, encode_png(image)?)))
+        .collect::<Result<std::collections::BTreeMap<_, _>, String>>()?;
+
+    let ico = ico(&ICO_SIZES.map(|size| {
+        if ico_bitmap(size) {
+            IcoEntry::Bitmap(&rendered[&size])
+        } else {
+            IcoEntry::Png(size, &pngs[&size])
+        }
+    }));
+    let icns = icns(&ICNS_ENTRIES.map(|(kind, size)| (kind, pngs[&size].as_slice())));
+    let hicolor = HICOLOR_SIZES
+        .iter()
+        .map(|size| {
+            (
+                *size,
+                pngs.remove(size).expect("every hicolor size is a PNG"),
+            )
+        })
+        .collect();
+    Ok(PackageIcons { ico, icns, hicolor })
+}
+
+/// Whether the `.ico` stores an image of this size as a bitmap: below 256 pixels.
+fn ico_bitmap(size: u32) -> bool {
+    size < 256
+}
+
+fn encode_png(image: &RgbaImage) -> Result<Vec<u8>, String> {
+    use image::codecs::png::{CompressionType, FilterType, PngEncoder};
+    use image::ImageEncoder;
+
+    let mut png = Vec::new();
+    PngEncoder::new_with_quality(&mut png, CompressionType::Best, FilterType::Adaptive)
+        .write_image(
+            image.as_raw(),
+            image.width(),
+            image.height(),
+            image::ExtendedColorType::Rgba8,
+        )
+        .map_err(|error| error.to_string())?;
+    Ok(png)
+}
+
+enum IcoEntry<'a> {
+    /// A PNG of `size`×`size` pixels.
+    Png(u32, &'a [u8]),
+    /// An image stored as a 32-bit bitmap.
+    Bitmap(&'a RgbaImage),
+}
+
+/// A Windows icon file: the `ICONDIR` header, a 16-byte entry per image (width and height,
+/// 0 meaning 256; one plane, 32 bits per pixel; the data's length and offset), then the
+/// images' data in the same order.
+fn ico(entries: &[IcoEntry]) -> Vec<u8> {
+    let data = entries
+        .iter()
+        .map(|entry| match entry {
+            IcoEntry::Png(size, png) => (*size, std::borrow::Cow::Borrowed(*png)),
+            IcoEntry::Bitmap(image) => (image.width(), std::borrow::Cow::Owned(dib(image))),
+        })
+        .collect::<Vec<_>>();
+    let header = 6 + 16 * data.len();
+    let mut ico =
+        Vec::with_capacity(header + data.iter().map(|(_size, bytes)| bytes.len()).sum::<usize>());
+    ico.extend(0_u16.to_le_bytes());
+    ico.extend(1_u16.to_le_bytes());
+    ico.extend((data.len() as u16).to_le_bytes());
+    let mut offset = header;
+    for (size, bytes) in &data {
+        let length = if *size >= 256 { 0 } else { *size as u8 };
+        ico.extend([length, length, 0, 0]);
+        ico.extend(1_u16.to_le_bytes());
+        ico.extend(32_u16.to_le_bytes());
+        ico.extend((bytes.len() as u32).to_le_bytes());
+        ico.extend((offset as u32).to_le_bytes());
+        offset += bytes.len();
+    }
+    for (_size, bytes) in &data {
+        ico.extend_from_slice(bytes);
+    }
+    ico
+}
+
+/// An icon entry's device-independent bitmap: a `BITMAPINFOHEADER` whose height counts the
+/// colour rows and the mask's, the 32-bit blue-green-red-alpha rows bottom up, then the
+/// 1-bit AND mask (set where the image is fully transparent, for renderers without alpha),
+/// its rows padded to 4 bytes.
+fn dib(image: &RgbaImage) -> Vec<u8> {
+    let (width, height) = image.dimensions();
+    let mask_row = width.div_ceil(32) as usize * 4;
+    let size = (width * height * 4) as usize + mask_row * height as usize;
+    let mut dib = Vec::with_capacity(40 + size);
+    dib.extend(40_u32.to_le_bytes());
+    dib.extend((width as i32).to_le_bytes());
+    dib.extend((2 * height as i32).to_le_bytes());
+    dib.extend(1_u16.to_le_bytes());
+    dib.extend(32_u16.to_le_bytes());
+    dib.extend(0_u32.to_le_bytes()); // BI_RGB
+    dib.extend((size as u32).to_le_bytes());
+    dib.extend([0; 16]); // resolution and palette: none
+    for row in image.rows().rev() {
+        for pixel in row {
+            let [red, green, blue, alpha] = pixel.0;
+            dib.extend([blue, green, red, alpha]);
+        }
+    }
+    for row in image.rows().rev() {
+        let mut mask = vec![0_u8; mask_row];
+        for (x, pixel) in row.enumerate() {
+            if pixel[3] == 0 {
+                mask[x / 8] |= 0x80 >> (x % 8);
+            }
+        }
+        dib.extend(mask);
+    }
+    dib
+}
+
+/// An Apple icon image file: `icns` and the file's length, then each entry as its type, its
+/// length with this 8-byte header, and its data. Lengths are big-endian.
+fn icns(entries: &[(&str, &[u8])]) -> Vec<u8> {
+    let length = 8 + entries
+        .iter()
+        .map(|(_kind, data)| 8 + data.len())
+        .sum::<usize>();
+    let mut icns = Vec::with_capacity(length);
+    icns.extend(b"icns");
+    icns.extend((length as u32).to_be_bytes());
+    for (kind, data) in entries {
+        icns.extend(kind.as_bytes());
+        icns.extend(((8 + data.len()) as u32).to_be_bytes());
+        icns.extend_from_slice(data);
+    }
+    icns
+}
+
 /// An open window as the platform knows it, for the icon: its `HWND` on Windows, its X11
 /// window on Linux (none under Wayland).
 #[derive(Clone, Copy)]
@@ -944,5 +1140,153 @@ mod tests {
         for (kind, bytes) in refused {
             assert!(decode_png(&bytes).is_err(), "{kind} decoded");
         }
+    }
+
+    fn le16(bytes: &[u8], at: usize) -> u16 {
+        u16::from_le_bytes([bytes[at], bytes[at + 1]])
+    }
+
+    fn le32(bytes: &[u8], at: usize) -> u32 {
+        u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap())
+    }
+
+    fn be32(bytes: &[u8], at: usize) -> u32 {
+        u32::from_be_bytes(bytes[at..at + 4].try_into().unwrap())
+    }
+
+    /// Opaque colour with a fully transparent top-left quarter.
+    fn quartered(size: u32) -> RgbaImage {
+        RgbaImage::from_fn(size, size, |x, y| {
+            if x < size / 4 && y < size / 4 {
+                Rgba([0, 0, 0, 0])
+            } else {
+                Rgba([200, 40, 90, 255])
+            }
+        })
+    }
+
+    /// The packaging icons of a 256×256 master, made once for these tests.
+    fn packaged() -> &'static PackageIcons {
+        static PACKAGED: std::sync::LazyLock<PackageIcons> = std::sync::LazyLock::new(|| {
+            let dir =
+                std::env::temp_dir().join(format!("gpui-package-icons-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let master = dir.join("icon.png");
+            quartered(256).save(&master).unwrap();
+            let icons = package(&master.to_string_lossy()).expect("packages");
+            std::fs::remove_dir_all(&dir).unwrap();
+            icons
+        });
+        &PACKAGED
+    }
+
+    #[test]
+    fn the_ico_has_bitmaps_below_256_and_a_png_at_256() {
+        let ico = &packaged().ico;
+        assert_eq!((le16(ico, 0), le16(ico, 2), le16(ico, 4)), (0, 1, 6));
+        let mut end = 6 + 16 * ICO_SIZES.len();
+        for (index, &size) in ICO_SIZES.iter().enumerate() {
+            let entry = &ico[6 + 16 * index..6 + 16 * (index + 1)];
+            let stored = if size == 256 { 0 } else { size as u8 };
+            assert_eq!(entry[..4], [stored, stored, 0, 0], "{size}");
+            assert_eq!(
+                (le16(entry, 4), le16(entry, 6)),
+                (1, 32),
+                "{size}: planes, bits"
+            );
+            let (length, offset) = (le32(entry, 8) as usize, le32(entry, 12) as usize);
+            assert_eq!(offset, end, "{size}: data follows the previous entry's");
+            end += length;
+            let data = &ico[offset..offset + length];
+            if size == 256 {
+                assert_eq!(decode_png(data).unwrap().dimensions(), (256, 256));
+            } else {
+                let mask_row = size.div_ceil(32) * 4;
+                assert_eq!(le32(data, 0), 40, "{size}: BITMAPINFOHEADER");
+                assert_eq!((le32(data, 4), le32(data, 8)), (size, 2 * size), "{size}");
+                assert_eq!((le16(data, 12), le16(data, 14)), (1, 32), "{size}");
+                assert_eq!(
+                    length as u32,
+                    40 + size * size * 4 + mask_row * size,
+                    "{size}"
+                );
+            }
+        }
+        assert_eq!(end, ico.len());
+        // A reader picks the largest entry.
+        let decoded = image::load_from_memory_with_format(ico, image::ImageFormat::Ico).unwrap();
+        assert_eq!(decoded.width(), 256);
+    }
+
+    #[test]
+    fn an_ico_bitmap_reads_back_as_the_image() {
+        let image = RgbaImage::from_fn(16, 16, |x, y| match (x < 8, y < 8) {
+            (true, true) => Rgba([0, 0, 0, 0]),
+            (false, true) => Rgba([255, 0, 0, 255]),
+            (true, false) => Rgba([0, 255, 0, 128]),
+            (false, false) => Rgba([0, 0, 255, 255]),
+        });
+        let ico = ico(&[IcoEntry::Bitmap(&image)]);
+        let decoded = image::load_from_memory_with_format(&ico, image::ImageFormat::Ico)
+            .unwrap()
+            .into_rgba8();
+        assert_eq!(decoded, image);
+
+        // The AND mask is set where the image is fully transparent; its last row is the
+        // image's first (rows run bottom up), each padded to 4 bytes.
+        let mask = &ico[ico.len() - 4..];
+        assert_eq!(mask, [0xff, 0, 0, 0]);
+        let first_mask_row = &ico[ico.len() - 16 * 4..][..4];
+        assert_eq!(first_mask_row, [0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn the_icns_holds_a_png_entry_of_each_type() {
+        let icns = &packaged().icns;
+        assert_eq!(&icns[..4], b"icns");
+        assert_eq!(be32(icns, 4) as usize, icns.len());
+        let mut at = 8;
+        for (kind, size) in ICNS_ENTRIES {
+            assert_eq!(&icns[at..at + 4], kind.as_bytes());
+            let length = be32(icns, at + 4) as usize;
+            let png = &icns[at + 8..at + length];
+            assert_eq!(
+                decode_png(png).unwrap().dimensions(),
+                (size, size),
+                "{kind}"
+            );
+            at += length;
+        }
+        assert_eq!(at, icns.len());
+    }
+
+    #[test]
+    fn hicolor_has_a_scaled_png_per_size() {
+        let hicolor = &packaged().hicolor;
+        assert_eq!(
+            hicolor.iter().map(|(size, _png)| *size).collect::<Vec<_>>(),
+            HICOLOR_SIZES
+        );
+        for (size, png) in hicolor {
+            let image = decode_png(png).unwrap();
+            assert_eq!(image.dimensions(), (*size, *size));
+            assert_eq!(image.get_pixel(0, 0)[3], 0, "{size}: transparent corner");
+            assert_eq!(
+                image.get_pixel(size - 1, size - 1),
+                &Rgba([200, 40, 90, 255]),
+                "{size}"
+            );
+        }
+    }
+
+    #[test]
+    fn packaging_refuses_a_master_it_cannot_decode() {
+        let dir = std::env::temp_dir().join(format!("gpui-package-refused-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let text = dir.join("icon.png");
+        std::fs::write(&text, b"not a png").unwrap();
+        assert!(package(&text.to_string_lossy()).is_err());
+        assert!(package(&dir.join("missing.png").to_string_lossy()).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

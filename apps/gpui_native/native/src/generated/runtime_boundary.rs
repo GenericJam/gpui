@@ -29,6 +29,11 @@ fn set_app_icon<'a>(env: Env<'a>, paths: Vec<String>) -> NifResult<Term<'a>> {
 fn check_app_icon<'a>(env: Env<'a>, path: String) -> NifResult<Term<'a>> {
     check_app_icon_impl(env, path)
 }
+#[rustler::nif(schedule = "DirtyCpu")]
+#[allow(unused_variables)]
+fn package_app_icon<'a>(env: Env<'a>, path: String) -> NifResult<Term<'a>> {
+    package_app_icon_impl(env, path)
+}
 #[rustler::nif(schedule = "DirtyIo")]
 #[allow(unused_variables)]
 fn start_runtime<'a>(env: Env<'a>) -> NifResult<Term<'a>> {
