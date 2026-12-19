@@ -476,7 +476,8 @@ pub(crate) fn render_image_primitive(
         }
         ImageData::Ref(resource_id) => {
             // A stream's latest frame; before its first, an installed resource of the same
-            // id (a still), else nothing.
+            // id (a still), else nothing: also before the stream opens or after it closes,
+            // so a view may show a stream's picture before the stream exists.
             let streamed =
                 crate::stream::frame_for_window(runtime, &resource_id, window_id, context.window);
             let streaming = streamed.is_some();
@@ -489,17 +490,17 @@ pub(crate) fn render_image_primitive(
             }) {
                 let size = render_image.size(0);
                 fit(img(render_image), size).into_any_element()
-            } else if streaming {
-                div().into_any_element()
             } else {
-                let _ = push_event(
-                    runtime,
-                    NativeEvent::MissingResource {
-                        window_id,
-                        id: resource_id,
-                    },
-                );
-                render_missing_resource_placeholder()
+                if !streaming {
+                    let _ = push_event(
+                        runtime,
+                        NativeEvent::MissingResource {
+                            window_id,
+                            id: resource_id,
+                        },
+                    );
+                }
+                div().into_any_element()
             }
         }
     };
@@ -523,11 +524,6 @@ fn points(length: Option<gpui::DefiniteLength>) -> Option<f32> {
         Some(gpui::DefiniteLength::Absolute(gpui::AbsoluteLength::Pixels(p))) => Some(f32::from(p)),
         _ => None,
     }
-}
-
-#[cfg(feature = "real-gpui")]
-pub(crate) fn render_missing_resource_placeholder() -> gpui::AnyElement {
-    gpui_core::render::missing_resource_placeholder()
 }
 
 #[cfg(feature = "real-gpui")]

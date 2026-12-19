@@ -257,7 +257,10 @@ multiple view updates, install the raster once and render a reference:
 ```
 
 Resource references avoid copying the complete pixel payload through each later
-snapshot and work across local and remote displays.
+snapshot and work across local and remote displays. A reference with neither an
+installed resource nor a streamed frame of its id draws nothing: the `img` keeps
+the size its classes give it and shows what is behind it, so a view may render a
+picture before the picture or its stream exists.
 
 ## Live video and camera frames
 
@@ -291,9 +294,10 @@ pushed. `GPUI.Stream.stats/1` counts frames pushed, presented, dropped and faile
 window drew a frame, for tests and for pacing a producer to the display.
 
 Until its first frame, an `img` shows the installed resource of the same id, if
-any (a still or a "connecting" picture), else nothing. Sized images scale the
-frame to fit and the UI scale applies, as for other images; inspector screenshots
-show the latest frame drawn.
+any (a still or a "connecting" picture), else nothing; so does one rendered before
+the stream opens or after it closes. Sized images scale the frame to fit and the UI
+scale applies, as for other images; inspector screenshots show the latest frame
+drawn.
 
 The stream lives until `GPUI.Stream.close/1`, until its owner exits (the process
 that opened it, or `owner: pid`) or until the runtime stops; the windows then draw
