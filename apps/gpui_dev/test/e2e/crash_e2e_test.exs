@@ -47,18 +47,14 @@ defmodule GPUI.DevServer.CrashE2ETest do
     assert {:ok, _} =
              Tools.call("fill", %{"app" => "crashing", "target" => name, "text" => "Ada"})
 
-    # Crash it, outside the trace so the fill stays its last step.
+    # Crash it, outside the trace so the fill stays its last step, once eval has answered:
+    # the crash thread aborts the process at once, which could otherwise beat the reply.
     Phoenix.PubSub.subscribe(GPUI.DevServer.PubSub, "apps")
     {:ok, endpoint} = Apps.endpoint("crashing")
+    panic = ~s[spawn(fn -> Process.sleep(200); GPUI.Native.Backend.test_crash("panic") end)]
 
     assert {:ok, _} =
-             Client.request(
-               endpoint,
-               "eval",
-               %{"code" => ~s[GPUI.Native.Backend.test_crash("panic")]},
-               10_000,
-               trace: false
-             )
+             Client.request(endpoint, "eval", %{"code" => panic}, 10_000, trace: false)
 
     await_exit("crashing")
 

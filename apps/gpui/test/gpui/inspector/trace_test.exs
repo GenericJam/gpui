@@ -458,6 +458,41 @@ defmodule GPUI.Inspector.TraceTest do
                Flow.run(runtime, erroring, health: false)
     end
 
+    test "a step still running at the step timeout is stopped, fails the flow at it and is traced",
+         %{runtime: runtime, dir: dir} do
+      Process.register(self(), :trace_test_owner)
+
+      # Trapping exits doesn't keep it alive.
+      code =
+        "Process.flag(:trap_exit, true); send(:trace_test_owner, {:evaluating, self()}); " <>
+          "Process.sleep(:infinity)"
+
+      stuck =
+        flow!([
+          %{"cmd" => "check", "args" => %{"target" => "agree"}},
+          %{"cmd" => "eval", "args" => %{"code" => code}},
+          %{"cmd" => "check", "args" => %{"target" => "agree"}}
+        ])
+
+      assert %{passed: false, executed: 2, failed: failed} =
+               Flow.run(runtime, stuck, step_timeout: 300, trace: dir)
+
+      assert %{index: 2, cmd: "eval", error: error} = failed
+      assert error == "the step didn't finish within 300 ms (step timeout); it was stopped"
+      assert_receive {:evaluating, evaluating}
+      ref = Process.monitor(evaluating)
+      assert_receive {:DOWN, ^ref, :process, ^evaluating, _killed}
+
+      assert {:ok, %{steps: [%{"cmd" => "check", "ok" => true}, timed_out]}} = Trace.read(dir)
+      assert %{"cmd" => "eval", "ok" => false, "error" => ^error} = timed_out
+
+      # A step's own longer timeout is its time, plus a margin.
+      own = %{"code" => "Process.sleep(500); :done", "timeout" => 2_000}
+
+      assert %{passed: true, executed: 1} =
+               Flow.run(runtime, flow!([%{"cmd" => "eval", "args" => own}]), step_timeout: 100)
+    end
+
     test "a runtime that dies during the flow fails it", %{runtime: runtime} do
       kill =
         flow!([
@@ -606,6 +641,42 @@ defmodule GPUI.Inspector.TraceTest do
                Client.request(endpoint, "run_flow", %{"steps" => steps, "name" => "inline"})
 
       assert {:error, "run_flow needs path or steps"} = Client.request(endpoint, "run_flow", %{})
+    end
+
+    test "eval stops code still running at its timeout and fails saying so",
+         %{endpoint: endpoint} do
+      Process.register(self(), :trace_test_owner)
+
+      code =
+        "Process.flag(:trap_exit, true); send(:trace_test_owner, {:evaluating, self()}); " <>
+          "Process.sleep(:infinity)"
+
+      args = %{"code" => code, "timeout" => 300}
+
+      assert {:error, "eval didn't return within 300 ms; it was stopped"} =
+               Client.request(endpoint, "eval", args, 10_000, trace: false)
+
+      assert_receive {:evaluating, evaluating}
+      ref = Process.monitor(evaluating)
+      assert_receive {:DOWN, ^ref, :process, ^evaluating, _killed}
+
+      # Within its time it answers as before; what it raises is the error.
+      assert {:ok, %{"result" => "3"}} =
+               Client.request(endpoint, "eval", %{"code" => "1 + 2", "timeout" => 5_000})
+
+      assert {:error, "boom"} =
+               Client.request(endpoint, "eval", %{"code" => ~s[raise "boom"], "timeout" => 5_000})
+    end
+
+    test "run_flow stops a step still running at step_timeout and fails at it",
+         %{endpoint: endpoint} do
+      steps = [%{"cmd" => "eval", "args" => %{"code" => "Process.sleep(:infinity)"}}]
+      args = %{"steps" => steps, "name" => "stuck", "step_timeout" => 300}
+
+      assert {:ok, %{"passed" => false, "failed" => %{"index" => 1, "error" => error}}} =
+               Client.request(endpoint, "run_flow", args, 10_000, trace: false)
+
+      assert error =~ "didn't finish within 300 ms"
     end
   end
 end

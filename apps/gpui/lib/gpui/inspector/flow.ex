@@ -203,7 +203,10 @@ defmodule GPUI.Inspector.Flow do
       `:screenshots` (default `true`);
     * `:update_screenshots` — screenshot expectations write the capture as their baseline
       where it doesn't match (`GPUI.Inspector.Screenshot`), as `GPUI_UPDATE_SCREENSHOTS=1`
-      does.
+      does;
+    * `:step_timeout` — milliseconds a step may take (default: no limit); a step whose
+      own `timeout` is longer gets that plus 5000. A step still running then is stopped
+      and fails the flow, the error saying how long it was given.
 
   Returns a report: `passed`, `steps` and `executed`, the `failed` step (`index` from 1,
   `cmd`, `args`, `error`) when one failed, `health` (`checked` and `findings`), the
@@ -219,7 +222,8 @@ defmodule GPUI.Inspector.Flow do
 
     trace = start_trace(runtime, name, opts)
     context = if opts[:update_screenshots], do: [update_screenshots: true], else: []
-    {executed, failed} = replay(runtime, trace && elem(trace, 0), steps, context)
+    limit = opts[:step_timeout]
+    {executed, failed} = replay(runtime, trace && elem(trace, 0), steps, context, limit)
     trace_summary = if trace, do: stop_trace(trace)
 
     findings =
@@ -260,12 +264,12 @@ defmodule GPUI.Inspector.Flow do
       end
   end
 
-  defp replay(runtime, trace, steps, context) do
+  defp replay(runtime, trace, steps, context, limit) do
     steps
     |> Enum.with_index(1)
     |> Enum.reduce_while({0, nil}, fn {%{cmd: cmd, args: args}, index}, {executed, nil} ->
       try do
-        run_step(runtime, trace, cmd, args, context)
+        run_step(runtime, trace, cmd, args, step_limit(context, limit, args))
         {:cont, {executed + 1, nil}}
       catch
         kind, reason ->
@@ -273,6 +277,19 @@ defmodule GPUI.Inspector.Flow do
           {:halt, {executed + 1, %{index: index, cmd: cmd, args: args, error: error}}}
       end
     end)
+  end
+
+  @step_margin_ms 5_000
+
+  # The command itself is bounded (`Server.run/4`'s `step_timeout`), inside the trace's
+  # bookkeeping, so a trace records a step that ran out of time as failed.
+  defp step_limit(context, nil, _args), do: context
+
+  defp step_limit(context, limit, args) do
+    case args["timeout"] do
+      own when is_integer(own) -> [step_timeout: max(limit, own + @step_margin_ms)] ++ context
+      _none -> [step_timeout: limit] ++ context
+    end
   end
 
   defp run_step(runtime, nil, cmd, args, context), do: Server.run(runtime, cmd, args, context)
