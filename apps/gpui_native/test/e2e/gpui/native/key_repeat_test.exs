@@ -106,6 +106,24 @@ defmodule GPUI.Native.KeyRepeatE2ETest do
     assert_receive {:command, "scan", nil}, 3_000
   end
 
+  # Two releases read in one go, one after the other: the first was dropped, so its key
+  # stayed held and its next press ran no once-per-press command.
+  @tag skip: not match?({:unix, :linux}, :os.type()) && "X11 key events"
+  test "back-to-back releases both release their keys", %{desktop: desktop} do
+    title = "GPUI Key Repeat E2E #{System.unique_integer([:positive])}"
+    runtime = start_runtime!(desktop, app: PagesApp, args: %{title: title, test: self()})
+    window = Desktop.window!(desktop, title)
+    Desktop.await_frame!(desktop, runtime, 1, window)
+    Desktop.focus!(desktop, window)
+
+    Desktop.keys!(desktop, down: "Right", down: "space", up: "space", up: "Right")
+    assert_receive {:command, "next_page", nil}, 3_000
+    assert_receive {:command, "scan", nil}, 3_000
+
+    Desktop.keys!(desktop, down: "space", up: "space")
+    assert_receive {:command, "scan", nil}, 3_000
+  end
+
   # Focus leaving and coming back while the key stays down: the window heard no release,
   # so the key is still held, and its next repeat is a repeat, not a new press.
   @tag skip: not match?({:unix, :linux}, :os.type()) && "X11 key auto-repeat"

@@ -6,7 +6,9 @@ use x11rb::{
         xproto::{
             AtomEnum, ChangeWindowAttributesAux, ClientMessageEvent, ConfigureWindowAux,
             ConnectionExt, CreateWindowAux, EventMask, ImageFormat, PropMode, WindowClass,
+            KEY_PRESS_EVENT, KEY_RELEASE_EVENT,
         },
+        xtest::ConnectionExt as _,
         Event,
     },
     rust_connection::RustConnection,
@@ -26,11 +28,12 @@ fn main() -> Result<(), Box<dyn Error>> {
         [command] if command == "window-manager" => window_manager(),
         [command] if command == "stale-window-manager" => stale_window_manager(),
         [command] if command == "clear-window-manager" => clear_window_manager(),
+        [command, actions @ ..] if command == "keys" => keys(actions),
         _ => Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "usage: gpui-e2e-driver close-window WINDOW_ID | minimum-size WINDOW_ID | \
              capture-window WINDOW_ID PATH | window-manager | stale-window-manager | \
-             clear-window-manager",
+             clear-window-manager | keys (down|up KEY)...",
         )
         .into()),
     }
@@ -69,6 +72,61 @@ fn minimum_size(window: u32) -> Result<(), Box<dyn Error>> {
         println!("{width} {height}");
     }
     Ok(())
+}
+
+/// Presses and releases keys through XTest, to the focused window, all in one request
+/// batch: the X server queues the events together, so the app reads them in one go.
+/// `KEY` is a keysym name (see `keysym`).
+fn keys(keys: &[String]) -> Result<(), Box<dyn Error>> {
+    let (connection, _screen) = x11rb::connect(None)?;
+    let setup = connection.setup();
+    let (min_keycode, max_keycode) = (setup.min_keycode, setup.max_keycode);
+    let mapping = connection
+        .get_keyboard_mapping(min_keycode, max_keycode - min_keycode + 1)?
+        .reply()?;
+    let per_keycode = usize::from(mapping.keysyms_per_keycode);
+    let invalid = |message: String| io::Error::new(io::ErrorKind::InvalidInput, message);
+
+    if keys.len() % 2 != 0 {
+        return Err(invalid("keys: (down|up KEY)...".into()).into());
+    }
+    for pair in keys.chunks(2) {
+        let event = match pair[0].as_str() {
+            "down" => KEY_PRESS_EVENT,
+            "up" => KEY_RELEASE_EVENT,
+            action => return Err(invalid(format!("keys: {action} is not down or up")).into()),
+        };
+        let keysym = keysym(&pair[1]).ok_or_else(|| invalid(format!("unknown key {}", pair[1])))?;
+        let index = mapping
+            .keysyms
+            .chunks(per_keycode)
+            .position(|keysyms| keysyms.contains(&keysym))
+            .ok_or_else(|| invalid(format!("no keycode for {}", pair[1])))?;
+        let keycode = min_keycode + u8::try_from(index)?;
+        connection.xtest_fake_input(event, keycode, CURRENT_TIME, x11rb::NONE, 0, 0, 0)?;
+    }
+    // A round trip: the server has handled the fake input before this returns.
+    connection.get_input_focus()?.reply()?;
+    Ok(())
+}
+
+/// The keysym of an X keysym name: one printable ASCII character, or a named key.
+fn keysym(name: &str) -> Option<u32> {
+    match name.as_bytes() {
+        [byte] if byte.is_ascii_graphic() => Some(u32::from(byte.to_ascii_lowercase())),
+        _ => match name {
+            "space" => Some(0x0020),
+            "BackSpace" => Some(0xff08),
+            "Tab" => Some(0xff09),
+            "Return" => Some(0xff0d),
+            "Escape" => Some(0xff1b),
+            "Left" => Some(0xff51),
+            "Up" => Some(0xff52),
+            "Right" => Some(0xff53),
+            "Down" => Some(0xff54),
+            _ => None,
+        },
+    }
 }
 
 /// A window manager without EWMH (as twm): owns the root window's substructure redirect,

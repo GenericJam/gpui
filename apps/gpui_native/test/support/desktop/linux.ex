@@ -68,14 +68,15 @@ defmodule GPUI.TestSupport.Desktop.Linux do
     command!(["keyup", linux_key(key)])
   end
 
-  # Through XTest to the focused window, in one xdotool run with no delay between the
-  # keys: the X server queues them together.
+  # Through XTest to the focused window, in one request batch (the driver): the X server
+  # queues them together, so the app reads them in one go.
   def keys!(keys) do
-    keys
-    |> Enum.flat_map(fn {action, key} when action in [:down, :up] ->
-      ["key#{action}", "--delay", "0", linux_key(key)]
-    end)
-    |> command!()
+    arguments =
+      Enum.flat_map(keys, fn {action, key} when action in [:down, :up] ->
+        [to_string(action), linux_key(key)]
+      end)
+
+    driver!("keys", arguments)
   end
 
   # The pointer to the screen's far corner, off the windows the tests open: without a
