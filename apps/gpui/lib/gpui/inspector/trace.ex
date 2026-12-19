@@ -29,7 +29,10 @@ defmodule GPUI.Inspector.Trace do
       PNG (development builds), shown next to the steps;
     * `index.html` — a viewer that needs no server and loads nothing from the network:
       open it in a browser;
-    * `flow.json` — the replayable steps that succeeded, as a `GPUI.Inspector.Flow`.
+    * `flow.json` — the replayable steps that succeeded, as a `GPUI.Inspector.Flow`;
+    * `coverage.json` — what the trace exercised: the `phx-*` events the rendered views
+      bound and those handled, elements never acted on and views never rendered
+      (`GPUI.Inspector.Coverage`), written when the trace stops.
 
   `index.html` and `flow.json` are written when the trace stops, also when the runtime
   or the process that started the trace goes away; `write_report/1` writes them again
@@ -48,9 +51,10 @@ defmodule GPUI.Inspector.Trace do
   """
 
   use GenServer
+  require Logger
 
   alias GPUI.Inspector
-  alias GPUI.Inspector.{Flow, Log, Perf, Server}
+  alias GPUI.Inspector.{Coverage, Flow, Log, Perf, Server}
   alias GPUI.Inspector.Trace.{Video, Viewer}
 
   @version 1
@@ -68,7 +72,8 @@ defmodule GPUI.Inspector.Trace do
           files: [String.t()],
           index: Path.t(),
           flow: Path.t(),
-          video: Path.t() | nil
+          video: Path.t() | nil,
+          coverage: Path.t() | nil
         }
 
   @doc "Where traces go unless told otherwise: `<user cache>/gpui/traces`."
@@ -86,7 +91,9 @@ defmodule GPUI.Inspector.Trace do
       continuously, `fps` frames a second for at most `max_s` seconds, into `video.png`
       when the trace stops (frames that don't change are not repeated; frames go to disk
       as they are captured);
-    * `:app` — the application's name for the viewer.
+    * `:app` — the application's name for the viewer;
+    * `:cover` — also run the application's compiled modules under Erlang's `:cover` for
+      `coverage.json` (`GPUI.Inspector.Coverage`).
 
   The trace stops by itself, writing its report, when `runtime` or the calling process
   exits.
@@ -203,6 +210,7 @@ defmodule GPUI.Inspector.Trace do
   def summary(dir) do
     with {:ok, %{steps: steps}} <- read(dir) do
       video = File.regular?(Path.join(dir, "video.png"))
+      coverage = File.regular?(Path.join(dir, "coverage.json"))
 
       shots =
         Enum.reduce(steps, 0, fn
@@ -219,10 +227,12 @@ defmodule GPUI.Inspector.Trace do
          files:
            ["trace.jsonl", "index.html", "flow.json"] ++
              if(shots > 0, do: ["shots/"], else: []) ++
-             if(video, do: ["video.png"], else: []),
+             if(video, do: ["video.png"], else: []) ++
+             if(coverage, do: ["coverage.json"], else: []),
          index: Path.join(dir, "index.html"),
          flow: Path.join(dir, "flow.json"),
-         video: video && Path.join(dir, "video.png")
+         video: video && Path.join(dir, "video.png"),
+         coverage: coverage && Path.join(dir, "coverage.json")
        }}
     end
   end
@@ -334,6 +344,7 @@ defmodule GPUI.Inspector.Trace do
 
       append!(dir, header)
       Log.install()
+      coverage = start_coverage(runtime, dir, opts[:cover] == true)
 
       {:ok,
        %{
@@ -345,7 +356,8 @@ defmodule GPUI.Inspector.Trace do
          ends: %{runtime_ref => "the runtime stopped", owner_ref => "its owner stopped"},
          running: %{},
          stopping: nil,
-         video: video
+         video: video,
+         coverage: coverage
        }}
     else
       {:video_error, reason} -> {:stop, reason}
@@ -355,7 +367,9 @@ defmodule GPUI.Inspector.Trace do
 
   # A reused directory starts empty of an earlier trace's files.
   defp clean(dir) do
-    for name <- ~w(trace.jsonl index.html flow.json video.png), do: File.rm(Path.join(dir, name))
+    for name <- ~w(trace.jsonl index.html flow.json video.png coverage.json),
+        do: File.rm(Path.join(dir, name))
+
     File.rm_rf(Path.join(dir, "shots"))
     File.rm_rf(Path.join(dir, "video"))
     :ok
@@ -462,6 +476,7 @@ defmodule GPUI.Inspector.Trace do
       video: stop_video(state.video)
     })
 
+    stop_coverage(state)
     {:ok, _report} = write_report(state.dir)
     {:ok, summary} = summary(state.dir)
 
@@ -475,6 +490,28 @@ defmodule GPUI.Inspector.Trace do
 
   defp stop_video(nil), do: nil
   defp stop_video(recorder), do: Video.stop(recorder)
+
+  # Coverage is collected as long as the trace records, under a name of its own; a trace
+  # that can't collect it (a `cover` already in use, say) records without it.
+  defp start_coverage(runtime, dir, cover?) do
+    name = "trace:" <> dir
+    Coverage.start(runtime, name: name, owner: self(), cover: cover?)
+    name
+  rescue
+    error in ArgumentError ->
+      Logger.warning("GPUI trace records no coverage: #{Exception.message(error)}")
+      nil
+  end
+
+  defp stop_coverage(%{coverage: nil}), do: :ok
+
+  defp stop_coverage(state) do
+    Coverage.stop(state.runtime, state.coverage, path: Path.join(state.dir, "coverage.json"))
+    :ok
+  rescue
+    error in ArgumentError ->
+      Logger.warning("GPUI trace wrote no coverage: #{Exception.message(error)}")
+  end
 
   defp append!(dir, record),
     do: File.write!(Path.join(dir, "trace.jsonl"), [JSON.encode!(record), "\n"], [:append])

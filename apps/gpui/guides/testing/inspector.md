@@ -841,7 +841,8 @@ The directory holds:
 - `index.html` — a viewer to open in a browser, with no server and nothing fetched from
   the network: each step with its screenshots, arguments, result or error, logs and
   frames drawn, failed steps expanded, and the video beside them;
-- `flow.json` — the steps worth replaying (below).
+- `flow.json` — the steps worth replaying (below);
+- `coverage.json` — what the trace exercised and never touched (see "Coverage").
 
 `index.html` and `flow.json` are written when the trace stops, and also when the app or
 the endpoint goes away mid-trace. `GPUI.Inspector.Trace.write_report/1` writes them
@@ -949,6 +950,59 @@ seed picks the same actions. `--exclude` keeps it away from destructive buttons 
 from select options (it then never types or presses keys into that select), `--window`
 to one window, `--jobs N` runs N instances. `mix gpui.smoke --jobs N` replays
 flows on N headless instances at once, each with its own data directories.
+
+## Coverage: what testing never touched
+
+`coverage` says what a run exercised and what it didn't, so an agent can see which
+handlers, controls and screens its flows, monkey runs or exploring never reached:
+
+```sh
+mix gpui.inspect coverage start              # count from now ([NAME], --cover)
+mix gpui.inspect click save                  # ... drive the app ...
+mix gpui.inspect coverage                    # the report so far ([NAME], --out FILE)
+mix gpui.inspect coverage stop               # the report, and stop counting
+```
+
+From `start` on, every tree the app renders and every event its views handle is
+counted. The report, per window root view module (`views`):
+
+- `events`: each `phx-*` event the view's rendered templates bound (`bindings`, the
+  attribute without `phx-`; `command` for a window command), how many `elements` bind
+  it and how often it was `handled` (with its `types` and the `errors` its handler
+  raised);
+- `never_handled`: bound events nothing reached;
+- `never_acted`: elements with handlers none of whose events ran, each with its `tag`,
+  `label` or `text`, `events` and a `target` (`#id`) to act on;
+- `handled_unbound`: events handled that no rendered template bound (sent by code).
+
+`never_rendered` lists the app's view modules (`use GPUI.View`, from its OTP application
+and the loaded modules) that were never a window's root, `summary` counts it all and
+`summary_line` says it in one line:
+
+```text
+Coverage: 2/3 views rendered, 7/12 bound events handled, 15/20 elements with handlers
+acted on; never handled: delete, export (Editor); never rendered: Settings
+```
+
+Events are matched by name within a view, so elements that bind the same event count as
+acted on together. Bindings the layout fires itself (`phx-bounds-change`,
+`phx-viewport-change`, `phx-geometry-change`, `phx-range-geometry-change`, `phx-range`,
+`phx-hit-test`) are listed with `observer: true` and never count as untouched.
+
+`coverage start --cover` (`{"start": true, "cover": true}`) also runs the app's compiled
+modules under Erlang's `:cover` until the collection stops: `cover.modules` gives each
+module's executable `lines`, how many ran, the `uncovered_lines` and the
+`functions_never_called`, `cover.total` the sum. The instrumented modules run slower,
+only one collection at a time can use `:cover`, and modules defined in a script have no
+compiled file to cover. Collections are named (`start: NAME`, then `since: NAME` or
+`stop: NAME`), so one can count a whole session and another one step of it.
+
+Every trace writes its own `coverage.json` when it stops (`trace_start --cover` adds
+`:cover`), so `mix gpui.monkey`'s trace has one and prints its summary line.
+`mix gpui.smoke` collects over the whole run, merges what every instance (`--jobs`)
+saw into `ARTIFACTS/coverage.json` and prints the line after the flows (`--cover` too).
+From Elixir: `GPUI.Inspector.Coverage.start(runtime)`, `report(runtime)`,
+`stop(runtime)`.
 
 ## From Elixir
 

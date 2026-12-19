@@ -79,6 +79,10 @@ defmodule Mix.Tasks.Gpui.Inspect do
                                                  # frames per window (avg/p95/max ms, slow)
                                                  # and memory since a mark; --mark takes one
                                                  # (memory then after GC, as the mark's)
+      mix gpui.inspect coverage start [NAME] [--cover]  # count what is rendered and handled
+      mix gpui.inspect coverage [NAME] [--out FILE]     # bound phx-* events vs handled per
+      mix gpui.inspect coverage stop [NAME] [--out FILE]  # view, elements never acted on,
+                                                 # views never rendered (--cover: :cover lines)
       mix gpui.inspect settle                    # until quiet and drawn
       mix gpui.inspect wait_for QUERY [--gone]
       mix gpui.inspect mark                      # then: logs --since MARK [--level warning]
@@ -107,7 +111,9 @@ defmodule Mix.Tasks.Gpui.Inspect do
 
       mix gpui.inspect trace_start [DIR] [--name NAME] [--no-screenshots] [--video [--fps 10]]
                                                  # --video: DIR/video.png, an animated PNG
-      mix gpui.inspect trace_stop                # writes DIR/index.html and DIR/flow.json
+                                                 # [--cover]: :cover lines in coverage.json
+      mix gpui.inspect trace_stop                # writes DIR/index.html, DIR/flow.json and
+                                                 # DIR/coverage.json
       mix gpui.inspect record_start [FLOW.json] [--name NAME] [--window ID]
                                                  # a person's clicks and typing become a
       mix gpui.inspect record_stop               # flow, written as it grows (needs a
@@ -193,7 +199,9 @@ defmodule Mix.Tasks.Gpui.Inspect do
     slow_ms: :float,
     gc: :boolean,
     video: :boolean,
-    fps: :integer
+    fps: :integer,
+    cover: :boolean,
+    out: :string
   ]
 
   @impl Mix.Task
@@ -395,12 +403,20 @@ defmodule Mix.Tasks.Gpui.Inspect do
   defp command_args("perf", since, opts) when length(since) <= 1,
     do: %{since: List.first(since), mark: opts[:mark], slow_ms: opts[:slow_ms], gc: opts[:gc]}
 
+  defp command_args("coverage", ["start"], opts), do: %{start: true, cover: opts[:cover]}
+  defp command_args("coverage", ["start", name], opts), do: %{start: name, cover: opts[:cover]}
+  defp command_args("coverage", ["stop"], opts), do: %{stop: true, path: out(opts)}
+  defp command_args("coverage", ["stop", name], opts), do: %{stop: name, path: out(opts)}
+  defp command_args("coverage", [], opts), do: %{path: out(opts)}
+  defp command_args("coverage", [name], opts), do: %{since: name, path: out(opts)}
+
   defp command_args("trace_start", [], opts),
     do: %{
       name: opts[:name],
       screenshots: opts[:screenshots],
       video: opts[:video],
-      fps: opts[:fps]
+      fps: opts[:fps],
+      cover: opts[:cover]
     }
 
   defp command_args("trace_start", [dir], opts),
@@ -433,6 +449,8 @@ defmodule Mix.Tasks.Gpui.Inspect do
       Mix.raise(
         "unexpected arguments for #{cmd}: #{Enum.join(args, " ")} (mix help gpui.inspect)"
       )
+
+  defp out(opts), do: opts[:out] && Path.expand(opts[:out])
 
   defp press(opts) do
     %{

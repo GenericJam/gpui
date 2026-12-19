@@ -55,6 +55,15 @@
   only file dialogs with no queued answer. GPUI apps never open a system alert, and
   `mix rust.clippy` rejects native code that would call GPUI's `prompt`, whose system
   alert would block an inspector-driven app the way the context menu did (#55).
+- Coverage of a run: what a smoke run, a monkey run, a trace or an agent exploring by
+  hand exercised and what it never touched (#61). Per window root view, the `phx-*`
+  events its rendered templates bound against those its handlers ran, the elements with
+  handlers never acted on, and the app's view modules never rendered; with `cover: true`
+  also the lines of the app's compiled modules that ran (Erlang's `:cover`). The
+  inspector's `coverage` command (`mix gpui.inspect coverage start|stop [NAME]`, the
+  `coverage` MCP tool) starts, reports and stops named collections; every trace writes
+  `coverage.json`; `mix gpui.smoke` writes `ARTIFACTS/coverage.json` for the whole run
+  and `mix gpui.monkey` prints the summary line (both take `--cover`).
 
 ### Fixed
 

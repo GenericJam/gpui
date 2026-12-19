@@ -193,16 +193,20 @@ defmodule Mix.Tasks.Gpui.SmokeTest do
 
   test "drives an app that is already running, leaving it running", %{tmp: tmp, flows: flows} do
     fake =
-      FakeInspector.start(fn "run_flow", args ->
-        {:ok,
-         %{
-           passed: true,
-           steps: length(args["steps"]),
-           executed: length(args["steps"]),
-           failed: nil,
-           health: %{checked: false, findings: []},
-           duration_ms: 1
-         }}
+      FakeInspector.start(fn
+        "run_flow", args ->
+          {:ok,
+           %{
+             passed: true,
+             steps: length(args["steps"]),
+             executed: length(args["steps"]),
+             failed: nil,
+             health: %{checked: false, findings: []},
+             duration_ms: 1
+           }}
+
+        "coverage", _args ->
+          {:error, "unknown command"}
       end)
 
     on_exit(fn -> FakeInspector.stop(fake) end)

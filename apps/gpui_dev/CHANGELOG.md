@@ -28,6 +28,10 @@
 
 ### Added
 
+- `mix gpui.smoke` writes `ARTIFACTS/coverage.json` (what the flows exercised on every
+  instance, merged: handlers never reached, elements never acted on, views never
+  rendered) and prints its summary line; `mix gpui.monkey` prints its trace's. Both take
+  `--cover` for Erlang `:cover` line coverage of the app's modules. (#61)
 - A launched app that exits cleanly before it opens its endpoint while another copy runs
   in the same directory (an app that allows one instance hands off to its running copy
   and exits) says so: `launch` fails with `the launched process … exited; endpoint …
