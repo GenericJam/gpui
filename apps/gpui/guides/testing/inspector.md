@@ -44,7 +44,11 @@ library, the same on macOS, Windows and Linux.
 4. **Expect** the outcome instead of sleeping: `expect status text Saved`,
    `expect '{"role": "button", "name": "Save"}' disabled`,
    `expect assigns document.title '"Invoice 8"'`. It retries until the condition holds
-   or the timeout passes, and fails with what it last observed.
+   or the timeout passes, and fails with what it last observed. An assigns value
+   compares as JSON carries it: a `MapSet` equals a list of its elements in any order
+   (`expect assigns selected '[]'` for an empty one, `'[["a", 1], ["b", 2]]'` for a set
+   of tuples), a tuple the list of its elements, an atom its name. The `assigns`
+   command, `expect`'s `observed` and traces write sets and tuples as lists too.
 5. **Screenshot** when a picture says more: `screenshot /tmp/after.png --target summary`.
 
 Over the endpoint (`mix gpui.server` turns each command into an MCP tool) the same
@@ -52,8 +56,12 @@ commands take JSON arguments; `specs` describes them all with JSON-Schema.
 
 ### Targets
 
-A target is an element `id`, an accessibility label, a text run's exact text, `X,Y`
-window points, or a selector object:
+A target is an element `id`, `#id` (as `aria_snapshot` and errors write an id), an
+accessibility label, a text run's exact text, `X,Y` window points, or a selector object.
+`#id` names the element with exactly that id unless an element's id, label or text is
+the whole string itself (text such as `#1` keeps matching that text); with a shell's
+quotes left on it (`'#save'` or `"#save"`, as Windows' `cmd.exe` passes `'#save'`), it
+is that id as well. Selector keys:
 
 | key        | matches                                                            |
 |------------|--------------------------------------------------------------------|
@@ -365,7 +373,18 @@ A drag also reports an `outcome`, which is usually the diagnosis:
 each, as a person types; `--into TARGET` clicks the target first. `fill TARGET TEXT`
 replaces an input's text and checks it shows it afterwards. `press` sends one keystroke
 (`enter`, `backspace`, `ctrl-a`, `cmd-s`, `primary-s`) through the window's key
-bindings, to `--target` when given.
+bindings, to `--target` when given. `press KEY --hold MS` holds it down for `MS` ms and
+`press KEY --repeat N` for `N` repeats, with the OS's auto-repeat (the first repeat after
+500 ms, then one every 33 ms, as `xset r rate 500 30`): the window sees the key go down,
+its auto-repeated key downs and its release through the same input path as a real held
+key, so "holding Space scans once" is a flow step
+(`{"cmd": "press", "args": {"key": "space", "hold": 2000}}`), with no xdotool or visible
+display. The result gives the `repeats` sent and `held_ms`. One press holds a key for at
+most 60 s. A hold can span presses with other steps between them, as a click while
+holding a key does: `--no-release` (`"release": false`) leaves the key down (the press
+ends at its last repeat), and the next `press KEY --held` (`"held": true`) goes on
+holding it without a new key down, its repeats every 33 ms from its start, then releases
+it (unless it too has `--no-release`); `--held` alone only releases it.
 
 ### Waiting
 
@@ -376,6 +395,28 @@ element that would receive the input. Don't sleep before an action; `expect` aft
 `settle` returns once the app has no queued work and has drawn its last change.
 `wait_for QUERY` polls the layout until something matching appears (`--gone`:
 disappears), failing after `--timeout` milliseconds (default 5000).
+
+Reads (`find`, `layout`, `tree`, `aria_snapshot`, `at`, `expect`) look at the frame that
+drew the window's latest tree: a change the runtime has synchronized when they start
+(an `eval` of `GPUI.Runtime.send_view/3`, an event an action caused) is drawn first and
+is in what they see, without a `settle` or `wait_for`. `GPUI.Stream.await_presented/3`
+returns once a window has finished drawing the stream frame, so a read after it sees the
+layout that frame gave its image. A change the app makes later on its own (a message it
+sends itself, a timer, a task's result) needs `wait_for` or `expect`.
+
+An element's bounds always come from the frame that drew the tree its id, role and state
+come from, never from a frame of another tree (which would give elements their
+neighbours' ids, as when pictures or icons arrive just after start). The native display
+says which tree each frame drew, so a read is that frame with that tree, also while the
+app keeps changing its view; it may then be a frame behind the newest change, which the
+next read or `expect` sees. With a display that can't say, a read during which the
+window's tree changed is made again. A read fails, saying why, once its `--timeout`
+(5000 ms for reads without one) passes without such a frame: when the window doesn't
+draw (minimized, or hidden where the system stops drawing it), or, with a display that
+can't say which tree it drew, when the app changed the window's tree during every read
+until then. The recorder (`record_start`, `mix gpui.record`) resolves clicks the same
+way; a window it can't read as drawn keeps the last one it could for resolving input,
+and reports no field values from it.
 
 ### Dialogs
 
@@ -539,7 +580,8 @@ window is quiet and drawn.
 - **`ui_scale`** sets the app's scale (`GPUI.Display.Native`'s `:ui_scale`): every
   template length is multiplied by it, the windows lay out again and each window's root
   view hears `handle_info({:ui_scale, scale}, assigns)`. A window smaller than its
-  `min_size` at the new scale grows to it.
+  `min_size` at the new scale grows to it, and goes back to its earlier size and place
+  when the scale drops again, unless it was resized or moved since.
 - **`text_scale`** simulates the operating system's text size setting. An app started
   with `ui_scale: :system` reacts exactly as to the user changing the setting: it lays
   out at the new scale and its views hear `{:ui_scale, scale}`; an app with a scale of
@@ -688,6 +730,12 @@ own background (`<text class="bg-black text-white">`) counts as what it is drawn
 Disabled controls and the text inside them are exempt, as WCAG exempts inactive
 components. Opacity applied to a whole element is not taken into account.
 
+A radio group is one Tab stop, so `keyboard` counts a radio (`accessibility_role="radio"`
+with an id and `phx-click`) as reached when Tab reaches another radio of its nearest
+`accessibility_role="group"` ancestor: the arrow keys take it from there, and unchecked
+options aren't findings. A radio in no group, or in a group none of whose radios Tab
+reaches, still is.
+
 To make a flow fail on new findings, add an `expect` to it:
 `{"cmd": "expect", "args": {"a11y": {"max": 0}}}` (or `"severity": "error"` to count only
 errors, `"rules"`, `"exclude"`, `"within"`). The failure lists the findings, one a line.
@@ -831,7 +879,13 @@ What becomes a step:
   Backspace, arrows and the primary shortcuts inside it included); typed text elsewhere:
   one `type`;
 - other keys: `press`, with the platform's command modifier written `primary`
-  (`primary-s`), so the flow replays on every platform;
+  (`primary-s`), so the flow replays on every platform, as the keyboard sent them: a key
+  pressed and released with nothing in between is one `press`, with the `repeat` count
+  of the auto-repeats right after it; when a click or other input comes while it is
+  down, its `press` has `release: false`, its later repeats are `held: true` presses
+  (one per run with the same keystroke and window, at most 60 s each) and its release a
+  `held: true` press or the end of the last run. A repeat replays as a repeat, so a
+  once-per-press shortcut runs as often as it did;
 - wheel turns over one scrollable area: one `scroll` with their sum;
 - the clicks or keys that chose another option in a select or combobox: one
   `select_option`;

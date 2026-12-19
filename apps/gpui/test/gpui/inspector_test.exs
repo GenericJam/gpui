@@ -307,6 +307,57 @@ defmodule GPUI.InspectorTest do
              Inspector.scroll(runtime, {200, 150}, {0, 40})
   end
 
+  # The kinds and keys of input injected since the last look, in order.
+  defp injected_keys do
+    receive do
+      {:injected, %{kind: kind} = input} -> [{kind, input[:key]} | injected_keys()]
+    after
+      0 -> []
+    end
+  end
+
+  # A keystroke observed where nothing has focus, an auto-repeat of it, its release.
+  defp key_observed(key), do: %{kind: :key, key: key, text: nil, modifiers: [], focused: nil}
+  defp held(observed), do: Map.put(observed, :held, true)
+  defp key_up(observed), do: %{kind: :key_up, key: observed.key, modifiers: observed.modifiers}
+
+  # `observed`, then a click on `target` at `point`.
+  defp pressed(observed, target, point, element \\ %{type: :div, value: nil, precise: false}) do
+    observed ++
+      for kind <- [:down, :up] do
+        %{
+          kind: kind,
+          point: point,
+          button: "left",
+          clicks: 1,
+          modifiers: [],
+          target: target,
+          position: [5, 5],
+          element: element
+        }
+      end
+  end
+
+  # Records `observed` as a flow and replays it, which passes.
+  defp replay!(runtime, observed) do
+    recording =
+      Enum.reduce(observed, Inspector.Recording.new(), &Inspector.Recording.add(&2, &1))
+
+    assert {:ok, flow} =
+             Inspector.Flow.parse(Inspector.Recording.flow(recording, "replay"), "replay")
+
+    assert %{passed: true} = Inspector.Flow.run(runtime, flow, health: false)
+    flow
+  end
+
+  # How often a shortcut on `key` that runs once per press (`repeat: false`) runs: for
+  # each of its key downs, not their auto-repeats (a "key" input is pressed and released).
+  defp presses(injected, key),
+    do: Enum.count(injected, &(&1 in [{"key_down", key}, {"key", key}]))
+
+  defp live_presses(observed, key),
+    do: Enum.count(observed, &(match?(%{kind: :key, key: ^key}, &1) and &1[:held] != true))
+
   test "typing sends one character at a time", %{runtime: runtime} do
     Inspector.type(runtime, "ab")
     assert_received {:injected, %{kind: "text", key: "a"}}
@@ -685,11 +736,15 @@ defmodule GPUI.InspectorTest do
 
       assert %{target: ~s(button "Save" #save)} = Inspector.hover(form, "#save")
 
-      # Shell quotes kept in the target: the error says what it names without them.
-      error = assert_raise ArgumentError, fn -> Inspector.hover(form, "'#save'", timeout: 50) end
+      # Shell quotes kept around #id (cmd.exe keeps '): still that id.
+      assert %{target: ~s(button "Save" #save)} = Inspector.hover(form, "'#save'")
+      assert %{target: ~s(button "Save" #save)} = Inspector.hover(form, ~s("#save"))
+
+      # Other text in kept quotes: the error says what it names without them.
+      error = assert_raise ArgumentError, fn -> Inspector.hover(form, "'save'", timeout: 50) end
 
       assert error.message =~
-               ~s(the quotes are part of it: without them, "#save" is button "Save" #save)
+               ~s(the quotes are part of it: without them, "save" is button "Save" #save)
     end
 
     @tag form: [language: "rust"]
@@ -789,6 +844,107 @@ defmodule GPUI.InspectorTest do
       assert_raise ArgumentError, ~r/observed .*matches 2 elements/, fn ->
         Inspector.expect(form, [tag: "text"], [hidden: true], timeout: 50)
       end
+    end
+
+    @tag form: [
+           tags: MapSet.new(),
+           pairs: MapSet.new([{"a", 1}, {:b, 2}]),
+           point: {1, 2},
+           nested: %{{:k, 1} => [{"x", :y}], sets: [MapSet.new([{1, 2}])]}
+         ]
+    test "expect assigns over the wire: a MapSet is a set of its elements, a tuple a list",
+         %{form: form} do
+      run = &GPUI.Inspector.Server.run(form, "expect", &1)
+
+      assert %{pass: true} = run.(%{"assigns" => ["tags"], "equals" => []})
+      assert %{pass: true} = run.(%{"assigns" => ["pairs"], "equals" => [["b", 2], ["a", 1]]})
+      assert %{pass: true} = run.(%{"assigns" => ["pairs"], "equals" => [["a", 1], ["b", 2]]})
+      assert %{pass: true} = run.(%{"assigns" => ["point"], "equals" => [1, 2]})
+
+      assert %{pass: true} =
+               run.(%{
+                 "assigns" => ["nested"],
+                 "equals" => %{"{:k, 1}" => [["x", "y"]], "sets" => [[[1, 2]]]}
+               })
+
+      # The struct a MapSet is made of is no set.
+      error =
+        assert_raise ArgumentError, fn ->
+          run.(%{"assigns" => ["tags"], "equals" => %{"map" => %{}}, "timeout" => 50})
+        end
+
+      assert error.message =~ "observed MapSet.new([])"
+
+      error =
+        assert_raise ArgumentError, fn ->
+          run.(%{"assigns" => ["pairs"], "equals" => [["a", 1]], "timeout" => 50})
+        end
+
+      assert error.message =~ ~s|expect assigns assigns [["a", 1]] failed|
+      assert error.message =~ ~s|observed MapSet.new([{:b, 2}, {"a", 1}])|
+
+      # What the endpoint replies, for expect and assigns, is JSON: sets and tuples as lists.
+      reply =
+        run.(%{"assigns" => ["pairs"], "equals" => [["b", 2], ["a", 1]]})
+        |> GPUI.Inspector.Server.jsonable()
+        |> JSON.encode!()
+        |> JSON.decode!()
+
+      assert Enum.sort(reply["observed"]) == [["a", 1], ["b", 2]]
+
+      assigns =
+        GPUI.Inspector.Server.run(form, "assigns", %{})
+        |> GPUI.Inspector.Server.jsonable()
+        |> JSON.encode!()
+        |> JSON.decode!()
+
+      assert %{"tags" => [], "point" => [1, 2], "nested" => nested} = assigns
+      assert nested == %{"{:k, 1}" => [["x", "y"]], "sets" => [[[1, 2]]]}
+
+      # A flow, as its JSON file gives it.
+      {:ok, flow} =
+        GPUI.Inspector.Flow.parse(
+          JSON.decode!(~s([
+            {"cmd": "expect", "args": {"assigns": ["tags"], "equals": []}},
+            {"cmd": "expect", "args": {"assigns": ["pairs"], "equals": [["b", 2], ["a", 1]]}}
+          ])),
+          "sets"
+        )
+
+      assert %{passed: true, executed: 2} = GPUI.Inspector.Flow.run(form, flow, health: false)
+    end
+
+    test "#id is the element with that id, for every command taking a target",
+         %{form: form} do
+      run = &GPUI.Inspector.Server.run(form, &1, &2)
+
+      assert %{target: ~s(checkbox "Agree" #agree), effect: %{assigns_changed: [:agree]}} =
+               run.("click", %{"target" => "#agree"})
+
+      assert %{pass: true} = run.("expect", %{"target" => "#agree", "checked" => true})
+      assert %{pass: true} = run.("expect", %{"target" => "#agree", "text" => "Agree"})
+      assert %{pass: true, observed: 1} = run.("expect", %{"target" => "#save", "count" => 1})
+      assert %{value: "Ada"} = run.("fill", %{"target" => "#name", "text" => "Ada"})
+      assert %{found: [%{id: "save"}]} = run.("wait_for", %{"query" => "#save"})
+
+      within =
+        GPUI.Inspector.Server.run(form, "aria_snapshot", %{"within" => "#agree"}).snapshot
+
+      assert within == "- checkbox \"Agree\" #agree [checked]\n"
+
+      # The id after the # whole: no other element whose id starts with it.
+      error =
+        assert_raise ArgumentError, fn ->
+          run.("click", %{"target" => "#sav", "timeout" => 50})
+        end
+
+      assert error.message =~ ~s(nothing matches "#sav")
+      assert error.message =~ ~r/close: .*button "Save" #save/
+
+      # The target as a shell that keeps its quotes (cmd.exe) or a flow string carries it.
+      assert %{target: ~s(checkbox "Agree" #agree)} = run.("click", %{"target" => "'#agree'"})
+      assert %{pass: true} = run.("expect", %{"target" => "'#agree'", "checked" => false})
+      assert %{pass: true} = run.("expect", %{"target" => ~s("#save"), "visible" => true})
     end
 
     test "the aria snapshot outlines roles, names and state", %{form: form} do
@@ -987,6 +1143,51 @@ defmodule GPUI.InspectorTest do
       assert verdict =~ "option: LABEL (--option) or use select_option"
       assert Inspector.assigns(form).language == "rust"
     end
+
+    test "a key recorded held in a field and out of it: the fill, then held repeats",
+         %{form: form} do
+      space = %{key_observed("space") | text: " "}
+      in_name = %{space | focused: %{target: "name", editable: true, value: ""}}
+
+      observed =
+        pressed([in_name, held(in_name)], "save", {20, 100}) ++ [held(space), key_up(space)]
+
+      flow = replay!(form, observed)
+      assert Enum.map(flow.steps, & &1.cmd) == ~w(fill click press)
+      assert Inspector.assigns(form).name == "  "
+
+      # The field took the press; outside it the key only repeats and comes up.
+      assert for({kind, "space"} <- injected_keys(), kind =~ "key", do: kind) ==
+               ~w(key_repeat key_up)
+    end
+
+    @tag form: [language: "rust"]
+    test "Down held through choosing in a select: no repeat after the select_option",
+         %{form: form} do
+      :persistent_term.put({FormDisplay, :extra}, [FormDisplay.language_select()])
+      down = key_observed("down")
+      select = %{type: :ui_select, value: "rust", precise: false}
+
+      observed =
+        [down, held(down)]
+        |> pressed("language", {20, 170}, select)
+        |> Kernel.++([held(down), held(down)])
+        |> pressed(%{"role" => "option", "name" => "Zig"}, {20, 250})
+        |> Kernel.++([key_up(down), %{kind: :value, target: "language", value: "zig"}])
+
+      flow = replay!(form, observed)
+      assert Enum.map(flow.steps, & &1.cmd) == ~w(press select_option press)
+      assert Inspector.assigns(form).language == "zig"
+      injected = injected_keys()
+
+      # Down went down and repeated before the select opened, and came up after it chose
+      # (its arrows and Enter are the select_option's own): no repeat reopens it.
+      assert for({kind, "down"} <- injected, kind in ~w(key_down key_repeat key_up), do: kind) ==
+               ~w(key_down key_repeat key_up)
+
+      assert Enum.drop_while(injected, &(&1 != {"key", "enter"})) ==
+               [{"key", "enter"}, {"key_up", "down"}]
+    end
   end
 
   describe "endpoint" do
@@ -1036,6 +1237,187 @@ defmodule GPUI.InspectorTest do
 
       assert GPUI.Inspector.Server.jsonable(%{point: {1, 2}, pid: self(), blob: <<0, 255>>}) ==
                %{point: [1, 2], pid: inspect(self()), blob: "<2 bytes>"}
+    end
+
+    test "press holds a key: down, the OS's auto-repeats, then up, from flows and the CLI",
+         %{runtime: runtime} do
+      started = System.monotonic_time(:millisecond)
+
+      assert %{key: "space", repeats: 2, held_ms: 566} =
+               GPUI.Inspector.Server.run(runtime, "press", %{"key" => "space", "repeat" => 2})
+
+      # First repeat after the 500 ms delay, then one every 33 ms; up one interval later.
+      assert System.monotonic_time(:millisecond) - started >= 566
+      assert injected_kinds() == ~w(key_down key_repeat key_repeat key_up)
+
+      assert %{repeats: 4, held_ms: 600} =
+               GPUI.Inspector.Server.run(runtime, "press", %{"key" => "enter", "hold" => 600})
+
+      assert injected_kinds() == ~w(key_down key_repeat key_repeat key_repeat key_repeat key_up)
+
+      # Held shorter than the repeat delay: no repeats.
+      assert %{repeats: 0} = Inspector.press(runtime, "a", hold: 100)
+      assert injected_kinds() == ~w(key_down key_up)
+
+      assert_raise ArgumentError, ~r/not both/, fn ->
+        Inspector.press(runtime, "space", hold: 600, repeat: 2)
+      end
+
+      assert_raise ArgumentError, ~r/hold: MS/, fn ->
+        Inspector.press(runtime, "space", hold: 0)
+      end
+
+      assert injected_kinds() == []
+    end
+
+    test "a recorded held key replays held: down, as many auto-repeats, then up",
+         %{runtime: runtime} do
+      right = key_observed("right")
+      replay!(runtime, [right | List.duplicate(held(right), 3)] ++ [key_up(right)])
+      assert injected_kinds() == ~w(key_down key_repeat key_repeat key_repeat key_up)
+    end
+
+    test "a hold spans presses: release: false leaves the key down, held: true goes on",
+         %{runtime: runtime} do
+      started = System.monotonic_time(:millisecond)
+
+      # Left down, the press ends at its last repeat.
+      assert %{repeats: 1, held_ms: 500} =
+               GPUI.Inspector.Server.run(runtime, "press", %{
+                 "key" => "right",
+                 "repeat" => 1,
+                 "release" => false
+               })
+
+      assert injected_kinds() == ~w(key_down key_repeat)
+
+      # Repeats every 33 ms from the start, no new key down; up one interval later.
+      assert %{repeats: 2, held_ms: 99} =
+               GPUI.Inspector.Server.run(runtime, "press", %{
+                 "key" => "right",
+                 "held" => true,
+                 "repeat" => 2
+               })
+
+      assert System.monotonic_time(:millisecond) - started >= 500 + 99
+      assert injected_kinds() == ~w(key_repeat key_repeat key_up)
+
+      assert %{repeats: 3, held_ms: 100} =
+               Inspector.press(runtime, "right", held: true, hold: 100)
+
+      assert injected_kinds() == ~w(key_repeat key_repeat key_repeat key_up)
+
+      # Down with nothing more, then only the release.
+      assert %{repeats: 0, held_ms: 0} = Inspector.press(runtime, "right", release: false)
+      assert %{repeats: 0, held_ms: 0} = Inspector.press(runtime, "right", held: true)
+      assert injected_kinds() == ~w(key_down key_up)
+
+      # At most 60 s a press: 500 + 1803 × 33 ms, or 33 + 1817 × 33 ms going on.
+      for opts <- [[repeat: 1804], [held: true, repeat: 1818], [held: true, hold: 60_001]] do
+        assert_raise ArgumentError, ~r/within 60000 ms/, fn ->
+          Inspector.press(runtime, "right", opts)
+        end
+      end
+
+      assert_raise ArgumentError, ~r/booleans/, fn ->
+        Inspector.press(runtime, "right", release: "no")
+      end
+
+      assert injected_kinds() == []
+    end
+
+    test "a recorded click during a hold replays inside the hold: one key down, then up",
+         %{runtime: runtime} do
+      right = key_observed("right")
+      repeats = List.duplicate(held(right), 2)
+
+      click =
+        for kind <- [:down, :up] do
+          %{
+            kind: kind,
+            point: {345, 105},
+            button: "left",
+            clicks: 1,
+            modifiers: [],
+            target: "remove-1",
+            position: [5, 5],
+            element: %{type: :div, value: nil, precise: false}
+          }
+        end
+
+      observed = [right | repeats] ++ click ++ repeats ++ [key_up(right)]
+      replay!(runtime, observed)
+      injected = injected_keys()
+
+      assert Enum.map(injected, &elem(&1, 0)) ==
+               ~w(key_down key_repeat key_repeat move down up key_repeat key_repeat key_up)
+
+      # A repeat: false shortcut runs once, as it did.
+      assert presses(injected, "right") == live_presses(observed, "right")
+      assert presses(injected, "right") == 1
+    end
+
+    test "a recorded hold whose keystroke changes replays its repeats as repeats",
+         %{runtime: runtime} do
+      right = key_observed("right")
+      shift_right = %{right | modifiers: ["shift"]}
+      observed = [right, held(right), held(shift_right), key_up(shift_right)]
+      replay!(runtime, observed)
+
+      assert injected_keys() == [
+               {"key_down", "right"},
+               {"key_repeat", "right"},
+               {"key_repeat", "shift-right"},
+               {"key_up", "shift-right"}
+             ]
+
+      # Shift+1 types "!" (named so, without the Shift); Shift comes up while 1 stays
+      # down: a shortcut on "1" with repeat: false ran for none of the 1s.
+      bang = %{key_observed("!") | text: "!"}
+      one = %{key_observed("1") | text: "1"}
+      observed = [bang, held(one), held(one), key_up(one)]
+      replay!(runtime, observed)
+      injected = injected_keys()
+
+      assert injected == [
+               {"key_down", "!"},
+               {"key_repeat", "1"},
+               {"key_repeat", "1"},
+               {"key_up", "1"}
+             ]
+
+      assert presses(injected, "1") == live_presses(observed, "1")
+    end
+
+    test "a key recorded coming up under another name replays its key_up",
+         %{runtime: runtime} do
+      # Ctrl+Shift+= goes down as ctrl-+ (the platform drops the Shift of a shifted
+      # symbol); Shift released first, it comes up as ctrl-=.
+      plus = %{key_observed("+") | modifiers: ["ctrl"]}
+      equals_up = %{kind: :key_up, key: "=", modifiers: ["ctrl"]}
+      replay!(runtime, pressed([plus, equals_up], "remove-1", {345, 105}))
+
+      assert injected_keys() == [
+               {"key_down", "secondary-+"},
+               {"key_up", "secondary-="},
+               {"move", nil},
+               {"down", nil},
+               {"up", nil}
+             ]
+
+      # Shift+1 held, typing "!", Shift released, 1 comes up after a click.
+      bang = %{key_observed("!") | text: "!"}
+      one_up = %{kind: :key_up, key: "1", modifiers: []}
+      replay!(runtime, pressed([bang, held(bang)], "remove-1", {345, 105}) ++ [one_up])
+
+      assert injected_keys() == [
+               {"key_down", "!"},
+               {"key_repeat", "!"},
+               {"move", nil},
+               {"down", nil},
+               {"up", nil},
+               {"key_up", "1"}
+             ]
     end
   end
 

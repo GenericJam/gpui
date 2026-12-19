@@ -30,7 +30,8 @@ defmodule GPUI.Codegen.Native.TestBoundary do
         }
 
   @type key_request :: %{
-          required(:key) => String.t()
+          required(:key) => String.t(),
+          required(:repeats) => R.u32()
         }
 
   @type point_request :: %{
@@ -63,8 +64,8 @@ defmodule GPUI.Codegen.Native.TestBoundary do
   @spec input_request(String.t()) :: input_request()
   defrust(input_request(text), do: %{text: text})
 
-  @spec key_request(String.t()) :: key_request()
-  defrust(key_request(key), do: %{key: key})
+  @spec key_request(String.t(), R.u32()) :: key_request()
+  defrust(key_request(key, repeats), do: %{key: key, repeats: repeats})
 
   @spec point_request(R.f64(), R.f64()) :: point_request()
   defrust(point_request(x, y), do: %{x: x, y: y})
@@ -84,7 +85,12 @@ defmodule GPUI.Codegen.Native.TestBoundary do
   defrust(target_request(target), do: %{target: target})
 
   @nif schedule: :dirty_io
-  @spec native_test_start(R.f64(), R.f64(), [{String.t(), String.t(), boolean()}], boolean()) ::
+  @spec native_test_start(
+          R.f64(),
+          R.f64(),
+          [{String.t(), String.t(), boolean(), boolean()}],
+          boolean()
+        ) ::
           R.nif_result(term())
   defnif native_test_start(width, height, commands, release_focus) do
     native_test_start_impl(nif_env(), width, height, commands, release_focus)
@@ -178,10 +184,11 @@ defmodule GPUI.Codegen.Native.TestBoundary do
   @nif schedule: :dirty_io
   @spec native_test_key(
           R.resource(NativeTest.NativeTestSessionResource.t()),
-          String.t()
+          String.t(),
+          R.u32()
         ) :: R.nif_result(term())
-  defnif native_test_key(session, key) do
-    native_test_key_impl(nif_env(), session, key_request(key))
+  defnif native_test_key(session, key, repeats) do
+    native_test_key_impl(nif_env(), session, key_request(key, repeats))
   end
 
   @nif schedule: :dirty_io

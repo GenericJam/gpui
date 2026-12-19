@@ -34,7 +34,8 @@ defmodule GPUI.Stream do
   Frames are shown in the order they were pushed.
 
   An `img` whose stream has no frame yet shows the installed resource (`GPUI.Runtime.put_resource/3`)
-  of the same id, if any, else nothing. Sized images scale the frame to fit, as other
+  of the same id, if any, else nothing; so does one rendered before the stream opens or
+  after it closes. Sized images scale the frame to fit, as other
   images do, and the display's UI scale applies. Inspector screenshots show the latest
   frame drawn.
 
@@ -103,7 +104,7 @@ defmodule GPUI.Stream do
   @callback close(handle :: term()) :: :ok
   @doc "What became of the stream's frames."
   @callback stats(handle :: term()) :: {:ok, stats()} | {:error, term()}
-  @doc "Waits until a window drew frame `seq` or a later one."
+  @doc "Waits until a window has finished drawing frame `seq` or a later one."
   @callback await_presented(handle :: term(), pos_integer(), timeout :: non_neg_integer()) ::
               :ok | {:error, term()}
 
@@ -137,9 +138,12 @@ defmodule GPUI.Stream do
   def stats(%__MODULE__{} = stream), do: stream.module.stats(stream.handle)
 
   @doc """
-  Waits until a window drew frame `seq` or a later one: `{:error, :timeout}` when none did
-  in `timeout` milliseconds (no window shows the stream, say), `{:error, reason}` when
-  frame `seq` failed to decode and no later frame is on its way, `{:error, :closed}`.
+  Waits until a window has finished drawing frame `seq` or a later one: GPUI's draw of it
+  (layout and scene) is complete, so the window's layout (`GPUI.Runtime.inspect_layout/2`,
+  `GPUI.Inspector`) and screenshots show it; the system compositor puts it on screen
+  after that. `{:error, :timeout}` when none did in `timeout` milliseconds (no window
+  shows the stream, say), `{:error, reason}` when frame `seq` failed to decode and no
+  later frame is on its way, `{:error, :closed}`.
   """
   @spec await_presented(t(), pos_integer(), non_neg_integer()) :: :ok | {:error, term()}
   def await_presented(%__MODULE__{} = stream, seq, timeout \\ 5_000)

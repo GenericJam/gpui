@@ -6,8 +6,10 @@ defmodule GPUI.Inspector.Locator do
 
     * `{x, y}` (or `[x, y]` over the wire): a window point;
     * a string: an element `id`, else an accessibility label, else a text run's exact
-      text; the topmost when several match. `#id`, as `aria_snapshot` writes an id, is
-      that id (unless an element's id, label or text is `#id` itself);
+      text; the topmost when several match. `#id`, as `aria_snapshot` and errors write an
+      id, is that id, and so is `'#id'` or `"#id"` with the shell's quotes kept (as
+      Windows' `cmd.exe` keeps `'`), unless an element's id, label or text is the string
+      itself;
     * a selector, a map or keyword list of any of:
       * `role:` an accessibility role (`"button"`, `"textbox"`, `"checkbox"`, ...; an
         element answering clicks without a role is a `"button"`), usually with
@@ -177,14 +179,15 @@ defmodule GPUI.Inspector.Locator do
         "position is [x, y] from the element's top-left, not #{inspect(other)}"
       )
 
-  # By id, then label, then a text run's exact text, then (`#id`) the id after the `#`.
+  # By id, then label, then a text run's exact text, then (`#id`, or `'#id'` / `"#id"` with
+  # a shell's quotes kept) the id after the `#`.
   defp string_matches(elements, text) do
     Enum.find_value(
       [
         &(&1.id == text),
         &(&1.label == text),
         &(&1[:text] == text),
-        &(is_binary(&1.id) and "#" <> &1.id == text)
+        &(is_binary(&1.id) and text in ["##{&1.id}", "'##{&1.id}'", ~s("##{&1.id}")])
       ],
       [],
       fn same? ->

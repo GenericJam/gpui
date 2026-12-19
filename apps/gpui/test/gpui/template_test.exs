@@ -1233,6 +1233,55 @@ defmodule GPUI.TemplateTest do
                    ~r/duplicate :key "1" at .*template_test.exs:#{line}; keys must be unique/,
                    fn -> render.([%{id: 1, name: "One"}, %{id: "1", name: "Also one"}]) end
     end
+
+    test "with strict_keys off, every item renders: repeats and nil keys under free derived ids, one warning per site" do
+      Application.put_env(:gpui, :strict_keys, false)
+      on_exit(fn -> Application.delete_env(:gpui, :strict_keys) end)
+
+      render = fn items ->
+        ~GPUI"""
+        <div>
+          <text :for={item <- items} :key={item.id}>{item.name}</text>
+        </div>
+        """
+      end
+
+      line = __ENV__.line - 5
+
+      items = [
+        %{id: 1, name: "One"},
+        %{id: "1", name: "Again"},
+        %{id: "1~2", name: "Taken"},
+        %{id: nil, name: "New"},
+        %{id: "nil~1", name: "Named nil~1"},
+        %{id: 1, name: "Third"},
+        %{id: nil, name: "Newer"}
+      ]
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          for _render <- 1..2 do
+            assert Enum.map(render.(items).children, &{&1.attrs[:id], &1.children}) == [
+                     {"1", ["One"]},
+                     {"1~3", ["Again"]},
+                     {"1~2", ["Taken"]},
+                     {"nil~2", ["New"]},
+                     {"nil~1", ["Named nil~1"]},
+                     {"1~4", ["Third"]},
+                     {"nil~3", ["Newer"]}
+                   ]
+          end
+        end)
+
+      assert log =~ ~r/:key at .*template_test.exs:#{line} repeats "1" and is nil for 2 item/
+      assert length(String.split(log, "template_test.exs:#{line}")) == 2
+
+      Application.put_env(:gpui, :strict_keys, true)
+
+      assert_raise ArgumentError, ~r/duplicate :key "1"/, fn ->
+        render.([%{id: 1, name: "One"}, %{id: 1, name: "One"}])
+      end
+    end
   end
 
   test "static class styles with map and 3+-tuple values compile into the style" do

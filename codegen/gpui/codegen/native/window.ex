@@ -330,7 +330,7 @@ defmodule GPUI.Codegen.Native.Window do
           required(:resizable) => boolean(),
           required(:chrome) => chrome(),
           required(:lifecycle) => [Lifecycle.t()],
-          required(:commands) => [{String.t(), String.t(), boolean()}],
+          required(:commands) => [{String.t(), String.t(), boolean(), boolean()}],
           required(:release_focus) => boolean(),
           required(:root) => root()
         }
@@ -348,7 +348,7 @@ defmodule GPUI.Codegen.Native.Window do
           required(:focus) => boolean(),
           required(:blur) => boolean(),
           required(:appearance) => boolean(),
-          required(:commands) => [{String.t(), String.t(), boolean()}],
+          required(:commands) => [{String.t(), String.t(), boolean(), boolean()}],
           required(:release_focus) => boolean(),
           required(:tree) => term()
         }

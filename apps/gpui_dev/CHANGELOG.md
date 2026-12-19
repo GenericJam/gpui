@@ -4,6 +4,10 @@
 
 ### Changed
 
+- `mix gpui.monkey --jobs N` launches the first instance alone and the rest once it is
+  up (as `mix gpui.smoke --jobs` does), so instances of a stale build no longer all
+  consolidate protocols at once and fail with "could not write consolidated/*.beam".
+  Every job runs at once even when there are more jobs than schedulers. (#37)
 - Bandit is an optional dependency: an app depending on `gpui_dev` gets no HTTP server
   (Bandit, Thousand Island) unless it adds `{:bandit, "~> 1.5", only: :dev}` for
   `mix gpui.server`, which says so when it's missing. Smoke, monkey and record need none.

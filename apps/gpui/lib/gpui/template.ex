@@ -15,7 +15,9 @@ defmodule GPUI.Template do
   `:if` sibling right before it is not; `:else :if={expr}` continues the chain),
   `:for={pattern <- enumerable}` (the node is repeated per item; an `:if` on the same
   node filters the items) and, with `:for`, `:key={expr}` (each repeated node's `id`,
-  in the attribute's place; a `nil` or repeated key raises `ArgumentError`).
+  in the attribute's place; a `nil` or repeated key raises `ArgumentError` under Mix's
+  dev and test environments, and otherwise logs a warning and renders every item, see
+  the templates guide and `config :gpui, :strict_keys`).
 
   `<template>` groups siblings without adding an element: it takes only `:if`,
   `:else` and `:for`, and its children take its place in the parent, so
@@ -29,6 +31,8 @@ defmodule GPUI.Template do
 
   alias GPUI.Element
   alias Phoenix.LiveView.TagEngine.Parser
+
+  require Logger
 
   @primitive_tag_lookup GPUI.Schema.components()
                         |> Enum.reject(&String.starts_with?(Atom.to_string(&1.tag), "ui_"))
@@ -303,30 +307,104 @@ defmodule GPUI.Template do
   end
 
   @doc false
-  # A keyed `:for` item's key, as its `id`.
-  @spec __key__(term(), String.t()) :: String.t()
-  def __key__(nil, location) do
-    raise ArgumentError,
-          ":key evaluated to nil at #{location}; give every item a key, as in :key={item.id}"
+  # A keyed `:for`'s `{key, render}` pairs, as nodes: each `render` gets its item's id,
+  # the key as a string. A nil or repeated key raises when keys are strict (the default
+  # under Mix's dev and test environments, see `strict_keys?/0`). Otherwise it logs a
+  # warning once per template site and every item still renders under a unique id: the
+  # first item with a key keeps it, later repeats get the first free `key~2`, `key~3`,
+  # ..., and items whose key is nil the first free `nil~1`, `nil~2`, ... (never another
+  # item's key or derived id), so components and focusable elements, which need an id,
+  # render too.
+  @spec __keyed__([{term(), (String.t() -> term())}], String.t()) :: [term()]
+  def __keyed__(pairs, location) do
+    ids = Enum.map(pairs, fn {key, _render} -> if key != nil, do: to_string(key) end)
+    ids = if valid_keys?(ids), do: ids, else: repair_keys(ids, location)
+    Enum.zip_with(pairs, ids, fn {_key, render}, id -> render.(id) end)
   end
 
-  def __key__(key, _location), do: to_string(key)
+  defp valid_keys?(ids) do
+    Enum.reduce_while(ids, MapSet.new(), fn id, seen ->
+      if id == nil or MapSet.member?(seen, id),
+        do: {:halt, false},
+        else: {:cont, MapSet.put(seen, id)}
+    end) != false
+  end
 
-  @doc false
-  # A keyed `:for`'s `{key, node}` pairs, checked for repeated keys, as nodes.
-  @spec __keyed__([{String.t(), term()}], String.t()) :: [term()]
-  def __keyed__(pairs, location) do
-    {nodes, _seen} =
-      Enum.map_reduce(pairs, MapSet.new(), fn {key, node}, seen ->
-        if MapSet.member?(seen, key) do
+  defp repair_keys(ids, location) do
+    strict? = strict_keys?()
+    taken = ids |> Enum.reject(&is_nil/1) |> MapSet.new()
+
+    {ids, {_seen, _taken, repeated, nils}} =
+      Enum.map_reduce(ids, {MapSet.new(), taken, [], 0}, fn
+        nil, _acc when strict? ->
           raise ArgumentError,
-                "duplicate :key #{inspect(key)} at #{location}; keys must be unique among the items"
-        end
+                ":key evaluated to nil at #{location}; give every item a key, as in :key={item.id}"
 
-        {node, MapSet.put(seen, key)}
+        nil, {seen, taken, repeated, nils} ->
+          fallback = derived_key("nil", 1, taken)
+          {fallback, {seen, MapSet.put(taken, fallback), repeated, nils + 1}}
+
+        id, {seen, taken, repeated, nils} ->
+          cond do
+            not MapSet.member?(seen, id) ->
+              {id, {MapSet.put(seen, id), taken, repeated, nils}}
+
+            strict? ->
+              raise ArgumentError,
+                    "duplicate :key #{inspect(id)} at #{location}; keys must be unique among the items"
+
+            true ->
+              derived = derived_key(id, 2, taken)
+              {derived, {seen, MapSet.put(taken, derived), [id | repeated], nils}}
+          end
       end)
 
-    nodes
+    warn_keys_once(location, repeated |> Enum.reverse() |> Enum.uniq(), nils)
+    ids
+  end
+
+  defp derived_key(id, n, taken) do
+    derived = "#{id}~#{n}"
+    if MapSet.member?(taken, derived), do: derived_key(id, n + 1, taken), else: derived
+  end
+
+  defp warn_keys_once(location, repeated, nils) do
+    warned = {__MODULE__, :key_warning, location}
+
+    unless :persistent_term.get(warned, false) do
+      :persistent_term.put(warned, true)
+
+      problems =
+        Enum.reject(
+          [
+            repeated != [] && "repeats #{Enum.map_join(repeated, ", ", &inspect/1)}",
+            nils > 0 && "is nil for #{nils} item(s)"
+          ],
+          &(&1 == false)
+        )
+
+      Logger.warning([
+        ":key at ",
+        location,
+        " ",
+        Enum.intersperse(problems, " and "),
+        "; repeats were rendered under ids key~2, key~3, ... and nil keys under ids nil~1, ",
+        "nil~2, ... ",
+        "Keys must be unique and non-nil: this raises where :gpui, :strict_keys is true ",
+        "(by default under Mix's dev and test environments). Warned once per template."
+      ])
+    end
+  end
+
+  # Whether a nil or repeated `:key` raises: `config :gpui, :strict_keys`, by default
+  # true when running under Mix in dev or test (as `:unknown_classes` reads Mix's
+  # environment), false in a release or `MIX_ENV=prod`.
+  defp strict_keys? do
+    Application.get_env(
+      :gpui,
+      :strict_keys,
+      Code.ensure_loaded?(Mix) and Mix.env() in [:dev, :test]
+    )
   end
 
   defp directive_error!(meta, caller, description) do
@@ -355,8 +433,7 @@ defmodule GPUI.Template do
         quote do
           GPUI.Template.__keyed__(
             for unquote(generator), unquote_splicing(filters) do
-              unquote(@key_var) = GPUI.Template.__key__(unquote(key), unquote(location))
-              {unquote(@key_var), unquote(ast)}
+              {unquote(key), fn unquote(@key_var) -> unquote(ast) end}
             end,
             unquote(location)
           )

@@ -307,11 +307,13 @@ pub(crate) fn open_window_impl<'a>(
     let commands = validate_window_commands(commands)?;
     let shared_window =
         Arc::new(WindowState::new(tree, commands).with_release_focus(release_focus));
+    // The window opens drawing its first tree, of this generation.
+    let generation = shared_window.tree_generation();
     let (reply, receiver) = std::sync::mpsc::sync_channel(1);
 
     let command = WindowCommand::Open {
         runtime_id: runtime.id,
-        title: title.clone(),
+        title,
         window_id,
         width,
         height,
@@ -334,7 +336,7 @@ pub(crate) fn open_window_impl<'a>(
     encode_command_result(
         env,
         execute_window_command_with_timeout(&runtime, command, receiver, OPEN_WINDOW_TIMEOUT)
-            .map(|()| title),
+            .map(|()| generation),
     )
 }
 
@@ -342,21 +344,25 @@ pub(crate) fn open_window_impl<'a>(
 const OPEN_WINDOW_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
 #[cfg(feature = "real-gpui")]
-/// A window's `{id, shortcut, window_priority}` commands (`GPUI.Command.to_payload/1`).
+/// A window's `{id, shortcut, window_priority, repeat}` commands (`GPUI.Command.to_payload/1`).
 pub(crate) fn validate_window_commands(
-    commands: Vec<(String, String, bool)>,
+    commands: Vec<(String, String, bool, bool)>,
 ) -> NifResult<Vec<CommandBinding>> {
     let pairs = commands
         .iter()
-        .map(|(id, shortcut, _priority)| (id.clone(), shortcut.clone()))
+        .map(|(id, shortcut, _priority, _repeat)| (id.clone(), shortcut.clone()))
         .collect::<Vec<_>>();
     gpui_core::window_codec::validate_commands(&pairs).map_err(|_| rustler::Error::BadArg)?;
 
     commands
         .into_iter()
-        .map(|(id, shortcut, window_priority)| {
+        .map(|(id, shortcut, window_priority, repeat)| {
             CommandBinding::new(id, shortcut)
-                .map(|command| command.with_window_priority(window_priority))
+                .map(|command| {
+                    command
+                        .with_window_priority(window_priority)
+                        .with_repeat(repeat)
+                })
                 .map_err(|_| rustler::Error::BadArg)
         })
         .collect()
@@ -395,9 +401,15 @@ pub(crate) fn update_window_impl<'a>(
         reply,
     };
 
+    // The tree's generation: what layouts of the frames drawing it report.
     encode_command_result(
         env,
-        execute_window_command(&runtime, command, receiver).map(|()| window_id),
+        execute_window_command_with_timeout(
+            &runtime,
+            command,
+            receiver,
+            std::time::Duration::from_secs(5),
+        ),
     )
 }
 
@@ -917,6 +929,7 @@ pub(crate) fn inject_event_impl<'a>(
                 NativeEvent::Command {
                     window_id,
                     event: event_name,
+                    repeat: false,
                 },
             )?;
         }

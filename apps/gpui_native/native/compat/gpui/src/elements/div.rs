@@ -2276,8 +2276,11 @@ impl Interactivity {
                 }
 
                 window.with_text_style(style.text_style().cloned(), |window| {
-                    window.with_content_mask(
-                        style.overflow_mask(bounds, window.rem_size()),
+                    // GPUI-ELIXIR PATCH: the rounded overflow clip during prepaint too, so
+                    // cached views inside it see it change.
+                    window.with_overflow_clip(
+                        &style,
+                        bounds,
                         |window| {
                             let hitbox = if self.should_insert_hitbox(&style, window, cx) {
                                 Some(window.insert_hitbox(bounds, self.hitbox_behavior))

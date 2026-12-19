@@ -18,15 +18,86 @@
   into `~GPUI` templates.
 - An app fetched as a dependency no longer takes its parent's `_build`, `deps` and
   config as an umbrella's when that directory happens to contain a `mix.exs`.
+- Inspector reads (`find`, `layout`, `tree`, `aria_snapshot`, `at`, `expect`, and the
+  checks actions wait on) right after `GPUI.Runtime.send_view/3`, or anything else the
+  runtime synchronized, see what the view rendered: they wait for the window to draw
+  the display's latest tree. Before, a read could get the frame before it, so an
+  element the message had just added was missing about one time in four (#33).
+  `send_view/3`'s documentation says what it waits for and what it doesn't. A window
+  that doesn't draw (minimized, or hidden where the system stops drawing it) fails such
+  a read with a message saying so once the action's, `expect`'s or `wait_for`'s
+  `timeout` passes (5000 ms for other reads), instead of returning the frame before.
+- The inspector and the recorder pair a window's layout with the tree that frame drew.
+  Before, a read could take a frame's layout with the tree the view rendered after it
+  (pictures or icons arriving just after start), and every element after the change got
+  its neighbour's id and role: an icon read as a second copy of the text field beside it
+  (CaraScan's 1 in 4 e2e failure). A display can name the tree each frame drew (the
+  layout's `generation` and `tree`, `c:GPUI.Display.inspect_layout/2`; the native
+  display does): the read is then that frame with that tree, also while the view keeps
+  changing. With other displays a read during which the window's tree changed is made
+  again, and one that never sees it hold still before its timeout fails saying so;
+  announcements and other windows' changes don't count. The recorder reports what a
+  field shows only from a window it just read as drawn: before, a window it couldn't
+  read reported its last model's text, which could drop what was typed from the `fill`.
+- Lines painted with `UI.paint` inside a `rounded-* overflow-hidden` element are clipped
+  to its rounded corners, as pictures and backgrounds are; before, an outline along the
+  element's edges kept square corners past the rounded ones.
+- An `img` showing a `GPUI.ResourceRef` with no installed resource and no streamed
+  frame (a stream not opened yet, or closed) draws nothing, as `GPUI.Stream`'s docs
+  say, instead of a dark red "missing resource" box.
+- `a11y_audit` no longer reports the unchecked radios of a radio group (radios in an
+  `accessibility_role="group"`) as `keyboard` findings: they count as reached by the
+  arrow keys from the group's one Tab stop. Radios in no group, or in a group Tab never
+  reaches, are still reported. (#34)
+- A `nil` or repeated `:key` in a template still raises under Mix's dev and test
+  environments. Elsewhere (a release, `MIX_ENV=prod`) it no longer crashes the view:
+  one warning is logged per template site, repeats render under derived ids (`key~2`,
+  ...) and nil keys under the first free `nil~1`, `nil~2`, ..., so components and
+  focusable elements, which need an id, render too. Set it with
+  `config :gpui, :strict_keys`. (#37)
 - The recorder (`record_start`/`record_stop`, `mix gpui.record`) writes a `fill` with
   the text the field held when Enter, Tab or a click ended the typing, also when that
   key comes right after the last keystroke or the field goes away with it; before, it
   could write the shorter text the view had rendered so far. Displays report that text
   as observed inputs' `value` (`c:GPUI.Display.observe_input/2`), and the inspector
   reads a `UI.input`'s value as it shows now rather than as the view last rendered it.
+- The recorder writes keys as the keyboard sent them, so a flow replays a hold as the
+  person did it: a `repeat: false` shortcut runs as often as it did, not once per
+  repeat, and a repeating one gets its repeats. A key pressed and released with nothing
+  in between is one `press` (with the `repeat` count of the auto-repeats right after
+  it); when a click, typing or other input comes while it is down, its `press` has
+  `release: false`, each run of its repeats (also with modifiers pressed or released,
+  in another window, or longer than one press replays) is a `held: true` press, and its
+  release a `held: true` press of its own or the end of the last run. A key held into
+  or out of an input is text in the `fill` there; repeats elsewhere stay repeats.
+  Choosing in a select drops the repeats that moved its highlight and keeps the
+  release of a key held through it, after the `select_option`. A key that repeats or
+  comes up under another name (a shifted symbol is named by what it types, without the
+  Shift, so Ctrl+Shift+= goes down as `ctrl-+` and, Shift released first, comes up as
+  `ctrl-=`) is the newest one-character key down in its window, so its release is
+  still written, under the name it came up as. Displays mark a held key's repeats
+  `held` and report key releases (`"key_up"`) in observed input
+  (`c:GPUI.Display.observe_input/2`). (#38)
+- `expect assigns` (flows, MCP, CLI): a `MapSet` equals a JSON list of its elements in
+  any order (`[]` for an empty one) and a tuple a list; tuples inside sets, lists and map
+  keys no longer crash. `assigns`, `expect`'s `observed` and traces write sets as lists.
+  A target with its shell quotes left on (`'#save'`, as Windows' `cmd.exe` passes it)
+  means that id. (#37)
 
 ### Added
 
+- Held keys: `shortcut(id, key, repeat: true | false)` / `GPUI.Command`'s `repeat:`
+  says whether a key held down runs a window command again. By default `space`,
+  `enter` and `escape` commands run once per press (activation keys) and others repeat
+  (a behaviour change for the first three, see Changed);
+  a repeated command's event carries `value: %{repeat: true}`. `GPUI.Test.press(ui,
+  key, repeat: n)` sends `n` auto-repeated key downs before the release, and the
+  inspector's `press KEY --hold MS` / `--repeat N` (`hold`/`repeat` in flows and MCP)
+  holds a key with the OS's auto-repeat timing through the same input path;
+  `release: false` (`--no-release`) leaves it down and a later press of it with
+  `held: true` (`--held`) goes on holding it, with other steps between (`held: true`
+  alone releases it). Displays get `"key_down"`, `"key_repeat"` and `"key_up"` from
+  `c:GPUI.Display.inject_input/3`. (#38)
 - The inspector's `health` reports the native library the app loaded (`native`: build
   variant, cargo features, profile, the source checkout and its commit, the file's path
   and build time), and `windows` what the operating system knows each window by: its
@@ -329,6 +400,17 @@
 
 ### Changed
 
+- Behaviour change: a window shortcut on `space`, `enter` or `escape` no longer repeats
+  while the key is held down: it runs once per press (the new per-key `repeat:`
+  default, see Added). An app whose shortcut on one of these keys relied on repeating
+  while held now gets one command per press; opt back in with `repeat: true`
+  (`shortcut("next", "space", repeat: true)`, or `GPUI.Command`'s `repeat:`). Other
+  keys repeat as before, their repeats now marked `value: %{repeat: true}`. (#38)
+- Behaviour change: the inspector's JSON (`assigns`, `expect`'s `observed`, traces, the
+  MCP tools) writes a `MapSet` as a list of its elements, `[]` when empty. Before, the
+  set's internal struct leaked out as `{"map": {...}}`, so a check that compared an
+  assign with `%{"map" => %{}}` must now compare it with `[]` (or match both while
+  supporting older GPUI). (#37)
 - Screenshot baselines are per display scale as well as per platform:
   `<name>-<platform>.png` at scale 1 and `<name>-<platform>@2x.png` (`@1.5x`, ...) at
   others, so a capture on a 2× display is compared with a 2× baseline (and a missing one

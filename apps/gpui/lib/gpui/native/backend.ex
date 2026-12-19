@@ -308,8 +308,12 @@ defmodule GPUI.Native.Backend do
   @doc "Types text into the focused deterministic native-test control."
   def native_test_input(session, text), do: call(:native_test_input, [session, text])
 
-  @doc "Presses a semantic key in a deterministic native-test session."
-  def native_test_key(session, key), do: call(:native_test_key, [session, key])
+  @doc """
+  Presses a semantic key in a deterministic native-test session, with `repeats`
+  auto-repeated key downs before its release.
+  """
+  def native_test_key(session, key, repeats),
+    do: call(:native_test_key, [session, key, repeats])
 
   @doc "Advances a deterministic native-test clock."
   def native_test_advance(session, milliseconds),

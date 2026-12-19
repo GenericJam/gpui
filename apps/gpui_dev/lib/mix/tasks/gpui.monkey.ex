@@ -34,7 +34,9 @@ defmodule Mix.Tasks.Gpui.Monkey do
     * `--max-steps N` — stop after N steps
     * `--jobs N` — N instances at once, each with its own seed (derived from `--seed`),
       data directories (as `mix gpui.smoke --jobs`) and output under `job-<n>/`; all stop
-      at the first problem any of them finds
+      at the first problem any of them finds. As with `mix gpui.smoke --jobs`, the first
+      instance is launched alone (it compiles what the others then load) and the rest
+      once it is up; every instance starts acting once all are up
     * `--window ID` — act only in this window
     * `--exclude PATTERN` (repeatable) — never act on elements whose id or name contains
       PATTERN (case-insensitive) or matches `/regex/`: destructive buttons, quit, logout.
@@ -102,9 +104,7 @@ defmodule Mix.Tasks.Gpui.Monkey do
 
     results =
       try do
-        1..jobs
-        |> Task.async_stream(&job(run, &1), timeout: :infinity, ordered: true)
-        |> Enum.map(fn {:ok, result} -> result end)
+        Monkey.run_jobs(jobs, &launch(run, &1), &job(run, &1))
       after
         Supervisor.stop(sup)
       end
@@ -150,7 +150,9 @@ defmodule Mix.Tasks.Gpui.Monkey do
 
   ## One instance
 
-  defp job(run, job) do
+  # Every launch ends before any job takes a step, so one that failed stops the others
+  # before they begin.
+  defp launch(run, job) do
     seed = Monkey.job_seed(run.seed, job)
     dir = if run.jobs == 1, do: run.out, else: Path.join(run.out, "job-#{job}")
     tag = if run.jobs == 1, do: "", else: "[#{job}] "
@@ -166,8 +168,13 @@ defmodule Mix.Tasks.Gpui.Monkey do
     ]
 
     base = %{job: job, seed: seed, dir: dir, tag: tag, steps: 0, flow: nil, trace: nil}
+    launched = Targets.launch("monkey-#{job}", launch)
+    if match?({:error, _message}, launched), do: :atomics.put(run.stop, 1, 1)
+    {base, launched}
+  end
 
-    case Targets.launch("monkey-#{job}", launch) do
+  defp job(run, {base, launched}) do
+    case launched do
       {:ok, target} ->
         try do
           drive(run, target, base)
@@ -176,7 +183,6 @@ defmodule Mix.Tasks.Gpui.Monkey do
         end
 
       {:error, message} ->
-        :atomics.put(run.stop, 1, 1)
         Map.put(base, :finding, %Finding{problem: message})
     end
   end

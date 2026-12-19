@@ -168,9 +168,12 @@ end
 
 Revisions increase monotonically within a runtime. Subscribers are monitored
 and removed automatically when they exit. Frame synchronization is separate
-from snapshot synchronization: `GPUI.Runtime.await_frame/3` waits until the
-current snapshot generation has completed a frame, without blocking the runtime
-from processing messages.
+from snapshot synchronization: `send_view/3` and the other operations that
+synchronize return once the display holds the new tree, and a native window draws
+it on its next frame. `GPUI.Runtime.await_frame/3` waits until the current
+snapshot generation has completed a frame, without blocking the runtime from
+processing messages. `GPUI.Inspector` reads wait for that frame themselves, so a
+`find` or `aria_snapshot` right after `send_view/3` sees what the view rendered.
 
 Native-only changes such as hover, focus, tooltip timers, and IME state can be
 synchronized with a completed-frame token:

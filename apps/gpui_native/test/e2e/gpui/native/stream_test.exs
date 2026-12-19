@@ -194,6 +194,37 @@ defmodule GPUI.Native.StreamE2ETest do
     assert_frame(runtime, {255, 0, 0})
   end
 
+  test "an image with no frame yet draws nothing, before and after its stream opens" do
+    {runtime, _window_id} = start_runtime!()
+    background = {32, 32, 32}
+
+    # No stream and no resource of the id yet: the window's background shows through,
+    # and the display reports the missing resource.
+    image = capture(runtime)
+    for point <- [{32, 24}, {2, 2}, {61, 45}], do: assert_pixel(image, point, background)
+
+    assert {:ok, _events} = GPUI.Runtime.drain_events(runtime)
+
+    assert Enum.any?(
+             GPUI.Runtime.events(runtime),
+             &match?(%{type: :missing_resource, id: "camera"}, &1)
+           )
+
+    {:ok, camera} =
+      GPUI.Runtime.stream_resource(runtime, "camera",
+        format: :bgra,
+        width: @width,
+        height: @height
+      )
+
+    image = capture(runtime)
+    for point <- [{32, 24}, {2, 2}, {61, 45}], do: assert_pixel(image, point, background)
+
+    {:ok, seq} = GPUI.Stream.push(camera, bgra({255, 0, 0}))
+    assert :ok = GPUI.Stream.await_presented(camera, seq)
+    assert_frame(runtime, {255, 0, 0})
+  end
+
   test "closing the stream takes its frame off the window and refuses frames" do
     {runtime, _window_id} = start_runtime!()
 

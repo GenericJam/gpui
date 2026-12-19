@@ -78,6 +78,8 @@ enum TestCommand {
     },
     Key {
         key: String,
+        /// Auto-repeated key downs (the key held down) between each press and release.
+        repeats: u32,
         reply: TestCommandReply<()>,
     },
     Events {
@@ -351,7 +353,7 @@ fn target_bounds(
 pub(crate) fn start(
     width: f32,
     height: f32,
-    window_commands: Vec<(String, String, bool)>,
+    window_commands: Vec<(String, String, bool, bool)>,
     release_focus: bool,
 ) -> Result<NativeTestSessionResource, String> {
     let window_commands = crate::nif::validate_window_commands(window_commands)
@@ -419,7 +421,7 @@ fn handle_non_stop_command(session: &mut TestSession, command: TestCommand) {
             let view = session.view.clone();
             let acknowledged_events = session.runtime.delivered_events();
             view.update(&mut session.context.cx, |root, cx| {
-                root.window_state.set_tree(*tree, acknowledged_events);
+                root.window_state.replace_tree(*tree, acknowledged_events);
                 cx.notify();
             });
             session.context.run_until_parked();
@@ -567,12 +569,24 @@ fn handle_non_stop_command(session: &mut TestSession, command: TestCommand) {
             session.context.run_until_parked();
             let _ = reply.send(Ok(()));
         }
-        TestCommand::Key { key, reply } => {
+        TestCommand::Key {
+            key,
+            repeats,
+            reply,
+        } => {
             // Each keystroke is pressed and released, as a keyboard does: a focused
-            // button activates on the release of Enter or Space.
+            // button activates on the release of Enter or Space. A key held down repeats
+            // its key down (`is_held`) until the release, as the OS's auto-repeat does.
             for stroke in key.split(' ') {
                 session.context.simulate_keystrokes(stroke);
                 if let Ok(keystroke) = gpui::Keystroke::parse(stroke) {
+                    for _ in 0..repeats {
+                        let held = keystroke.clone();
+                        session.context.update(|window, cx| {
+                            window.dispatch_key_down(held, true, cx);
+                        });
+                        session.context.run_until_parked();
+                    }
                     session
                         .context
                         .simulate_event(gpui::KeyUpEvent { keystroke });
@@ -726,8 +740,13 @@ pub(crate) fn advance(
 pub(crate) fn key(
     session: &rustler::ResourceArc<NativeTestSessionResource>,
     key: String,
+    repeats: u32,
 ) -> Result<(), String> {
-    execute(session, |reply| TestCommand::Key { key, reply })
+    execute(session, |reply| TestCommand::Key {
+        key,
+        repeats,
+        reply,
+    })
 }
 #[cfg(feature = "native-test")]
 pub(crate) fn events(

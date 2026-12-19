@@ -5,7 +5,7 @@ pub(crate) enum NativeEvent {
     #[cfg(feature = "components")]
     Copy { window_id: u64, event: String },
     Click { window_id: u64, event: String, modifiers: Vec<String> },
-    Command { window_id: u64, event: String },
+    Command { window_id: u64, event: String, repeat: bool },
     Input { kind: InputKind, window_id: u64, event: String, value: Option<EventValue> },
     #[cfg(feature = "components")]
     Transaction {
@@ -85,8 +85,8 @@ pub(crate) fn encode_native_event<'a>(
         NativeEvent::Click { window_id, event, modifiers } => {
             encode_click_event(env, window_id, event, modifiers)
         }
-        NativeEvent::Command { window_id, event } => {
-            encode_named_event(env, atoms::command(), window_id, event)
+        NativeEvent::Command { window_id, event, repeat } => {
+            encode_command_event(env, window_id, event, repeat)
         }
         NativeEvent::Input { kind, window_id, event, value } => {
             encode_input_event(env, &kind, window_id, event, value)

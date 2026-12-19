@@ -14,6 +14,38 @@
 - A scrolled `<scroll>`'s `phx-bounds-change` and inspector bounds are its own, no longer
   moved by its scroll offset, and the components inside it (`UI.button`, `UI.input`, …)
   are inspected where they are drawn, not where they would be unscrolled.
+- `GPUI.Stream.await_presented/3` returns once GPUI has finished drawing the stream
+  frame (its layout and scene), so the window's layout (`GPUI.Runtime.inspect_layout/2`,
+  the inspector) and screenshots are that frame's. Before, it returned as the window
+  began drawing it, and a layout read right after could be the previous frame's (#33).
+  `GPUI.Stream.stats/1`'s `shown` likewise names a frame a finished draw showed.
+- A window's layout (`GPUI.Display.Native.inspect_layout/2`) names the tree its frame
+  drew: the `generation` `update_window` and `open_window` now return for each tree,
+  and that tree (`:tree`; the display keeps every tree since the one the last layout
+  read drew, at most 64 a window). The inspector pairs them exactly, so it reads a
+  window whose view changes every frame correctly instead of giving up or matching a
+  layout to a later tree. A dialog that closed (its content still mounted) no longer
+  leaves its last content in the window's layout.
+- X11 reports a key's auto-repeat as a held key down (XKB detectable auto-repeat), as
+  macOS, Windows and Wayland do, so a window shortcut with `repeat: false` runs once per
+  physical press and a repeating one is flagged `repeat: true`; before, one held Space
+  sent a new press per repeat (47 scans in 2 s). A quick second press of a key, its
+  release and press under 20 ms apart, is a press too, not read as the key held, and so
+  is the next press of a key that was down when a shortcut closed its window, or whose
+  release came right before another key's. A key held down while the focus goes to
+  another window and back stays held, rather than its next repeat reading as a new
+  press. (#38)
+- Under X11 with no window manager (Xvfb), a newly shown window gets the input focus
+  as a window manager would give it, so it is active and its focus events fire without
+  the inspector's `activate`. Headless windows are never shown and never get it. A
+  window manager counts as running when it owns the root window (SubstructureRedirect)
+  or its EWMH supporting window is alive, not when the root merely lists
+  `_NET_ACTIVE_WINDOW`: under one without EWMH (as twm) the app leaves the focus to it
+  and asks it to activate windows, and one that crashed leaving its properties behind
+  no longer stops windows getting the focus. (#37)
+- Observed real input (the recorder's) marks a held key's auto-repeats `held` and
+  reports key releases (`"key_up"`), so a recorded hold replays as the keyboard sent it:
+  one press, its repeats as repeats, its release. (#38)
 - A controlled `UI.input` (and select, combobox, slider, popover, dialog and dropdown
   menu) shows the value the view renders after handling an edit, also when the view
   answers with its previous value to refuse or normalise it. Renders drawn before the
@@ -51,6 +83,27 @@
 - `GPUI.Test` native sessions bind the `<text_input>` keys (Backspace, Delete, arrows,
   Home / End, copy and paste) as the runtime does, and find a `<text_input>` by its id
   for `click/2` and `bounds/2`.
+- A window growing to its minimum size at a new UI scale leaves the room a window opening
+  there does (an 8-point margin all round and 40 points for a system title bar), instead
+  of filling the work area: on a 1280x800 Xvfb, a window opened at 1264x744 at a UI
+  scale of 1.5 grew to 1280x800 at (0, 0) at 2.0. One that has to move goes back 8
+  points in from the edges it crossed.
+- A window the UI scale grew goes back to the size and place it had before (cut to the
+  work area only if it no longer fits there) when the scale drops, unless the user
+  resized or moved it since: a 1280x800 window with a 900x600 minimum grew to 1800x1200
+  at a scale of 2 and stayed that size back at 1. Growth is still only to the scaled
+  minimum. The system resizing it in place for a new display scale (DPI) doesn't count
+  as the user's change (dragging it to another screen does), and scale changes faster
+  than macOS and Windows apply them end at the last one's size.
+- A window opens with its frame centered vertically in the work area as each platform
+  places it: on X11 without a window manager (no title bar) its content is centered (it
+  opened at y=8 with 48 points left below on a 1280x800 Xvfb), and on Windows, where
+  GPUI spreads the frame evenly around the bounds a window opens with, the bounds move
+  down by half the title bar so the frame, not the content, is centered.
+- The inspector's `windows` reports where an X11 window is now (`screen.x`/`y` as the X
+  server and `xwininfo` have the content's top-left corner), not where it opened: after
+  GPUI moved it while growing it, it still read the opening position, and it was 2
+  pixels left of the window from the start.
 
 ### Added
 
@@ -272,9 +325,14 @@
 - A picture or a panel inside a `rounded-* overflow-hidden` element gets the element's
   rounded corners where it reaches into them (they were square: gpui clips to
   rectangles). The patched gpui keeps the element's inner corner radii while its
-  children paint and rounds the corners of images and quads that fill them
-  (`compat/gpui/PATCHES.md`); text, SVGs and paths are still clipped to the rectangle.
-  `rounded-*` on an `img` rounds the picture itself.
+  children prepaint and paint, rounds the corners of images and quads that fill them,
+  and cuts painted paths (`UI.paint` lines) to the rounded shape; a cached view inside
+  paints again when the rounding around it changes (`compat/gpui/PATCHES.md`). Text and
+  SVGs are still clipped to the rectangle. `rounded-*` on an `img` rounds the picture
+  itself.
+- An `img` whose `GPUI.ResourceRef` has no installed resource and no open stream draws
+  nothing instead of a dark red "missing resource" box; the display still reports
+  `missing_resource`.
 - Text wrapping never breaks next to a no-break space (U+00A0, U+202F, U+2007), word
   joiner (U+2060) or non-breaking hyphen, and a line never starts with a separator
   (`·`, `•`, `–`, `—`…): `Saved to Documents\u00A0·\u00A0ready` no longer leaves a

@@ -92,9 +92,9 @@ defmodule GPUI.Native.TestDriver do
   )
 
   (
-    @doc "Presses a key in a deterministic native-test session."
-    def press(id, key) do
-      GPUI.Native.Backend.native_test_key(id, key)
+    @doc "Presses a key in a deterministic native-test session, with `repeats` auto-repeated key downs before its release."
+    def press(id, key, repeats) do
+      GPUI.Native.Backend.native_test_key(id, key, repeats)
     end
   )
 

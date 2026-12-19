@@ -48,6 +48,8 @@ defmodule Mix.Tasks.Gpui.Test.E2e do
        apps/gpui_native/test/e2e/gpui/native/scroll_test.exs
        apps/gpui_native/test/e2e/gpui/native/text_fields_test.exs
        apps/gpui_native/test/e2e/gpui/native/focus_events_test.exs
+       apps/gpui_native/test/e2e/gpui/native/key_repeat_test.exs
+       apps/gpui_native/test/e2e/gpui/native/multiline_enter_test.exs
        apps/gpui_native/test/e2e/gpui/native/headless_no_display_test.exs
        apps/gpui_native/test/e2e/gpui/native/rounded_clip_test.exs
        apps/gpui_native/test/e2e/gpui/native/select_inspector_test.exs

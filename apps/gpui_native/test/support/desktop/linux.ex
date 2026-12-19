@@ -58,6 +58,41 @@ defmodule GPUI.TestSupport.Desktop.Linux do
     do: command!(["type", "--window", window_id, "--delay", "30", text])
 
   def key!(window_id, key), do: command!(["key", "--window", window_id, linux_key(key)])
+
+  # Through XTest to the focused window (a key sent with --window isn't auto-repeated by
+  # the X server).
+  def hold_key!(window_id, key, ms) do
+    focus!(window_id)
+    command!(["keydown", linux_key(key)])
+    Process.sleep(ms)
+    command!(["keyup", linux_key(key)])
+  end
+
+  # Through XTest to the focused window, in one request batch (the driver): the X server
+  # queues them together, so the app reads them in one go.
+  def keys!(keys) do
+    arguments =
+      Enum.flat_map(keys, fn {action, key} when action in [:down, :up] ->
+        [to_string(action), linux_key(key)]
+      end)
+
+    driver!("keys", arguments)
+  end
+
+  # The pointer to the screen's far corner, off the windows the tests open: without a
+  # focused window the X server gives keys, and focus, to the window under the pointer.
+  def park_pointer! do
+    [width, height] =
+      command!(["getdisplaygeometry"]) |> String.split() |> Enum.map(&String.to_integer/1)
+
+    command!(["mousemove", "--sync", to_string(width - 1), to_string(height - 1)])
+  end
+
+  # Leaves on the root window the EWMH properties of a window manager that died (as one
+  # that crashed does); `clear_window_manager!/0` removes them.
+  def stale_window_manager!, do: driver!("stale-window-manager", [])
+  def clear_window_manager!, do: driver!("clear-window-manager", [])
+
   def close_window!(window_id), do: driver!("close-window", [window_id])
   def capture!(window_id, path), do: driver!("capture-window", [window_id, path])
 
@@ -172,4 +207,67 @@ defmodule GPUI.TestSupport.Desktop.Linux do
       {output, status} -> flunk("#{command} failed (#{status}): #{output}")
     end
   end
+
+  # A running driver command (`window-manager`) whose output lines come to the caller as
+  # port messages; a line on its input stops it.
+  def driver_port!(command) do
+    Port.open({:spawn_executable, System.find_executable("cargo")}, [
+      :binary,
+      :exit_status,
+      line: 1_024,
+      args: ["run", "--quiet", "--manifest-path", @driver_manifest, "--", command]
+    ])
+  end
+end
+
+defmodule GPUI.TestSupport.Desktop.Linux.WindowManager do
+  @moduledoc false
+
+  # A window manager without EWMH (as twm), the Linux driver's `window-manager`, while the
+  # test runs: it maps the windows and reports each `_NET_ACTIVE_WINDOW` request to
+  # `owner` as `{:window_manager, :activate, window}`, the X window id as
+  # `GPUI.TestSupport.Desktop.window!/2` gives it.
+  use GenServer
+
+  def start_link(opts), do: GenServer.start_link(__MODULE__, Keyword.fetch!(opts, :owner))
+
+  @impl GenServer
+  def init(owner) do
+    Process.flag(:trap_exit, true)
+    port = GPUI.TestSupport.Desktop.Linux.driver_port!("window-manager")
+
+    receive do
+      {^port, {:data, {:eol, "ready"}}} -> {:ok, %{port: port, owner: owner}}
+      {^port, {:exit_status, status}} -> {:stop, {:window_manager_failed, status}}
+    after
+      120_000 -> {:stop, :window_manager_not_ready}
+    end
+  end
+
+  @impl GenServer
+  def handle_info({port, {:data, {:eol, "activate " <> window}}}, %{port: port} = state) do
+    send(state.owner, {:window_manager, :activate, window})
+    {:noreply, state}
+  end
+
+  def handle_info({port, {:exit_status, status}}, %{port: port} = state),
+    do: {:stop, {:window_manager_exited, status}, state}
+
+  def handle_info(_message, state), do: {:noreply, state}
+
+  # Waits until it is gone, so no later window is redirected to it.
+  @impl GenServer
+  def terminate(_reason, %{port: port}) do
+    if Port.info(port) do
+      Port.command(port, "stop\n")
+
+      receive do
+        {^port, {:exit_status, _status}} -> :ok
+      after
+        10_000 -> :ok
+      end
+    end
+  end
+
+  def terminate(_reason, _state), do: :ok
 end

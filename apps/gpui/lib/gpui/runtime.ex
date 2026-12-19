@@ -166,7 +166,14 @@ defmodule GPUI.Runtime do
   def dispatch_event(runtime, event),
     do: GenServer.call(runtime, {:dispatch_event, event}, @call_timeout)
 
-  @doc "Delivers an OTP message to a window's root view and synchronizes the display."
+  @doc """
+  Delivers an OTP message to a window's root view and synchronizes the display.
+
+  Returns once the display holds the view's new tree; a native window draws it on its
+  next frame, and `await_frame/3` waits for that frame. `GPUI.Inspector` reads (`find`,
+  `layout`, `aria_snapshot`, ...) wait for it themselves, so one made right after this
+  returns sees what the view rendered.
+  """
   @spec send_view(GenServer.server(), pos_integer(), term()) ::
           {:ok, GPUI.Snapshot.t()} | {:error, error()}
   def send_view(runtime, window_id, message),
@@ -202,7 +209,10 @@ defmodule GPUI.Runtime do
   @spec unsubscribe(GenServer.server()) :: :ok
   def unsubscribe(runtime), do: GenServer.call(runtime, :unsubscribe, @call_timeout)
 
-  @doc "A window's last complete frame layout from the display (see `GPUI.Inspector`)."
+  @doc """
+  A window's layout in its last complete frame, from the display (see `GPUI.Inspector`):
+  a tree synchronized just now is in it once `await_frame/3` returns.
+  """
   @spec inspect_layout(GenServer.server(), pos_integer()) :: {:ok, map()} | {:error, term()}
   def inspect_layout(runtime, window_id),
     do: GenServer.call(runtime, {:display_call, :inspect_layout, [window_id]}, @call_timeout)

@@ -20,13 +20,15 @@ defmodule GPUI.Inspector.Recorder do
 
   use GenServer
 
-  alias GPUI.Inspector.{Flow, Locator, Model, Recording}
+  alias GPUI.Inspector.{Drawn, Flow, Locator, Model, Recording}
   alias GPUI.Runtime
 
   @poll_ms 25
   # Models kept per window, newest first, to resolve input against the frame it hit.
   @history 16
   @settle_attempts 10
+  # How long a look at a window waits for the frame drawing its tree (`Drawn`).
+  @read_ms 200
   @settle_ms 30
   @interactive_roles ~w(button checkbox switch radio tab option menuitem link slider combobox
                         textbox listitem treeitem searchbox spinbutton)
@@ -178,17 +180,19 @@ defmodule GPUI.Inspector.Recorder do
     end)
   end
 
-  # Anything but more text may end what is being typed: learn what it typed first, unless
-  # the input says what the field held when it arrived.
+  # Anything but more text (or a typed key's release) may end what is being typed: learn
+  # what it typed first, unless the input says what the field held when it arrived.
   defp before_flush?(state, observation) do
-    Recording.typing?(state.recording) and not more_text?(observation) and
+    Recording.typing?(state.recording) and ends_typing?(state.recording, observation) and
       not Recording.field_value?(state.recording, observation)
   end
 
-  defp more_text?(%{kind: :key, text: text}) when is_binary(text),
-    do: not String.match?(text, ~r/\p{C}/u)
+  defp ends_typing?(recording, %{kind: :key_up} = up), do: Recording.releases?(recording, up)
 
-  defp more_text?(_observation), do: false
+  defp ends_typing?(_recording, %{kind: :key, text: text}) when is_binary(text),
+    do: String.match?(text, ~r/\p{C}/u)
+
+  defp ends_typing?(_recording, _observation), do: true
 
   defp take_answers(state) do
     case Runtime.native_ui(state.runtime, :take_answered) do
@@ -223,7 +227,7 @@ defmodule GPUI.Inspector.Recorder do
         {model, state}
 
       nil ->
-        now = build_model(state.runtime, window_id)
+        now = drawn_model(state.runtime, window_id, nil)
         state = remember(state, window_id, now)
         earlier = Enum.find(kept, &(&1.frame < frame))
 
@@ -253,7 +257,7 @@ defmodule GPUI.Inspector.Recorder do
       {:ok, snapshot} ->
         models =
           for window <- snapshot.windows, state.window in [nil, window.id], into: %{} do
-            {window.id, fresh(state, window, snapshot)}
+            {window.id, fresh(state, window)}
           end
 
         models = Map.reject(models, &is_nil(elem(&1, 1)))
@@ -270,18 +274,10 @@ defmodule GPUI.Inspector.Recorder do
     end
   end
 
-  defp fresh(state, window, _snapshot) do
-    case Runtime.inspect_layout(state.runtime, window.id) do
-      {:ok, %{frame: frame} = layout} ->
-        case state.models[window.id] do
-          %{frame: ^frame} = kept -> kept
-          _changed -> Model.build(layout, window.root.tree)
-        end
-
-      _error ->
-        nil
-    end
-  end
+  # The window now; nil when it can't be read as drawn just now, so nothing is reported
+  # from it (input is still resolved against the frames kept in `history`).
+  defp fresh(state, window),
+    do: drawn_model(state.runtime, window.id, state.models[window.id])
 
   # What the elements the recording waits on show now.
   defp report_values(state, snapshot) do
@@ -341,13 +337,18 @@ defmodule GPUI.Inspector.Recorder do
     end
   end
 
-  defp build_model(runtime, window_id) do
-    with {:ok, snapshot} <- Runtime.snapshot(runtime),
-         %{} = window <- Enum.find(snapshot.windows, &(&1.id == window_id)),
-         {:ok, layout} <- Runtime.inspect_layout(runtime, window_id) do
-      Model.build(layout, window.root.tree)
-    else
-      _gone -> nil
+  # The window as drawn (`Drawn`): `kept` again when it is the same frame of the same tree;
+  # nil when the display has no layout or the window couldn't be read as drawn.
+  defp drawn_model(runtime, window_id, kept) do
+    case {Drawn.read(runtime, window_id, Drawn.budget(@read_ms)), kept} do
+      {{:ok, %{layout: %{frame: frame}, version: version}}, %{frame: frame, version: version}} ->
+        kept
+
+      {{:ok, %{layout: %{} = layout, tree: tree, version: version}}, _kept} ->
+        layout |> Model.build(tree) |> Map.put(:version, version)
+
+      _unread ->
+        nil
     end
   end
 
@@ -410,6 +411,7 @@ defmodule GPUI.Inspector.Recorder do
         Map.merge(base, %{
           key: input.key,
           text: input.text,
+          held: Map.get(input, :held, false),
           field_value: Map.get(input, :value),
           focused:
             focused &&
@@ -419,6 +421,9 @@ defmodule GPUI.Inspector.Recorder do
                 value: focused.value
               }
         })
+
+      "key_up" ->
+        Map.put(base, :key, input.key)
 
       "scroll" ->
         element = model && first_with(model, point, ["pan_zoom", "scroll"])

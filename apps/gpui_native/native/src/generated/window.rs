@@ -23,7 +23,7 @@ pub struct Config<'a> {
     pub focus: bool,
     pub blur: bool,
     pub appearance: bool,
-    pub commands: Vec<(String, String, bool)>,
+    pub commands: Vec<(String, String, bool, bool)>,
     pub release_focus: bool,
     pub tree: Term<'a>,
 }
@@ -36,7 +36,7 @@ pub struct Decoded<'a> {
     pub resizable: bool,
     pub chrome: Chrome,
     pub lifecycle: Vec<Lifecycle>,
-    pub commands: Vec<(String, String, bool)>,
+    pub commands: Vec<(String, String, bool, bool)>,
     pub release_focus: bool,
     pub root: Root<'a>,
 }

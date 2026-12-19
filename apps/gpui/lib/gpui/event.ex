@@ -203,6 +203,11 @@ defmodule GPUI.Event do
       else: invalid(:value)
   end
 
+  # A command run again by its key's auto-repeat (the shortcut held down).
+  defp normalize_value(:command, %{value: %{repeat: true} = value} = event)
+       when map_size(value) == 1,
+       do: {:ok, event}
+
   defp normalize_value(type, event) when type in [:click, :command, :clipboard_write, :copy] do
     if Map.has_key?(event, :value), do: invalid(:value), else: {:ok, event}
   end
