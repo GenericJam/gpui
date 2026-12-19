@@ -421,7 +421,7 @@ pub(crate) fn render_image_primitive(
     style: StyleAttrs,
     label: Option<String>,
     element_id: String,
-    context: &ElementRenderContext,
+    context: &mut ElementRenderContext<'_, '_>,
     observer: Option<gpui::AnyElement>,
 ) -> gpui::AnyElement {
     use gpui::{
@@ -477,8 +477,13 @@ pub(crate) fn render_image_primitive(
         ImageData::Ref(resource_id) => {
             // A stream's latest frame; before its first, an installed resource of the same
             // id (a still), else nothing.
-            let streamed =
-                crate::stream::frame_for_window(runtime, &resource_id, window_id, context.window);
+            let streamed = crate::stream::frame_for_window(
+                runtime,
+                &resource_id,
+                window_id,
+                context.window,
+                context.cx,
+            );
             let streaming = streamed.is_some();
             if let Some(render_image) = streamed.flatten().or_else(|| {
                 runtime

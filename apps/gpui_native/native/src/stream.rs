@@ -245,6 +245,24 @@ struct DecodedFrame {
     image: Arc<gpui::RenderImage>,
 }
 
+/// What a window draws of a stream in a frame.
+#[derive(Default)]
+struct StreamDraw {
+    image: Option<Arc<gpui::RenderImage>>,
+    /// The image the window drew before, to free once this frame is on screen.
+    previous: Option<Arc<gpui::RenderImage>>,
+    /// The frame this draw is the first to draw, if any.
+    first: Option<ShownFrame>,
+}
+
+/// A frame a window drew, and its size.
+#[derive(Clone, Copy)]
+struct ShownFrame {
+    seq: u64,
+    width: u32,
+    height: u32,
+}
+
 /// What became of a stream's frames so far, for `GPUI.Stream.stats/1`. Every pushed frame
 /// is `presented` (a window drew it), `dropped` (a newer one replaced it first), `failed`
 /// (it didn't decode) or still on its way (at most one waiting, one decoding, one ready).
@@ -255,7 +273,8 @@ pub(crate) struct StreamStats {
     pub(crate) presented: u64,
     pub(crate) dropped: u64,
     pub(crate) failed: u64,
-    /// The sequence number of the frame on display, if any.
+    /// The sequence number of the frame on display, if any: the latest one a window
+    /// finished drawing.
     pub(crate) shown: Option<u64>,
     pub(crate) width: u32,
     pub(crate) height: u32,
@@ -394,37 +413,51 @@ impl Stream {
         }
     }
 
-    /// The image window `window_id` draws for the stream now: the ready frame, if there is
-    /// one, becomes the frame on display. Returns the image the window drew before, to
-    /// free once this frame is on screen.
-    fn frame_for(
-        &self,
-        window_id: u64,
-    ) -> (
-        Option<Arc<gpui::RenderImage>>,
-        Option<Arc<gpui::RenderImage>>,
-    ) {
+    /// What window `window_id` draws of the stream now: the ready frame, if there is one,
+    /// becomes the current one and is the draw's `first`, shown (`frame_shown`) once the
+    /// draw is complete.
+    fn frame_for(&self, window_id: u64) -> StreamDraw {
         let mut state = self.lock();
         if state.closed {
-            return (None, None);
+            return StreamDraw::default();
         }
         state.viewers.insert(window_id);
+        let mut first = None;
         if let Some(frame) = state.ready.take() {
             state.stats.presented += 1;
-            state.stats.shown = Some(frame.seq);
             let size = frame.image.size(0);
-            (state.stats.width, state.stats.height) = (size.width.0 as u32, size.height.0 as u32);
+            first = Some(ShownFrame {
+                seq: frame.seq,
+                width: size.width.0 as u32,
+                height: size.height.0 as u32,
+            });
             state.current = Some(frame);
-            self.changed.notify_all();
         }
         let Some(image) = state.current.as_ref().map(|frame| frame.image.clone()) else {
-            return (None, None);
+            return StreamDraw::default();
         };
         let previous = state
             .drawn
             .insert(window_id, image.clone())
             .filter(|previous| previous.id != image.id);
-        (Some(image), previous)
+        StreamDraw {
+            image: Some(image),
+            previous,
+            first,
+        }
+    }
+
+    /// The draw that first drew `frame` is complete: it is the frame on display (unless a
+    /// later one already is).
+    fn frame_shown(&self, frame: ShownFrame) {
+        let mut state = self.lock();
+        if state.stats.shown.is_some_and(|shown| shown >= frame.seq) {
+            return;
+        }
+        state.stats.shown = Some(frame.seq);
+        (state.stats.width, state.stats.height) = (frame.width, frame.height);
+        drop(state);
+        self.changed.notify_all();
     }
 
     /// Window `window_id` no longer shows the stream (or closed): it isn't redrawn for new
@@ -464,7 +497,7 @@ impl Stream {
         self.lock().stats.clone()
     }
 
-    /// Waits until a window drew frame `seq` or a later one.
+    /// Waits until frame `seq` or a later one is on display (`shown`).
     fn await_shown(&self, seq: u64, timeout: Duration) -> Result<(), String> {
         let deadline = Instant::now() + timeout;
         let mut state = self.lock();
@@ -521,12 +554,15 @@ fn render_image(width: u32, height: u32, bgra: Vec<u8>) -> Arc<gpui::RenderImage
 
 /// The image an `img` showing resource `id` draws in window `window_id`, if a stream by
 /// that id has a frame; `Some(None)` for an open stream without one yet. The image the
-/// window drew before is freed once this frame is on screen.
+/// window drew before is freed once this frame is on screen. A stream frame this draw is
+/// the first to draw is shown (`GPUI.Stream.await_presented/3`) once the draw is
+/// complete: the window's layout is then that of a frame showing it.
 pub(crate) fn frame_for_window(
     runtime: &SharedRuntime,
     id: &str,
     window_id: u64,
     window: &gpui::Window,
+    cx: &mut gpui::App,
 ) -> Option<Option<Arc<gpui::RenderImage>>> {
     let stream = runtime.streams.lock().ok()?.get(id).cloned()?;
     DRAWN.with_borrow_mut(|drawn| {
@@ -535,11 +571,20 @@ pub(crate) fn frame_for_window(
             .or_default()
             .insert(id.to_string())
     });
-    let (image, previous) = stream.frame_for(window_id);
+    let StreamDraw {
+        image,
+        previous,
+        first,
+    } = stream.frame_for(window_id);
     if let Some(previous) = previous {
         window.on_next_frame(move |window, _cx| {
             let _ = window.drop_image(previous);
         });
+    }
+    // The draw renders, lays out, paints and presents in one update of the app: what it
+    // defers runs after all of that, before the next frame.
+    if let Some(first) = first {
+        cx.defer(move |_cx| stream.frame_shown(first));
     }
     Some(image)
 }
@@ -771,6 +816,22 @@ mod tests {
         image.as_bytes(0).unwrap()[..4].try_into().unwrap()
     }
 
+    /// Window `window_id` draws the stream in a frame that completes: the image it draws
+    /// and the one it drew before.
+    fn draw(
+        stream: &Stream,
+        window_id: u64,
+    ) -> (
+        Option<Arc<gpui::RenderImage>>,
+        Option<Arc<gpui::RenderImage>>,
+    ) {
+        let draw = stream.frame_for(window_id);
+        if let Some(first) = draw.first {
+            stream.frame_shown(first);
+        }
+        (draw.image, draw.previous)
+    }
+
     fn redraws(receiver: &mut mpsc::UnboundedReceiver<WindowCommand>) -> Vec<Redraw> {
         std::iter::from_fn(|| receiver.try_recv().ok())
             .filter_map(|command| match command {
@@ -798,7 +859,7 @@ mod tests {
         push(&stream, 5);
         decode(&stream);
 
-        let (image, previous) = stream.frame_for(1);
+        let (image, previous) = draw(&stream, 1);
         assert_eq!(pixel(&image.unwrap()), [5, 5, 5, 255]);
         assert!(previous.is_none());
         let stats = stream.stats();
@@ -822,7 +883,7 @@ mod tests {
         let (stream, mut commands) = stream();
         push(&stream, 1);
         decode(&stream);
-        let (first, _previous) = stream.frame_for(9);
+        let (first, _previous) = draw(&stream, 9);
 
         push(&stream, 2);
         decode(&stream);
@@ -830,15 +891,15 @@ mod tests {
         assert_eq!((redraw.runtime_id, redraw.windows), (7, Some(vec![9])));
 
         // Drawing it again without a new frame frees nothing; with one, the frame before.
-        let (second, previous) = stream.frame_for(9);
+        let (second, previous) = draw(&stream, 9);
         assert_eq!(previous.unwrap().id, first.unwrap().id);
         assert_eq!(pixel(second.as_ref().unwrap()), [2, 2, 2, 255]);
-        assert!(stream.frame_for(9).1.is_none());
+        assert!(draw(&stream, 9).1.is_none());
 
         // The frames arrive in order: a frame is only shown after the ones before it.
         push(&stream, 3);
         decode(&stream);
-        stream.frame_for(9);
+        draw(&stream, 9);
         assert_eq!(stream.stats().shown, Some(3));
         assert!(stream.await_shown(2, Duration::ZERO).is_ok());
         assert_eq!(
@@ -848,11 +909,38 @@ mod tests {
     }
 
     #[test]
+    fn a_frame_is_shown_once_the_window_draw_that_draws_it_is_complete() {
+        let (stream, _commands) = stream();
+        push(&stream, 1);
+        decode(&stream);
+
+        // A window took frame 1 for a draw that isn't complete yet: its layout and pixels
+        // are still those of the draw before.
+        let first = stream.frame_for(4).first.unwrap();
+        assert_eq!(stream.stats().presented, 1);
+        assert_eq!(stream.stats().shown, None);
+        assert_eq!(stream.await_shown(1, Duration::ZERO), Err("timeout".into()));
+
+        // That frame completed.
+        stream.frame_shown(first);
+        assert!(stream.await_shown(1, Duration::ZERO).is_ok());
+        assert_eq!(stream.stats().shown, Some(1));
+
+        // A window completing a frame that drew an older one doesn't take it back.
+        push(&stream, 2);
+        decode(&stream);
+        let later = stream.frame_for(4).first.unwrap();
+        stream.frame_shown(later);
+        stream.frame_shown(first);
+        assert_eq!(stream.stats().shown, Some(2));
+    }
+
+    #[test]
     fn closing_drops_frames_on_their_way_and_frees_what_windows_drew() {
         let (stream, mut commands) = stream();
         push(&stream, 1);
         decode(&stream);
-        let (image, _previous) = stream.frame_for(3);
+        let (image, _previous) = draw(&stream, 3);
         push(&stream, 2);
         redraws(&mut commands);
 
@@ -862,7 +950,7 @@ mod tests {
         assert_eq!(redraw.release.len(), 1);
         assert_eq!(redraw.release[0].1.id, image.unwrap().id);
         assert_eq!(stream.stats().dropped, 1);
-        assert!(matches!(stream.frame_for(3), (None, None)));
+        assert!(matches!(draw(&stream, 3), (None, None)));
         assert!(stream.take_pending(true).is_none());
         let layout = layout(FrameFormat::Bgra, 1, 1);
         assert!(stream.push(layout, FrameBytes::Owned(vec![0; 4])).is_err());
@@ -874,8 +962,8 @@ mod tests {
         let (stream, mut commands) = stream();
         push(&stream, 1);
         decode(&stream);
-        let (first, _previous) = stream.frame_for(1);
-        stream.frame_for(2);
+        let (first, _previous) = draw(&stream, 1);
+        draw(&stream, 2);
 
         // Window 1 closed (or drew without the stream): its image is handed back to free
         // and it isn't redrawn; closing the stream releases only window 2's.

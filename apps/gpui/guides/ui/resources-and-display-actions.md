@@ -288,7 +288,8 @@ Nothing queues. When frames come faster than the windows draw, the windows skip
 to the latest frame and the others are dropped; frames show in the order they were
 pushed. `GPUI.Stream.stats/1` counts frames pushed, presented, dropped and failed
 (a JPEG that doesn't decode), and `GPUI.Stream.await_presented/3` waits until a
-window drew a frame, for tests and for pacing a producer to the display.
+window has finished drawing a frame (its layout and screenshots then show it), for
+tests and for pacing a producer to the display.
 
 Until its first frame, an `img` shows the installed resource of the same id, if
 any (a still or a "connecting" picture), else nothing. Sized images scale the

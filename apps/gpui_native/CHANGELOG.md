@@ -4,6 +4,11 @@
 
 ### Fixed
 
+- `GPUI.Stream.await_presented/3` returns once the window has finished the frame that
+  drew the stream frame, so the window's layout (`GPUI.Runtime.inspect_layout/2`, the
+  inspector) is that frame's. Before, it returned as the window began drawing it, and
+  a layout read right after could be the previous frame's (#33). `GPUI.Stream.stats/1`'s
+  `shown` likewise names a frame a finished draw showed.
 - A controlled `UI.input` (and select, combobox, slider, popover, dialog and dropdown
   menu) shows the value the view renders after handling an edit, also when the view
   answers with its previous value to refuse or normalise it. Renders drawn before the
