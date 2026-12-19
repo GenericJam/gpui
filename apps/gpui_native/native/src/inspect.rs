@@ -1452,6 +1452,9 @@ mod tests {
             clip: Vec::new(),
             text: None,
             truncated: false,
+            scroll: None,
+            scrollbar: None,
+            interaction: Vec::new(),
         }
     }
 

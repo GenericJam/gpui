@@ -1392,9 +1392,12 @@ defmodule GPUI.InspectorTest do
     test "a key recorded coming up under another name replays its key_up",
          %{runtime: runtime} do
       # Ctrl+Shift+= goes down as ctrl-+ (the platform drops the Shift of a shifted
-      # symbol); Shift released first, it comes up as ctrl-=.
-      plus = %{key_observed("+") | modifiers: ["ctrl"]}
-      equals_up = %{kind: :key_up, key: "=", modifiers: ["ctrl"]}
+      # symbol); Shift released first, it comes up as ctrl-=. The platform's primary
+      # modifier (Cmd on macOS, Ctrl elsewhere) is written `primary` and replays as gpui's
+      # `secondary` on every platform.
+      primary = Inspector.Recording.new().primary
+      plus = %{key_observed("+") | modifiers: [primary]}
+      equals_up = %{kind: :key_up, key: "=", modifiers: [primary]}
       replay!(runtime, pressed([plus, equals_up], "remove-1", {345, 105}))
 
       assert injected_keys() == [
