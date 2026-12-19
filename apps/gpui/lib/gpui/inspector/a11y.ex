@@ -488,6 +488,7 @@ defmodule GPUI.Inspector.A11y do
             checked: node[:checked],
             selected: node[:selected],
             expanded: node[:expanded],
+            modal: node[:modal],
             focused: node[:focused],
             live: node[:live],
             disabled: node[:enabled] == false

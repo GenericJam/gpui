@@ -811,6 +811,8 @@ impl gpui::Render for ElixirRoot {
 
             let element = gpui::div()
                 .id("gpui-elixir-dialog-content")
+                // A Tab stop, so the dialog's focus trap holds even when it has no control
+                // to Tab to; the inspector reads it as the dialog having focus.
                 .track_focus(&focus.tab_stop(true))
                 .on_key_down(move |event, window, cx| key_handler(event, window, cx))
                 .child(element)

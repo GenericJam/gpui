@@ -472,8 +472,19 @@ from it.
 ### Dialogs
 
 The content of an open `GPUI.UI.Overlay.dialog` is part of the window's layout and its
-accessibility outline; its buttons are targets like any other. While it is open, the
-page behind it doesn't take input: an action aimed there fails, naming the dialog.
+accessibility outline, inside a `dialog` node marked `modal` and named by its title:
+
+    - dialog "Rename" #rename [modal]:
+      - textbox "Name" #rename-name: Draft
+      - button "Save" #rename-save
+      - button "Close" #rename-close
+
+The dialog's id is a target (`aria_snapshot --within rename`); its buttons are targets
+like any other, and its close button (×) is `#<dialog id>-close`. While it is open, the
+page behind it doesn't take input: an action aimed there fails, naming the dialog. The
+dialog has focus when it opens and is a Tab stop of its own (so Tab stays in a dialog with
+no control); `focus rename` focuses it while it is open, and `press tab` says where focus
+went (`focused`).
 
 ### The application itself
 

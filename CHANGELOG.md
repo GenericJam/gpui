@@ -58,6 +58,14 @@
 
 ### Fixed
 
+- An open `GPUI.UI.Overlay.dialog` is a node of its own in the inspector (#69):
+  `aria_snapshot` shows `dialog "Title" #id [modal]` holding its content and its close
+  button (the rest of the window takes no input while it is open), the dialog's id is a
+  target (`aria_snapshot --within ID`, `find`), and the close button (×) is
+  `button "Close" #<id>-close`, which `click`, `focus`, `tab_order` and `a11y_audit` name.
+  `press tab` / `press shift-tab` say where focus went (`focused`). The dialog has focus
+  as it opens and is a Tab stop of its own (`tab_order` names it by its id), and while it
+  is open its id focuses it, not its trigger in the page behind.
 - The inspector's layout stands at the rendered tree's positions on every screen (#63).
   Components that draw their children themselves (a virtual list's items as they come
   into view, a sidebar's header, groups and items, a status bar's items, an accordion's

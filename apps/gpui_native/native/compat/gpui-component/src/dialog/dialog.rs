@@ -216,6 +216,11 @@ pub struct Dialog {
     /// This will be change when open the dialog, the focus handle is create when open the dialog.
     pub(crate) focus_handle: FocusHandle,
     pub(crate) layer_ix: usize,
+    // GPUI-ELIXIR PATCH: what the host identifies and records of the dialog
+    // (`Dialog::close_button_identity`, `Dialog::observers`).
+    close_button_identity: Option<(SharedString, FocusHandle)>,
+    panel_observer: Option<AnyElement>,
+    close_button_observer: Option<AnyElement>,
 }
 
 pub(crate) fn overlay_color(overlay: bool, cx: &App) -> Hsla {
@@ -242,6 +247,9 @@ impl Dialog {
             layer_ix: 0,
             button_props: DialogButtonProps::default(),
             a11y_role: Role::Dialog,
+            close_button_identity: None,
+            panel_observer: None,
+            close_button_observer: None,
         }
     }
 
@@ -331,6 +339,29 @@ impl Dialog {
     /// Sets the false to hide close icon, default: true
     pub fn close_button(mut self, close_button: bool) -> Self {
         self.props.close_button = close_button;
+        self
+    }
+
+    // GPUI-ELIXIR PATCH: the close button's accessibility id and a focus handle the host
+    // keeps, so automation can find it, focus it and tell when it has focus.
+    pub fn close_button_identity(
+        mut self,
+        id: impl Into<SharedString>,
+        focus_handle: FocusHandle,
+    ) -> Self {
+        self.close_button_identity = Some((id.into(), focus_handle));
+        self
+    }
+
+    // GPUI-ELIXIR PATCH: elements drawn over the dialog's panel and over its close button
+    // (the host's inspector observers, which record their bounds).
+    pub fn observers(
+        mut self,
+        panel: Option<AnyElement>,
+        close_button: Option<AnyElement>,
+    ) -> Self {
+        self.panel_observer = panel;
+        self.close_button_observer = close_button;
         self
     }
 
@@ -454,6 +485,10 @@ impl RenderOnce for Dialog {
         let on_close = self.button_props.on_close.clone();
         let on_ok = self.button_props.on_ok.clone();
         let on_cancel = self.button_props.on_cancel.clone();
+        // GPUI-ELIXIR PATCH: `Dialog::close_button_identity`, `Dialog::observers`.
+        let close_button_identity = self.close_button_identity.take();
+        let panel_observer = self.panel_observer.take();
+        let close_button_observer = self.close_button_observer.take();
 
         let window_paddings = crate::window_border::window_paddings(window);
         let view_size = window.viewport_size()
@@ -580,6 +615,8 @@ impl RenderOnce for Dialog {
                             .top(y)
                             .w(self.props.width)
                             .when_some(self.props.max_width, |this, w| this.max_w(w))
+                            // GPUI-ELIXIR PATCH: drawn first, under the panel's content.
+                            .children(panel_observer)
                             .child(
                                 v_flex()
                                     .flex_1()
@@ -639,6 +676,14 @@ impl RenderOnce for Dialog {
                                     .small()
                                     .ghost()
                                     .icon(IconName::Close)
+                                    // GPUI-ELIXIR PATCH: `Dialog::close_button_identity`,
+                                    // `Dialog::observers`.
+                                    .when_some(close_button_identity, |this, (id, focus)| {
+                                        this.accessibility_id(id).focus_handle(focus)
+                                    })
+                                    .when_some(close_button_observer, |this, observer| {
+                                        this.observer(observer)
+                                    })
                                     .on_click({
                                         let on_cancel = self.button_props.on_cancel.clone();
                                         let on_close = self.button_props.on_close.clone();
