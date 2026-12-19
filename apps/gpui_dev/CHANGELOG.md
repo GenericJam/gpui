@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- The inspector's `compose` command is a tool: agents compose text in an input as an
+  input method (IME) does, marked text, its commit or cancel, and dead keys, and see
+  when the app hears it. (#56)
+
 ## 0.2.0-carascan.1 - 2026-12-19
 
 ### Changed

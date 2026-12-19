@@ -10,7 +10,8 @@ look at them, and read what the app printed — without anyone clicking around.
   (Streamable HTTP). Agents launch, stop and restart apps, read their output, and
   use every inspector command: `aria_snapshot`, `find`, `click`, `fill`, `check`,
   `select_option`, `drag`, `drop_files` (files dragged in from outside the app, as from
-  the file manager), `press`, `scroll` and `pinch` (trackpad panning and zooming,
+  the file manager), `press`, `compose` (an input method's composition: marked text,
+  commit, cancel, dead keys), `scroll` and `pinch` (trackpad panning and zooming,
   `UI.pan_zoom`), `scroll_to`, `expect`, `wait_for`, `menu`,
   `file_chooser`, `opened` (what the app opened with the system; a headless app opens
   nothing on the screen), `screenshot` (returned as an image), `clock` (pause, advance or

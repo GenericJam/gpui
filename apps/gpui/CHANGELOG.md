@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- `GPUI.Inspector.compose/4` (the endpoint's and MCP's `compose`, `mix gpui.inspect
+  compose TARGET [TEXT] [--commit | --cancel | --dead-keys] [--selection S,E]`, a flow
+  step) composes text in an input as an input method (IME) does, through the focused
+  input's input handler on every platform and headless, without the system's input
+  method: marked text (being composed, with an optional selection in it), its commit
+  (`commit: true`, with the candidate's text or the marked text as it is), cancelling it
+  (`cancel: true`), and dead keys (`dead_keys: true`: `"´e"` marks `´`, then commits
+  `é`). The input's `value` includes marked text; the view hears `phx-change` only when
+  the composition ends, with the text it left, and none for a cancelled one, as LiveView
+  in a browser. The recorder (`record_start`, `mix gpui.record`) takes an input method's
+  compositions and dead keys in an input as typing there: the `fill` writes the text the
+  input ended up showing (a multi-line run replays them as `compose` steps). (#56)
+
 ## 0.2.0-carascan.1 - 2026-12-19
 
 ### Fixed

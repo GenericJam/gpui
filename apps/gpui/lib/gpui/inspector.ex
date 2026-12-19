@@ -1534,6 +1534,171 @@ defmodule GPUI.Inspector do
   @spec clear(GenServer.server(), target(), keyword()) :: map()
   def clear(runtime, target, opts \\ []), do: fill(runtime, target, "", opts)
 
+  @dead_keys %{
+    "´" => "\u0301",
+    "`" => "\u0300",
+    "^" => "\u0302",
+    "¨" => "\u0308",
+    "~" => "\u0303",
+    "˚" => "\u030A",
+    "¸" => "\u0327",
+    "ˇ" => "\u030C",
+    "¯" => "\u0304",
+    "˘" => "\u0306",
+    "˙" => "\u0307",
+    "˝" => "\u030B",
+    "˛" => "\u0328"
+  }
+
+  @doc ~S"""
+  Composes text in the input `target` as a platform's input method (IME) does while a
+  person types Japanese, Chinese or Korean, or an accent with a dead key: through the
+  input handler of the focused input the operating system's input method edits, the same
+  on macOS, Windows and Linux and headless. No input method of the system is involved.
+
+    * `compose(runtime, target, "にほん")` shows `text` marked (being composed, drawn
+      underlined) in place of the text marked so far, or of the selection when nothing is
+      marked; again with other text updates it. `selection: {start, end}` (graphemes of
+      `text`) selects part of it, as an input method shows the clause it converts; the
+      caret is at its end otherwise.
+    * `compose(runtime, target, "日本", commit: true)` puts `text` in place of the marked
+      text, ending the composition, as choosing a candidate does (with nothing marked it
+      is inserted at the selection, as an input method committing at once).
+      `compose(runtime, target, nil, commit: true)` commits the marked text as it is.
+    * `compose(runtime, target, nil, cancel: true)` removes the marked text and ends the
+      composition, as Escape in an input method does.
+    * `compose(runtime, target, "´e", dead_keys: true)` presses `text`'s characters as
+      keys, each accent among them (`´` `` ` `` `^` `¨` `~` `˚` `¸` `ˇ` `¯` `˘` `˙` `˝`
+      `˛`) a dead key: it shows marked until the next key, which commits the character
+      they compose (`é`). A space commits the accent alone; a key the accent doesn't
+      compose with commits both (`´q`); other keys are typed. An accent last stays marked.
+
+  The input shows the marked text while it is composed and its `value` includes it, but
+  the view isn't told: `phx-change` fires when the composition ends, with the text it
+  left, as LiveView does in a browser; a cancelled one sends none. A view that re-renders
+  meanwhile with the value it last had keeps the composition. Waits until the target is
+  visible and enabled, focusing it first (an element without a text input, such as a
+  `text_surface`, is checked by the window: with nothing focused that takes text it
+  fails with `no_text_input`); returns the result of an action with the input's `value`
+  afterwards, when it reports one.
+  """
+  @spec compose(GenServer.server(), target(), String.t() | nil, keyword()) :: map()
+  def compose(runtime, target, text, opts \\ []) do
+    edits = composition!(text, opts)
+    window_id = window_id(runtime, opts)
+    {element, point, model} = locate!(runtime, window_id, target, [:visible, :enabled], opts)
+
+    result =
+      act(runtime, window_id, Map.put(aimed(element, point, model), :composed, text), fn ->
+        focus_for_typing(runtime, window_id, element, point)
+        # The input method reaches the input focused when the window last drew.
+        settle_frame(runtime, window_id, 30)
+
+        for {kind, edit} <- edits do
+          input!(runtime, window_id, kind, {0, 0}, edit)
+          settle_frame(runtime, window_id, 30)
+        end
+      end)
+
+    case element.value && same(model(runtime, window_id), element) do
+      %{value: value} -> Map.put(result, :value, value)
+      _no_value -> result
+    end
+  end
+
+  # The input method's edits `compose/4` makes, as injected inputs.
+  defp composition!(text, opts) do
+    modes = for mode <- [:commit, :cancel, :dead_keys], Keyword.get(opts, mode) == true, do: mode
+
+    case {text, modes, opts[:selection]} do
+      {text, [], selection} when is_binary(text) ->
+        [{:compose_mark, marked(text, selection)}]
+
+      {text, [:commit], nil} when is_binary(text) ->
+        [{:compose_commit, key: text}]
+
+      {nil, [:commit], nil} ->
+        [{:compose_keep, []}]
+
+      {nil, [:cancel], nil} ->
+        [{:compose_cancel, []}]
+
+      {text, [:dead_keys], nil} when is_binary(text) ->
+        dead_key_edits(text)
+
+      _other ->
+        raise ArgumentError,
+              "compose takes text to mark (with an optional selection:), text or nil with " <>
+                "commit: true, nil with cancel: true, or keys with dead_keys: true; got " <>
+                "#{inspect(text)} with #{inspect(Keyword.take(opts, [:commit, :cancel, :dead_keys, :selection]))}"
+    end
+  end
+
+  # Marked text with its selection (graphemes of `text`, the caret at its end by default)
+  # in the UTF-16 code units input methods count.
+  defp marked(text, selection) do
+    length = String.length(text)
+
+    {first, last} =
+      case selection do
+        nil ->
+          {length, length}
+
+        [first, last] ->
+          {first, last}
+
+        {first, last} ->
+          {first, last}
+
+        other ->
+          raise ArgumentError, "compose's selection is {start, end}, got: #{inspect(other)}"
+      end
+
+    unless is_integer(first) and is_integer(last) and 0 <= first and first <= last and
+             last <= length do
+      raise ArgumentError,
+            "compose's selection #{inspect({first, last})} is not within " <>
+              "#{inspect(text)} (0..#{length})"
+    end
+
+    units = &(text |> String.slice(0, &1) |> utf16_length())
+    [key: text, delta_x: units.(first), delta_y: units.(last)]
+  end
+
+  defp utf16_length(text),
+    do: text |> :unicode.characters_to_binary(:utf8, :utf16) |> byte_size() |> div(2)
+
+  # Keys pressed in turn, accents among them dead keys (see `compose/4`). An accent last
+  # stays marked.
+  defp dead_key_edits(text) do
+    text
+    |> String.graphemes()
+    |> Enum.reduce({[], nil}, fn key, {edits, accent} ->
+      dead? = Map.has_key?(@dead_keys, key)
+
+      cond do
+        accent == nil and dead? -> {[mark_edit(key) | edits], key}
+        accent == nil -> {[{:text, key: key} | edits], nil}
+        key == " " -> {[commit_edit(accent) | edits], nil}
+        dead? -> {[mark_edit(key), commit_edit(accent) | edits], key}
+        true -> {[commit_edit(accented(key, accent)) | edits], nil}
+      end
+    end)
+    |> elem(0)
+    |> Enum.reverse()
+  end
+
+  defp mark_edit(accent), do: {:compose_mark, marked(accent, nil)}
+  defp commit_edit(text), do: {:compose_commit, key: text}
+
+  # The one character `accent`'s dead key composes with `key`, else both.
+  defp accented(key, accent) do
+    case :unicode.characters_to_nfc_binary(key <> Map.fetch!(@dead_keys, accent)) do
+      <<_one::utf8>> = composed -> composed
+      _none -> accent <> key
+    end
+  end
+
   defp focus_for_typing(_runtime, _window_id, %{focused: true}, _point), do: :ok
 
   defp focus_for_typing(runtime, window_id, element, point) do

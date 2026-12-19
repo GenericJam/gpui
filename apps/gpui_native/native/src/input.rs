@@ -119,9 +119,12 @@ impl NativeTextInput {
         placeholder: Option<String>,
         change: Option<String>,
     ) {
+        // While text is being composed, the view's value is the one it was last told of
+        // (the marked text isn't reported): the composition stays unless it is another.
+        let composing_over = self.marked_range.is_some() && value == self.reported_value();
         let apply_value = self.reconcile_value(&value);
 
-        if apply_value && self.value() != value {
+        if apply_value && !composing_over && self.value() != value {
             set_input_value(&self.runtime, &self.id, value.clone());
             let cursor = Self::clamp(&value, self.cursor_offset());
             self.selected_range = cursor..cursor;
@@ -131,6 +134,12 @@ impl NativeTextInput {
 
         self.placeholder = placeholder.unwrap_or_default();
         self.change = change;
+    }
+
+    /// The value the view was last told of: the newest change sent, else the value it
+    /// rendered.
+    fn reported_value(&self) -> &str {
+        self.pending_values.back().unwrap_or(&self.confirmed_value)
     }
 
     fn value(&self) -> String {
@@ -255,7 +264,9 @@ impl NativeTextInput {
         }
     }
 
-    fn replace_value(&mut self, range: Range<usize>, text: &str) -> Option<Range<usize>> {
+    /// Replaces `range` of the value with `text` and moves the caret after it; returns the
+    /// new value and where `text` is in it. The view isn't told (`emit_change`).
+    fn replace_value(&mut self, range: Range<usize>, text: &str) -> Option<(String, Range<usize>)> {
         let updated = self.runtime.input_values.lock().ok().map(|mut values| {
             let value = values.entry(self.id.clone()).or_default();
             let start = Self::clamp(value, range.start);
@@ -265,11 +276,10 @@ impl NativeTextInput {
             (value.clone(), start..inserted_end)
         });
 
-        updated.map(|(value, inserted)| {
+        if let Some((_value, inserted)) = &updated {
             self.selected_range = inserted.end..inserted.end;
-            self.emit_change(value);
-            inserted
-        })
+        }
+        updated
     }
 
     fn previous_boundary(&self, offset: usize) -> usize {
@@ -477,8 +487,16 @@ impl EntityInputHandler for NativeTextInput {
             .map(|range| Self::range_to_utf16_for(&value, range))
     }
 
+    // Text an input method composes (marked) is not reported to the view, as a browser
+    // fires no change for it: the composition's end reports the text it left, if it
+    // differs from what the view was last told (a cancelled one left none).
     fn unmark_text(&mut self, _window: &mut Window, _cx: &mut Context<Self>) {
-        self.marked_range = None;
+        if self.marked_range.take().is_some() {
+            let value = self.value();
+            if value != self.reported_value() {
+                self.emit_change(value);
+            }
+        }
     }
 
     fn replace_text_in_range(
@@ -493,8 +511,12 @@ impl EntityInputHandler for NativeTextInput {
             .map(|range| self.range_from_utf16(range))
             .or_else(|| self.marked_range.clone())
             .unwrap_or_else(|| self.selected_range.clone());
-        let _ = self.replace_value(range, text);
-        self.marked_range = None;
+        let composed = self.marked_range.take().is_some();
+        if let Some((value, _inserted)) = self.replace_value(range, text) {
+            if !composed || value != self.reported_value() {
+                self.emit_change(value);
+            }
+        }
         cx.notify();
     }
 
@@ -511,7 +533,7 @@ impl EntityInputHandler for NativeTextInput {
             .map(|range| self.range_from_utf16(range))
             .or_else(|| self.marked_range.clone())
             .unwrap_or_else(|| self.selected_range.clone());
-        if let Some(inserted) = self.replace_value(range, new_text) {
+        if let Some((_value, inserted)) = self.replace_value(range, new_text) {
             self.marked_range = (!new_text.is_empty()).then_some(inserted.clone());
             if let Some(selection) = new_selected_range {
                 self.selected_range = Self::marked_selection_range(new_text, &inserted, &selection);

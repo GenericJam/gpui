@@ -327,6 +327,47 @@ defmodule GPUI.Inspector.RecordingTest do
       assert Recording.field_value?(state, Map.put(hd(ending), :window, nil))
     end
 
+    test "an input method's composition in an input is typed there: the fill's text" do
+      compose = fn phase, text -> %{kind: :compose, key: phase, text: text, focused: @email} end
+
+      steps =
+        record(
+          keys("a", @email) ++
+            [
+              compose.("mark", "に"),
+              compose.("mark", "にほん"),
+              compose.("commit", "日本"),
+              %{kind: :value, target: "email", value: "a日本"}
+            ] ++ press("save", {5, 40})
+        )
+
+      assert steps == [
+               %{"cmd" => "fill", "args" => %{"target" => "email", "text" => "a日本"}},
+               %{"cmd" => "click", "args" => %{"target" => "save"}}
+             ]
+
+      # Cancelled, it leaves the input as it was: nothing.
+      assert record([
+               compose.("mark", "か"),
+               compose.("mark", ""),
+               %{kind: :value, target: "email", value: ""}
+             ]) == []
+
+      # Nothing focused that takes text: no step.
+      assert record([%{kind: :compose, key: "commit", text: "x", focused: nil}]) == []
+    end
+
+    test "a dead key and the letter it accents are typed into the input" do
+      steps =
+        record(
+          tap(key("dead_acute", nil, @email)) ++
+            tap(key("eacute", "é", @email)) ++
+            [%{kind: :value, target: "email", value: "é"}]
+        )
+
+      assert steps == [%{"cmd" => "fill", "args" => %{"target" => "email", "text" => "é"}}]
+    end
+
     test "editing shortcuts inside an input stay part of its fill" do
       observed =
         [key("a", "a", @email, ["cmd"])] ++
@@ -727,6 +768,78 @@ defmodule GPUI.Inspector.RecordingTest do
       assert record(observed) == [
                %{"cmd" => "type", "args" => %{"text" => "ab"}},
                %{"cmd" => "press", "args" => %{"key" => "backspace"}}
+             ]
+    end
+
+    test "a dead key in a multi-line value replays the accent marked, then the key typing" do
+      notes = %{target: "notes", editable: true, value: "first\n"}
+
+      # As the native recorder passes X11's and Wayland's: the key that ends a dead key
+      # types the character (its commit of it is that key's, not recorded twice).
+      observed = [
+        key("dead_acute", nil, notes),
+        %{kind: :compose, key: "mark", text: "´", focused: notes},
+        key("eacute", "é", notes),
+        %{kind: :value, target: "notes", value: "first\né"}
+      ]
+
+      assert record(observed) == [
+               %{"cmd" => "press", "args" => %{"key" => "dead_acute"}},
+               %{"cmd" => "compose", "args" => %{"target" => "notes", "text" => "´"}},
+               %{"cmd" => "type", "args" => %{"text" => "é"}}
+             ]
+    end
+
+    test "compositions in a text surface are compose steps after what was typed there" do
+      body = %{target: "body", editable: false, value: nil}
+      compose = fn phase, text -> %{kind: :compose, key: phase, text: text, focused: body} end
+
+      observed =
+        keys("ab", body) ++
+          [compose.("mark", "にほん"), compose.("commit", "日本"), compose.("mark", "か")] ++
+          [compose.("mark", ""), %{kind: :compose, key: "keep", text: nil, focused: nil}]
+
+      assert record(observed) == [
+               %{"cmd" => "type", "args" => %{"text" => "ab"}},
+               %{"cmd" => "compose", "args" => %{"target" => "body", "text" => "にほん"}},
+               %{
+                 "cmd" => "compose",
+                 "args" => %{"target" => "body", "text" => "日本", "commit" => true}
+               },
+               %{"cmd" => "compose", "args" => %{"target" => "body", "text" => "か"}},
+               %{"cmd" => "compose", "args" => %{"target" => "body", "cancel" => true}}
+             ]
+    end
+
+    test "an input method's composition in a multi-line value replays as compose steps" do
+      notes = %{target: "notes", editable: true, value: "first\n"}
+      compose = fn phase, text -> %{kind: :compose, key: phase, text: text, focused: notes} end
+
+      observed =
+        keys("a", notes) ++
+          [
+            compose.("mark", "に"),
+            compose.("mark", "にほん"),
+            compose.("commit", "日本"),
+            compose.("mark", "か"),
+            compose.("mark", ""),
+            compose.("mark", "えき"),
+            compose.("keep", nil),
+            %{kind: :value, target: "notes", value: "first\na日本えき"}
+          ]
+
+      assert record(observed) == [
+               %{"cmd" => "type", "args" => %{"text" => "a"}},
+               %{"cmd" => "compose", "args" => %{"target" => "notes", "text" => "に"}},
+               %{"cmd" => "compose", "args" => %{"target" => "notes", "text" => "にほん"}},
+               %{
+                 "cmd" => "compose",
+                 "args" => %{"target" => "notes", "text" => "日本", "commit" => true}
+               },
+               %{"cmd" => "compose", "args" => %{"target" => "notes", "text" => "か"}},
+               %{"cmd" => "compose", "args" => %{"target" => "notes", "cancel" => true}},
+               %{"cmd" => "compose", "args" => %{"target" => "notes", "text" => "えき"}},
+               %{"cmd" => "compose", "args" => %{"target" => "notes", "commit" => true}}
              ]
     end
 

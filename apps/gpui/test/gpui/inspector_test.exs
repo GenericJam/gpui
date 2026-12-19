@@ -359,6 +359,66 @@ defmodule GPUI.InspectorTest do
     end
   end
 
+  # The input method edits injected since the last look: kind, text and selection.
+  defp injected_compositions do
+    receive do
+      {:injected, %{kind: "focus"}} ->
+        injected_compositions()
+
+      {:injected, %{kind: kind} = input} ->
+        [{kind, input[:key], input[:delta_x], input[:delta_y]} | injected_compositions()]
+    after
+      0 -> []
+    end
+  end
+
+  test "compose focuses the input and makes an input method's edits in it",
+       %{runtime: runtime} do
+    compose = &Inspector.compose(runtime, "remove-1", &1, [force: true] ++ &2)
+
+    # Marked, the caret at its end or a selection in it, in UTF-16 code units.
+    assert %{composed: "にほん"} = compose.("にほん", [])
+    compose.("😀かな", selection: {1, 3})
+    compose.("日本", commit: true)
+    compose.(nil, commit: true)
+    compose.(nil, cancel: true)
+
+    assert injected_compositions() == [
+             {"compose_mark", "にほん", 3, 3},
+             {"compose_mark", "😀かな", 2, 4},
+             {"compose_commit", "日本", nil, nil},
+             {"compose_keep", nil, nil, nil},
+             {"compose_cancel", nil, nil, nil}
+           ]
+
+    # Dead keys: an accent is marked until the next key commits what they compose.
+    compose.("´ea´ ¨q^", dead_keys: true)
+
+    assert injected_compositions() == [
+             {"compose_mark", "´", 1, 1},
+             {"compose_commit", "é", nil, nil},
+             {"text", "a", nil, nil},
+             {"compose_mark", "´", 1, 1},
+             {"compose_commit", "´", nil, nil},
+             {"compose_mark", "¨", 1, 1},
+             {"compose_commit", "¨q", nil, nil},
+             {"compose_mark", "^", 1, 1}
+           ]
+
+    for {text, opts} <- [
+          {nil, []},
+          {"x", commit: true, cancel: true},
+          {"x", cancel: true},
+          {"x", selection: {2, 1}},
+          {"x", selection: {0, 2}},
+          {"x", commit: true, selection: {0, 1}}
+        ] do
+      assert_raise ArgumentError, ~r/^compose/, fn -> compose.(text, opts) end
+    end
+
+    refute_received {:injected, _input}
+  end
+
   test "a scroll checks the offset the wheel left the scrollable area at", %{runtime: runtime} do
     script = fn after_scroll ->
       :persistent_term.put({LayoutDisplay, :script}, %{scroll: after_scroll})

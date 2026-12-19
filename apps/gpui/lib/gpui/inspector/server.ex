@@ -23,9 +23,9 @@ defmodule GPUI.Inspector.Server do
       `assigns`, `events`, `screenshot` (without a `path` the reply carries the PNG
       base64-encoded);
     * acting (waiting until the target is actionable): `click`, `dblclick`, `hover`,
-      `fill`, `clear`, `check`, `uncheck`, `select_option`, `press`, `type`, `focus`,
-      `blur`, `drag`, `drop_files`, `scroll`, `pinch`, `scroll_to`, and low-level `move` /
-      `down` / `up`;
+      `fill`, `clear`, `check`, `uncheck`, `select_option`, `press`, `type`, `compose`
+      (input method composition), `focus`, `blur`, `drag`, `drop_files`, `scroll`,
+      `pinch`, `scroll_to`, and low-level `move` / `down` / `up`;
     * the window and the OS-drawn UI: `resize`, `activate`, `close`, `menus`, `menu`,
       `file_chooser`, `opened`;
     * asserting and waiting: `expect`, `settle`, `wait_for`;
@@ -738,6 +738,40 @@ defmodule GPUI.Inspector.Server do
           "target first. Prefer fill to replace a field's text. #{@action_result}",
       args: %{"text" => %{"type" => "string"}, "into" => @target, "window" => @window},
       required: ["text"]
+    },
+    %{
+      name: "compose",
+      description:
+        "Compose text in an input as an input method (IME) does, through the focused input's " <>
+          "input handler (no system IME): text alone shows it marked (being composed, " <>
+          "underlined) in place of the marked text, again updates it (selection [start, end] " <>
+          "in graphemes selects part of it); commit: true puts text in place of the marked " <>
+          "text (without text: keeps the marked text), ending the composition; cancel: true " <>
+          "removes the marked text. dead_keys: true presses text's characters as keys with " <>
+          "accents (´ ` ^ ¨ ~ ˚ ¸ ˇ ¯ ˘ ˙ ˝ ˛) as dead keys: \"´e\" marks ´, then commits é. " <>
+          "The input's value includes marked text but phx-change fires only when the " <>
+          "composition ends (none when cancelled), as LiveView in a browser. #{@waits} is " <>
+          "visible and enabled; focuses it (fails with no_text_input when nothing focused " <>
+          "takes text). Returns the input's value. " <>
+          @action_result,
+      args: %{
+        "target" => @target,
+        "text" => %{"type" => "string"},
+        "commit" => %{"type" => "boolean"},
+        "cancel" => %{"type" => "boolean"},
+        "dead_keys" => %{"type" => "boolean"},
+        "selection" => %{
+          "type" => "array",
+          "items" => %{"type" => "integer", "minimum" => 0},
+          "minItems" => 2,
+          "maxItems" => 2,
+          "description" => "[start, end] in graphemes of text: the part an input method converts."
+        },
+        "timeout" => @timeout,
+        "force" => @force,
+        "window" => @window
+      },
+      required: ["target"]
     },
     %{
       name: "focus",
@@ -1568,6 +1602,15 @@ defmodule GPUI.Inspector.Server do
     into = if args["into"], do: [into: args["into"]], else: []
     Inspector.type(runtime, fetch!(args, "text"), into ++ opts)
   end
+
+  defp command(runtime, "compose", args, opts),
+    do:
+      Inspector.compose(
+        runtime,
+        fetch!(args, "target"),
+        args["text"],
+        given(args, ~w(commit cancel dead_keys selection)a) ++ opts
+      )
 
   defp command(runtime, "blur", _args, opts), do: Inspector.blur(runtime, opts)
 

@@ -5481,6 +5481,23 @@ impl Window {
         false
     }
 
+    // GPUI-ELIXIR PATCH: IME composition simulated through the same input handler a
+    // platform's input method edits (`replace_and_mark_text_in_range`,
+    // `replace_text_in_range`, `unmark_text`), from inside an update of the window.
+    /// Runs `f` with the input handler of the focused element that takes text input, as
+    /// the window last drew it; `None` when none does. A platform's input method reaches
+    /// the same handler; edits made here are not `observe_platform_ime`'s.
+    pub fn with_input_handler<R>(
+        &mut self,
+        cx: &mut App,
+        f: impl FnOnce(&mut dyn crate::InputHandler, &mut Window, &mut App) -> R,
+    ) -> Option<R> {
+        let mut input_handler = self.platform_window.take_input_handler()?;
+        let result = f(input_handler.handler_mut(), self, cx);
+        self.platform_window.set_input_handler(input_handler);
+        Some(result)
+    }
+
     /// Return a key binding string for an action, to display in the UI. Uses the highest precedence
     /// binding for the action (last binding added to the keymap).
     pub fn keystroke_text_for(&self, action: &dyn Action) -> String {

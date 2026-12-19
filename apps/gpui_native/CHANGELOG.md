@@ -1,5 +1,33 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- Injected input includes an input method's composition (`GPUI.Inspector.compose/4`):
+  `compose_mark` (text and its selection, UTF-16), `compose_commit`, `compose_keep` and
+  `compose_cancel` make the edits the platform's input method makes in the focused
+  input's input handler (`replace_and_mark_text_in_range`, `replace_text_in_range`),
+  through a vendored-gpui patch (`Window::with_input_handler`), on every platform and
+  headless. Nothing focused that takes text fails with `no_text_input`. Real input
+  methods' edits are observed for the recorder as `compose` inputs
+  (`gpui::observe_platform_ime`); X11's and Wayland's commit of a dead key's character,
+  which the key down ending it already typed, is not recorded twice. `<text_input>`
+  sends no `phx-change` for marked text, as `UI.input` and `text_surface` didn't: the
+  composition's end sends the text it left (a cancelled one, nothing), as LiveView in a
+  browser; it used to send each marked update. While text is being composed, a
+  `<text_input>` or `UI.input` the view renders with the value it last had keeps the
+  composition (a `UI.input` lost it to its next frame), the inspector's `value` of a
+  `UI.input` includes the marked text, and a `text_surface` reports no selection change
+  until it ends; a `text_surface` is in the inspector's layout under its id. (#56)
+
+### Fixed
+
+- A `UI.input` or `text_surface` places the caret (or selection) an input method gives
+  with marked text within that text, as macOS and Windows input methods mean it; it
+  landed elsewhere in the document, possibly inside a character (gpui-component patch).
+  (#56)
+
 ## 0.2.0-carascan.1 - 2026-12-19
 
 ### Fixed

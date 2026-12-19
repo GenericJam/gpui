@@ -2422,6 +2422,16 @@ fn inject_gpui_input(
                             .request_reveal(key.1, collection, position);
                         view.update(cx, |_root, cx| cx.notify());
                     }
+                    // Through the input handler of the focused element, as the platform's
+                    // input method edits it.
+                    InjectedAction::Compose(composition) => native_window
+                        .with_input_handler(cx, |handler, window, cx| {
+                            composition.apply(handler, window, cx)
+                        })
+                        .ok_or_else(|| {
+                            "no_text_input: nothing focused in the window takes text input"
+                                .to_string()
+                        })??,
                 }
             }
             Ok(())

@@ -155,6 +155,44 @@ or paths too long); or `cancelled: ...`. In layouts and `at`, a drop target for 
 has the feature `file_drop`. The same on macOS, Linux X11 and Wayland and Windows,
 headless too.
 
+### Input methods and dead keys
+
+`compose` drives text composition as an input method (IME) does while a person types
+Japanese, Chinese or Korean, or an accent with a dead key: marked text (being composed,
+drawn underlined), its commit and cancelling it. The edits go through the focused
+input's input handler, the one the operating system's input method edits
+(`replace_and_mark_text_in_range`, `replace_text_in_range`), the same on macOS, Windows,
+Linux X11 and Wayland and headless; no input method of the system is involved or needs
+installing.
+
+```sh
+mix gpui.inspect compose title にほん                # marked: the field shows にほん
+mix gpui.inspect compose title にほん --selection 0,2  # the part being converted
+mix gpui.inspect compose title 日本 --commit          # the candidate replaces it
+mix gpui.inspect compose title --commit               # or the marked text stays as it is
+mix gpui.inspect compose title か                     # marked again, then
+mix gpui.inspect compose title --cancel               # removed: Escape in the IME
+mix gpui.inspect compose title "´e" --dead-keys       # ´ marked until e: é
+```
+
+Text alone marks it, in place of the text marked so far (or of the selection when
+nothing is marked); composing again updates it. `--selection START,END` (graphemes of
+the text) selects part of it, as an input method shows the clause it converts. With
+`--dead-keys` the text's characters are keys and each accent among them (`´` `` ` ``
+`^` `¨` `~` `˚` `¸` `ˇ` `¯` `˘` `˙` `˝` `˛`) a dead key: it shows marked until the next
+key, which commits the character they compose; a space commits the accent alone, a key
+it doesn't compose with commits both (`´q`), and other keys are typed. An accent last
+stays marked, for a later `compose` to commit or cancel.
+
+While text is marked the input shows it and its `value` (in `find`, `expect value` and
+the result) includes it, but the view isn't told: `phx-change` (a `text_surface`'s
+`phx-transaction`) comes when the composition ends, with the text it left, and a
+cancelled one sends none, as LiveView does in a browser. A view that renders meanwhile
+with the value it last had keeps the composition; one that sets another value replaces
+it. `compose` waits until the target is visible and enabled and focuses it; with
+nothing focused that takes text it fails with `no_text_input`, and a commit of the
+marked text or a cancel with nothing marked fails with `nothing_composed`.
+
 ### Scrolling
 
 A `<scroll>` in `find` and layouts has `scroll`: its `offset` (how far its content is
@@ -1014,8 +1052,9 @@ What becomes a step:
   started to where it ended (both with `position`); on a slider the click keeps its
   `position` too;
 - typing into an input: one `fill` with the text the input ended up showing (edits,
-  Backspace, arrows and the primary shortcuts inside it included); typed text elsewhere:
-  one `type`;
+  Backspace, arrows, the primary shortcuts, dead keys and an input method's compositions
+  inside it included; a run that leaves a line break in it replays its keys instead,
+  compositions as `compose` steps); typed text elsewhere: one `type`;
 - other keys: `press`, with the platform's command modifier written `primary`
   (`primary-s`), so the flow replays on every platform, as the keyboard sent them: a key
   pressed and released with nothing in between is one `press`, with the `repeat` count
@@ -1068,6 +1107,8 @@ GPUI.Inspector.drag(runtime, "grip-3", {640, 410}, steps: 20)
 GPUI.Inspector.drop_files(runtime, "attachments", ["/tmp/report.pdf"])
 GPUI.Inspector.fill(runtime, [role: "textbox", name: "Title"], "Invoice 8")
 GPUI.Inspector.press(runtime, "primary-s")
+GPUI.Inspector.compose(runtime, "title", "にほん")
+GPUI.Inspector.compose(runtime, "title", "日本", commit: true)
 GPUI.Inspector.expect(runtime, "status", text: "Saved")
 ```
 

@@ -50,6 +50,12 @@ Changes from upstream (each marked `// GPUI-ELIXIR PATCH:`):
   observer a popup menu calls as it renders itself and each item (`MenuPart`); the
   element it returns is added inside, where `gpui_nif` records the menu and its items'
   bounds, roles and names for the inspector.
+- `src/input/state.rs`: `replace_and_mark_text_in_range` takes the new selection
+  (UTF-16 code units of the marked text, as macOS and Windows input methods and
+  `GPUI.Inspector.compose` give it) within the marked text, placed from where it starts.
+  Upstream converted it against the whole document and added the replaced range's end
+  to its end, so composing `に` after `ab` with the caret at its end put the caret at
+  byte 3, inside `に`. Unit-tested in `gpui_nif` (`src/element/component/form.rs`).
 - `Cargo.toml`: workspace inheritance replaced by the values the gpui-component workspace
   gave (`edition`, `[workspace.lints]`, dependency versions and features; its sibling
   crates as `git = "https://github.com/longbridge/gpui-component"` at the pinned `rev`,

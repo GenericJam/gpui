@@ -9,8 +9,9 @@ upstream's (the crate's docs include it); these are the patch notes. Re-syncing:
 
 It exists for `GPUI.Inspector.clock`: animation time that a test or an agent can pause,
 step and finish, so screenshots are stable and animations can be checked frame by frame,
-and for keyboard focus fixes `GPUI.Inspector.tab_order` found, and so a file drag
-`GPUI.Inspector.drop_files` injects always ends.
+and for keyboard focus fixes `GPUI.Inspector.tab_order` found, so a file drag
+`GPUI.Inspector.drop_files` injects always ends, and so `GPUI.Inspector.compose` can
+drive an input method's composition.
 
 Changes from upstream (each marked `// GPUI-ELIXIR PATCH:`):
 
@@ -152,6 +153,20 @@ Changes from upstream (each marked `// GPUI-ELIXIR PATCH:`):
   `press --hold` / `--repeat` and `GPUI.Test.press(ui, key, repeat: n)` send auto-repeats
   through the same path as a typed key. Covered by `gpui_native`'s native
   `command_repeat_test.exs`.
+- `src/platform.rs`, `src/window.rs`: input method (IME) composition, simulated and
+  observed. `Window::with_input_handler(cx, f)` runs `f` with the input handler of the
+  focused element that takes text input (the one the window last drew, which a
+  platform's input method edits), from inside an update of the window; `None` when there
+  is none. The platform-facing `PlatformInputHandler` methods go through the window's
+  async context, which an update of the window has leased, so they can't be used there.
+  `GPUI.Inspector.compose` makes its edits with it (`replace_and_mark_text_in_range`,
+  `replace_text_in_range`, `unmark_text`; `gpui_nif`'s `src/inspect.rs`, covered by
+  `gpui_native`'s `compose_test.exs` E2E). `observe_platform_ime(fn(PlatformImeEdit,
+  &Window))` sets a process-global observer that `PlatformInputHandler`'s
+  `replace_and_mark_text_in_range` (`Mark`), `replace_text_in_range` while text is marked
+  (`Commit`) and `unmark_text` while text is marked (`Unmark`) call before the input
+  handles the edit: what macOS, Windows, X11 and Wayland input methods do. The recorder
+  takes compositions from it (`gpui_nif`'s `src/record.rs`).
 
 Not routed through the clock: input timing (gesture momentum, the input-rate tracker,
 double-click detection) and executor timers in general.

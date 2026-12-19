@@ -48,6 +48,13 @@ defmodule Mix.Tasks.Gpui.Inspect do
          [--hold MS | --repeat N]                # held down: the OS's auto-repeat
          [--no-release] [--held]                 # left down / still down from the last press
       mix gpui.inspect type TEXT [--into TARGET] # typed into the focused (or clicked) input
+      mix gpui.inspect compose TARGET TEXT [--selection START,END]
+                                                 # input method (IME): TEXT marked, being
+                                                 # composed (again: updated)
+      mix gpui.inspect compose TARGET [TEXT] --commit  # TEXT (or the marked text) put in
+                                                 # its place, ending the composition
+      mix gpui.inspect compose TARGET --cancel   # the marked text removed
+      mix gpui.inspect compose TARGET "´e" --dead-keys  # accents are dead keys: é
       mix gpui.inspect drag FROM TO [--steps 12] # reports where it dropped, or why not
       mix gpui.inspect drop_files TARGET PATH... [--steps 12] [--cancel]
                                                  # files dragged in from outside the app
@@ -194,6 +201,9 @@ defmodule Mix.Tasks.Gpui.Inspect do
     format: :string,
     gone: :boolean,
     cancel: :boolean,
+    commit: :boolean,
+    dead_keys: :boolean,
+    selection: :string,
     clear: :boolean,
     exact: :boolean,
     force: :boolean,
@@ -313,6 +323,16 @@ defmodule Mix.Tasks.Gpui.Inspect do
 
   defp command_args("type", [text], opts),
     do: %{text: text, into: opts[:into] && target(opts[:into])}
+
+  defp command_args("compose", [target | text], opts) when length(text) <= 1,
+    do: %{
+      target: target(target),
+      text: List.first(text),
+      commit: opts[:commit],
+      cancel: opts[:cancel],
+      dead_keys: opts[:dead_keys],
+      selection: opts[:selection] && selection(opts[:selection])
+    }
 
   defp command_args("resize", [width, height], _opts),
     do: %{width: number(width), height: number(height)}
@@ -507,6 +527,17 @@ defmodule Mix.Tasks.Gpui.Inspect do
     case Float.parse(text) do
       {value, ""} -> value
       _ -> Mix.raise("not a number: #{text}")
+    end
+  end
+
+  # `START,END`: grapheme offsets.
+  defp selection(text) do
+    with [first, last] <- String.split(text, ","),
+         {first, ""} <- Integer.parse(first),
+         {last, ""} <- Integer.parse(last) do
+      [first, last]
+    else
+      _ -> Mix.raise("not a selection START,END: #{text}")
     end
   end
 

@@ -2,11 +2,12 @@ defmodule GPUI.Inspector.Recording do
   @moduledoc """
   Turns what a person did in a window into flow steps (`GPUI.Inspector.Flow`), the way a
   test recorder does: presses and releases become `click`, `dblclick` or `drag`, typing
-  into an input becomes one `fill` with the text it ended up showing, typing elsewhere one
-  `type`, other keys `press` (see "Keys" below), wheel turns over one area one `scroll`
-  (with the modifiers held, as Ctrl/Cmd + wheel zooming), a trackpad pinch one `pinch`,
-  choosing in a select `select_option`, files dragged in `drop_files`, and a system file
-  dialog's answer a `file_chooser` step queued before the action that opened it.
+  into an input (an input method's compositions included) becomes one `fill` with the
+  text it ended up showing, typing elsewhere one `type`, other keys `press` (see "Keys"
+  below), wheel turns over one area one `scroll` (with the modifiers held, as Ctrl/Cmd +
+  wheel zooming), a trackpad pinch one `pinch`, choosing in a select `select_option`,
+  files dragged in `drop_files`, and a system file dialog's answer a `file_chooser` step
+  queued before the action that opened it.
 
   `GPUI.Inspector.Recorder` feeds it observations, each an input already resolved against
   the window the person saw (pure data, so the conversion is testable on its own):
@@ -20,6 +21,9 @@ defmodule GPUI.Inspector.Recording do
       it types; `focused` is `%{target:, editable:, value:}` for the element with keyboard
       focus (nil: none); `held` (optional) is true for the auto-repeat of a key held down;
     * `%{kind: :key_up, key:, modifiers:}`: a key came up;
+    * `%{kind: :compose, key:, text:, focused:}`: an input method edited the focused
+      input: `key` `"mark"` (`text` shown marked, being composed; empty cancels),
+      `"commit"` (`text` in its place) or `"keep"` (the marked text kept);
     * `%{kind: :scroll, target:, position:, dx:, dy:, modifiers:}`: a wheel turn in
       points, positive `dy` scrolling down; `position` is where on `target` it turned;
     * `%{kind: :pinch, target:, position:, phase:, delta:, modifiers:}`: a step of a
@@ -53,8 +57,11 @@ defmodule GPUI.Inspector.Recording do
   last run of repeats. A run holds the key for at most one press's 60 s. Keys typed into
   an input are the `fill`'s text and keys typing elsewhere the `type`'s (until one is
   held down); the auto-repeats of one held into or out of an input are text there and
-  held presses elsewhere. The steps that chose in a select become its `select_option`,
-  less any release among them of a key that went down before: that release follows it.
+  held presses elsewhere. An input method's compositions in an input are typing there
+  too, and so are dead keys (`dead_acute`, ...); in another element taking text (a text
+  surface) each composition edit is a `compose` step. The steps that chose in a select
+  become its `select_option`, less any release among them of a key that went down
+  before: that release follows it.
 
   A key's name can change while it is down. Platforms name a shifted symbol or digit by
   what it types and drop the Shift (X11, macOS and Windows alike): Ctrl+Shift+= goes down
@@ -176,6 +183,22 @@ defmodule GPUI.Inspector.Recording do
 
   def add(state, %{kind: :key} = key), do: keystroke(state, key)
   def add(state, %{kind: :key_up} = up), do: release(state, up)
+
+  # Text an input method composes in an input is typed there: the `fill` writes what the
+  # input ended up showing.
+  def add(state, %{kind: :compose, focused: %{editable: true} = focused} = composed) do
+    gather(state, composed[:window], focused, true, {:compose, composed.key, composed.text}, nil)
+  end
+
+  # In another element taking text (a text surface, whose text no `fill` replays), each
+  # edit is a `compose` step, after what was typed there before it.
+  def add(state, %{kind: :compose, focused: %{target: target}} = composed)
+      when not is_nil(target) do
+    step = keystroke_step({:compose, composed.key, composed.text}, target)
+    state |> flush() |> push(with_window_step(step, composed))
+  end
+
+  def add(state, %{kind: :compose}), do: state
 
   def add(state, %{kind: :scroll, dx: dx, dy: dy} = scroll) do
     held = modifiers(scroll[:modifiers] || [], state.primary)
@@ -598,9 +621,12 @@ defmodule GPUI.Inspector.Recording do
 
   defp typed(_key), do: nil
 
-  # Keys that edit an input's text: typing, deleting, moving the caret, and the primary
-  # shortcuts for select all, copy, cut, paste and undo.
+  # Keys that edit an input's text: typing, dead keys, deleting, moving the caret, and the
+  # primary shortcuts for select all, copy, cut, paste and undo.
   defp editing?(_key, typed, _primary) when is_binary(typed), do: true
+
+  defp editing?(%{key: "dead_" <> _accent, modifiers: modifiers}, nil, _primary),
+    do: Enum.all?(modifiers, &(&1 in ~w(shift alt)))
 
   defp editing?(%{key: key, modifiers: modifiers}, nil, primary) do
     (key in @editing_keys and Enum.all?(modifiers, &(&1 in ~w(shift alt)))) or
@@ -611,14 +637,18 @@ defmodule GPUI.Inspector.Recording do
   # `last` is the key that typed the newest text where no input has focus, while it is
   # down: when it repeats, it is a press of its own.
   defp typing(state, key, focused, editable, typed) do
-    target = focused && focused.target
-    window = key[:window]
-
     entry =
       if typed, do: {:text, typed}, else: {:key, key.key, keystroke_name(key, state.primary)}
 
     last =
       if typed != nil and not editable, do: %{key: key.key, press: press_args(state, key)}
+
+    gather(state, key[:window], focused, editable, entry, last)
+  end
+
+  # `entry` joins what is being typed into the focused element in `window`, else starts it.
+  defp gather(state, window, focused, editable, entry, last) do
+    target = focused && focused.target
 
     case state.pending do
       %{kind: :typing, target: ^target, window: ^window, editable: ^editable} = run ->
@@ -716,7 +746,7 @@ defmodule GPUI.Inspector.Recording do
           # Typing a line break replays as Enter, which may submit the input: replay
           # what was pressed instead (earlier steps put the text before it in place).
           String.contains?(value, "\n") ->
-            Enum.reduce(keystrokes(keys), state, &push(&2, with_window_step(&1, run)))
+            Enum.reduce(keystrokes(keys, run.target), state, &push(&2, with_window_step(&1, run)))
 
           true ->
             push(
@@ -734,27 +764,42 @@ defmodule GPUI.Inspector.Recording do
   end
 
   # What an input shows after `keys` typed at its end: known only for typing and
-  # backspace. Graphemes are kept last first.
+  # backspace (not for other keys or compositions). Graphemes are kept last first.
   defp simulated(before, keys) do
     keys
     |> Enum.reduce_while(Enum.reverse(String.graphemes(before || "")), fn
       {:text, text}, shown -> {:cont, Enum.reverse(String.graphemes(text), shown)}
       {:key, "backspace", _name}, [_last | shown] -> {:cont, shown}
       {:key, "backspace", _name}, [] -> {:cont, []}
-      {:key, _other, _name}, _shown -> {:halt, nil}
+      _other, _shown -> {:halt, nil}
     end)
     |> then(&(&1 && &1 |> Enum.reverse() |> Enum.join()))
   end
 
-  # The keys of a typing run as steps: text typed in a row as one `type`, keys `press`.
-  defp keystrokes(keys) do
+  # The keys of a typing run into `target` as steps: text typed in a row as one `type`,
+  # keys `press`, an input method's edits `compose`.
+  defp keystrokes(keys, target) do
     keys
     |> Enum.chunk_by(&match?({:text, _}, &1))
     |> Enum.flat_map(fn
       [{:text, _} | _] = texts -> [step("type", %{"text" => Enum.map_join(texts, &elem(&1, 1))})]
-      presses -> for {:key, _key, name} <- presses, do: step("press", %{"key" => name})
+      presses -> Enum.map(presses, &keystroke_step(&1, target))
     end)
   end
+
+  defp keystroke_step({:key, _key, name}, _target), do: step("press", %{"key" => name})
+
+  defp keystroke_step({:compose, "mark", "" = _cancelled}, target),
+    do: step("compose", %{"target" => target, "cancel" => true})
+
+  defp keystroke_step({:compose, "mark", text}, target),
+    do: step("compose", %{"target" => target, "text" => text})
+
+  defp keystroke_step({:compose, "commit", text}, target),
+    do: step("compose", %{"target" => target, "text" => text, "commit" => true})
+
+  defp keystroke_step({:compose, "keep", _text}, target),
+    do: step("compose", %{"target" => target, "commit" => true})
 
   defp with_window_step(%{"args" => args} = step, run),
     do: %{step | "args" => with_window(args, run)}
