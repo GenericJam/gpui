@@ -76,9 +76,9 @@ defmodule GPUI.Display.Native do
   # A sync that opens a window waits (natively, up to 30 s) for it to be created, which
   # software rendering can be slow at; every other native command keeps its own 5 s limit.
   @sync_timeout 40_000
-  # Trees kept per window for layouts to name the one their frame drew: every tree since
-  # the one the window's last layout read drew (a later layout draws one of those), up to
-  # this many.
+  # Trees kept per window for layouts to name the one their frame drew, once something
+  # reads layouts (before, only the latest): every tree since the one the window's last
+  # layout read drew (a later layout draws one of those), up to this many.
   @kept_trees 64
 
   @impl GPUI.Display
@@ -456,8 +456,10 @@ defmodule GPUI.Display.Native do
            runtime: runtime,
            windows: %{},
            # Each window's latest trees, newest first, by the generation the native window
-           # gave them: a layout names the one its frame drew.
+           # gave them: a layout names the one its frame drew. More than the latest only
+           # once a layout has been read (`inspected`).
            trees: %{},
+           inspected: false,
            resources: %{},
            streams: %{},
            snapshot: nil,
@@ -605,7 +607,8 @@ defmodule GPUI.Display.Native do
     case GPUI.Native.Backend.inspect_layout(state.runtime, window_id) do
       {:ok, %{generation: generation} = layout} when generation > 0 ->
         layout = Map.put(layout, :tree, drawn_tree(state, window_id, generation))
-        {:reply, {:ok, layout}, forget_trees_before(state, window_id, generation)}
+        state = forget_trees_before(%{state | inspected: true}, window_id, generation)
+        {:reply, {:ok, layout}, state}
 
       other ->
         {:reply, other, state}
@@ -1116,21 +1119,25 @@ defmodule GPUI.Display.Native do
 
   defp sync_each(state, desired) do
     trees = Map.take(state.trees, Map.keys(desired))
+    limit = if state.inspected, do: @kept_trees, else: 1
 
     Enum.reduce_while(desired, {:ok, trees}, fn {id, {config, window}}, {:ok, trees} ->
       case sync_window(state, window, config) do
-        {:ok, how, generation} -> {:cont, {:ok, keep_tree(trees, id, how, generation, window)}}
-        {:error, reason} -> {:halt, {:error, reason}}
+        {:ok, how, generation} ->
+          {:cont, {:ok, keep_tree(trees, id, {how, generation, window}, limit)}}
+
+        {:error, reason} ->
+          {:halt, {:error, reason}}
       end
     end)
   end
 
-  # The window's tree of `generation`: a window that opened starts its list again (its
-  # generations do).
-  defp keep_tree(trees, id, how, generation, window) do
+  # The window's tree of `generation`, with at most `limit` kept: a window that opened
+  # starts its list again (its generations do).
+  defp keep_tree(trees, id, {how, generation, window}, limit) do
     tree = {generation, get_in(window, [:root, :tree])}
     kept = if how == :opened, do: [], else: Map.get(trees, id, [])
-    Map.put(trees, id, Enum.take([tree | kept], @kept_trees))
+    Map.put(trees, id, Enum.take([tree | kept], limit))
   end
 
   defp drawn_tree(state, window_id, generation) do

@@ -237,6 +237,27 @@ defmodule GPUI.Native.LayoutSyncE2ETest do
     assert misses == [], "#{length(misses)} bad reads in #{@rounds}: #{inspect(misses)}"
   end
 
+  test "the display keeps earlier trees of a window only once its layout has been read" do
+    runtime =
+      start_supervised!({GPUI.Runtime, app: DialogApp, display: GPUI.Display.Native},
+        id: :retention_runtime
+      )
+
+    [%{id: window_id}] = GPUI.Runtime.snapshot!(runtime).windows
+    display = :sys.get_state(runtime).display
+    kept = fn -> length(:sys.get_state(display).trees[window_id]) end
+    tick = fn -> {:ok, _snapshot} = GPUI.Runtime.send_view(runtime, window_id, :tick) end
+
+    # An app nobody inspects: the latest tree alone.
+    for _tick <- 1..20, do: tick.()
+    assert kept.() == 1
+
+    # Once a layout has been read: the trees since the one it drew.
+    assert %{elements: [_ | _]} = Inspector.layout(runtime)
+    for _tick <- 1..20, do: tick.()
+    assert kept.() > 1
+  end
+
   defp text(runtime, id) do
     [element] = Inspector.find(runtime, test_id: id)
     element[:text] || element[:name]
