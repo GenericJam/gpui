@@ -52,14 +52,16 @@ defmodule GPUI.Inspector.Recording do
   held presses elsewhere. The steps that chose in a select become its `select_option`,
   less any release among them of a key that went down before: that release follows it.
 
-  A key's name can change while it is down: platforms name it by its Shift level (on
-  X11, Shift+1 goes down as `!` and, Shift released first, repeats and comes up as `1`;
-  Ctrl+Shift+= goes down as `+` and comes up as `=`), and the input observed says which
-  key, not which physical key. A repeat or release of no key down by its name is of the
-  newest key down at another Shift or Alt level, if any (the OS repeats the key pressed
-  last): it goes on with that key's hold, and the release, under the name it came up
-  as, is a step of its own. A level change no modifier shows (AltGr where the platform
-  reports none) leaves such a release unmatched, and its key down.
+  A key's name can change while it is down. Platforms name a shifted symbol or digit by
+  what it types and drop the Shift (X11, macOS and Windows alike): Ctrl+Shift+= goes down
+  as `ctrl-+` and, Shift released first, comes up as `ctrl-=`; Shift+1 goes down as `!`
+  and repeats or comes up as `1`. The input observed says which key, not which physical
+  key, so a repeat or release named after no key down is of the newest one-character
+  key down in its window, if any: a renamed key is one character (letters keep their
+  name), and the OS repeats the key pressed last. It goes on with that key's hold, and
+  the release, under the name it came up as, is a step of its own. A named key (`left`,
+  `space`) never takes such a release: one coming up that went down before the
+  recording started ends nothing.
   """
 
   @drag_threshold 4
@@ -77,14 +79,15 @@ defmodule GPUI.Inspector.Recording do
   # and released until something else comes before its release. `down` is the keys down,
   # newest first: their name, what their release writes (`:open`: it ends the newest
   # step; `:explicit`: a step of its own, as their key step left them down; `:absorbed`:
-  # nothing, they were typed or chosen in a select) and their keystroke as last seen.
+  # nothing, they were typed or chosen in a select) and the window they went down or
+  # last repeated in.
   @opaque t :: %{
             steps: [step()],
             pending: nil | map(),
             files: nil | [String.t()],
             select: nil | map(),
             open: nil | %{key: String.t()},
-            down: [{String.t(), :open | :explicit | :absorbed, String.t()}],
+            down: [{String.t(), :open | :explicit | :absorbed, pos_integer() | nil}],
             primary: String.t()
           }
 
@@ -396,13 +399,13 @@ defmodule GPUI.Inspector.Recording do
   defp absorb(state, %{key: name} = key) do
     if key[:held] == true and match?({_name, :explicit, _}, List.keyfind(state.down, name, 0)),
       do: state,
-      else: %{state | down: down_put(state.down, name, :absorbed, press_args(state, key)["key"])}
+      else: %{state | down: down_put(state.down, name, :absorbed, key[:window])}
   end
 
   # A key goes down: the newest step, released by its release if nothing comes between.
   defp put_down(state, name, args) do
     state = push(state, step("press", args))
-    %{state | open: %{key: name}, down: down_put(state.down, name, :open, args["key"])}
+    %{state | open: %{key: name}, down: down_put(state.down, name, :open, args["window"])}
   end
 
   defp repeat(state, key) do
@@ -442,11 +445,11 @@ defmodule GPUI.Inspector.Recording do
 
     down =
       case down_key(state, key) do
-        {name, _how, _keystroke} -> List.keydelete(state.down, name, 0)
+        {name, _how, _window} -> List.keydelete(state.down, name, 0)
         nil -> state.down
       end
 
-    %{state | open: %{key: key.key}, down: [{key.key, :open, args["key"]} | down]}
+    %{state | open: %{key: key.key}, down: [{key.key, :open, key[:window]} | down]}
   end
 
   # A key comes up: the end of the key step written last, or a release of its own when
@@ -455,7 +458,7 @@ defmodule GPUI.Inspector.Recording do
   defp release(state, up) do
     {name, renamed?} =
       case down_key(state, up) do
-        {name, _how, _keystroke} -> {name, name != up.key}
+        {name, _how, _window} -> {name, name != up.key}
         nil -> {up.key, false}
       end
 
@@ -480,7 +483,7 @@ defmodule GPUI.Inspector.Recording do
       {%{key: ^name}, _down} ->
         %{state | open: nil, down: List.keydelete(state.down, name, 0)}
 
-      {_open, {^name, :explicit, _keystroke}} ->
+      {_open, {^name, :explicit, _window}} ->
         args = with_window(%{"key" => keystroke_name(up, state.primary), "held" => true}, up)
         state = state |> flush() |> push(step("press", args))
         %{state | down: List.keydelete(state.down, name, 0)}
@@ -490,27 +493,32 @@ defmodule GPUI.Inspector.Recording do
     end
   end
 
-  # The key down an auto-repeat or release is of: by its name, else the newest at another
-  # Shift or Alt level (its name changed with the level; see the moduledoc).
+  # The key down an auto-repeat or release is of: by its name, else the newest
+  # one-character key down in its window (renamed with Shift; see the moduledoc).
   defp down_key(state, %{key: name} = key) do
-    level = level(keystroke_name(key, state.primary))
+    cond do
+      down = List.keyfind(state.down, name, 0) ->
+        down
 
-    List.keyfind(state.down, name, 0) ||
-      Enum.find(state.down, fn {_name, _how, keystroke} -> level(keystroke) != level end)
+      one_character?(name) ->
+        Enum.find(state.down, fn {down, _how, window} ->
+          window == key[:window] and one_character?(down)
+        end)
+
+      true ->
+        nil
+    end
   end
 
-  defp level(keystroke) do
-    modifiers = keystroke |> String.split("-") |> Enum.drop(-1)
-    Enum.filter(~w(alt shift), &(&1 in modifiers))
-  end
+  defp one_character?(name), do: match?({_grapheme, ""}, String.next_grapheme(name))
 
   # Newest first: `name` goes down, or repeats.
-  defp down_put(down, name, how, keystroke),
-    do: [{name, how, keystroke} | List.keydelete(down, name, 0)]
+  defp down_put(down, name, how, window),
+    do: [{name, how, window} | List.keydelete(down, name, 0)]
 
   defp down_mark(down, name, how) do
     case List.keyfind(down, name, 0) do
-      {^name, _how, keystroke} -> List.keyreplace(down, name, 0, {name, how, keystroke})
+      {^name, _how, window} -> List.keyreplace(down, name, 0, {name, how, window})
       nil -> down
     end
   end

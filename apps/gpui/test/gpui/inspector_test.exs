@@ -1326,16 +1326,16 @@ defmodule GPUI.InspectorTest do
                {"key_up", "shift-right"}
              ]
 
-      # Shift+1 types "!"; Shift comes up while 1 stays down: a shortcut on "1" with
-      # repeat: false ran for none of the 1s.
-      bang = %{key_observed("!") | text: "!", modifiers: ["shift"]}
+      # Shift+1 types "!" (named so, without the Shift); Shift comes up while 1 stays
+      # down: a shortcut on "1" with repeat: false ran for none of the 1s.
+      bang = %{key_observed("!") | text: "!"}
       one = %{key_observed("1") | text: "1"}
       observed = [bang, held(one), held(one), key_up(one)]
       replay!(runtime, observed)
       injected = injected_keys()
 
       assert injected == [
-               {"key_down", "shift-!"},
+               {"key_down", "!"},
                {"key_repeat", "1"},
                {"key_repeat", "1"},
                {"key_up", "1"}
@@ -1344,29 +1344,30 @@ defmodule GPUI.InspectorTest do
       assert presses(injected, "1") == live_presses(observed, "1")
     end
 
-    test "a key recorded coming up under another Shift level's name replays its key_up",
+    test "a key recorded coming up under another name replays its key_up",
          %{runtime: runtime} do
-      # Ctrl+Shift+= goes down as "+"; Shift released first, it comes up as "=".
-      plus = %{key_observed("+") | modifiers: ["ctrl", "shift"]}
+      # Ctrl+Shift+= goes down as ctrl-+ (the platform drops the Shift of a shifted
+      # symbol); Shift released first, it comes up as ctrl-=.
+      plus = %{key_observed("+") | modifiers: ["ctrl"]}
       equals_up = %{kind: :key_up, key: "=", modifiers: ["ctrl"]}
       replay!(runtime, pressed([plus, equals_up], "remove-1", {345, 105}))
 
       assert injected_keys() == [
-               {"key_down", "secondary-shift-+"},
+               {"key_down", "secondary-+"},
                {"key_up", "secondary-="},
                {"move", nil},
                {"down", nil},
                {"up", nil}
              ]
 
-      # Shift+1 held as "!", Shift released, 1 comes up after a click.
-      bang = %{key_observed("!") | text: "!", modifiers: ["shift"]}
+      # Shift+1 held, typing "!", Shift released, 1 comes up after a click.
+      bang = %{key_observed("!") | text: "!"}
       one_up = %{kind: :key_up, key: "1", modifiers: []}
       replay!(runtime, pressed([bang, held(bang)], "remove-1", {345, 105}) ++ [one_up])
 
       assert injected_keys() == [
-               {"key_down", "shift-!"},
-               {"key_repeat", "shift-!"},
+               {"key_down", "!"},
+               {"key_repeat", "!"},
                {"move", nil},
                {"down", nil},
                {"up", nil},

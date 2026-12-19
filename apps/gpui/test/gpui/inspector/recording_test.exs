@@ -375,67 +375,85 @@ defmodule GPUI.Inspector.RecordingTest do
                }
              ]
 
-      # Shift+1 types "!"; Shift released while 1 stays down, the repeats are 1's.
+      # Shift+1 types "!" (named so, without the Shift); Shift released while 1 stays
+      # down, the repeats are 1's.
       one = key("1", "1", nil)
 
-      assert record([key("!", "!", nil, ["shift"]), held(one), held(one), up(one)]) == [
-               %{"cmd" => "press", "args" => %{"key" => "shift-!", "release" => false}},
+      assert record([key("!", "!", nil), held(one), held(one), up(one)]) == [
+               %{"cmd" => "press", "args" => %{"key" => "!", "release" => false}},
                %{"cmd" => "press", "args" => %{"key" => "1", "held" => true, "repeat" => 2}}
              ]
     end
 
-    test "a key coming up under another Shift level's name still comes up" do
-      # Ctrl+Shift+= goes down as "+"; Shift released first, it comes up as "=".
-      plus = key("+", "+", nil, ["ctrl", "shift"])
+    test "a key coming up under another name, as Shift renames a symbol, still comes up" do
+      # Ctrl+Shift+= goes down as ctrl-+ (X11, macOS and Windows drop the Shift of a
+      # shifted symbol); Shift released first, it comes up as ctrl-=.
+      plus = key("+", "+", nil, ["ctrl"])
       equals_up = %{kind: :key_up, key: "=", modifiers: ["ctrl"]}
 
       assert record([plus, equals_up] ++ press("row-1", {10, 10})) == [
-               %{"cmd" => "press", "args" => %{"key" => "ctrl-shift-+", "release" => false}},
+               %{"cmd" => "press", "args" => %{"key" => "ctrl-+", "release" => false}},
                %{"cmd" => "press", "args" => %{"key" => "ctrl-=", "held" => true}},
                %{"cmd" => "click", "args" => %{"target" => "row-1"}}
              ]
 
-      # Shift+1 held as "!", Shift released, 1 comes up: after the click, or right away.
-      bang = key("!", "!", nil, ["shift"])
+      # A platform that kept the Shift: the same.
+      with_shift = %{plus | modifiers: ["ctrl", "shift"]}
+
+      assert [
+               %{"args" => %{"key" => "ctrl-shift-+", "release" => false}},
+               %{"args" => %{"key" => "ctrl-=", "held" => true}}
+             ] = record([with_shift, equals_up])
+
+      # Shift+1 held, typing "!", Shift released, 1 comes up: after the click, or before.
+      bang = key("!", "!", nil)
       one_up = %{kind: :key_up, key: "1", modifiers: []}
 
       assert record([bang, held(bang), held(bang)] ++ press("row-1", {10, 10}) ++ [one_up]) ==
                [
                  %{
                    "cmd" => "press",
-                   "args" => %{"key" => "shift-!", "repeat" => 2, "release" => false}
+                   "args" => %{"key" => "!", "repeat" => 2, "release" => false}
                  },
                  %{"cmd" => "click", "args" => %{"target" => "row-1"}},
                  %{"cmd" => "press", "args" => %{"key" => "1", "held" => true}}
                ]
 
       assert record([bang, held(bang), one_up] ++ press("row-1", {10, 10})) == [
-               %{
-                 "cmd" => "press",
-                 "args" => %{"key" => "shift-!", "repeat" => 1, "release" => false}
-               },
+               %{"cmd" => "press", "args" => %{"key" => "!", "repeat" => 1, "release" => false}},
                %{"cmd" => "press", "args" => %{"key" => "1", "held" => true}},
                %{"cmd" => "click", "args" => %{"target" => "row-1"}}
              ]
 
-      # Its repeats renamed it: nothing of "!" is left down for a later unmatched release
-      # (Left, down since before the recording started) to end.
-      left_up = %{kind: :key_up, key: "left", modifiers: []}
+      # Its repeats renamed it: nothing of "!" is left down for a later release to end.
       one = key("1", "1", nil)
 
-      assert record([bang, held(one), up(one), left_up]) == [
-               %{"cmd" => "press", "args" => %{"key" => "shift-!", "release" => false}},
+      assert record([bang, held(one), up(one), %{one_up | key: "2"}]) == [
+               %{"cmd" => "press", "args" => %{"key" => "!", "release" => false}},
                %{"cmd" => "press", "args" => %{"key" => "1", "held" => true, "repeat" => 1}}
              ]
 
-      # Of several keys down at another level, the newest comes up.
+      # Of several keys down, the newest comes up.
       a = key("a", nil, nil, ["ctrl"])
 
       assert record([a, plus, equals_up, up(a)]) == [
                %{"cmd" => "press", "args" => %{"key" => "ctrl-a", "release" => false}},
-               %{"cmd" => "press", "args" => %{"key" => "ctrl-shift-+", "release" => false}},
+               %{"cmd" => "press", "args" => %{"key" => "ctrl-+", "release" => false}},
                %{"cmd" => "press", "args" => %{"key" => "ctrl-=", "held" => true}},
                %{"cmd" => "press", "args" => %{"key" => "ctrl-a", "held" => true}}
+             ]
+
+      # Not one in another window, nor a named key (one down before the recording started
+      # comes up).
+      assert record([plus, Map.put(equals_up, :window, 2)]) == [
+               %{"cmd" => "press", "args" => %{"key" => "ctrl-+"}}
+             ]
+
+      right = key("right", nil, nil)
+      left_up = %{kind: :key_up, key: "left", modifiers: []}
+
+      assert record([right, left_up, up(right)]) == [
+               %{"cmd" => "press", "args" => %{"key" => "right"}}
              ]
     end
 
