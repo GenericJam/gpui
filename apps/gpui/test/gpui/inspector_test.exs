@@ -1128,6 +1128,21 @@ defmodule GPUI.InspectorTest do
 
       assert injected_kinds() == []
     end
+
+    test "a recorded held key replays held: down, as many auto-repeats, then up",
+         %{runtime: runtime} do
+      right = %{kind: :key, key: "right", text: nil, modifiers: [], focused: nil}
+      observed = [right | List.duplicate(Map.put(right, :held, true), 3)]
+
+      recording =
+        Enum.reduce(observed, Inspector.Recording.new(), &Inspector.Recording.add(&2, &1))
+
+      assert {:ok, flow} =
+               Inspector.Flow.parse(Inspector.Recording.flow(recording, "held"), "held")
+
+      assert %{passed: true} = Inspector.Flow.run(runtime, flow, health: false)
+      assert injected_kinds() == ~w(key_down key_repeat key_repeat key_repeat key_up)
+    end
   end
 
   describe "log" do

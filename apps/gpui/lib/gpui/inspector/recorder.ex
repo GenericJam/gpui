@@ -406,6 +406,7 @@ defmodule GPUI.Inspector.Recorder do
         Map.merge(base, %{
           key: input.key,
           text: input.text,
+          held: Map.get(input, :held, false),
           field_value: Map.get(input, :value),
           focused:
             focused &&

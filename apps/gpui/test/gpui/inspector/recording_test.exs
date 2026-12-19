@@ -238,6 +238,34 @@ defmodule GPUI.Inspector.RecordingTest do
                %{"cmd" => "press", "args" => %{"key" => "cmd-q"}}
              ]
     end
+
+    test "a key held down is one press with the count of its auto-repeats" do
+      held = fn key -> Map.put(key, :held, true) end
+      right = key("right", nil, nil)
+      space = key("space", " ", nil)
+      observed = [right] ++ List.duplicate(held.(right), 3) ++ [right]
+
+      assert record(observed) == [
+               %{"cmd" => "press", "args" => %{"key" => "right", "repeat" => 3}},
+               %{"cmd" => "press", "args" => %{"key" => "right"}}
+             ]
+
+      # Typed where no input has focus, the held key leaves the text typed before it.
+      assert record(keys("ab", nil) ++ [space, held.(space), held.(space)]) == [
+               %{"cmd" => "type", "args" => %{"text" => "ab"}},
+               %{"cmd" => "press", "args" => %{"key" => "space", "repeat" => 2}}
+             ]
+
+      # Into an input, the repeats are text the fill ends up with.
+      a = key("a", "a", @email)
+
+      assert record([a, held.(a), held.(a)]) == [
+               %{"cmd" => "fill", "args" => %{"target" => "email", "text" => "aaa"}}
+             ]
+
+      # Held since before the recording started: a press of its own.
+      assert record([held.(right)]) == [%{"cmd" => "press", "args" => %{"key" => "right"}}]
+    end
   end
 
   describe "scrolling" do

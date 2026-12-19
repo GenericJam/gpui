@@ -3,7 +3,8 @@ defmodule GPUI.Inspector.Recording do
   Turns what a person did in a window into flow steps (`GPUI.Inspector.Flow`), the way a
   test recorder does: presses and releases become `click`, `dblclick` or `drag`, typing
   into an input becomes one `fill` with the text it ended up showing, typing elsewhere one
-  `type`, other keys `press`, wheel turns over one area one `scroll`, choosing in a select
+  `type`, other keys `press` (a key held down one `press` with the `repeat` count of its
+  auto-repeats), wheel turns over one area one `scroll`, choosing in a select
   `select_option`, files dragged in `drop_files`, and a system file dialog's answer a
   `file_chooser` step queued before the action that opened it.
 
@@ -15,9 +16,9 @@ defmodule GPUI.Inspector.Recording do
       element under it (nil: none, the point is used), `position` the point from that
       element's top-left, `element` facts about it (`type`, `value`, `precise` when where
       it is pressed matters, as on a slider);
-    * `%{kind: :key, key:, text:, modifiers:, focused:}`: a keystroke and the text it
-      types; `focused` is `%{target:, editable:, value:}` for the element with keyboard
-      focus (nil: none);
+    * `%{kind: :key, key:, text:, modifiers:, focused:, held:}`: a keystroke and the text
+      it types; `focused` is `%{target:, editable:, value:}` for the element with keyboard
+      focus (nil: none); `held` (optional) is true for the auto-repeat of a key held down;
     * `%{kind: :scroll, target:, dx:, dy:}`: a wheel turn in points, positive `dy`
       scrolling down;
     * `%{kind: :file_enter, paths:}`, `%{kind: :file_drop, target:}`, `%{kind: :file_exit}`;
@@ -261,6 +262,19 @@ defmodule GPUI.Inspector.Recording do
 
   ## Keys
 
+  # The auto-repeat of a held key: one more `repeat` of the press that put it down, so the
+  # replay holds the key as long and a command that runs once per press runs once. Typed
+  # into an input, the repeats are text the `fill` takes; without its press (held before
+  # the recording started) it is a press of its own.
+  defp keystroke(state, %{held: true} = key) do
+    press = with_window(%{"key" => keystroke_name(key, state.primary)}, key)
+
+    case repeat_press(state, key, press) do
+      {:ok, state} -> state
+      :error -> keystroke(state, %{key | held: false})
+    end
+  end
+
   defp keystroke(state, key) do
     focused = key[:focused]
     editable? = focused != nil and focused.editable == true
@@ -288,6 +302,36 @@ defmodule GPUI.Inspector.Recording do
       do: put_in(state.pending.final, observation.field_value),
       else: state
   end
+
+  # The press written last went down with the key.
+  defp repeat_press(
+         %{pending: nil, steps: [%{"cmd" => "press", "args" => args} | earlier]} = state,
+         _key,
+         press
+       ) do
+    if Map.delete(args, "repeat") == press,
+      do:
+        {:ok,
+         %{state | steps: [step("press", Map.update(args, "repeat", 1, &(&1 + 1))) | earlier]}},
+      else: :error
+  end
+
+  # Typed where no input has focus: the last character typed went down with the key.
+  defp repeat_press(
+         %{pending: %{kind: :typing, editable: false, keys: [{:text, text} | typed]} = run} =
+           state,
+         key,
+         press
+       ) do
+    if typed(key) == text and run.window == key[:window] do
+      state = flush(%{state | pending: %{run | keys: typed}})
+      {:ok, push(state, step("press", Map.put(press, "repeat", 1)))}
+    else
+      :error
+    end
+  end
+
+  defp repeat_press(_state, _key, _press), do: :error
 
   # The text a keystroke types: printable, without a command modifier.
   defp typed(%{text: text, modifiers: modifiers}) when is_binary(text) and text != "" do

@@ -739,7 +739,8 @@ What becomes a step:
   Backspace, arrows and the primary shortcuts inside it included); typed text elsewhere:
   one `type`;
 - other keys: `press`, with the platform's command modifier written `primary`
-  (`primary-s`), so the flow replays on every platform;
+  (`primary-s`), so the flow replays on every platform; a key held down is one `press`
+  with the `repeat` count of its auto-repeats, so the replay holds it as long;
 - wheel turns over one scrollable area: one `scroll` with their sum;
 - the clicks or keys that chose another option in a select or combobox: one
   `select_option`;

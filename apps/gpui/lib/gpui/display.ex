@@ -160,10 +160,12 @@ defmodule GPUI.Display do
   observed since the last call, `:stop` returns it and stops. Each input is a map with
   `window_id`, `kind` (`"down"`, `"up"`, `"scroll"`, `"key"`, `"file_enter"`,
   `"file_drop"`, `"file_exit"`), window point `x`/`y`, `button`, `clicks`, `modifiers`
-  (`"ctrl"`, `"alt"`, `"shift"`, `"cmd"`, `"fn"`), `key` and the `text` it types, scroll
-  distance `dx`/`dy` (positive moves the content down), `paths`, the layout `frame`
-  the window showed and `value`, the text of the focused text field before the input
-  was handled (nil: none, or unknown). Simulated input (`inject_input/3`) is not observed.
+  (`"ctrl"`, `"alt"`, `"shift"`, `"cmd"`, `"fn"`), `key` and the `text` it types, `held`
+  (`true` for the key downs a key held down repeats, not the press that put it down),
+  scroll distance `dx`/`dy` (positive moves the content down), `paths`, the
+  layout `frame` the window showed and `value`, the text of the focused text field before
+  the input was handled (nil: none, or unknown). Simulated input (`inject_input/3`) is
+  not observed.
   """
   @callback observe_input(GenServer.server(), :start | :drain | :stop) ::
               {:ok, [map()]} | {:error, term()}

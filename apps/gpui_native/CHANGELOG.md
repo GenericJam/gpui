@@ -11,6 +11,8 @@
 - Under X11 with no window manager (Xvfb), a newly shown window gets the input focus
   as a window manager would give it, so it is active and its focus events fire without
   the inspector's `activate`. Headless windows are never shown and never get it. (#37)
+- Observed real input (the recorder's) marks a held key's auto-repeats `held`, so a
+  recorded hold replays as one held `press`, not a press per repeat. (#38)
 - A controlled `UI.input` (and select, combobox, slider, popover, dialog and dropdown
   menu) shows the value the view renders after handling an edit, also when the view
   answers with its previous value to refuse or normalise it. Renders drawn before the
