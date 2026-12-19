@@ -26,13 +26,15 @@ Changes from upstream:
   running it sends that request, as upstream. `map_window` with no window manager
   likewise gives a newly opened (shown) window the input focus, as a window manager
   gives it to a new window, so it is active and its focus events fire without an
-  `activate`; headless windows are never mapped and never get it. A window manager is
-  running (`window_manager_running`) when the root's `_NET_SUPPORTING_WM_CHECK` names a
-  window whose own `_NET_SUPPORTING_WM_CHECK` names itself (a live EWMH one; a crashed
-  one leaves a property naming a window that is gone), or else when another client owns
-  the root's SubstructureRedirect (any window manager, EWMH or not): selecting it fails
-  with Access, and a selection that succeeds is undone at once with the server grabbed
-  (`substructure_redirected`). Windows also select `KEYMAP_STATE` (see `client.rs`).
+  `activate` (`focus_opened_window`); a window opened with `WindowOptions::focus` false
+  (kept as `focus_on_open`) leaves the focus where it is, and headless windows are never
+  mapped and never get it. A window manager is running (`window_manager_running`) when
+  the root's `_NET_SUPPORTING_WM_CHECK` names a window whose own
+  `_NET_SUPPORTING_WM_CHECK` names itself (a live EWMH one; a crashed one leaves a
+  property naming a window that is gone), or else when some client has selected the
+  root's SubstructureRedirect (any window manager, EWMH or not; the root's
+  `all_event_masks`, which this client's selections never add it to). Both are tested
+  on an Xvfb of the test's own. Windows also select `KEYMAP_STATE` (see `client.rs`).
 - `src/linux/x11/client.rs`: key auto-repeat is reported as `KeyDownEvent::is_held`, as
   on macOS, Windows and Wayland (upstream always said `false` on X11). The client turns
   on XKB's detectable auto-repeat, so the server sends a held key's repeats as presses

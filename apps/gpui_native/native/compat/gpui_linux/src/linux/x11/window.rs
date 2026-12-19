@@ -102,7 +102,10 @@ fn query_render_extent(
 // GPUI-ELIXIR PATCH: whether a window manager is running. A live EWMH window manager
 // names a supporting window in the root's _NET_SUPPORTING_WM_CHECK that names itself in
 // its own; one that died leaves the property naming a window that is gone. Failing that,
-// a running window manager, EWMH or not (as twm), owns the root's SubstructureRedirect.
+// a running window manager, EWMH or not (as twm), has selected the root's
+// SubstructureRedirect, which one client at a time can, and this one never does: the
+// root's attributes list it among the events some client selected. When the root can't
+// be read, assume a window manager, as upstream does.
 fn window_manager_running(xcb: &XCBConnection, root: xproto::Window, atoms: &XcbAtoms) -> bool {
     let supporting_window = |window| {
         xcb.get_property(
@@ -118,43 +121,39 @@ fn window_manager_running(xcb: &XCBConnection, root: xproto::Window, atoms: &Xcb
         .and_then(|reply| reply.value32()?.next())
     };
     supporting_window(root).is_some_and(|check| supporting_window(check) == Some(check))
-        || substructure_redirected(xcb, root)
+        || get_reply(
+            || "X11 GetWindowAttributes for the root window failed.",
+            xcb.get_window_attributes(root),
+        )
+        .map_or(true, |attributes| {
+            attributes
+                .all_event_masks
+                .contains(xproto::EventMask::SUBSTRUCTURE_REDIRECT)
+        })
 }
 
-// GPUI-ELIXIR PATCH: whether another client owns the root's SubstructureRedirect, as a
-// window manager does: selecting it too fails with Access. A selection that succeeds is
-// undone at once, the server grabbed meanwhile, so no other client's map or configure
-// request is redirected to this one. When the root can't be read, assume a window
-// manager, as upstream does.
-fn substructure_redirected(xcb: &XCBConnection, root: xproto::Window) -> bool {
-    let Ok(attributes) = get_reply(
-        || "X11 GetWindowAttributes for the root window failed.",
-        xcb.get_window_attributes(root),
-    ) else {
-        return true;
-    };
-    let event_mask = |mask| xproto::ChangeWindowAttributesAux::new().event_mask(mask);
-    let selected = attributes.your_event_mask;
-
-    xcb.grab_server().log_err();
-    let redirected = check_reply(
-        || "X11 ChangeWindowAttributes selecting SubstructureRedirect failed.",
-        xcb.change_window_attributes(
-            root,
-            &event_mask(selected | xproto::EventMask::SUBSTRUCTURE_REDIRECT),
-        ),
-    )
-    .is_err();
-    if !redirected {
-        check_reply(
-            || "X11 ChangeWindowAttributes restoring the root's event mask failed.",
-            xcb.change_window_attributes(root, &event_mask(selected)),
+// GPUI-ELIXIR PATCH: with no window manager running (Xvfb in CI) a newly opened (just
+// mapped, so at once viewable) window that asked for the focus (`WindowParams::focus`)
+// gets it, as a window manager gives it to a new window, so it is active and its focus
+// events fire without an explicit `activate`; one opened without it leaves the focus
+// where it is. With a window manager, focus is its policy. `activate` doesn't depend on
+// it.
+fn focus_opened_window(
+    xcb: &XCBConnection,
+    root: xproto::Window,
+    atoms: &XcbAtoms,
+    x_window: xproto::Window,
+    focus: bool,
+) {
+    if focus && !window_manager_running(xcb, root, atoms) {
+        xcb.set_input_focus(
+            xproto::InputFocus::PARENT,
+            x_window,
+            xproto::Time::CURRENT_TIME,
         )
         .log_err();
+        xcb_flush(xcb);
     }
-    xcb.ungrab_server().log_err();
-    xcb_flush(xcb);
-    redirected
 }
 
 fn resize_edge_to_moveresize(edge: ResizeEdge) -> u32 {
@@ -336,6 +335,9 @@ pub struct X11WindowState {
     maximized_vertical: bool,
     maximized_horizontal: bool,
     hidden: bool,
+    // GPUI-ELIXIR PATCH: whether the window takes the input focus as it opens
+    // (`WindowParams::focus`; see `focus_opened_window`).
+    focus_on_open: bool,
     active: bool,
     hovered: bool,
     pub(crate) force_render_after_recovery: bool,
@@ -896,6 +898,7 @@ impl X11WindowState {
                 maximized_vertical: false,
                 maximized_horizontal: false,
                 hidden: false,
+                focus_on_open: params.focus,
                 appearance,
                 handle,
                 background_appearance: WindowBackgroundAppearance::Opaque,
@@ -1682,26 +1685,12 @@ impl PlatformWindow for X11Window {
             || "X11 MapWindow failed.",
             self.0.xcb.map_window(self.0.x_window),
         )?;
-        // GPUI-ELIXIR PATCH: with no window manager running (Xvfb in CI) a newly opened
-        // window gets the input focus, as a window manager gives it to a new window, so it
-        // is active and its focus events fire without an explicit `activate`. Mapped
-        // without a window manager redirecting it, the window is viewable at once. With
-        // one, focus is its policy.
-        let (root, atoms) = {
+        // GPUI-ELIXIR PATCH: see `focus_opened_window`.
+        let (root, atoms, focus) = {
             let state = self.0.state.borrow();
-            (state.x_root_window, state.atoms)
+            (state.x_root_window, state.atoms, state.focus_on_open)
         };
-        if !window_manager_running(&self.0.xcb, root, &atoms) {
-            self.0
-                .xcb
-                .set_input_focus(
-                    xproto::InputFocus::PARENT,
-                    self.0.x_window,
-                    xproto::Time::CURRENT_TIME,
-                )
-                .log_err();
-            xcb_flush(&self.0.xcb);
-        }
+        focus_opened_window(&self.0.xcb, root, &atoms, self.0.x_window, focus);
         Ok(())
     }
 
@@ -2136,5 +2125,170 @@ struct TrivialDeactivationHandler {
 impl accesskit::DeactivationHandler for TrivialDeactivationHandler {
     fn deactivate_accessibility(&mut self) {
         (self.callback)();
+    }
+}
+
+// GPUI-ELIXIR PATCH: `window_manager_running` and `focus_opened_window` on an X server of
+// the test's own (Xvfb, which must be installed).
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{
+        ffi::CString,
+        io::{BufRead, BufReader},
+        process::{Child, Command, Stdio},
+    };
+
+    // An Xvfb with no window manager, stopped when dropped.
+    struct Xvfb {
+        process: Child,
+        display: CString,
+    }
+
+    impl Xvfb {
+        fn start() -> Self {
+            let mut process = Command::new("Xvfb")
+                .args([
+                    "-displayfd",
+                    "1",
+                    "-nolisten",
+                    "tcp",
+                    "-screen",
+                    "0",
+                    "640x480x24",
+                ])
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()
+                .expect("Xvfb should start");
+            let mut display = String::new();
+            BufReader::new(process.stdout.take().expect("Xvfb's standard output"))
+                .read_line(&mut display)
+                .expect("Xvfb should print its display number");
+            let display = CString::new(format!(":{}", display.trim())).expect("a display name");
+            Self { process, display }
+        }
+
+        fn connect(&self) -> (XCBConnection, xproto::Window, XcbAtoms) {
+            let (xcb, screen) =
+                XCBConnection::connect(Some(&self.display)).expect("Xvfb should accept clients");
+            let root = xcb.setup().roots[screen].root;
+            let atoms = XcbAtoms::new(&xcb)
+                .expect("atoms requested")
+                .reply()
+                .expect("atoms interned");
+            (xcb, root, atoms)
+        }
+    }
+
+    impl Drop for Xvfb {
+        fn drop(&mut self) {
+            self.process.kill().ok();
+            self.process.wait().ok();
+        }
+    }
+
+    fn mapped_window(xcb: &XCBConnection, root: xproto::Window) -> xproto::Window {
+        let window = xcb.generate_id().expect("a window id");
+        xcb.create_window(
+            x11rb::COPY_DEPTH_FROM_PARENT,
+            window,
+            root,
+            0,
+            0,
+            100,
+            100,
+            0,
+            xproto::WindowClass::INPUT_OUTPUT,
+            x11rb::COPY_FROM_PARENT,
+            &xproto::CreateWindowAux::new(),
+        )
+        .expect("CreateWindow sent")
+        .check()
+        .expect("window created");
+        xcb.map_window(window)
+            .expect("MapWindow sent")
+            .check()
+            .expect("window mapped");
+        window
+    }
+
+    fn focused(xcb: &XCBConnection) -> xproto::Window {
+        xcb.get_input_focus()
+            .expect("GetInputFocus sent")
+            .reply()
+            .expect("the input focus")
+            .focus
+    }
+
+    #[test]
+    fn a_window_opened_without_focus_leaves_the_focus_where_it_is() {
+        let xvfb = Xvfb::start();
+        let (xcb, root, atoms) = xvfb.connect();
+
+        let first = mapped_window(&xcb, root);
+        focus_opened_window(&xcb, root, &atoms, first, true);
+        assert_eq!(focused(&xcb), first);
+
+        let background = mapped_window(&xcb, root);
+        focus_opened_window(&xcb, root, &atoms, background, false);
+        assert_eq!(focused(&xcb), first);
+
+        let second = mapped_window(&xcb, root);
+        focus_opened_window(&xcb, root, &atoms, second, true);
+        assert_eq!(focused(&xcb), second);
+    }
+
+    #[test]
+    fn a_window_manager_runs_when_it_redirects_the_root_or_its_supporting_window_lives() {
+        let xvfb = Xvfb::start();
+        let (xcb, root, atoms) = xvfb.connect();
+        let (window_manager, _, _) = xvfb.connect();
+        let select = |mask| {
+            window_manager
+                .change_window_attributes(
+                    root,
+                    &xproto::ChangeWindowAttributesAux::new().event_mask(mask),
+                )
+                .expect("ChangeWindowAttributes sent")
+                .check()
+                .expect("root's event mask selected");
+        };
+        let supporting_window = |of, window: xproto::Window| {
+            window_manager
+                .change_property32(
+                    xproto::PropMode::REPLACE,
+                    of,
+                    atoms._NET_SUPPORTING_WM_CHECK,
+                    xproto::AtomEnum::WINDOW,
+                    &[window],
+                )
+                .expect("ChangeProperty sent")
+                .check()
+                .expect("_NET_SUPPORTING_WM_CHECK set");
+        };
+
+        assert!(!window_manager_running(&xcb, root, &atoms));
+
+        // One without EWMH (as twm), and one that stopped.
+        select(xproto::EventMask::SUBSTRUCTURE_REDIRECT | xproto::EventMask::SUBSTRUCTURE_NOTIFY);
+        assert!(window_manager_running(&xcb, root, &atoms));
+        let window = mapped_window(&xcb, root);
+        focus_opened_window(&xcb, root, &atoms, window, true);
+        assert_ne!(focused(&xcb), window);
+        select(xproto::EventMask::NO_EVENT);
+        assert!(!window_manager_running(&xcb, root, &atoms));
+
+        // An EWMH one, alive, then dead, its supporting window gone.
+        let check = mapped_window(&window_manager, root);
+        supporting_window(check, check);
+        supporting_window(root, check);
+        assert!(window_manager_running(&xcb, root, &atoms));
+        window_manager
+            .destroy_window(check)
+            .expect("DestroyWindow sent")
+            .check()
+            .expect("supporting window destroyed");
+        assert!(!window_manager_running(&xcb, root, &atoms));
     }
 }
