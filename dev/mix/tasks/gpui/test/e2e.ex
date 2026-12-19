@@ -35,6 +35,7 @@ defmodule Mix.Tasks.Gpui.Test.E2e do
        apps/gpui_native/test/e2e/gpui/native/display_controls_test.exs
        apps/gpui_native/test/e2e/gpui/native/environment_test.exs
        apps/gpui_native/test/e2e/gpui/native/file_drop_test.exs
+       apps/gpui_native/test/e2e/gpui/native/flow_exunit_test.exs
        apps/gpui_native/test/e2e/gpui/native/form_controls_test.exs
        apps/gpui_native/test/e2e/gpui/native/halt_test.exs
        apps/gpui_native/test/e2e/gpui/native/headless_test.exs
