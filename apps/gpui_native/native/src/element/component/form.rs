@@ -269,6 +269,7 @@ pub(crate) fn render_input_component(
                 placeholder: node.placeholder.clone().unwrap_or_default(),
                 masked: node.masked,
                 loading: false,
+                composing: false,
                 _subscription: subscription,
             },
         );
@@ -278,14 +279,21 @@ pub(crate) fn render_input_component(
         .components
         .input_mut(&node.id)
         .expect("component input should exist");
-    let apply_value = input
+    // `told`: the rendered value is the one the view was last told of. While text is
+    // being composed it is older than the field's (marked text isn't reported, as a
+    // browser fires no change for it), and the composition stays.
+    let (apply_value, told) = input
         .binding
         .lock()
         .map(|mut binding| {
             binding.event = node.change.clone();
-            binding.reconcile(&node.value, context.acknowledged_events)
+            let told = binding.reported() == &node.value;
+            (
+                binding.reconcile(&node.value, context.acknowledged_events),
+                told,
+            )
         })
-        .unwrap_or(true);
+        .unwrap_or((true, false));
     if let Ok(mut submit_event) = input.submit_event.lock() {
         *submit_event = node.submit.clone();
     }
@@ -304,7 +312,12 @@ pub(crate) fn render_input_component(
         fields.insert((context.window_id, node.id.clone()), value_key);
     }
     let current_value = input.state.read(context.cx).value();
-    if remade || created {
+    let composing = input.state.update(context.cx, |state, cx| {
+        gpui::EntityInputHandler::marked_text_range(state, context.window, cx).is_some()
+    });
+    // Marked text changes no value the view hears of: what the field shows while (and
+    // right after) composing is noted here.
+    if remade || created || composing || input.composing {
         publish_input_value(
             &context.runtime,
             context.window_id,
@@ -312,7 +325,8 @@ pub(crate) fn render_input_component(
             &current_value,
         );
     }
-    if apply_value && current_value.as_ref() != node.value {
+    input.composing = composing;
+    if apply_value && !(composing && told) && current_value.as_ref() != node.value {
         // While typing, only what the view changed is replaced: the caret and the undo
         // history stay. Otherwise the value is set anew, scrolled to its start.
         let focused = input
@@ -946,6 +960,33 @@ mod tests {
                 super::replace_input_value(state, "AB", window, cx);
                 assert_eq!(state.value().as_ref(), "AB");
                 assert_eq!(state.selected_range(), 2..2);
+            })
+        });
+    }
+
+    // `UI.input` and `text_surface` both edit through `InputState`.
+    #[gpui::test]
+    fn a_composition_selects_within_its_marked_text(cx: &mut gpui::TestAppContext) {
+        use gpui::EntityInputHandler;
+        use gpui_component::input::InputState;
+
+        cx.update(gpui_component::init);
+        let (state, cx) = cx.add_window_view(InputState::new);
+        cx.update(|window, cx| {
+            state.update(cx, |state, cx| {
+                state.set_value("ab", window, cx);
+                state.set_selected_range(2..2, cx);
+                // The caret at the end of "に" (one UTF-16 unit, three bytes).
+                state.replace_and_mark_text_in_range(None, "に", Some(1..1), window, cx);
+                assert_eq!(state.selected_range(), 5..5);
+                // Updated, "にほ" of "にほん" selected (as a clause being converted).
+                state.replace_and_mark_text_in_range(None, "にほん", Some(0..2), window, cx);
+                assert_eq!(state.value().as_ref(), "abにほん");
+                assert_eq!(state.selected_range(), 2..8);
+                // UTF-16 offsets past a surrogate pair.
+                state.replace_and_mark_text_in_range(None, "😀か", Some(2..3), window, cx);
+                assert_eq!(state.selected_range(), 6..9);
+                assert_eq!(state.marked_text_range(window, cx), Some(2..5));
             })
         });
     }

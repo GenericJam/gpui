@@ -1,7 +1,8 @@
 //! Real platform input, observed for `GPUI.Inspector.record_start`: what a person does in
-//! a window (presses, releases, scrolls, keystrokes, files dragged in), as gpui's input
-//! observer (`gpui::observe_platform_input`, a vendored-gpui patch) sees it before the
-//! window dispatches it. Simulated input (`GPUI.Inspector` actions) never reaches it.
+//! a window (presses, releases, scrolls, keystrokes, files dragged in, text an input
+//! method composes), as gpui's input observers (`gpui::observe_platform_input` and
+//! `gpui::observe_platform_ime`, vendored-gpui patches) see it before the window handles
+//! it. Simulated input (`GPUI.Inspector` actions) never reaches them.
 //!
 //! Nothing is kept until a runtime starts observing (`observe_input` "start"); while it
 //! does, its windows' input is queued until the next "drain" (at most `QUEUE_LIMIT`
@@ -17,8 +18,8 @@ const QUEUE_LIMIT: usize = 10_000;
 #[derive(Clone, Debug, PartialEq, NifMap)]
 pub(crate) struct ObservedInput {
     pub(crate) window_id: u64,
-    /// `down`, `up`, `scroll`, `pinch`, `key`, `key_up`, `file_enter`, `file_drop` or
-    /// `file_exit`.
+    /// `down`, `up`, `scroll`, `pinch`, `key`, `key_up`, `file_enter`, `file_drop`,
+    /// `file_exit` or `compose` (an input method's edit of the focused text input).
     pub(crate) kind: String,
     pub(crate) x: f64,
     pub(crate) y: f64,
@@ -28,9 +29,11 @@ pub(crate) struct ObservedInput {
     pub(crate) clicks: u64,
     /// Held modifiers: `ctrl`, `alt`, `shift`, `cmd`, `fn`.
     pub(crate) modifiers: Vec<String>,
-    /// A keystroke's (or a released key's) key (`a`, `enter`, `tab`, `left`, ...).
+    /// A keystroke's (or a released key's) key (`a`, `enter`, `tab`, `left`, ...); a
+    /// composition edit's: `mark` (text shown marked; empty cancels), `commit` (text in
+    /// its place) or `keep` (the marked text kept as it is).
     pub(crate) key: String,
-    /// The text the keystroke types, if any.
+    /// The text the keystroke types, if any; the text composed or committed.
     pub(crate) text: Option<String>,
     /// A keystroke that is the auto-repeat of a key held down (`KeyDownEvent::is_held`).
     pub(crate) held: bool,
@@ -50,6 +53,9 @@ pub(crate) struct ObservedInput {
 pub(crate) struct Recorder {
     on: AtomicBool,
     queue: Mutex<std::collections::VecDeque<ObservedInput>>,
+    /// The window and text of the newest input observed, when it was a key down that
+    /// typed text (kept across drains).
+    typed: Mutex<Option<(u64, String)>>,
 }
 
 /// How many runtimes observe: none, and input costs one atomic load.
@@ -67,6 +73,7 @@ impl Recorder {
         Self {
             on: AtomicBool::new(false),
             queue: Mutex::new(std::collections::VecDeque::new()),
+            typed: Mutex::new(None),
         }
     }
 
@@ -86,6 +93,23 @@ impl Recorder {
     }
 
     fn push(&self, input: ObservedInput) {
+        // X11 and Wayland compose a dead key's character into the key down that ends it,
+        // then put the key's text in place of the marked accent: that commit is the key's
+        // own typing, observed already. Replayed too, a multi-line run would type it twice.
+        let typed = (input.kind == "key")
+            .then(|| input.text.clone().map(|text| (input.window_id, text)))
+            .flatten();
+        if let Ok(mut last) = self.typed.lock() {
+            let same_typing = input.kind == "compose"
+                && input.key == "commit"
+                && last.as_ref().is_some_and(|(window_id, text)| {
+                    *window_id == input.window_id && input.text.as_ref() == Some(text)
+                });
+            *last = typed;
+            if same_typing {
+                return;
+            }
+        }
         if let Ok(mut queue) = self.queue.lock() {
             if queue.len() >= QUEUE_LIMIT {
                 queue.pop_front();
@@ -111,6 +135,7 @@ impl Drop for Recorder {
 /// Starts showing real platform input to `observe` (once per process).
 pub(crate) fn install() {
     gpui::observe_platform_input(observe);
+    gpui::observe_platform_ime(observe_ime);
 }
 
 /// Notes which runtime and window id platform window `id` is.
@@ -136,6 +161,21 @@ pub(crate) fn forget(id: gpui::WindowId) {
 }
 
 fn observe(event: &gpui::PlatformInput, window: &gpui::Window) {
+    record(window, |origin, line_height| {
+        observed(event, origin, line_height)
+    });
+}
+
+fn observe_ime(edit: gpui::PlatformImeEdit<'_>, window: &gpui::Window) {
+    record(window, |_origin, _line_height| Some(composed(edit)));
+}
+
+/// Queues what `observation` makes of an event in `window` (given where its content
+/// starts and its line height) for the runtime recording it, if any.
+fn record(
+    window: &gpui::Window,
+    observation: impl FnOnce(gpui::Point<gpui::Pixels>, gpui::Pixels) -> Option<ObservedInput>,
+) {
     if OBSERVING.load(Ordering::Acquire) == 0 {
         return;
     }
@@ -153,11 +193,25 @@ fn observe(event: &gpui::PlatformInput, window: &gpui::Window) {
         return;
     }
     let origin = crate::window::content_bounds(window).origin;
-    if let Some(mut input) = observed(event, origin, window.line_height()) {
+    if let Some(mut input) = observation(origin, window.line_height()) {
         input.window_id = window_id;
         input.frame = runtime.inspector.frame(window_id);
         input.value = focused_text(&runtime, window_id, window);
         runtime.recorder.push(input);
+    }
+}
+
+/// An input method's edit of the focused text input.
+pub(crate) fn composed(edit: gpui::PlatformImeEdit<'_>) -> ObservedInput {
+    let (phase, text) = match edit {
+        gpui::PlatformImeEdit::Mark(text) => ("mark", Some(text.to_string())),
+        gpui::PlatformImeEdit::Commit(text) => ("commit", Some(text.to_string())),
+        gpui::PlatformImeEdit::Unmark => ("keep", None),
+    };
+    ObservedInput {
+        key: phase.to_string(),
+        text,
+        ..input("compose", gpui::Point::default())
     }
 }
 
@@ -355,6 +409,96 @@ mod tests {
         assert_eq!(observed.button, "right");
         assert_eq!(observed.clicks, 2);
         assert_eq!(observed.modifiers, vec!["shift", "cmd"]);
+    }
+
+    // What X11 (xkb compose) and Wayland deliver for ´ then e: the dead key's key down
+    // (no text), the accent marked, the key down typing é, then é put in place of the
+    // accent through the input handler.
+    #[test]
+    fn a_dead_key_sequence_records_its_typing_once() {
+        let key = |key: &str, text: Option<&str>| {
+            let event = gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
+                keystroke: gpui::Keystroke {
+                    modifiers: gpui::Modifiers::default(),
+                    key: key.into(),
+                    key_char: text.map(Into::into),
+                },
+                is_held: false,
+                prefer_character_input: false,
+            });
+            ObservedInput {
+                window_id: 1,
+                ..observed(&event, origin(), px(20.0)).unwrap()
+            }
+        };
+        let ime = |edit| ObservedInput {
+            window_id: 1,
+            ..composed(edit)
+        };
+        let recorder = Recorder::new();
+        recorder.push(key("dead_acute", None));
+        recorder.push(ime(gpui::PlatformImeEdit::Mark("´")));
+        recorder.push(key("eacute", Some("é")));
+        // Drained between the key and its commit: still the key's.
+        let first = recorder.drain();
+        recorder.push(ime(gpui::PlatformImeEdit::Commit("é")));
+        // An input method's own commit (a candidate chosen) is kept.
+        recorder.push(ime(gpui::PlatformImeEdit::Mark("にほん")));
+        recorder.push(ime(gpui::PlatformImeEdit::Commit("日本")));
+        // As is one after a key down in another window.
+        recorder.push(key("x", Some("x")));
+        recorder.push(ObservedInput {
+            window_id: 2,
+            ..ime(gpui::PlatformImeEdit::Commit("x"))
+        });
+
+        let steps = |inputs: Vec<ObservedInput>| -> Vec<(String, String, Option<String>)> {
+            inputs
+                .into_iter()
+                .map(|input| (input.kind, input.key, input.text))
+                .collect()
+        };
+        let step = |kind: &str, key: &str, text: Option<&str>| {
+            (kind.to_string(), key.to_string(), text.map(String::from))
+        };
+        assert_eq!(
+            steps(first),
+            [
+                step("key", "dead_acute", None),
+                step("compose", "mark", Some("´")),
+                step("key", "eacute", Some("é")),
+            ]
+        );
+        assert_eq!(
+            steps(recorder.drain()),
+            [
+                step("compose", "mark", Some("にほん")),
+                step("compose", "commit", Some("日本")),
+                step("key", "x", Some("x")),
+                step("compose", "commit", Some("x")),
+            ]
+        );
+    }
+
+    #[test]
+    fn input_method_edits_are_compositions_with_their_phase_and_text() {
+        let phase_and_text = |edit| {
+            let observed = composed(edit);
+            assert_eq!(observed.kind, "compose");
+            (observed.key, observed.text)
+        };
+        assert_eq!(
+            phase_and_text(gpui::PlatformImeEdit::Mark("にほん")),
+            ("mark".to_string(), Some("にほん".to_string()))
+        );
+        assert_eq!(
+            phase_and_text(gpui::PlatformImeEdit::Commit("日本")),
+            ("commit".to_string(), Some("日本".to_string()))
+        );
+        assert_eq!(
+            phase_and_text(gpui::PlatformImeEdit::Unmark),
+            ("keep".to_string(), None)
+        );
     }
 
     #[test]

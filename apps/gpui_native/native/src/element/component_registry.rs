@@ -289,6 +289,8 @@ pub(crate) struct ComponentInput {
     pub(crate) placeholder: String,
     pub(crate) masked: bool,
     pub(crate) loading: bool,
+    /// Text was being composed (marked) when the input was last rendered.
+    pub(crate) composing: bool,
     pub(crate) _subscription: gpui::Subscription,
 }
 

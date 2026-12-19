@@ -192,6 +192,8 @@ defmodule GPUI.Inspector.Recorder do
   defp ends_typing?(_recording, %{kind: :key, text: text}) when is_binary(text),
     do: String.match?(text, ~r/\p{C}/u)
 
+  defp ends_typing?(_recording, %{kind: :compose}), do: false
+
   defp ends_typing?(_recording, _observation), do: true
 
   defp take_answers(state) do
@@ -405,7 +407,7 @@ defmodule GPUI.Inspector.Recorder do
               }
         })
 
-      "key" ->
+      kind when kind in ["key", "compose"] ->
         focused = model && focused_element(model)
 
         Map.merge(base, %{

@@ -337,6 +337,13 @@ pub(crate) fn render(
     );
 
     let focus_handle = surface.state_focus_handle(context.cx);
+    // Registered under its id, so the inspector can focus it and report whether it is.
+    if let Ok(mut handles) = context.runtime.focus_handles.lock() {
+        handles.insert(
+            (context.window_id, surface_id.clone()),
+            focus_handle.clone(),
+        );
+    }
     if node.focus.is_some() || node.blur.is_some() {
         let key = (context.window_id, surface_id.clone());
         if let Ok(mut bindings) = context.runtime.focus_bindings.lock() {
@@ -403,8 +410,13 @@ pub(crate) fn render(
         }
     }
 
+    // While text is being composed the surface's text has the marked text the buffer
+    // hasn't: its selection is reported once the composition ends (a commit's change).
+    let composing = surface.state.update(context.cx, |state, cx| {
+        gpui::EntityInputHandler::marked_text_range(state, context.window, cx).is_some()
+    });
     let current_range = surface.state.read(context.cx).selected_range();
-    if current_range != surface.selected_range {
+    if !composing && current_range != surface.selected_range {
         if let Ok(selection) = byte_range_to_selection(&surface.text, current_range.clone()) {
             if let Ok(revision) = node
                 .buffer

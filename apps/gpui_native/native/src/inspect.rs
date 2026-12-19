@@ -501,9 +501,9 @@ impl Inspector {
     }
 }
 
-/// What a control component (button, input, checkbox, select, combobox, switch) records:
-/// its id, kind and label. Components draw their own elements, so their parent records
-/// their bounds (`children_recorder`). None for other nodes.
+/// What a control component (button, input, checkbox, select, combobox, switch) or a text
+/// surface records: its id, kind and label. Components draw their own elements, so their
+/// parent records their bounds (`children_recorder`). None for other nodes.
 #[cfg(feature = "components")]
 pub(crate) fn component_meta(
     node: &ElementNode,
@@ -518,6 +518,7 @@ pub(crate) fn component_meta(
         ),
         _ => None,
     };
+    let no_label = String::new();
     let (tag, id, label, features): (&str, &String, &String, &[&str]) = match node {
         ElementNode::ButtonComponent(n) => ("ui_button", &n.id, &n.label, &["click", "focus"]),
         ElementNode::InputComponent(n) => ("ui_input", &n.id, &n.label, &["focus"]),
@@ -525,6 +526,8 @@ pub(crate) fn component_meta(
         ElementNode::SelectComponent(n) => ("ui_select", &n.id, &n.label, &["click", "focus"]),
         ElementNode::ComboboxComponent(n) => ("ui_combobox", &n.id, &n.label, &["click", "focus"]),
         ElementNode::SwitchComponent(n) => ("ui_switch", &n.id, &n.label, &["click"]),
+        // Targetable (`compose`, `focus`) and reporting its focus; its text is its buffer's.
+        ElementNode::TextSurface(n) => ("text_surface", &n.id, &no_label, &[]),
         _ => return None,
     };
     Some(InspectMeta {
@@ -900,11 +903,14 @@ pub(crate) struct InjectedInput {
     pub(crate) button: String,
     pub(crate) modifiers: Vec<String>,
     /// A keystroke (`key`), the text to type (`text`), the id to focus (`focus`), the lazy
-    /// collection to scroll (`reveal`) or a pinch's phase (`pinch`: `start`, `move`, `end`
-    /// or `cancel`).
+    /// collection to scroll (`reveal`), a pinch's phase (`pinch`: `start`, `move`, `end`
+    /// or `cancel`) or the text an input method composes or commits (`compose_mark`,
+    /// `compose_commit`).
     pub(crate) key: String,
     /// A wheel turn in points; a pinch step's magnification in `delta_x` (0.1 enlarges
-    /// by a tenth, -0.1 shrinks by a tenth), as the platform reports a trackpad pinch.
+    /// by a tenth, -0.1 shrinks by a tenth), as the platform reports a trackpad pinch;
+    /// the selection within composed text (`compose_mark`), its start in `delta_x` and
+    /// end in `delta_y`, in UTF-16 code units as input methods count.
     pub(crate) delta_x: f64,
     pub(crate) delta_y: f64,
     /// A press or release's click count: 2 is the second click of a double click. For
@@ -918,7 +924,8 @@ pub(crate) struct InjectedInput {
 /// would (key bindings first, then the focused text input, as typing does), a key going
 /// down without its release (`is_held`: an auto-repeat of a key held down), or what the
 /// window system does to a window: resize it (content size in points), bring it to the
-/// front, move keyboard focus to the element registered under an id, or clear focus.
+/// front, move keyboard focus to the element registered under an id, or clear focus; or
+/// an input method's edit of the focused text input (`Composition`).
 pub(crate) enum InjectedAction {
     Platform(gpui::PlatformInput),
     Keystroke(gpui::Keystroke),
@@ -935,6 +942,65 @@ pub(crate) enum InjectedAction {
         collection: String,
         position: usize,
     },
+    Compose(Composition),
+}
+
+/// What a platform's input method (IME) does to the focused text input while a person
+/// composes text (Japanese, Chinese or Korean input, an accent's dead key), through the
+/// input handler it edits (`Window::with_input_handler`, a vendored-gpui patch): marked
+/// text, its commit, or cancelling it.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Composition {
+    /// Shows `text` marked (being composed) in place of the marked text, or of the
+    /// selection when nothing is marked, with `selected` (UTF-16 offsets in `text`)
+    /// selected in it: `replace_and_mark_text_in_range`.
+    Mark {
+        text: String,
+        selected: std::ops::Range<usize>,
+    },
+    /// Puts `text` in place of the marked text (or of the selection when nothing is
+    /// marked), ending the composition: `replace_text_in_range`.
+    Commit(String),
+    /// Commits the marked text as it is.
+    Keep,
+    /// Removes the marked text and ends the composition, as an input method cancelling
+    /// it does (marks nothing, then unmarks).
+    Cancel,
+}
+
+impl Composition {
+    /// Makes the edit in the focused text input's `handler`.
+    pub(crate) fn apply(
+        self,
+        handler: &mut dyn gpui::InputHandler,
+        window: &mut gpui::Window,
+        cx: &mut gpui::App,
+    ) -> Result<(), String> {
+        const NOTHING_MARKED: &str = "nothing_composed: the focused input has no marked text";
+        match self {
+            Composition::Mark { text, selected } => {
+                handler.replace_and_mark_text_in_range(None, &text, Some(selected), window, cx)
+            }
+            Composition::Commit(text) => handler.replace_text_in_range(None, &text, window, cx),
+            Composition::Keep => {
+                let marked = handler
+                    .marked_text_range(window, cx)
+                    .ok_or(NOTHING_MARKED)?;
+                let text = handler
+                    .text_for_range(marked, &mut None, window, cx)
+                    .unwrap_or_default();
+                handler.replace_text_in_range(None, &text, window, cx);
+            }
+            Composition::Cancel => {
+                handler
+                    .marked_text_range(window, cx)
+                    .ok_or(NOTHING_MARKED)?;
+                handler.replace_and_mark_text_in_range(None, "", None, window, cx);
+                handler.unmark_text(window, cx);
+            }
+        }
+        Ok(())
+    }
 }
 
 fn mouse_button(name: &str) -> Option<gpui::MouseButton> {
@@ -1078,6 +1144,24 @@ pub(crate) fn platform_inputs(input: &InjectedInput) -> Result<Vec<InjectedActio
         "file_exit" => Ok(vec![Platform(gpui::PlatformInput::FileDrop(
             gpui::FileDropEvent::Exited,
         ))]),
+        "compose_mark" => {
+            let length = input.key.encode_utf16().count();
+            let (start, end) = (input.delta_x, input.delta_y);
+            if !(0.0 <= start && start <= end && end <= length as f64) {
+                return Err(format!(
+                    "a composition's selection {start}..{end} is outside its text (0..{length})"
+                ));
+            }
+            Ok(vec![InjectedAction::Compose(Composition::Mark {
+                text: input.key.clone(),
+                selected: start as usize..end as usize,
+            })])
+        }
+        "compose_commit" => Ok(vec![InjectedAction::Compose(Composition::Commit(
+            input.key.clone(),
+        ))]),
+        "compose_keep" => Ok(vec![InjectedAction::Compose(Composition::Keep)]),
+        "compose_cancel" => Ok(vec![InjectedAction::Compose(Composition::Cancel)]),
         other => Err(format!("unknown_input_kind: {other}")),
     }
 }
@@ -1748,6 +1832,39 @@ mod tests {
             assert_eq!(pinch.phase, expected);
         }
         assert!(platform_inputs(&input("pinch", "", "twist", &[])).is_err());
+    }
+
+    #[test]
+    fn compose_steps_are_input_method_edits_with_utf16_selections() {
+        let composition = |input: &InjectedInput| match &platform_inputs(input).unwrap()[..] {
+            [InjectedAction::Compose(composition)] => composition.clone(),
+            _ => panic!("a compose step is one input method edit"),
+        };
+        let mut mark = input("compose_mark", "", "にほん", &[]);
+        (mark.delta_x, mark.delta_y) = (1.0, 3.0);
+        assert_eq!(
+            composition(&mark),
+            Composition::Mark {
+                text: "にほん".into(),
+                selected: 1..3
+            }
+        );
+        // Within the composed text, in UTF-16 code units (😀 is two).
+        let mut emoji = input("compose_mark", "", "😀", &[]);
+        (emoji.delta_x, emoji.delta_y) = (2.0, 2.0);
+        assert!(platform_inputs(&emoji).is_ok());
+        emoji.delta_y = 3.0;
+        assert!(platform_inputs(&emoji).is_err());
+        (emoji.delta_x, emoji.delta_y) = (2.0, 1.0);
+        assert!(platform_inputs(&emoji).is_err());
+
+        for (kind, expected) in [
+            ("compose_commit", Composition::Commit("日本".into())),
+            ("compose_keep", Composition::Keep),
+            ("compose_cancel", Composition::Cancel),
+        ] {
+            assert_eq!(composition(&input(kind, "", "日本", &[])), expected);
+        }
     }
 
     #[test]

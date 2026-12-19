@@ -30,6 +30,7 @@ defmodule Mix.Tasks.Gpui.Test.E2e do
        apps/gpui_native/test/e2e/gpui/native/clock_test.exs
        apps/gpui_native/test/e2e/gpui/native/code_viewer_test.exs
        apps/gpui_native/test/e2e/gpui/native/components_test.exs
+       apps/gpui_native/test/e2e/gpui/native/compose_test.exs
        apps/gpui_native/test/e2e/gpui/native/data_table_test.exs
        apps/gpui_native/test/e2e/gpui/native/deep_tree_test.exs
        apps/gpui_native/test/e2e/gpui/native/display_controls_test.exs

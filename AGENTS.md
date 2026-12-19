@@ -109,6 +109,12 @@ mix ci
   the OS would deliver (enter with the paths, moves, drop; `cancel: true` leaves
   instead). The paths must exist. Its `outcome` names the drop target that took them,
   or why none did.
+- Test text an input method composes (Japanese, Chinese or Korean input, accents typed
+  with dead keys) with `compose`, not a system IME: `compose {"target": ..., "text":
+  "にほん"}` shows it marked, `"commit": true` (with the candidate's `text`, or without
+  to keep the marked text) ends it, `"cancel": true` removes it, `"dead_keys": true`
+  types `"´e"` as é. Marked text is in the field's `value`; `phx-change` comes only with
+  the commit, as in a browser.
 - Zoom and pan a `UI.pan_zoom` (a scanned page, an image) as a trackpad does: `pinch
   {"target": ..., "factor": 2}` (aim at `[x, y]` to zoom around it), `scroll` to pan,
   `scroll` with `"modifiers": ["primary"]` for Ctrl/Cmd + wheel, `dblclick` to toggle

@@ -1436,6 +1436,35 @@ impl From<TileId> for etagere::AllocId {
     }
 }
 
+// GPUI-ELIXIR PATCH: IME composition, observed (`observe_platform_ime`) and simulated
+// (`Window::with_input_handler`).
+/// An edit a platform's input method (IME) makes in the focused text input, as
+/// `observe_platform_ime` shows it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlatformImeEdit<'a> {
+    /// Text being composed, shown marked in place of the marked text (or the selection
+    /// when nothing is marked); empty, it removes the marked text, cancelling.
+    Mark(&'a str),
+    /// Text replacing the marked text, ending the composition.
+    Commit(&'a str),
+    /// The marked text kept as it is, ending the composition.
+    Unmark,
+}
+
+// GPUI-ELIXIR PATCH: an observer of a platform's IME edits (see `observe_platform_ime`).
+static PLATFORM_IME_OBSERVER: std::sync::OnceLock<fn(PlatformImeEdit<'_>, &Window)> =
+    std::sync::OnceLock::new();
+
+// GPUI-ELIXIR PATCH
+/// Shows `observer` every composition edit a platform's input method makes in a window's
+/// focused text input (marked text, its commit, cancelling it), before the input handles
+/// it. Text typed without a composition is `observe_platform_input`'s key down instead.
+/// Edits made through `Window::with_input_handler` (simulated input) don't reach it.
+/// Only the first observer set is kept.
+pub fn observe_platform_ime(observer: fn(PlatformImeEdit<'_>, &Window)) {
+    let _ = PLATFORM_IME_OBSERVER.set(observer);
+}
+
 #[expect(missing_docs)]
 pub struct PlatformInputHandler {
     cx: AsyncWindowContext,
@@ -1494,6 +1523,12 @@ impl PlatformInputHandler {
     pub fn replace_text_in_range(&mut self, replacement_range: Option<Range<usize>>, text: &str) {
         self.cx
             .update(|window, cx| {
+                // GPUI-ELIXIR PATCH: a commit ends a composition (see `observe_platform_ime`).
+                if let Some(observe) = PLATFORM_IME_OBSERVER.get()
+                    && self.handler.marked_text_range(window, cx).is_some()
+                {
+                    observe(PlatformImeEdit::Commit(text), window);
+                }
                 self.handler
                     .replace_text_in_range(replacement_range, text, window, cx);
             })
@@ -1508,6 +1543,10 @@ impl PlatformInputHandler {
     ) {
         self.cx
             .update(|window, cx| {
+                // GPUI-ELIXIR PATCH: see `observe_platform_ime`.
+                if let Some(observe) = PLATFORM_IME_OBSERVER.get() {
+                    observe(PlatformImeEdit::Mark(new_text), window);
+                }
                 self.handler.replace_and_mark_text_in_range(
                     range_utf16,
                     new_text,
@@ -1522,7 +1561,15 @@ impl PlatformInputHandler {
     #[cfg_attr(target_os = "windows", allow(dead_code))]
     pub fn unmark_text(&mut self) {
         self.cx
-            .update(|window, cx| self.handler.unmark_text(window, cx))
+            .update(|window, cx| {
+                // GPUI-ELIXIR PATCH: see `observe_platform_ime`.
+                if let Some(observe) = PLATFORM_IME_OBSERVER.get()
+                    && self.handler.marked_text_range(window, cx).is_some()
+                {
+                    observe(PlatformImeEdit::Unmark, window);
+                }
+                self.handler.unmark_text(window, cx)
+            })
             .ok();
     }
 
@@ -1546,6 +1593,11 @@ impl PlatformInputHandler {
 
     pub fn dispatch_input(&mut self, input: &str, window: &mut Window, cx: &mut App) {
         self.handler.replace_text_in_range(None, input, window, cx);
+    }
+
+    // GPUI-ELIXIR PATCH: see `Window::with_input_handler`.
+    pub(crate) fn handler_mut(&mut self) -> &mut dyn InputHandler {
+        self.handler.as_mut()
     }
 
     pub fn compute_ime_candidate_bounds(
