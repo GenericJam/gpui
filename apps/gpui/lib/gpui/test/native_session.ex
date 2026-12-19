@@ -19,6 +19,7 @@ defmodule GPUI.Test.NativeSession do
   @max_scroll_delta 100_000
   @max_advance_ms 86_400_000
   @max_key_bytes 256
+  @max_key_repeats 1_000
 
   @semantic_keys ~w(arrow_left arrow_right arrow_up arrow_down space enter escape tab)a
 
@@ -41,8 +42,8 @@ defmodule GPUI.Test.NativeSession do
   @spec focus(UI.t(), String.t()) :: UI.t()
   def focus(%UI{} = ui, target), do: call(ui, {:focus, target!(target)})
 
-  @spec press(UI.t(), atom() | String.t()) :: UI.t()
-  def press(%UI{} = ui, key), do: call(ui, {:press, key!(key)})
+  @spec press(UI.t(), atom() | String.t(), keyword()) :: UI.t()
+  def press(%UI{} = ui, key, opts \\ []), do: call(ui, {:press, key!(key), repeats!(opts)})
 
   @spec click(UI.t(), String.t() | {number(), number()}) :: UI.t()
   def click(%UI{} = ui, {x, y}), do: call(ui, {:click, point!({x, y})})
@@ -112,8 +113,8 @@ defmodule GPUI.Test.NativeSession do
   def handle_call({:focus, ref, target}, _from, %{ref: ref} = state),
     do: reply(state, :focus, target, NativeTest.focus(state.session, target))
 
-  def handle_call({:press, ref, key}, _from, %{ref: ref} = state),
-    do: reply(state, :press, key, NativeTest.press(state.session, keystroke(key)))
+  def handle_call({:press, ref, key, repeats}, _from, %{ref: ref} = state),
+    do: reply(state, :press, key, NativeTest.press(state.session, keystroke(key), repeats))
 
   def handle_call({:click, ref, {x, y}}, _from, %{ref: ref} = state)
       when is_number(x) and is_number(y),
@@ -345,6 +346,18 @@ defmodule GPUI.Test.NativeSession do
         ArgumentError,
         "expected a documented semantic key or raw key string, got: #{inspect(key)}"
       )
+
+  defp repeats!(opts) do
+    case Keyword.validate(opts, repeat: 0) do
+      {:ok, [repeat: repeats]} when is_integer(repeats) and repeats in 0..@max_key_repeats ->
+        repeats
+
+      _invalid ->
+        raise ArgumentError,
+              "expected only repeat: 0..#{@max_key_repeats} (auto-repeated key downs), " <>
+                "got: #{inspect(opts)}"
+    end
+  end
 
   defp viewport(tree), do: Map.new(type: :viewport, attrs: %{}, children: [tree])
   defp handle(state), do: %UI{pid: self(), ref: state.ref}

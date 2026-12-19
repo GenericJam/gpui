@@ -287,8 +287,8 @@ defmodule GPUI.Native.Facade do
         apply(GPUI.Native.Backend.module(), :native_test_input, [_session, _text])
       end
 
-      def native_test_key(_session, _key) do
-        apply(GPUI.Native.Backend.module(), :native_test_key, [_session, _key])
+      def native_test_key(_session, _key, _repeats) do
+        apply(GPUI.Native.Backend.module(), :native_test_key, [_session, _key, _repeats])
       end
 
       def native_test_advance(_session, _milliseconds) do

@@ -18,9 +18,23 @@
   could write the shorter text the view had rendered so far. Displays report that text
   as observed inputs' `value` (`c:GPUI.Display.observe_input/2`), and the inspector
   reads a `UI.input`'s value as it shows now rather than as the view last rendered it.
+- `expect assigns` (flows, MCP, CLI): a `MapSet` equals a JSON list of its elements in
+  any order (`[]` for an empty one) and a tuple a list; tuples inside sets, lists and map
+  keys no longer crash. `assigns`, `expect`'s `observed` and traces write sets as lists.
+  A target with its shell quotes left on (`'#save'`, as Windows' `cmd.exe` passes it)
+  means that id. (#37)
 
 ### Added
 
+- Held keys: `shortcut(id, key, repeat: true | false)` / `GPUI.Command`'s `repeat:`
+  says whether a key held down runs a window command again. By default `space`,
+  `enter` and `escape` commands run once per press (activation keys) and others repeat;
+  a repeated command's event carries `value: %{repeat: true}`. `GPUI.Test.press(ui,
+  key, repeat: n)` sends `n` auto-repeated key downs before the release, and the
+  inspector's `press KEY --hold MS` / `--repeat N` (`hold`/`repeat` in flows and MCP)
+  holds a key with the OS's auto-repeat timing through the same input path. Displays
+  get `"key_down"`, `"key_repeat"` and `"key_up"` from `c:GPUI.Display.inject_input/3`.
+  (#38)
 - `GPUI.Runtime.announce(runtime, window, text, politeness \\ :polite)`: one-off screen
   reader announcements without a hidden live region in the template (the
   `c:GPUI.Display.announce/4` callback); subscribers get them in

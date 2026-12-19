@@ -55,6 +55,25 @@ pub(crate) fn encode_click_event<'a>(
     encode_value_event(env, atoms::click(), window_id, event, value)
 }
 
+/// A window command; one the key's auto-repeat sent (the shortcut's key held down) carries
+/// `value: %{repeat: true}`.
+pub(crate) fn encode_command_event<'a>(
+    env: Env<'a>,
+    window_id: u64,
+    event: String,
+    repeat: bool,
+) -> NifResult<Term<'a>> {
+    if !repeat {
+        return encode_named_event(env, atoms::command(), window_id, event);
+    }
+
+    let value = encode_event_map(
+        env,
+        vec![(Atom::from_str(env, "repeat")?, true.encode(env))],
+    )?;
+    encode_value_event(env, atoms::command(), window_id, event, value)
+}
+
 #[cfg(feature = "real-gpui")]
 pub(crate) fn encode_window_appearance_event<'a>(
     env: Env<'a>,

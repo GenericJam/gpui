@@ -642,11 +642,15 @@ defmodule GPUI.InspectorTest do
 
       assert %{target: ~s(button "Save" #save)} = Inspector.hover(form, "#save")
 
-      # Shell quotes kept in the target: the error says what it names without them.
-      error = assert_raise ArgumentError, fn -> Inspector.hover(form, "'#save'", timeout: 50) end
+      # Shell quotes kept around #id (cmd.exe keeps '): still that id.
+      assert %{target: ~s(button "Save" #save)} = Inspector.hover(form, "'#save'")
+      assert %{target: ~s(button "Save" #save)} = Inspector.hover(form, ~s("#save"))
+
+      # Other text in kept quotes: the error says what it names without them.
+      error = assert_raise ArgumentError, fn -> Inspector.hover(form, "'save'", timeout: 50) end
 
       assert error.message =~
-               ~s(the quotes are part of it: without them, "#save" is button "Save" #save)
+               ~s(the quotes are part of it: without them, "save" is button "Save" #save)
     end
 
     @tag form: [language: "rust"]
@@ -746,6 +750,107 @@ defmodule GPUI.InspectorTest do
       assert_raise ArgumentError, ~r/observed .*matches 2 elements/, fn ->
         Inspector.expect(form, [tag: "text"], [hidden: true], timeout: 50)
       end
+    end
+
+    @tag form: [
+           tags: MapSet.new(),
+           pairs: MapSet.new([{"a", 1}, {:b, 2}]),
+           point: {1, 2},
+           nested: %{{:k, 1} => [{"x", :y}], sets: [MapSet.new([{1, 2}])]}
+         ]
+    test "expect assigns over the wire: a MapSet is a set of its elements, a tuple a list",
+         %{form: form} do
+      run = &GPUI.Inspector.Server.run(form, "expect", &1)
+
+      assert %{pass: true} = run.(%{"assigns" => ["tags"], "equals" => []})
+      assert %{pass: true} = run.(%{"assigns" => ["pairs"], "equals" => [["b", 2], ["a", 1]]})
+      assert %{pass: true} = run.(%{"assigns" => ["pairs"], "equals" => [["a", 1], ["b", 2]]})
+      assert %{pass: true} = run.(%{"assigns" => ["point"], "equals" => [1, 2]})
+
+      assert %{pass: true} =
+               run.(%{
+                 "assigns" => ["nested"],
+                 "equals" => %{"{:k, 1}" => [["x", "y"]], "sets" => [[[1, 2]]]}
+               })
+
+      # The struct a MapSet is made of is no set.
+      error =
+        assert_raise ArgumentError, fn ->
+          run.(%{"assigns" => ["tags"], "equals" => %{"map" => %{}}, "timeout" => 50})
+        end
+
+      assert error.message =~ "observed MapSet.new([])"
+
+      error =
+        assert_raise ArgumentError, fn ->
+          run.(%{"assigns" => ["pairs"], "equals" => [["a", 1]], "timeout" => 50})
+        end
+
+      assert error.message =~ ~s|expect assigns assigns [["a", 1]] failed|
+      assert error.message =~ ~s|observed MapSet.new([{:b, 2}, {"a", 1}])|
+
+      # What the endpoint replies, for expect and assigns, is JSON: sets and tuples as lists.
+      reply =
+        run.(%{"assigns" => ["pairs"], "equals" => [["b", 2], ["a", 1]]})
+        |> GPUI.Inspector.Server.jsonable()
+        |> JSON.encode!()
+        |> JSON.decode!()
+
+      assert Enum.sort(reply["observed"]) == [["a", 1], ["b", 2]]
+
+      assigns =
+        GPUI.Inspector.Server.run(form, "assigns", %{})
+        |> GPUI.Inspector.Server.jsonable()
+        |> JSON.encode!()
+        |> JSON.decode!()
+
+      assert %{"tags" => [], "point" => [1, 2], "nested" => nested} = assigns
+      assert nested == %{"{:k, 1}" => [["x", "y"]], "sets" => [[[1, 2]]]}
+
+      # A flow, as its JSON file gives it.
+      {:ok, flow} =
+        GPUI.Inspector.Flow.parse(
+          JSON.decode!(~s([
+            {"cmd": "expect", "args": {"assigns": ["tags"], "equals": []}},
+            {"cmd": "expect", "args": {"assigns": ["pairs"], "equals": [["b", 2], ["a", 1]]}}
+          ])),
+          "sets"
+        )
+
+      assert %{passed: true, executed: 2} = GPUI.Inspector.Flow.run(form, flow, health: false)
+    end
+
+    test "#id is the element with that id, for every command taking a target",
+         %{form: form} do
+      run = &GPUI.Inspector.Server.run(form, &1, &2)
+
+      assert %{target: ~s(checkbox "Agree" #agree), effect: %{assigns_changed: [:agree]}} =
+               run.("click", %{"target" => "#agree"})
+
+      assert %{pass: true} = run.("expect", %{"target" => "#agree", "checked" => true})
+      assert %{pass: true} = run.("expect", %{"target" => "#agree", "text" => "Agree"})
+      assert %{pass: true, observed: 1} = run.("expect", %{"target" => "#save", "count" => 1})
+      assert %{value: "Ada"} = run.("fill", %{"target" => "#name", "text" => "Ada"})
+      assert %{found: [%{id: "save"}]} = run.("wait_for", %{"query" => "#save"})
+
+      within =
+        GPUI.Inspector.Server.run(form, "aria_snapshot", %{"within" => "#agree"}).snapshot
+
+      assert within == "- checkbox \"Agree\" #agree [checked]\n"
+
+      # The id after the # whole: no other element whose id starts with it.
+      error =
+        assert_raise ArgumentError, fn ->
+          run.("click", %{"target" => "#sav", "timeout" => 50})
+        end
+
+      assert error.message =~ ~s(nothing matches "#sav")
+      assert error.message =~ ~r/close: .*button "Save" #save/
+
+      # The target as a shell that keeps its quotes (cmd.exe) or a flow string carries it.
+      assert %{target: ~s(checkbox "Agree" #agree)} = run.("click", %{"target" => "'#agree'"})
+      assert %{pass: true} = run.("expect", %{"target" => "'#agree'", "checked" => false})
+      assert %{pass: true} = run.("expect", %{"target" => ~s("#save"), "visible" => true})
     end
 
     test "the aria snapshot outlines roles, names and state", %{form: form} do
@@ -991,6 +1096,37 @@ defmodule GPUI.InspectorTest do
 
       assert GPUI.Inspector.Server.jsonable(%{point: {1, 2}, pid: self(), blob: <<0, 255>>}) ==
                %{point: [1, 2], pid: inspect(self()), blob: "<2 bytes>"}
+    end
+
+    test "press holds a key: down, the OS's auto-repeats, then up, from flows and the CLI",
+         %{runtime: runtime} do
+      started = System.monotonic_time(:millisecond)
+
+      assert %{key: "space", repeats: 2, held_ms: 566} =
+               GPUI.Inspector.Server.run(runtime, "press", %{"key" => "space", "repeat" => 2})
+
+      # First repeat after the 500 ms delay, then one every 33 ms; up one interval later.
+      assert System.monotonic_time(:millisecond) - started >= 566
+      assert injected_kinds() == ~w(key_down key_repeat key_repeat key_up)
+
+      assert %{repeats: 4, held_ms: 600} =
+               GPUI.Inspector.Server.run(runtime, "press", %{"key" => "enter", "hold" => 600})
+
+      assert injected_kinds() == ~w(key_down key_repeat key_repeat key_repeat key_repeat key_up)
+
+      # Held shorter than the repeat delay: no repeats.
+      assert %{repeats: 0} = Inspector.press(runtime, "a", hold: 100)
+      assert injected_kinds() == ~w(key_down key_up)
+
+      assert_raise ArgumentError, ~r/not both/, fn ->
+        Inspector.press(runtime, "space", hold: 600, repeat: 2)
+      end
+
+      assert_raise ArgumentError, ~r/hold: MS/, fn ->
+        Inspector.press(runtime, "space", hold: 0)
+      end
+
+      assert injected_kinds() == []
     end
   end
 

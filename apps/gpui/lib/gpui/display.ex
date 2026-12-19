@@ -54,7 +54,9 @@ defmodule GPUI.Display do
   content width and height), `"activate"`, `"focus"` (`key` is the element id) and `"blur"`.
   A file drag from outside the app, as the operating system delivers one: `"file_enter"`
   (at `x`, `y`, carrying `paths`), `"file_move"`, then `"file_drop"` (released) or
-  `"file_exit"` (left without dropping).
+  `"file_exit"` (left without dropping). A key held down, as the keyboard sends one:
+  `"key_down"` (`key` goes down, not released), `"key_repeat"` (an auto-repeated key down
+  of the held key) and `"key_up"` (released).
   """
   @callback inject_input(GenServer.server(), pos_integer(), map()) :: :ok | {:error, term()}
 

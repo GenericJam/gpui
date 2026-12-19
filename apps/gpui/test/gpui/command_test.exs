@@ -202,9 +202,9 @@ defmodule GPUI.CommandTest do
              resizable: false,
              chrome: :content,
              commands: [
-               {"refresh", "primary-r", false},
-               {"focus_filter", "primary-shift-f", false},
-               {"scan", "space", true}
+               {"refresh", "primary-r", false, true},
+               {"focus_filter", "primary-shift-f", false, true},
+               {"scan", "space", true, false}
              ],
              release_focus: false
            } = GPUI.Session.Support.window_payload(window)
@@ -349,6 +349,24 @@ defmodule GPUI.CommandTest do
     assert %Command{shortcut: "shift-down"} = Command.new("extend", "shift-down")
     assert %Command{shortcut: "primary-backspace"} = Command.new("erase", "primary-backspace")
     assert %Command{shortcut: "delete"} = Command.new("delete", "delete")
+  end
+
+  test "a held key repeats a command, except an activation key's; repeat: overrides it" do
+    for shortcut <- ~w(r down pagedown backspace primary-z shift-left),
+        do: assert(Command.new("edit", shortcut) |> Command.repeat?())
+
+    for shortcut <- ~w(space enter escape primary-enter shift-space),
+        do: refute(Command.new("act", shortcut) |> Command.repeat?())
+
+    refute Command.new("next_page", "right", repeat: false) |> Command.repeat?()
+    assert Command.new("scan", "space", repeat: true) |> Command.repeat?()
+
+    assert {"scan", "space", true, true} =
+             Command.to_payload(Command.new("scan", "space", priority: :window, repeat: true))
+
+    assert_raise ArgumentError, ~r/repeat must be true or false/, fn ->
+      Command.new("scan", "space", repeat: :sometimes)
+    end
   end
 
   test "rejects malformed and duplicate command contracts" do

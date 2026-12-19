@@ -107,7 +107,9 @@ defmodule GPUI.Application do
 
   @doc """
   Binds an application command to a keyboard shortcut inside `window`. `priority: :window`
-  makes it win over a focused button, link or radio (see `GPUI.Command`).
+  makes it win over a focused button, link or radio; `repeat:` says whether the key held
+  down runs it again (by default Space, Enter and Escape run once per press, other keys
+  repeat). See `GPUI.Command`.
   """
   defmacro shortcut(id, keys, opts \\ []),
     do: quote(do: {:command, unquote(id), unquote(keys), unquote(opts)})

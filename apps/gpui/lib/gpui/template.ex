@@ -385,12 +385,15 @@ defmodule GPUI.Template do
           &(&1 == false)
         )
 
-      Logger.warning(
-        ":key at #{location} #{Enum.join(problems, " and ")}; repeats were rendered " <>
-          "under ids key~2, key~3, ... and nil keys without an id. Keys must be unique " <>
-          "and non-nil: this raises where :gpui, :strict_keys is true (by default under " <>
-          "Mix's dev and test environments). Warned once per template."
-      )
+      Logger.warning([
+        ":key at ",
+        location,
+        " ",
+        Enum.intersperse(problems, " and "),
+        "; repeats were rendered under ids key~2, key~3, ... and nil keys without an id. ",
+        "Keys must be unique and non-nil: this raises where :gpui, :strict_keys is true ",
+        "(by default under Mix's dev and test environments). Warned once per template."
+      ])
     end
   end
 

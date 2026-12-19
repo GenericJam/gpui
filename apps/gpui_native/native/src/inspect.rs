@@ -563,12 +563,17 @@ pub(crate) struct InjectedInput {
 }
 
 /// One step of injected input: a platform event, a keystroke delivered as the platform
-/// would (key bindings first, then the focused text input, as typing does), or what the
+/// would (key bindings first, then the focused text input, as typing does), a key going
+/// down without its release (`is_held`: an auto-repeat of a key held down), or what the
 /// window system does to a window: resize it (content size in points), bring it to the
 /// front, move keyboard focus to the element registered under an id, or clear focus.
 pub(crate) enum InjectedAction {
     Platform(gpui::PlatformInput),
     Keystroke(gpui::Keystroke),
+    KeyDown {
+        keystroke: gpui::Keystroke,
+        is_held: bool,
+    },
     Resize(gpui::Size<gpui::Pixels>),
     Activate,
     Focus(String),
@@ -648,10 +653,21 @@ pub(crate) fn platform_inputs(input: &InjectedInput) -> Result<Vec<InjectedActio
                 touch_phase: gpui::TouchPhase::Moved,
             },
         ))]),
-        "key" if input.key.trim().is_empty() => Err("a key needs a keystroke".to_string()),
-        "key" => gpui::Keystroke::parse(&input.key)
-            .map(|keystroke| vec![InjectedAction::Keystroke(keystroke)])
-            .map_err(|_| format!("invalid_keystroke: {}", input.key)),
+        "key" | "key_down" | "key_repeat" | "key_up" if input.key.trim().is_empty() => {
+            Err("a key needs a keystroke".to_string())
+        }
+        "key" | "key_down" | "key_repeat" | "key_up" => {
+            let keystroke = gpui::Keystroke::parse(&input.key)
+                .map_err(|_| format!("invalid_keystroke: {}", input.key))?;
+            Ok(vec![match input.kind.as_str() {
+                "key" => InjectedAction::Keystroke(keystroke),
+                "key_up" => Platform(gpui::PlatformInput::KeyUp(gpui::KeyUpEvent { keystroke })),
+                kind => InjectedAction::KeyDown {
+                    keystroke,
+                    is_held: kind == "key_repeat",
+                },
+            }])
+        }
         "text" => Ok(input.key.chars().map(typed_keystroke).collect()),
         "resize" if input.x < 1.0 || input.y < 1.0 => {
             Err("a resize needs a width and height".to_string())
@@ -1128,6 +1144,24 @@ mod tests {
             [InjectedAction::Keystroke(keystroke)]
                 if keystroke.modifiers.shift && keystroke.key == "tab"
         ));
+    }
+
+    #[test]
+    fn a_held_key_goes_down_repeats_and_comes_up() {
+        let held = |kind| platform_inputs(&input(kind, "", "space", &[])).unwrap();
+        assert!(matches!(
+            &held("key_down")[..],
+            [InjectedAction::KeyDown { keystroke, is_held: false }] if keystroke.key == "space"
+        ));
+        assert!(matches!(
+            &held("key_repeat")[..],
+            [InjectedAction::KeyDown { keystroke, is_held: true }] if keystroke.key == "space"
+        ));
+        assert!(matches!(
+            &held("key_up")[..],
+            [InjectedAction::Platform(gpui::PlatformInput::KeyUp(up))] if up.keystroke.key == "space"
+        ));
+        assert!(platform_inputs(&input("key_repeat", "", " ", &[])).is_err());
     }
 
     #[test]

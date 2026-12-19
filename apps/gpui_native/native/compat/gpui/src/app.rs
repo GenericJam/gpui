@@ -3057,6 +3057,11 @@ pub struct KeystrokeEvent {
 
     /// The context stack at the time
     pub context_stack: Vec<KeyContext>,
+
+    // GPUI-ELIXIR PATCH: whether the key down was an auto-repeat of a held key
+    // (`KeyDownEvent::is_held`), so keystroke observers can tell a press from a repeat.
+    /// Whether the key was already held down: an auto-repeated key down.
+    pub is_held: bool,
 }
 
 struct NullHttpClient;

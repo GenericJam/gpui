@@ -64,6 +64,10 @@ defmodule GPUI.Inspector do
   @layout_attempts 20
   @timeout 5_000
   @scroll_attempts 20
+  # A held key's auto-repeat, at common desktop defaults (`xset r rate 500 30`).
+  @key_repeat_delay_ms 500
+  @key_repeat_interval_ms 33
+  @max_key_hold_ms 60_000
 
   @pointer_checks [:visible, :stable, :enabled, :receives]
   @hover_checks [:visible, :stable, :receives]
@@ -907,12 +911,21 @@ defmodule GPUI.Inspector do
   `target:` focuses that element first (as `focus/3`); `modifiers:` adds held modifiers
   (`["shift", "primary"]`).
 
+  `hold: ms` or `repeat: n` holds the key down before releasing it, with the operating
+  system's auto-repeat: the key goes down, repeats (key downs a held key sends,
+  `KeyDownEvent::is_held`) after #{@key_repeat_delay_ms} ms and then every
+  #{@key_repeat_interval_ms} ms (`xset r rate #{@key_repeat_delay_ms} 30`), and comes up
+  `ms` after it went down, or one repeat interval after the `n`th repeat. A window
+  shortcut's `repeat:` (`GPUI.Command`) and a view's `phx-keydown` see what they see
+  when a person holds the key. The result gives the `repeats` sent and `held_ms`.
+
   A shortcut (a keystroke with Ctrl, Cmd or the platform's primary modifier) that changed
   the clipboard says so in its effect: a text field copies without telling the app, so
   its verdict is `"copied to the clipboard"` rather than `"no effect: nothing handled"`.
   """
   @spec press(GenServer.server(), String.t(), keyword()) :: map()
   def press(runtime, keystroke, opts \\ []) when is_binary(keystroke) do
+    held = held_key!(opts)
     window_id = window_id(runtime, opts)
     if target = opts[:target], do: focus(runtime, target, Keyword.put(opts, :window, window_id))
     keystroke = keystroke(Keyword.get(opts, :modifiers, []), keystroke)
@@ -923,9 +936,57 @@ defmodule GPUI.Inspector do
       runtime,
       window_id,
       %{key: keystroke},
-      fn -> input!(runtime, window_id, :key, {0, 0}, key: keystroke) end,
+      fn -> press_key(runtime, window_id, keystroke, held) end,
       clipboard: clipboard?
     )
+  end
+
+  # Plain: pressed and released. Held: down, the OS's auto-repeat, up.
+  defp press_key(runtime, window_id, keystroke, nil),
+    do: input!(runtime, window_id, :key, {0, 0}, key: keystroke)
+
+  defp press_key(runtime, window_id, keystroke, {repeats, held_ms}) do
+    input!(runtime, window_id, :key_down, {0, 0}, key: keystroke)
+    started = System.monotonic_time(:millisecond)
+
+    for repeat <- 0..(repeats - 1)//1 do
+      sleep_until(started + @key_repeat_delay_ms + repeat * @key_repeat_interval_ms)
+      input!(runtime, window_id, :key_repeat, {0, 0}, key: keystroke)
+    end
+
+    sleep_until(started + held_ms)
+    input!(runtime, window_id, :key_up, {0, 0}, key: keystroke)
+    %{repeats: repeats, held_ms: held_ms}
+  end
+
+  defp sleep_until(deadline),
+    do: Process.sleep(max(deadline - System.monotonic_time(:millisecond), 0))
+
+  # `{repeats, held_ms}` for a held key, nil for a plain press.
+  defp held_key!(opts) do
+    case {opts[:hold], opts[:repeat]} do
+      {nil, nil} ->
+        nil
+
+      {hold, nil} when is_integer(hold) and hold > 0 and hold <= @max_key_hold_ms ->
+        repeats =
+          if hold < @key_repeat_delay_ms,
+            do: 0,
+            else: div(hold - @key_repeat_delay_ms, @key_repeat_interval_ms) + 1
+
+        {repeats, hold}
+
+      {nil, repeats}
+      when is_integer(repeats) and repeats >= 0 and
+             @key_repeat_delay_ms + repeats * @key_repeat_interval_ms <= @max_key_hold_ms ->
+        {repeats, @key_repeat_delay_ms + repeats * @key_repeat_interval_ms}
+
+      {hold, repeats} ->
+        raise ArgumentError,
+              "press holds a key with hold: MS (1..#{@max_key_hold_ms}) or repeat: N " <>
+                "(auto-repeats, within #{@max_key_hold_ms} ms), not both; " <>
+                "got hold: #{inspect(hold)}, repeat: #{inspect(repeats)}"
+    end
   end
 
   defp keystroke(modifiers, key) do
@@ -1744,7 +1805,9 @@ defmodule GPUI.Inspector do
     * `checked: boolean`, `focused: boolean`;
     * `count: n` - how many elements `target` matches;
     * `assigns: path, equals: value` - the root assigns at `path` (a list of keys)
-      equal `value` (`target` is ignored; pass nil);
+      equal `value` (`target` is ignored; pass nil), compared as JSON carries it: a
+      `MapSet` equals a list of its elements in any order, a tuple the list of its
+      elements;
     * `screenshot: name` - the window, or `target` when given, looks like the baseline
       image `name`, with `max_diff_pixels`, `max_diff_pixel_ratio`, `threshold`, `mask`,
       `animations`, `caret`, `update` and `dir` (see `GPUI.Inspector.Screenshot`);
@@ -1918,7 +1981,7 @@ defmodule GPUI.Inspector do
       [{:assigns, path}] ->
         expected = Map.fetch!(assertion, :equals)
         observe = fn _model -> {:observed, assigns_at(runtime, List.wrap(path))} end
-        {:assigns, expected, observe, &(comparable(&1) == comparable(expected))}
+        {:assigns, expected, observe, &same?(&1, expected)}
 
       [{kind, expected}] ->
         {observe, holds?} = holds(kind, expected, target, exact)
@@ -1944,7 +2007,7 @@ defmodule GPUI.Inspector do
     do: {state(target, :text), &(is_binary(&1) and Locator.text?(&1, pattern, exact))}
 
   defp holds(:value, value, target, _exact),
-    do: {state(target, :value), &(comparable(&1) == comparable(value))}
+    do: {state(target, :value), &same?(&1, value)}
 
   defp holds(key, value, target, _exact) when key in [:enabled, :checked, :focused],
     do: {state(target, key), &(&1 == value)}
@@ -2014,18 +2077,70 @@ defmodule GPUI.Inspector do
     ArgumentError -> []
   end
 
+  # Whether `observed`, as Elixir holds it, equals `expected`, as JSON (or Elixir) writes
+  # it: a MapSet equals a list of the same elements in any order, a tuple the list of its
+  # elements, an atom its name, a map key its text (`inspect/1` of a key that is no
+  # atom, string or number, as `GPUI.Inspector.Server.jsonable/1` writes it).
+  defp same?(%MapSet{} = set, expected) when is_list(expected) or is_struct(expected, MapSet),
+    do: same_set?(Enum.to_list(set), Enum.to_list(expected))
+
+  defp same?(observed, %MapSet{} = set) when is_list(observed),
+    do: same_set?(observed, Enum.to_list(set))
+
+  defp same?(%MapSet{} = set, expected), do: comparable(set) == comparable(expected)
+
+  defp same?(observed, expected) when is_tuple(observed),
+    do: same?(Tuple.to_list(observed), expected)
+
+  defp same?(observed, expected) when is_tuple(expected),
+    do: same?(observed, Tuple.to_list(expected))
+
+  defp same?(observed, expected) when is_list(observed) and is_list(expected),
+    do:
+      length(observed) == length(expected) and
+        Enum.all?(Enum.zip_with(observed, expected, &same?/2))
+
+  defp same?(%_{} = observed, expected), do: same?(Map.from_struct(observed), expected)
+  defp same?(observed, %_{} = expected), do: same?(observed, Map.from_struct(expected))
+
+  defp same?(observed, expected) when is_map(observed) and is_map(expected) do
+    observed = Map.new(observed, fn {key, item} -> {comparable_key(key), item} end)
+    expected = Map.new(expected, fn {key, item} -> {comparable_key(key), item} end)
+
+    map_size(observed) == map_size(expected) and
+      Enum.all?(observed, fn {key, item} ->
+        Map.has_key?(expected, key) and same?(item, expected[key])
+      end)
+  end
+
+  defp same?(observed, expected), do: comparable(observed) == comparable(expected)
+
+  # Each element of one list equals one of the other's, and the other way round.
+  defp same_set?(observed, expected),
+    do:
+      all_found?(observed, expected, &same?/2) and all_found?(expected, observed, &same?(&2, &1))
+
+  defp all_found?(items, others, same?),
+    do: Enum.all?(items, fn item -> Enum.any?(others, &same?.(item, &1)) end)
+
   # Values as JSON carries them, so a wire assertion compares with what Elixir holds.
   defp comparable(value) when is_boolean(value) or is_nil(value), do: value
   defp comparable(value) when is_atom(value), do: Atom.to_string(value)
   defp comparable(value) when is_tuple(value), do: value |> Tuple.to_list() |> comparable()
   defp comparable(value) when is_list(value), do: Enum.map(value, &comparable/1)
+  defp comparable(%MapSet{} = set), do: set |> Enum.map(&comparable/1) |> Enum.sort()
   defp comparable(%_{} = value), do: value |> Map.from_struct() |> comparable()
 
   defp comparable(value) when is_map(value),
-    do: Map.new(value, fn {key, item} -> {to_string(key), comparable(item)} end)
+    do: Map.new(value, fn {key, item} -> {comparable_key(key), comparable(item)} end)
 
   defp comparable(value) when is_float(value) and value == trunc(value), do: trunc(value)
   defp comparable(value), do: value
+
+  defp comparable_key(key) when is_atom(key) or is_binary(key) or is_number(key),
+    do: to_string(key)
+
+  defp comparable_key(key), do: inspect(key)
 
   # Observes the window each frame until `done?` holds for what `observe` reports, or the
   # timeout passes: `{:ok, observed}` or `{:timeout, last observed}`.

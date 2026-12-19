@@ -86,7 +86,7 @@ defmodule GPUI.Codegen.Native.TestOperations do
         ) :: R.nif_result(term())
   @cfg feature: "native-test"
   defrust native_test_key_impl(env, session, request) do
-    encode_unit_result(env, key(ref(session), request.key))
+    encode_unit_result(env, key(ref(session), request.key, request.repeats))
   end
 
   @cfg not: [feature: "native-test"]
@@ -239,7 +239,7 @@ defmodule GPUI.Codegen.Native.TestOperations do
           Env.t(R.lifetime(:a)),
           R.f64(),
           R.f64(),
-          [{String.t(), String.t(), boolean()}],
+          [{String.t(), String.t(), boolean(), boolean()}],
           boolean()
         ) :: R.nif_result(term())
   @cfg feature: "native-test"

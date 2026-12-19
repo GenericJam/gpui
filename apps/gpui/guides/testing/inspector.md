@@ -44,7 +44,11 @@ library, the same on macOS, Windows and Linux.
 4. **Expect** the outcome instead of sleeping: `expect status text Saved`,
    `expect '{"role": "button", "name": "Save"}' disabled`,
    `expect assigns document.title '"Invoice 8"'`. It retries until the condition holds
-   or the timeout passes, and fails with what it last observed.
+   or the timeout passes, and fails with what it last observed. An assigns value
+   compares as JSON carries it: a `MapSet` equals a list of its elements in any order
+   (`expect assigns selected '[]'` for an empty one, `'[["a", 1], ["b", 2]]'` for a set
+   of tuples), a tuple the list of its elements, an atom its name. The `assigns`
+   command, `expect`'s `observed` and traces write sets and tuples as lists too.
 5. **Screenshot** when a picture says more: `screenshot /tmp/after.png --target summary`.
 
 Over the endpoint (`mix gpui.server` turns each command into an MCP tool) the same
@@ -52,8 +56,12 @@ commands take JSON arguments; `specs` describes them all with JSON-Schema.
 
 ### Targets
 
-A target is an element `id`, an accessibility label, a text run's exact text, `X,Y`
-window points, or a selector object:
+A target is an element `id`, `#id` (as `aria_snapshot` and errors write an id), an
+accessibility label, a text run's exact text, `X,Y` window points, or a selector object.
+`#id` names the element with exactly that id unless an element's id, label or text is
+the whole string itself (text such as `#1` keeps matching that text); with a shell's
+quotes left on it (`'#save'` or `"#save"`, as Windows' `cmd.exe` passes `'#save'`), it
+is that id as well. Selector keys:
 
 | key        | matches                                                            |
 |------------|--------------------------------------------------------------------|
@@ -270,7 +278,13 @@ A drag also reports an `outcome`, which is usually the diagnosis:
 each, as a person types; `--into TARGET` clicks the target first. `fill TARGET TEXT`
 replaces an input's text and checks it shows it afterwards. `press` sends one keystroke
 (`enter`, `backspace`, `ctrl-a`, `cmd-s`, `primary-s`) through the window's key
-bindings, to `--target` when given.
+bindings, to `--target` when given. `press KEY --hold MS` holds it down for `MS` ms and
+`press KEY --repeat N` for `N` repeats, with the OS's auto-repeat (the first repeat after
+500 ms, then one every 33 ms, as `xset r rate 500 30`): the window sees the key go down,
+its auto-repeated key downs and its release through the same input path as a real held
+key, so "holding Space scans once" is a flow step
+(`{"cmd": "press", "args": {"key": "space", "hold": 2000}}`), with no xdotool or visible
+display. The result gives the `repeats` sent and `held_ms`.
 
 ### Waiting
 
