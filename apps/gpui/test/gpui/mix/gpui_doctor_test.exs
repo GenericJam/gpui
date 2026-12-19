@@ -65,7 +65,7 @@ defmodule Mix.Tasks.Gpui.DoctorTest do
       native_status: fn -> {:loaded, :vanilla} end,
       native_host: :vanilla,
       app: :doctor_app,
-      application_modules: fn :doctor_app -> {:ok, [WithIdentity, __MODULE__]} end,
+      application_modules: fn :doctor_app -> {:ok, [WithIdentity]} end,
       check_icon: fn path ->
         send(self(), {:icon, path})
         {:ok, {1024, 1024}, nil}
@@ -562,7 +562,7 @@ defmodule Mix.Tasks.Gpui.DoctorTest do
     end
 
     test "says when there is no application module to check", %{probes: probes} do
-      none = Keyword.put(probes, :application_modules, fn _app -> {:ok, [__MODULE__]} end)
+      none = Keyword.put(probes, :application_modules, fn _app -> {:ok, []} end)
 
       assert [{:warn, "application", "no module in doctor_app uses GPUI.Application", _fix}] =
                checks(none, "Project")

@@ -187,9 +187,8 @@ defmodule Mix.Tasks.Gpui.Icon do
   # root).
   defp identity_ids do
     with app when not is_nil(app) <- Mix.Project.config()[:app],
-         {:ok, modules} <- application_modules(app) do
+         {:ok, modules} <- GPUI.Application.modules(app) do
       modules
-      |> Enum.filter(&gpui_application?/1)
       |> Enum.flat_map(&identity_id/1)
       |> Enum.uniq()
     else
@@ -202,21 +201,6 @@ defmodule Mix.Tasks.Gpui.Icon do
       nil -> []
       identity -> [identity.id]
     end
-  end
-
-  defp application_modules(app) do
-    case Application.load(app) do
-      :ok -> {:ok, Application.spec(app, :modules)}
-      {:error, {:already_loaded, ^app}} -> {:ok, Application.spec(app, :modules)}
-      {:error, _reason} -> :not_compiled
-    end
-  end
-
-  defp gpui_application?(module) do
-    Code.ensure_loaded?(module) and
-      GPUI.Application in List.flatten(
-        Keyword.get_values(module.module_info(:attributes), :behaviour)
-      )
   end
 
   # Makes every packaging icon from the installed master before writing any.

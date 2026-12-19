@@ -64,7 +64,8 @@ defmodule Mix.Tasks.Gpui.Doctor do
   # dependency), `:nif_dir` (its `priv/native` in `_build`), `:native_status`
   # (`{:loaded, host}`, `:not_compiled` or `:not_loaded`), `:native_build` (`:source`,
   # `:skipped` or `:precompiled`; see `native_build/1`), `:native_host` (the configured
-  # host), `:app` (`nil` in an umbrella), `:application_modules` (`{:ok, modules}` or
+  # host), `:app` (`nil` in an umbrella), `:application_modules`
+  # (`GPUI.Application.modules/1`: the app's `GPUI.Application` modules or
   # `:not_compiled`), `:icon_files` (`GPUI.Application.Icon.files/2`), `:decode_icon`
   # (`GPUI.Native.Backend.check_app_icon/1`) and `:check_icon` (`mix gpui.icon`'s check).
   @spec sections(keyword()) :: [{String.t(), [check()]}]
@@ -142,7 +143,7 @@ defmodule Mix.Tasks.Gpui.Doctor do
       Keyword.get(Application.get_env(:gpui_native, GPUI.Native, []), :host, :vanilla)
     end)
     |> Map.put_new_lazy(:app, fn -> Mix.Project.config()[:app] end)
-    |> Map.put_new(:application_modules, &application_modules/1)
+    |> Map.put_new(:application_modules, &GPUI.Application.modules/1)
     |> Map.put_new(:icon_files, &GPUI.Application.Icon.files/2)
     |> Map.put_new(:decode_icon, &GPUI.Native.Backend.check_app_icon/1)
     |> Map.put_new(:check_icon, &Mix.Tasks.Gpui.Icon.check/1)
@@ -185,14 +186,6 @@ defmodule Mix.Tasks.Gpui.Doctor do
     case GPUI.Native.Backend.host_info() do
       {:ok, host} -> {:loaded, host}
       _other -> {:loaded, :unknown}
-    end
-  end
-
-  defp application_modules(app) do
-    case Application.load(app) do
-      :ok -> {:ok, Application.spec(app, :modules)}
-      {:error, {:already_loaded, ^app}} -> {:ok, Application.spec(app, :modules)}
-      {:error, _reason} -> :not_compiled
     end
   end
 
@@ -688,25 +681,15 @@ defmodule Mix.Tasks.Gpui.Doctor do
            "mix compile"}
         ]
 
-      {:ok, modules} ->
-        case Enum.filter(modules, &gpui_application?/1) do
-          [] ->
-            [
-              {:warn, "application", "no module in #{app} uses GPUI.Application",
-               "Define one with `use GPUI.Application` (guide: Your first application)"}
-            ]
+      {:ok, []} ->
+        [
+          {:warn, "application", "no module in #{app} uses GPUI.Application",
+           "Define one with `use GPUI.Application` (guide: Your first application)"}
+        ]
 
-          applications ->
-            Enum.flat_map(applications, &application_checks(&1, probes))
-        end
+      {:ok, applications} ->
+        Enum.flat_map(applications, &application_checks(&1, probes))
     end
-  end
-
-  defp gpui_application?(module) do
-    Code.ensure_loaded?(module) and
-      GPUI.Application in List.flatten(
-        Keyword.get_values(module.module_info(:attributes), :behaviour)
-      )
   end
 
   defp application_checks(module, probes) do
