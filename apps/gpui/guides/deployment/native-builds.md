@@ -152,6 +152,43 @@ Linux:
 export RUSTC_WRAPPER="$PWD/.githooks/rustc-wrapper"   # from the repository root
 ```
 
+## Application icons
+
+While the app runs, GPUI puts its icon (`priv/branding/icon.png`) on the windows. What
+the operating system shows before that (the executable in Explorer, the app bundle in
+Finder, the launcher entry on Linux) comes from files the package carries.
+`mix gpui.icon --platforms` makes them from the same master into
+`priv/branding/generated/` (see
+[Identity and icon](../getting-started/first-application.md#identity-and-icon)). They are
+in `priv`, so a release has them too, under `lib/<app>-<vsn>/priv/branding/generated/`.
+
+- **Windows:** give the executable that starts the app the icon with
+  [rcedit](https://github.com/electron/rcedit), before signing it:
+
+  ```powershell
+  rcedit-x64.exe MyApp.exe --set-icon priv\branding\generated\icon.ico
+  ```
+
+  Its 16–64 px entries are 32-bit bitmaps and the 256 px one a PNG, which Explorer, the
+  taskbar and shortcuts use at every display scale.
+- **macOS:** copy `icon.icns` into the bundle's `Contents/Resources/` and name it in
+  `Contents/Info.plist`, without the extension:
+
+  ```xml
+  <key>CFBundleIconFile</key><string>icon</string>
+  ```
+
+- **Linux:** install the hicolor theme icons under the prefix and name them in the
+  desktop entry, which is `<id>.desktop` for the identity's id so Wayland compositors
+  match the windows to it:
+
+  ```sh
+  mkdir -p "$prefix/share/icons"
+  cp -r priv/branding/generated/hicolor "$prefix/share/icons/"
+  gtk-update-icon-cache -q -t "$prefix/share/icons/hicolor" || true
+  # in $prefix/share/applications/<id>.desktop:  Icon=<id>
+  ```
+
 ## Native development configurations
 
 Repository CI checks:

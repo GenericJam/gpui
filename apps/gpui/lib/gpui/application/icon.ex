@@ -22,9 +22,9 @@ defmodule GPUI.Application.Icon do
   can't be decoded is logged as a warning and the windows keep the icon they had.
   Headless windows keep the default.
 
-  Packaged builds still need the icon in their platform's own form (an executable
-  resource, an app bundle's `.icns`, a desktop entry's theme icon); GPUI doesn't produce
-  those yet.
+  Packaged builds also need the icon in their platform's own form (an executable
+  resource, an app bundle's `.icns`, a desktop entry's theme icons):
+  `mix gpui.icon --platforms` makes those from the master icon.
   """
 
   @enforce_keys [:source]

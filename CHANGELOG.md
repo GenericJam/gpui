@@ -31,6 +31,14 @@
   are older than the native sources and load, and the app's `GPUI.Application` module,
   identity and `priv/branding/icon.png` (checked as `mix gpui.icon` checks it). It prints
   ✓ / ⚠ / ✗ with a fix for each problem and exits non-zero when a check fails.
+- Add `mix gpui.icon --platforms [--out DIR] [--name ID]` (as `mix mob.icon` makes every
+  platform's sizes from one master): makes the icons packaged builds carry from
+  `priv/branding/icon.png` into `priv/branding/generated/` — a Windows `icon.ico` (16,
+  24, 32, 48 and 64 px bitmaps and a 256 px PNG, for `rcedit --set-icon`), a macOS
+  `icon.icns` (PNG entries `icp4`–`ic10`, 16–1024 px, and Retina `ic11`–`ic14`, for
+  `CFBundleIconFile`) and Linux `hicolor/<N>x<N>/apps/<id>.png` (16–512 px) named after
+  the identity's id. The native library scales them (new `package_app_icon` NIF) as the
+  running app scales the icon, and nothing is written when the master is refused.
 
 ### Fixed
 
