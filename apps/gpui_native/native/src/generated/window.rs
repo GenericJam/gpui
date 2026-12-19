@@ -360,6 +360,15 @@ fn observe_input<'a>(
 ) -> NifResult<Term<'a>> {
     observe_input_impl(env, runtime, action)
 }
+#[rustler::nif(schedule = "DirtyIo")]
+#[allow(unused_variables)]
+fn os_accessibility<'a>(
+    env: Env<'a>,
+    runtime: ResourceArc<RuntimeResource>,
+    window_id: u64,
+) -> NifResult<Term<'a>> {
+    os_accessibility_impl(env, runtime, window_id)
+}
 fn decode_update<'a>(request: UpdateRequest<'a>) -> NifResult<(u64, ElementNode)> {
     match decode_tree(request.tree) {
         Ok(tree) => Ok((request.window_id, tree)),

@@ -316,6 +316,8 @@ defmodule GPUI.Inspector.Diagnostics do
       clock: function_exported?(module, :clock, 2),
       environment: function_exported?(module, :environment, 2),
       frame_times: function_exported?(module, :frame_times, 3),
+      os_a11y:
+        function_exported?(module, :os_accessibility, 2) and GPUI.Inspector.OSA11y.reader?(),
       headless: headless,
       # A person's input to record: real windows on the screen.
       record: function_exported?(module, :observe_input, 2) and not headless,

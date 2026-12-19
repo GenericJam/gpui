@@ -199,6 +199,16 @@ defmodule GPUI.Display do
   @callback announce(GenServer.server(), pos_integer(), String.t(), :polite | :assertive) ::
               :ok | {:error, term()}
 
+  @doc """
+  A window as the operating system's accessibility API shows it to screen readers, for
+  `GPUI.Inspector.os_a11y/2`: `%{platform:, api:, foreground:, nodes: [...]}`, the
+  platform's own description of each element in tree order, each with its `parent`'s
+  position (`GPUI.Inspector.OSA11y` reads it). `{:error, {:unsupported, reason}}` where
+  the platform's API isn't read.
+  """
+  @callback os_accessibility(GenServer.server(), pos_integer()) ::
+              {:ok, map()} | {:error, term()}
+
   @optional_callbacks await_frame: 3,
                       frame_token: 2,
                       await_frame_after: 4,
@@ -214,5 +224,6 @@ defmodule GPUI.Display do
                       frame_times: 3,
                       observe_input: 2,
                       open_stream: 3,
-                      announce: 4
+                      announce: 4,
+                      os_accessibility: 2
 end

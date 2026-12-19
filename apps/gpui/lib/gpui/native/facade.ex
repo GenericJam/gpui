@@ -192,6 +192,10 @@ defmodule GPUI.Native.Facade do
         apply(GPUI.Native.Backend.module(), :observe_input, [_runtime, _action])
       end
 
+      def os_accessibility(_runtime, _window_id) do
+        apply(GPUI.Native.Backend.module(), :os_accessibility, [_runtime, _window_id])
+      end
+
       def put_resource(_runtime, _resource_id, _resource) do
         apply(GPUI.Native.Backend.module(), :put_resource, [_runtime, _resource_id, _resource])
       end

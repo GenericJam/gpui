@@ -100,6 +100,7 @@ jobs:
           inspect windows
           inspect capabilities
           inspect aria_snapshot
+          inspect os_a11y
           inspect trace_start "$PWD/artifacts/trace"
           inspect fill display-name "Grace Hopper"
           inspect expect display-name value "Grace Hopper"

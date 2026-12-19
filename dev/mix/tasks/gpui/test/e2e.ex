@@ -74,11 +74,15 @@ defmodule Mix.Tasks.Gpui.Test.E2e do
      )}
   ]
 
+  # The E2E tests that run on Windows, against real Windows windows (no desktop driver).
+  @windows_paths ~w(apps/gpui_dev/test/e2e/os_a11y_e2e_test.exs)
+
   @impl Mix.Task
   def run(args) do
     case :os.type() do
       {:unix, :darwin} -> prepare_macos!()
       {:unix, _name} -> prepare_linux!()
+      {:win32, _name} -> :ok
       platform -> Mix.raise("local desktop E2E is unsupported on #{inspect(platform)}")
     end
 
@@ -109,10 +113,13 @@ defmodule Mix.Tasks.Gpui.Test.E2e do
     case :os.type() do
       {:unix, :darwin} ->
         paths = ["apps/gpui_native/test/e2e", "apps/gpui_dev/test/e2e"]
-        run!("mix", test_command(paths), macos_env())
+        run!("mix", test_command(paths), e2e_env())
 
       {:unix, _name} ->
         run_linux_groups!()
+
+      {:win32, _name} ->
+        run!("mix", test_command(@windows_paths), e2e_env())
     end
   end
 
@@ -120,8 +127,9 @@ defmodule Mix.Tasks.Gpui.Test.E2e do
     command = test_command(test_args)
 
     case :os.type() do
-      {:unix, :darwin} -> run!("mix", command, macos_env())
+      {:unix, :darwin} -> run!("mix", command, e2e_env())
       {:unix, _name} -> run_linux_tests!(command)
+      {:win32, _name} -> run!("mix", command, e2e_env())
     end
   end
 
@@ -145,7 +153,7 @@ defmodule Mix.Tasks.Gpui.Test.E2e do
   end
 
   defp test_command(paths), do: ["test", "--only", "e2e" | paths]
-  defp macos_env, do: [{"MIX_ENV", "e2e"}]
+  defp e2e_env, do: [{"MIX_ENV", "e2e"}]
 
   defp linux_env do
     [
