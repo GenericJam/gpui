@@ -156,8 +156,16 @@ defmodule GPUI.Inspector do
   # The window's model, waiting for its latest tree to be drawn until `budget`
   # (`{deadline, timeout}`, see `budget/1`) runs out.
   defp model(runtime, window_id, budget \\ budget(@timeout)) do
-    layout = fresh_layout(runtime, window_id, budget)
-    Model.build(layout, window(runtime, window: window_id).root.tree)
+    layout_model(runtime, window_id, budget) ||
+      raise ArgumentError, "this display has no layout to inspect (not GPUI.Display.Native)"
+  end
+
+  # The same, or nil when the window's display has no layout to inspect.
+  defp layout_model(runtime, window_id, budget) do
+    case fresh_layout(runtime, window_id, budget) do
+      {:ok, layout} -> Model.build(layout, window(runtime, window: window_id).root.tree)
+      :unsupported -> nil
+    end
   end
 
   # A wait of `timeout` ms from now: its deadline, and the timeout to name when it runs out.
@@ -181,7 +189,7 @@ defmodule GPUI.Inspector do
   defp read_layout(runtime, window_id, budget, attempts) do
     case Runtime.inspect_layout(runtime, window_id) do
       {:ok, %{frame: frame, newly_enabled: false} = layout} when frame > 0 ->
-        layout
+        {:ok, layout}
 
       {:ok, _not_yet} when attempts > 0 ->
         # Recording was just turned on, or no frame has been drawn since: draw one.
@@ -191,10 +199,10 @@ defmodule GPUI.Inspector do
         read_layout(runtime, window_id, budget, attempts - 1)
 
       {:ok, layout} ->
-        layout
+        {:ok, layout}
 
       {:error, :unsupported} ->
-        raise ArgumentError, "this display has no layout to inspect (not GPUI.Display.Native)"
+        :unsupported
 
       {:error, reason} ->
         raise ArgumentError, "layout unavailable: #{inspect(reason)}"
@@ -229,17 +237,17 @@ defmodule GPUI.Inspector do
   (`phx-*` names and values), `drag_id` and, when laid out, `bounds`, `features` and its
   state (`role`, `name`, `visible`, `enabled`, `checked`, `selected`, `value`,
   `focused`, `editable`). Without `all: true`, nodes carrying none of those are left out
-  and their children take their place.
+  and their children take their place. A display without layout (a test display) gives
+  the tree alone; a window that hasn't drawn its latest change raises, as other reads do.
   """
   @spec tree(GenServer.server(), keyword()) :: map() | [map()]
   def tree(runtime, opts \\ []) do
     window = window(runtime, opts)
 
     laid_out =
-      try do
-        model(runtime, window.id).elements
-      rescue
-        ArgumentError -> []
+      case layout_model(runtime, window.id, budget(@timeout)) do
+        nil -> []
+        model -> model.elements
       end
 
     by_index = Map.new(laid_out, &{&1.index, &1})

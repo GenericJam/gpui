@@ -6,7 +6,8 @@ defmodule GPUI.Inspector.FrameSyncTest do
   # Plays a renderer whose window draws the tree it was given on its next frame (the one
   # `await_frame` waits for), as the native display's does: its layout is that of the
   # last frame drawn, which can be a tree behind the display's. After `stop_drawing/1` it
-  # is a window the system stopped drawing (minimized): no frame comes.
+  # is a window the system stopped drawing (minimized): no frame comes (it says so after
+  # the wait it is given, or 200 ms, to keep the tests short).
   defmodule NextFrameDisplay do
     @behaviour GPUI.Display
 
@@ -39,7 +40,7 @@ defmodule GPUI.Inspector.FrameSyncTest do
           :ok
 
         state[:stopped] ->
-          Process.sleep(timeout)
+          Process.sleep(min(timeout, 200))
           {:error, :timeout}
 
         true ->
@@ -174,6 +175,31 @@ defmodule GPUI.Inspector.FrameSyncTest do
 
     assert error.message =~
              "window #{window_id} hadn't drawn its latest change when the 100ms timeout ran out"
+  end
+
+  test "tree of a window that stopped drawing raises too, rather than leaving bounds out" do
+    display = :"frame_sync_display_#{System.unique_integer([:positive])}"
+
+    runtime =
+      start_runtime!(CameraApp, display: NextFrameDisplay, display_opts: [name: display])
+
+    [%{id: window_id}] = GPUI.Runtime.snapshot!(runtime).windows
+    assert [%{id: "live"}] = Inspector.find(runtime, "#live")
+
+    NextFrameDisplay.stop_drawing(display)
+    {:ok, _snapshot} = GPUI.Runtime.send_view(runtime, window_id, :blocked)
+
+    error = assert_raise ArgumentError, fn -> Inspector.tree(runtime) end
+    assert error.message =~ "window #{window_id} hadn't drawn its latest change"
+  end
+
+  test "tree of a display without layout is the rendered tree alone" do
+    runtime = start_runtime!(CameraApp)
+
+    assert %{tag: :viewport, children: [%{children: [%{id: "live"} = live]}]} =
+             Inspector.tree(runtime, all: true)
+
+    refute Map.has_key?(live, :bounds)
   end
 
   test "a display without frame barriers is read as its layout stands" do
