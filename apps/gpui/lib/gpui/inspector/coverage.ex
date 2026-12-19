@@ -582,7 +582,8 @@ defmodule GPUI.Inspector.Coverage do
       view["elements"]
       |> Enum.map(fn element ->
         Map.merge(element, %{
-          "acted" => Enum.any?(Map.values(element["events"]), &MapSet.member?(handled, &1)),
+          "acted" =>
+            Enum.any?(element["events"], fn {_attr, event} -> MapSet.member?(handled, event) end),
           "target" => element["id"] && "#" <> element["id"]
         })
       end)
