@@ -44,6 +44,19 @@ defmodule GPUI.Inspector.TraceTest do
         element(nil, 6, "text", {15, 95, 50, 20}, 5, [], text: "Discard")
       ]
 
+      # With `:twin`, a second "Discard draft" button.
+      elements =
+        if setting(:twin),
+          do:
+            elements ++
+              [
+                element("draft-twin", 7, "div", {10, 130, 100, 30}, 6, ["click"],
+                  label: "Discard draft"
+                ),
+                element(nil, 8, "text", {15, 135, 50, 20}, 7, [], text: "Discard")
+              ],
+          else: elements
+
       {:ok,
        %{
          window_id: window_id,
@@ -117,6 +130,7 @@ defmodule GPUI.Inspector.TraceTest do
         <text_input id="name" value={assigns.name} placeholder="Name" phx-change="named" />
         <div id="agree" accessibility_role="checkbox" accessibility_label="Agree" accessibility_checked={assigns.agree} phx-click="toggle"><text>Agree</text></div>
         <div id={assigns.draft} accessibility_role="button" accessibility_label="Discard draft" phx-click="discard"><text>Discard</text></div>
+        <div :if={assigns.twin} id="draft-twin" accessibility_role="button" accessibility_label="Discard draft" phx-click="discard"><text>Discard</text></div>
       </div>
       """
     end
@@ -141,7 +155,8 @@ defmodule GPUI.Inspector.TraceTest do
            root(FormView,
              name: "",
              agree: false,
-             draft: :persistent_term.get({FormDisplay, :draft})
+             draft: :persistent_term.get({FormDisplay, :draft}),
+             twin: :persistent_term.get({FormDisplay, :twin})
            )
          end
        ]}
@@ -150,6 +165,7 @@ defmodule GPUI.Inspector.TraceTest do
 
   setup context do
     :persistent_term.put({FormDisplay, :capture}, Map.get(context, :capture, true))
+    :persistent_term.put({FormDisplay, :twin}, Map.get(context, :twin, false))
     :persistent_term.put({FormDisplay, :png}, @png)
     :persistent_term.erase({FormDisplay, :selected})
     # As an app generates it: random hex after a prefix.
@@ -283,11 +299,29 @@ defmodule GPUI.Inspector.TraceTest do
       assert %{passed: true, executed: 2} = Flow.run(runtime, flow)
     end
 
-    test "a target by a generated id is written by its role and name, so the flow replays " <>
-           "on the next run, whose id differs",
+    test "a target by a generated-looking id stays as sent, with a note suggesting its role " <>
+           "and name",
          %{runtime: runtime, dir: dir} do
       draft = "draft-426aec762192fb0d1f0f8e089eedc504"
       {:ok, trace} = Trace.start(runtime, path: dir)
+      Trace.run(trace, "click", %{"target" => "#" <> draft})
+      summary = Trace.stop(trace)
+
+      by_role = %{"role" => "button", "name" => "Discard draft", "exact" => true}
+      assert {:ok, %{steps: [%{args: %{"target" => "#" <> ^draft}}]}} = Flow.load(summary.flow)
+
+      assert summary.notes == [
+               ~s(step 1 \(click\): target "##{draft}" looks generated; if it changes ) <>
+                 "between runs, replace the target with #{JSON.encode!(by_role)} (or " <>
+                 "trace_start with stable_targets: true)"
+             ]
+    end
+
+    test "with stable_targets a generated-looking id is written by its role and name, so the " <>
+           "flow replays on the next run, whose id differs",
+         %{runtime: runtime, dir: dir} do
+      draft = "draft-426aec762192fb0d1f0f8e089eedc504"
+      {:ok, trace} = Trace.start(runtime, path: dir, stable_targets: true)
       Trace.run(trace, "fill", %{"target" => "name", "text" => "Ada"})
       Trace.run(trace, "click", %{"target" => "#" <> draft})
       Trace.run(trace, "expect", %{"target" => %{"test_id" => draft}, "visible" => true})
@@ -298,10 +332,10 @@ defmodule GPUI.Inspector.TraceTest do
       assert Enum.map(flow.steps, & &1.args["target"]) == ["name", by_role, by_role]
 
       assert summary.notes == [
-               ~s(step 2 \(click\): target "##{draft}" is an id that looks generated; ) <>
-                 "flow.json names it #{JSON.encode!(by_role)} instead",
-               ~s(step 3 \(expect\): target {"test_id":"#{draft}"} is an id that looks ) <>
-                 "generated; flow.json names it #{JSON.encode!(by_role)} instead"
+               ~s(step 2 \(click\): target "##{draft}" looks generated; flow.json names it ) <>
+                 JSON.encode!(by_role) <> " instead",
+               ~s(step 3 \(expect\): target {"test_id":"#{draft}"} looks generated; ) <>
+                 "flow.json names it #{JSON.encode!(by_role)} instead"
              ]
 
       # The next run's app generates another id.
@@ -319,6 +353,26 @@ defmodule GPUI.Inspector.TraceTest do
 
       assert %{passed: false, failed: %{error: error}} = Flow.run(next, literal)
       assert error =~ ~s(close: button "Discard draft" #draft-9f3c51d0e2a84b7c)
+    end
+
+    # Two buttons share the name: the click becomes the first of them, but a count of the
+    # id's matches would count both, so the count keeps the id.
+    @tag twin: true
+    test "with stable_targets a count assertion keeps an id no other target matches alike",
+         %{runtime: runtime, dir: dir} do
+      draft = "draft-426aec762192fb0d1f0f8e089eedc504"
+      {:ok, trace} = Trace.start(runtime, path: dir, stable_targets: true)
+      Trace.run(trace, "expect", %{"target" => %{"test_id" => draft}, "count" => 1})
+      Trace.run(trace, "click", %{"target" => "#" <> draft})
+      summary = Trace.stop(trace)
+
+      first = %{"role" => "button", "name" => "Discard draft", "exact" => true, "nth" => 0}
+      assert {:ok, flow} = Flow.load(summary.flow)
+      assert Enum.map(flow.steps, & &1.args["target"]) == [%{"test_id" => draft}, first]
+      assert %{passed: true, executed: 2} = Flow.run(runtime, flow)
+
+      assert [count_note, _click_note] = summary.notes
+      assert count_note =~ "nothing else names that element alone"
     end
 
     @tag capture: false

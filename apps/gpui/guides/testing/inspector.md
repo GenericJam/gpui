@@ -887,14 +887,17 @@ unless the trace was started with `--keep-eval` (`{"keep_eval": true}`): use it 
 `eval` puts the test data in place that the later steps need. `trace_stop`'s `notes`
 say how many `eval` steps were left out, and which.
 
-A target that names an element by an id the app generates (`draft-9f3c51d0…`, a UUID, a
-long run of digits or random letters and digits: `GPUI.Inspector.Locator.generated_id?/1`)
-would name nothing on the next run. The flow names that element as it was when the step
-ran, by its role and exact name, else its exact text, else the `nth` of those, and a
-note says so; when nothing else names it alone, the id stays and the note says to give
-the element a stable id. A replayed target that names nothing lists the closest
-elements in its error, an element whose id was generated alike among them. Edit the flow
-freely.
+A target that names an element by an id that looks generated (`draft-9f3c51d0…`, a UUID,
+a long run of digits or random letters and digits:
+`GPUI.Inspector.Locator.generated_id?/1`) is kept as sent: only the app knows whether
+it changes between runs (a database key doesn't). A note names the step and suggests
+the element's role and exact name, else its exact text, else the `nth` of those, as it
+was when the step ran, to use if the id changes; when nothing else names it alone it
+says to give the element a stable id. `trace_start --stable-targets`
+(`{"stable_targets": true}`) writes the suggested target into `flow.json` instead,
+except for a `count` assertion whose suggestion wouldn't match the same elements. A
+replayed target that names nothing lists the closest elements in its error, an element
+whose id was generated alike among them. Edit the flow freely.
 
 `run_flow` replays one (`--trace DIR` records the replay, `--no-health` skips the health
 check, `--update-screenshots` rewrites screenshot baselines that don't match):
@@ -954,9 +957,10 @@ What becomes a step:
   before the step that opened the dialog.
 
 A step's target is the element's `#id` when that names it alone, else its role and
-exact name, else its exact text, else the `nth` of its role and name, else the point. An
-id that looks generated comes after all of those but the point, since the next run's
-differs.
+exact name, else its exact text, else the `nth` of its role and name (counting the items
+a virtual list doesn't draw, as replaying it does), else the point. `record_start
+--stable-targets` (`{"stable_targets": true}`) puts an id that looks generated after all
+of those but the point, for an app whose ids change between runs.
 Each input is matched against the window as drawn when it arrived. Input the inspector
 sends (`click`, `fill`, ..., or a flow being replayed) is never recorded, and a
 headless app's windows get no real input, so `record_start` refuses one. The flow file

@@ -142,8 +142,7 @@ defmodule Mix.Tasks.Gpui.SmokeTest do
     File.write!(Path.join(artifacts, "keep.txt"), "")
     File.write!(Path.join(tmp, "outside.txt"), "")
 
-    # Named alike, they are told apart by their files.
-    assert_raise Mix.Error, ~r/save profile \(.*a\.json\): step 1/, fn -> smoke([flows], tmp) end
+    assert_raise Mix.Error, ~r/save profile: step 1/, fn -> smoke([flows], tmp) end
 
     traces =
       for {file, name} <- [{spaced, "save profile"}, {dashed, "save-profile"}, {dots, ".."}],

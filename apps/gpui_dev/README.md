@@ -197,8 +197,9 @@ run_flow {"path": "/path/to/dir/flow.json"}   # {passed, failed: {index, cmd, er
 `trace_stop` writes `index.html`, a viewer of every step with its before/after
 screenshots, arguments, result or error, logs and the frames it drew, and `flow.json`,
 the steps worth replaying; its `notes` say what the flow left out (`eval` steps, unless
-`trace_start {"keep_eval": true}`) and which targets by generated ids it renamed by role
-and name. `trace_start {"video": true}` also records the window as
+`trace_start {"keep_eval": true}`) and which targets use ids that look generated, with a
+role-and-name target to use if they change between runs (`{"stable_targets": true}`
+writes those into the flow). `trace_start {"video": true}` also records the window as
 `video.png`, an animated PNG the viewer plays beside the steps. The dashboard's Traces
 list shows the traces recorded through the server (and any in the default
 `gpui/traces` cache directory); each opens its viewer at

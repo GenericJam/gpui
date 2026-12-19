@@ -59,7 +59,15 @@
   `keep_eval: true` to `GPUI.Inspector.Trace.start/2`) keeps the `eval` steps that
   succeeded in the trace's `flow.json`, for an `eval` that puts test data in place
   (#67). `trace_stop` (and `Trace.stop/1`) reports `notes`: how many `eval` steps the
-  flow left out and which, and the targets by generated ids it renamed or couldn't.
+  flow left out and which, and each target by an id that looks generated
+  (`GPUI.Inspector.Locator.generated_id?/1`: `draft-9f3c51d0…`, a UUID, long digit or
+  random letter-and-digit runs), with the element's role and name (or text, or their
+  `nth`) to use instead if the id changes between runs. Targets are kept as sent.
+- `trace_start {"stable_targets": true}` (`--stable-targets`) writes those suggested
+  targets into `flow.json` in place of generated-looking ids (not for a `count`
+  assertion the suggestion wouldn't match alike), and `record_start {"stable_targets":
+  true}` (`--stable-targets`, `stable_targets: true` to `GPUI.Inspector.record_start/2`)
+  records them instead of such ids, for an app whose ids change between runs (#67).
 - A `drag` whose target is out of view in the scrollable area that also holds its source
   presses on the source and, with the button held, turns the wheel over the area until
   the target shows, then drops there, as a person does; it reports the area's `scrolled`
@@ -84,20 +92,16 @@
   draw, named by its text, its role and name or its place among the items (`nth`),
   scrolls it to that item first. A `<text>` with numbers in it (`Message {n}`) names its
   container with them.
-- **Behaviour change:** a trace's `flow.json` names an element that a step targeted by
-  an id that looks generated (`draft-9f3c51d0…`, a UUID, long digit or random
-  letter-and-digit runs; `GPUI.Inspector.Locator.generated_id?/1`) by its role and
-  exact name, else its text, as it was when the step ran, so the flow replays on the
-  next run, whose ids differ; a note says so (#67). The recorder (`record_start`,
-  `mix gpui.record`) likewise prefers the role and name (or text, or their `nth`) to such
-  an id. A target that names nothing suggests an element whose id was generated alike
-  among the close candidates, and no longer an empty text (`close: text ""`).
-- **Behaviour change:** `mix gpui.smoke` names a flow by its name and, when its file is
-  named otherwise, the file, in its lines, summary and failure messages: two flows with
-  the same name are told apart (#67).
+- A target that names nothing suggests an element whose id was generated alike among the
+  close candidates, and no longer an empty text (`close: text ""`) (#67).
+- `mix gpui.smoke` names a flow sharing its name with another flow of the run by its
+  name and file path, in its lines, summary and failure messages, so they are told apart
+  (#67).
+- The recorder's `nth` among elements sharing a role and name counts the items a virtual
+  list doesn't draw, as replaying it does, so it no longer names another item.
 - A `drag` whose source moves when its target is brought into view presses where the
-  source is now, or fails saying it scrolled out of view, instead of pressing where it
-  was (#68).
+  source is now (found by its id, unaffected by elements added before it), or fails
+  saying it scrolled out of view, instead of pressing where it was (#68).
 - On Wayland compositors without server-side decorations (GNOME, Weston), the window's
   content is the size requested and is no longer cut off at the right and bottom by the
   decorations drawn around it. Screenshots, inspector positions, input and `resize`

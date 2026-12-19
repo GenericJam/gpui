@@ -759,12 +759,15 @@ defmodule GPUI.Inspector do
   # nil when it hasn't moved, `{point, now}` when it moved and still takes the press.
   defp source_now!(_now, nil, _from, _to), do: nil
 
+  # Tree positions change when the app adds or removes elements before the source: an
+  # element is the same source when it has the source's id, else when `from` still names
+  # it at the same place.
   defp source_now!(now, source, from, to) do
-    locator = Locator.parse(from)
+    locator = if source.id, do: Locator.parse(%{test_id: source.id}), else: Locator.parse(from)
     brought = "when #{Locator.describe(Locator.parse(to))} was brought into view"
 
     case Locator.one(now, locator) do
-      {:ok, %{} = element} when element.index == source.index ->
+      {:ok, %{} = element} ->
         if same_place?(element, source),
           do: nil,
           else: moved_source!(now, locator, source, brought)
@@ -2121,8 +2124,10 @@ defmodule GPUI.Inspector do
   role and name, else its text. Input the inspector itself sends is not recorded.
 
   Options: `:path` (the flow is written there as it grows, and on `record_stop/1`),
-  `:name` (the flow's), `:window` (only this window). Returns the recorder; fails when
-  the app runs headless (its windows get no real input).
+  `:name` (the flow's), `:window` (only this window), `:stable_targets` (an element whose
+  id looks generated, `GPUI.Inspector.Locator.generated_id?/1`, is named by its role and
+  name, text or their `nth` instead, for an app whose ids change from run to run).
+  Returns the recorder; fails when the app runs headless (its windows get no real input).
   """
   @spec record_start(GenServer.server(), keyword()) :: {:ok, pid()} | {:error, String.t()}
   def record_start(runtime, opts \\ []), do: GPUI.Inspector.Recorder.start(runtime, opts)
@@ -2771,15 +2776,27 @@ defmodule GPUI.Inspector do
   defp bounds(element), do: Map.take(element, [:x, :y, :width, :height])
 
   @doc false
-  # For a trace's flow: what names the element `target` names now without a generated id
-  # (its role and name, text, ... as `GPUI.Inspector.Recorder` picks), keeping the
-  # target's `position`; nil when `target` names nothing now or only the id names it.
+  # For a trace's flow: what names the element `target` names now without its
+  # generated-looking id (its role and name, text, ... as `GPUI.Inspector.Recorder` picks
+  # with `stable: true`), keeping the target's `position`; nil when `target` names nothing
+  # now or only the id names it. `same_set: true` (a `count` assertion) also needs the
+  # replacement to match exactly the elements `target` matches, an `nth` not counting.
   @spec steady_target(GenServer.server(), target(), keyword()) :: String.t() | map() | nil
   def steady_target(runtime, target, opts \\ []) do
     model = model(runtime, window_id(runtime, opts))
+    locator = Locator.parse(target)
+    matches = Locator.all(model, locator)
 
-    with {:ok, element} <- Locator.one(model, Locator.parse(target)),
-         steady when steady != nil <- Recorder.stable_locator(model, element) do
+    element =
+      case Locator.one(model, locator) do
+        {:ok, element} -> element
+        _many_or_none -> List.first(matches)
+      end
+
+    with %{} <- element,
+         steady when steady != nil <- Recorder.locator(model, element, stable: true),
+         false <- steady == element.id,
+         true <- !opts[:same_set] or same_matches?(model, steady, matches) do
       case target do
         %{"position" => position} -> steady |> steady_selector() |> Map.put("position", position)
         _other -> steady
@@ -2791,6 +2808,11 @@ defmodule GPUI.Inspector do
     ArgumentError -> nil
   catch
     :exit, _gone -> nil
+  end
+
+  defp same_matches?(model, locator, matches) do
+    indices = &(&1 |> Enum.map(fn element -> element.index end) |> Enum.sort())
+    indices.(Locator.all(model, locator)) == indices.(matches)
   end
 
   defp steady_selector(id) when is_binary(id), do: %{"test_id" => id}

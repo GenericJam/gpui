@@ -48,13 +48,24 @@ defmodule GPUI.InspectorTest do
       # Elements a test adds; what a wheel turn moved (`shift`) is drawn that much higher.
       shifted = :persistent_term.get({__MODULE__, :shifted}, 0)
 
+      # `fixed` elements stay put, and once it scrolled one with `reindex` stands that much
+      # later in the tree (the app inserted elements before it).
       elements =
-        for element <- elements ++ :persistent_term.get({__MODULE__, :extra}, []),
-            do:
-              if("scroll" in element.features,
-                do: element,
-                else: %{element | y: element.y - shifted}
-              )
+        for element <- elements ++ :persistent_term.get({__MODULE__, :extra}, []) do
+          cond do
+            "scroll" in element.features ->
+              element
+
+            element[:fixed] && shifted != 0 ->
+              %{element | index: element.index + element[:reindex]}
+
+            element[:fixed] ->
+              element
+
+            true ->
+              %{element | y: element.y - shifted}
+          end
+        end
 
       # Each look is a newly drawn frame, as on a window that keeps drawing.
       {:ok,
@@ -229,6 +240,24 @@ defmodule GPUI.InspectorTest do
                "brought into view"
 
     refute_received {:injected, %{kind: "down"}}
+  end
+
+  # The app inserts elements before the source while the target scrolls into view: the
+  # source's tree position changes, but it is the same element, where it was.
+  test "a drag whose source only changed its tree position presses it", %{runtime: runtime} do
+    :persistent_term.put({LayoutDisplay, :script}, %{shift: true})
+
+    :persistent_term.put({LayoutDisplay, :extra}, [
+      LayoutDisplay.element("pane", 30, "div", {300, 0, 100, 300}, 7, ["scroll"]),
+      "grip-9"
+      |> LayoutDisplay.element(31, "div", {310, 20, 20, 20}, 8, ["drag_source"])
+      |> Map.merge(%{fixed: true, reindex: 100}),
+      LayoutDisplay.element("row-9", 32, "div", {10, 320, 280, 30}, 9, ["drop_target"])
+    ])
+
+    result = Inspector.drag(runtime, "grip-9", "row-9")
+    assert result.outcome == "no drag started from grip-9 (no item_drag_start event)"
+    assert_received {:injected, %{kind: "down", x: 320.0, y: 30.0}}
   end
 
   test "a file drop enters at the nearest window edge with the paths, moves, then drops or leaves",
