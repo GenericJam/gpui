@@ -646,8 +646,8 @@ defmodule GPUI.Inspector do
 
   @doc """
   The window as the operating system's accessibility API gives it to screen readers,
-  compared with `aria_snapshot/2` (`GPUI.Inspector.OSA11y`). UI Automation on Windows;
-  other platforms raise until their reader lands.
+  compared with `aria_snapshot/2` (`GPUI.Inspector.OSA11y`). UI Automation on Windows,
+  NSAccessibility on macOS; other platforms raise until their reader lands.
 
   `aria_snapshot/2` reads roles, names and states from the layout. This reads what
   Narrator or NVDA get, from GPUI's AccessKit tree through the platform, and lists where

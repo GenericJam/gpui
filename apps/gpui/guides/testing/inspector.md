@@ -1010,10 +1010,11 @@ and platform differences in the native accessibility tree.
 `os_a11y` reads what a screen reader actually gets: the window's tree as the operating
 system's accessibility API exposes it, from GPUI's AccessKit tree through the platform
 adapter. It then compares that tree with `aria_snapshot`. The reader is UI Automation on
-Windows; the AT-SPI (Linux) and AXUIElement (macOS) readers are still to come, and until
-then `os_a11y` there answers with an error saying so. Visible and headless windows are
-read alike. It reads UI Automation's control view, the elements screen readers move
-between; it doesn't read the text a TextPattern would give.
+Windows and NSAccessibility on macOS; the AT-SPI (Linux) reader is still to come, and
+until then `os_a11y` there answers with an error saying so. Visible and headless windows
+are read alike. It reads the elements screen readers move between (UI Automation's
+control view, the NSAccessibility tree); it doesn't read the text a TextPattern would
+give.
 
 ```sh
 mix gpui.inspect os_a11y                  # the OS tree as an outline, and the differences
@@ -1044,6 +1045,20 @@ heading is text.
 Keyboard focus is compared only while the window is the foreground one, because UI
 Automation reports focus there only. A headless window never is, so `focus` says why it
 wasn't compared.
+
+On macOS the tree is read inside the app, through NSAccessibility: the object graph
+AccessKit's adapter hands VoiceOver, from the window's content view down. It needs no
+Accessibility permission, which reading it from another process
+(`AXUIElementCreateApplication`) would, so it works on CI machines and for headless
+windows. Roles are named as VoiceOver presents them: `AXTextField` is `textbox`,
+`AXCheckBox` with the `AXSwitch` subrole is `switch`, `AXGroup` with
+`AXApplicationStatus` is `status`; `native` has the AX role, subrole, role description
+and identifier (the `#id`). Elements VoiceOver passes over (`AXUnknown`: generic
+containers and scroll areas) give way to their children. AX gives some roles another's:
+a listbox is a list, an option or label static text, a list item a group. Focus is
+compared only in the key window, the one AX reports focus in. AccessKit's macOS adapter
+exposes no expanded state and no live setting, so those are reported as differences
+wherever the inspector has them.
 
 Reading turns the app's accessibility on, as a screen reader does. A window that last
 drew with it off is drawn again first, and accessibility stays on afterwards.

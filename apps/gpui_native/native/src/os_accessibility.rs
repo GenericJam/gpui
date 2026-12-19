@@ -6,8 +6,9 @@
 //! screen readers navigate) of the window's `HWND` the way Narrator or NVDA do: through
 //! UI Automation core, `WM_GETOBJECT` and AccessKit's provider, merged with the window's
 //! own proxy (its frame and title bar). It runs on a thread of its own in the
-//! multithreaded apartment; the GPUI thread answers `WM_GETOBJECT` meanwhile. Other
-//! platforms answer `os_accessibility_unsupported`.
+//! multithreaded apartment; the GPUI thread answers `WM_GETOBJECT` meanwhile. macOS has a
+//! reader of its own (`src/os_accessibility_macos.rs`); other platforms answer
+//! `os_accessibility_unsupported`.
 //!
 //! AccessKit's adapter starts on the first `WM_GETOBJECT`, and GPUI sends it the window's
 //! real tree with its next frame (the first one only names the window). So a window whose
@@ -460,7 +461,7 @@ mod platform {
     pub(super) fn supported() -> Result<(), String> {
         Err(
             "os_accessibility_unsupported: reading the platform's accessibility tree is \
-             implemented for Windows (UI Automation) only so far"
+             implemented for Windows (UI Automation) and macOS (NSAccessibility) only so far"
                 .to_string(),
         )
     }

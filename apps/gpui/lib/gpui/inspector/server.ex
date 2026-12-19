@@ -532,8 +532,8 @@ defmodule GPUI.Inspector.Server do
       name: "os_a11y",
       description:
         "What the operating system's accessibility API gives screen readers for the " <>
-          "window (UI Automation on Windows; other platforms not yet), compared with " <>
-          "aria_snapshot. Returns {platform, api, window, snapshot (the OS tree as an " <>
+          "window (UI Automation on Windows, NSAccessibility on macOS; Linux not yet), " <>
+          "compared with aria_snapshot. Returns {platform, api, window, snapshot (the OS tree as an " <>
           "aria_snapshot outline; format \"tree\" returns {nodes} with each node's native " <>
           "role and rect), differences: [{kind, element {role, name, id}, inspector, os, " <>
           "message}], counts, compared {inspector, os, paired}, focus {compared, reason}}. " <>
