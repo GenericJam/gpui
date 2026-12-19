@@ -562,6 +562,14 @@ defmodule GPUI.InspectorTest do
 
     # The language select laid out after the form's controls (no status line shown).
     def language_select, do: element("language", 7, "ui_select", {10, 160, 160, 30}, 6, ["click"])
+
+    # The Inbox folder (a tree item) laid out after the form's controls (no status line,
+    # no select).
+    def inbox_tab,
+      do: [
+        element("inbox", 7, "div", {10, 200, 100, 30}, 6, ["click"]),
+        element(nil, 8, "text", {15, 205, 50, 20}, 7, [], text: "Inbox")
+      ]
   end
 
   defmodule FormView do
@@ -585,6 +593,7 @@ defmodule GPUI.InspectorTest do
         <div id="save" accessibility_role="button" accessibility_disabled={assigns.saving} phx-click="save"><text>Save</text></div>
         {status}
         <.language_select :if={assigns[:language]} value={assigns[:language]} />
+        <div :if={assigns[:tab] != nil} id="inbox" accessibility_role="tree_item" accessibility_selected={assigns[:tab]} accessibility_expanded={assigns[:tab]} phx-click="pick"><text>Inbox</text></div>
       </div>
       """
     end
@@ -621,6 +630,8 @@ defmodule GPUI.InspectorTest do
 
     def handle_event("language_changed", %{value: language}, assigns),
       do: {:noreply, Map.put(assigns, :language, language)}
+
+    def handle_event("pick", _event, assigns), do: {:noreply, %{assigns | tab: true}}
 
     def handle_event("open_file", %{value: paths}, assigns),
       do: {:noreply, %{assigns | file: paths}}
@@ -844,6 +855,129 @@ defmodule GPUI.InspectorTest do
       assert_raise ArgumentError, ~r/observed .*matches 2 elements/, fn ->
         Inspector.expect(form, [tag: "text"], [hidden: true], timeout: 50)
       end
+    end
+
+    # What `mix gpui.inspect ARGV` prints against `runtime`'s own endpoint.
+    defp cli(runtime, argv) do
+      {:ok, server} = GenServer.start(GPUI.Inspector.Server, runtime: runtime, app: FormApp)
+      file = :sys.get_state(server).file
+      shell = Mix.shell()
+      Mix.shell(Mix.Shell.Process)
+
+      try do
+        Mix.Tasks.Gpui.Inspect.run(["--file", file | argv])
+        assert_received {:mix_shell, :info, [output]}
+        output
+      after
+        Mix.shell(shell)
+        GenServer.stop(server)
+      end
+    end
+
+    @tag form: [tab: false]
+    test "expect selected and expanded, from the API, the endpoint and the CLI; unsaid is false",
+         %{form: form} do
+      :persistent_term.put({FormDisplay, :extra}, FormDisplay.inbox_tab())
+
+      assert %{pass: true, observed: false} = Inspector.expect(form, "inbox", selected: false)
+      # An element that doesn't say whether it is selected isn't.
+      assert %{pass: true, observed: nil} = Inspector.expect(form, "save", selected: false)
+
+      assert %{pass: true} =
+               GPUI.Inspector.Server.run(form, "expect", %{
+                 "target" => %{"role" => "tree_item", "name" => "Inbox"},
+                 "expanded" => false
+               })
+
+      error =
+        assert_raise ArgumentError, fn ->
+          Inspector.expect(form, "inbox", [selected: true], timeout: 50)
+        end
+
+      assert error.message =~ ~s(expect "inbox" selected true failed after 50ms; observed false)
+
+      GPUI.Test.click(form, "pick")
+      assert %{pass: true, observed: true} = Inspector.expect(form, "inbox", selected: true)
+
+      assert [%{id: "inbox", selected: true, expanded: true}] =
+               Inspector.find(form, role: "tree_item")
+
+      assert %{"pass" => true, "assertion" => %{"selected" => true}} =
+               form
+               |> cli(~w(expect {"role":"tree_item","name":"Inbox"} selected))
+               |> JSON.decode!()
+
+      assert %{"pass" => true, "assertion" => %{"expanded" => true}} =
+               form |> cli(~w(expect #inbox expanded true)) |> JSON.decode!()
+
+      # A flow, as a trace's flow.json writes the expect.
+      {:ok, flow} =
+        GPUI.Inspector.Flow.parse(
+          JSON.decode!(~s([{"cmd": "expect", "args": {"target": "#inbox", "selected": true}}])),
+          "selected"
+        )
+
+      assert %{passed: true, executed: 1} = GPUI.Inspector.Flow.run(form, flow, health: false)
+    end
+
+    test "find with nth gives that match only, as actions take it", %{form: form} do
+      texts = &Enum.map(Inspector.find(form, &1), fn element -> element.text end)
+
+      assert texts.(tag: "text") == ["Agree", "Save"]
+      assert texts.(tag: "text", nth: 1) == ["Save"]
+      assert texts.(%{"tag" => "text", "nth" => -1}) == ["Save"]
+      assert texts.(tag: "text", nth: 2) == []
+
+      assert %{found: [%{text: "Agree"}]} = Inspector.wait_for(form, tag: "text", nth: 0)
+    end
+
+    test "text matched as part of longer text says so, and how to match it whole",
+         %{form: form} do
+      assert %{found: [_, _], note: note} = Inspector.wait_for(form, "gree")
+      assert note =~ ~s|"gree" matched 2 element(s) as a case-insensitive part|
+      assert note =~ ~s({"text": "gree", "exact": true})
+      refute Map.has_key?(Inspector.wait_for(form, "Agree"), :note)
+
+      assert %{pass: true, note: note} = Inspector.expect(form, "agree", text: "agr")
+      assert note =~ ~s("agr" passed as a case-insensitive part of "Agree")
+      refute Map.has_key?(Inspector.expect(form, "agree", text: "Agree"), :note)
+      refute Map.has_key?(Inspector.expect(form, "agree", text: "/^agr/i"), :note)
+      refute Map.has_key?(Inspector.expect(form, "agree", text: "Agree", exact: true), :note)
+    end
+
+    @tag form: [saved_at: ~U[2026-12-19 10:30:00Z], due: ~D[2027-01-04]]
+    test "dates and times travel as ISO 8601, and expect assigns compares them so",
+         %{form: form} do
+      assert %{saved_at: "2026-12-19T10:30:00Z", due: "2027-01-04"} =
+               form
+               |> GPUI.Inspector.Server.run("assigns", %{})
+               |> GPUI.Inspector.Server.jsonable()
+
+      assert %{pass: true} =
+               GPUI.Inspector.Server.run(form, "expect", %{
+                 "assigns" => ["saved_at"],
+                 "equals" => "2026-12-19T10:30:00Z"
+               })
+
+      assert %{"saved_at" => "2026-12-19T10:30:00Z"} = form |> cli(["assigns"]) |> JSON.decode!()
+    end
+
+    @tag form: [zoom: 2000.0]
+    test "the CLI writes floats out and prints the outline as text", %{form: form} do
+      assert GPUI.Inspector.Server.encode!([2000.0, 0.0, -1.5e-7, 123.25, 1.0e21, 3]) ==
+               "[2000.0,0.0,-0.00000015,123.25,1.0e21,3]"
+
+      assert cli(form, ["assigns"]) =~ ~s("zoom": 2000.0)
+
+      assert cli(form, ["aria_snapshot"]) ==
+               """
+               - textbox "Name" #name
+               - checkbox "Agree" #agree
+               - button "Save" #save\
+               """
+
+      assert %{"snapshot" => "- textbox" <> _} =
+               form |> cli(~w(aria_snapshot --json)) |> JSON.decode!()
     end
 
     @tag form: [

@@ -208,5 +208,5 @@ defmodule GPUI.DevServer.Tools do
 
   defp ok(value), do: {:ok, [text(value)]}
 
-  defp text(value), do: %{"type" => "text", "text" => JSON.encode!(value)}
+  defp text(value), do: %{"type" => "text", "text" => GPUI.Inspector.Server.encode!(value)}
 end

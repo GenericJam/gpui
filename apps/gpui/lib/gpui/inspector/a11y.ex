@@ -124,11 +124,18 @@ defmodule GPUI.Inspector.A11y do
 
   Returns `%{findings: [...], counts: %{"error" => n, "warning" => n}, rules: rules,
   contrast: %{style: n, pixels: n, unchecked: [...]}}`.
+
+  With a modal dialog open, the page behind it is inert and drawn dimmed under the
+  dialog's overlay: contrast is measured only in the dialog (and an open popup menu over
+  it), `contrast.behind_modal` counts the text left out and `modal` names the dialog
+  (`id`, `title`). The other rules still look at the whole window.
   """
   @spec audit(map(), [rule()], keyword()) :: map()
   def audit(model, rules, opts \\ []) do
     scope = scoped(model, opts[:within])
-    {contrast, measured} = contrast_findings(model, scope, rules, opts[:image])
+    modal = modal(model)
+    {shown, behind} = Enum.split_with(scope, &(modal == nil or above_modal?(&1, modal)))
+    {contrast, measured} = contrast_findings(model, shown, rules, opts[:image])
 
     findings =
       [
@@ -149,7 +156,24 @@ defmodule GPUI.Inspector.A11y do
       rules: rules,
       contrast: measured
     }
+    |> behind_modal(modal, Enum.count(behind, &contrast_subject?/1), rules)
   end
+
+  defp behind_modal(audit, nil, _behind, _rules), do: audit
+
+  defp behind_modal(audit, modal, behind, rules) do
+    audit = Map.put(audit, :modal, Map.take(modal, [:id, :title]))
+
+    if "contrast" in rules,
+      do: put_in(audit, [:contrast, :behind_modal], behind),
+      else: audit
+  end
+
+  # In the topmost open dialog, or in a popup menu drawn over everything.
+  defp above_modal?(element, modal),
+    do:
+      modal.index in [element.index | element.ancestors] or
+        element[:type] in [:popup_menu, :popup_menu_item]
 
   defp scoped(model, nil), do: model.elements
   defp scoped(model, root), do: Enum.filter(model.elements, &Model.inside?(&1, root))

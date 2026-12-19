@@ -84,9 +84,27 @@
   keys no longer crash. `assigns`, `expect`'s `observed` and traces write sets as lists.
   A target with its shell quotes left on (`'#save'`, as Windows' `cmd.exe` passes it)
   means that id. (#37)
+- `a11y_audit` no longer reports contrast for text behind an open modal dialog: it
+  measured the colours the dialog's overlay dims it to (CaraScan's search field behind
+  the Rename dialog). With a modal open, contrast is measured in the dialog only, the
+  result's `contrast.behind_modal` counts the text left out and `modal` names the
+  dialog. (#70)
+- `text_scale` on an app whose `ui_scale` isn't `:system` says it changes nothing
+  there: the result carries a `note` pointing to `ui_scale`. (#71)
+- Inspector papercuts (#73): `wait_for` with a string that matched only as part of
+  longer text, and an `expect text` that passed that way, carry a `note` saying so and
+  how to match the whole text (`exact`); the endpoint replies, the CLI and the MCP tools
+  write floats out (`2000.0`, not `2.0e3`); the reply shapes of `find` (an array),
+  `wait_for` (`{query, found}`) and `assigns` (the map itself) are documented in their
+  specs and the guide.
 
 ### Added
 
+- `expect` takes `selected` and `expanded` (API, endpoint, MCP, CLI `expect TARGET
+  selected`, flows): what `find` and `aria_snapshot` report for list items, tree items,
+  tabs and options; an element that doesn't say so reads `false`. `tree` reports
+  `expanded` too, as `find` does. (#66)
+- `mix gpui.inspect aria_snapshot --json` for the old JSON output (see Changed).
 - Held keys: `shortcut(id, key, repeat: true | false)` / `GPUI.Command`'s `repeat:`
   says whether a key held down runs a window command again. By default `space`,
   `enter` and `escape` commands run once per press (activation keys) and others repeat
@@ -401,6 +419,18 @@
 
 ### Changed
 
+- Behaviour change: `find` (and `wait_for`) with a selector's `nth` give that one match,
+  as actions take it: counted among every item, a virtual list's items out of view
+  included, and returned once it is drawn (`[]` before, or when there is no such match).
+  Before, `nth` was ignored and every match came back, so reading `.[0]` silently gave
+  match 0. (#73)
+- Behaviour change: the inspector's JSON (`assigns`, `expect`'s `observed`, traces, the
+  MCP tools, the CLI) writes a `DateTime`, `Date`, `Time` or `NaiveDateTime` as ISO 8601
+  text instead of its struct fields; `expect assigns` compares one with its ISO 8601
+  text. (#73)
+- Behaviour change: `mix gpui.inspect aria_snapshot` prints the outline as text
+  instead of one escaped JSON string; `--json` (or the endpoint) gives `{"snapshot":
+  ...}` as before. (#73)
 - Behaviour change: a window shortcut on `space`, `enter` or `escape` no longer repeats
   while the key is held down: it runs once per press (the new per-key `repeat:`
   default, see Added). An app whose shortcut on one of these keys relied on repeating

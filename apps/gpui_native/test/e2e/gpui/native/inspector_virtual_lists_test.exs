@@ -157,8 +157,16 @@ defmodule GPUI.Native.InspectorVirtualListsE2ETest do
     # A click on an item drawn, and on one far out of view: its list scrolls to it first,
     # the same item as it scrolls whether named by its text, its role and name, or its
     # place among the items (`nth` counts the items drawn or not).
-    Inspector.click(runtime, role: "option", within: "rows", nth: 150)
+    rows_nth = &[role: "option", within: "rows", nth: &1]
+    # Not drawn yet: `find` has nothing to show for it.
+    assert Inspector.find(runtime, rows_nth.(150)) == []
+    Inspector.click(runtime, rows_nth.(150))
     assert %{pass: true} = Inspector.expect(runtime, "picked", text: "Picked: row-151")
+    # `find` and `wait_for` take the item the action took, now drawn; the first item,
+    # scrolled out of view, isn't.
+    assert [%{id: "row-151"}] = Inspector.find(runtime, rows_nth.(150))
+    assert %{found: [%{id: "row-151"}]} = Inspector.wait_for(runtime, rows_nth.(150))
+    assert Inspector.find(runtime, rows_nth.(0)) == []
     Inspector.click(runtime, role: "button", name: "Open 55", exact: true)
     assert %{pass: true} = Inspector.expect(runtime, "opened", text: "Opened: msg-55")
     Inspector.click(runtime, "row-4")

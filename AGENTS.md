@@ -95,7 +95,8 @@ mix ci
   The clock is the app's, for every window.
 - Check bigger text, dark mode and copy/paste with the inspector, not the computer's
   settings: `text_scale 1.5` acts as the user raising the system text size (an app with
-  `ui_scale: :system` lays out again and hears `{:ui_scale, 1.5}`; `text_scale system`
+  `ui_scale: :system` lays out again and hears `{:ui_scale, 1.5}`; any other app ignores
+  it, and the result's `note` says so; `text_scale system`
   ends it), `ui_scale N` sets the app's own scale, `appearance dark|light` makes the
   windows report that appearance as a system switch would (`appearance system` ends
   it), `clipboard set TEXT` before the app pastes and `clipboard` after it copies.

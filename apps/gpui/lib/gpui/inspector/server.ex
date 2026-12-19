@@ -270,7 +270,7 @@ defmodule GPUI.Inspector.Server do
   defp serve(client, runtime, token, server) do
     case :gen_tcp.recv(client, 0) do
       {:ok, line} ->
-        reply = line |> handle_line(runtime, token, server) |> JSON.encode!()
+        reply = line |> handle_line(runtime, token, server) |> encode!()
         :gen_tcp.send(client, [reply, "\n"])
         serve(client, runtime, token, server)
 
@@ -472,8 +472,10 @@ defmodule GPUI.Inspector.Server do
           "duplicate_id, keyboard (focusable but Tab never reaches it), focus_trap, " <>
           "focus_hidden, focus_order (warnings), contrast (below WCAG AA 4.5:1, 3:1 for " <>
           "large text; source style = resolved colors, pixels = measured in a capture " <>
-          "where styles can't tell). Walks the Tab order for the keyboard rules. Run it " <>
-          "after a UI change; expect {\"a11y\": {\"max\": 0}} fails a flow on findings.",
+          "where styles can't tell; with a modal dialog open only text in it is measured, " <>
+          "the page behind it being inert and dimmed: contrast.behind_modal counts what was " <>
+          "left out and modal names the dialog). Walks the Tab order for the keyboard rules. " <>
+          "Run it after a UI change; expect {\"a11y\": {\"max\": 0}} fails a flow on findings.",
       args: %{
         "rules" => %{
           "type" => "array",
@@ -513,15 +515,16 @@ defmodule GPUI.Inspector.Server do
         "Elements matching query, in paint order, each with id, index, tag, x, y, width, height " <>
           "(window points), features (click, drag_source, drop_target, file_drop, pointer, " <>
           "focus, scroll), role, name, label, text and state: visible, enabled, checked, " <>
-          "selected, value, focused, editable. An element with state styles lists them in " <>
+          "selected, expanded, value, focused, editable. An element with state styles lists them in " <>
           "states (Tailwind variant => paint, e.g. {\"hover\": {\"background\": \"#f1f5f9\"}}), " <>
           "and it and a group list the states holding now in interaction (hover, active, " <>
           "focus, focus-visible, focus-within, group-hover[/name], group-active[/name]); one a " <>
           "state hides is not visible. A scrollable area has scroll: offset and max " <>
           "([x, y] points) and its scrollbar's thumb [x, y, width, height] (drag it to " <>
           "scroll). A string query matches id, label, name or " <>
-          "text by case-insensitive substring; a selector object matches as targets do (all " <>
-          "matches).",
+          "text by case-insensitive substring; a selector object matches as targets do: every " <>
+          "match, or with nth only that one ([] when there is no nth match). Returns the " <>
+          "array of elements itself, not an object.",
       args: %{
         "query" => Map.put(@target, "description", "String or selector object."),
         "window" => @window
@@ -575,7 +578,9 @@ defmodule GPUI.Inspector.Server do
     },
     %{
       name: "assigns",
-      description: "The window's root view assigns.",
+      description:
+        "The window's root view assigns, returned as the map itself (not wrapped in an " <>
+          "object). Dates and times are ISO 8601 strings.",
       args: %{"window" => @window}
     },
     %{
@@ -1018,8 +1023,10 @@ defmodule GPUI.Inspector.Server do
         "The system's text size setting as the app reads it (1.0 = default). scale simulates " <>
           "the user changing it (a number); \"system\" ends the simulation; none reads it. " <>
           "An app with ui_scale: :system reacts exactly as to a real change (lays out at the " <>
-          "new scale, root views hear {:ui_scale, scale}). The OS setting is never touched. " <>
-          "Returns {text_scale, simulated, ui_scale, system} once the app is quiet and drawn.",
+          "new scale, root views hear {:ui_scale, scale}); any other app doesn't follow the " <>
+          "text size, so nothing changes on screen: system is false and a note says so (use " <>
+          "ui_scale there). The OS setting is never touched. Returns {text_scale, simulated, " <>
+          "ui_scale, system, note?} once the app is quiet and drawn.",
       args: %{"scale" => @environment_scale}
     },
     %{
@@ -1044,12 +1051,15 @@ defmodule GPUI.Inspector.Server do
       name: "expect",
       description:
         "Assert, retrying each frame until it holds or timeout (default 5000 ms). Give one of: " <>
-          "text (contains, case-insensitive; exact: true for whole-string; /regex/), value, visible, " <>
-          "hidden (absent counts), enabled, disabled, checked, focused, interaction (a state " <>
+          "text (contains, case-insensitive: \"Saved\" passes on \"changes saved\", so prefer " <>
+          "exact: true for the whole string, or a /regex/), value, visible, " <>
+          "hidden (absent counts), enabled, disabled, checked, focused, selected, expanded " <>
+          "(an element not saying so is false), interaction (a state " <>
           "such as hover, active, focus-visible or group-hover/row, or a list that must all " <>
           "hold; [] for none), count (matches of target), " <>
           "assigns (a key path) with equals (no target), or screenshot. Returns {pass: true, " <>
-          "observed}; fails with the last observed value. screenshot NAME compares the window " <>
+          "assertion, observed} (and a note when text passed on a part of the text only); " <>
+          "fails with the last observed value. screenshot NAME compares the window " <>
           "(or target) with the baseline image <app cwd>/test/screenshots/NAME-<darwin|linux|" <>
           "windows>.png (GPUI_SCREENSHOTS_DIR or dir overrides) once it stops changing, " <>
           "with animations finished and the caret hidden: pixels differ when their color " <>
@@ -1114,6 +1124,8 @@ defmodule GPUI.Inspector.Server do
         "disabled" => %{"type" => "boolean"},
         "checked" => %{"type" => "boolean"},
         "focused" => %{"type" => "boolean"},
+        "selected" => %{"type" => "boolean"},
+        "expanded" => %{"type" => "boolean"},
         "interaction" => %{
           "type" => ["string", "array"],
           "items" => %{"type" => "string"},
@@ -1171,7 +1183,11 @@ defmodule GPUI.Inspector.Server do
     %{
       name: "wait_for",
       description:
-        "Wait until something matching query (as find) is laid out, or with gone until nothing is. Returns the matches.",
+        "Wait until something matching query (as find) is laid out, or with gone until " <>
+          "nothing is. Returns {query, found: [elements]}, or {query, gone: true}. A string " <>
+          "query matches by case-insensitive substring (\"Saved\" finds \"changes saved\"): " <>
+          "the reply's note says when none of the matches is exactly it; use a selector " <>
+          "such as {\"text\": \"Saved\", \"exact\": true} to wait for the whole text.",
       args: %{
         "query" => Map.put(@target, "description", "String or selector object."),
         "gone" => %{"type" => "boolean"},
@@ -1671,8 +1687,12 @@ defmodule GPUI.Inspector.Server do
     end
   end
 
+  @calendar_types [DateTime, NaiveDateTime, Date, Time]
+
   @doc false
   def jsonable(%MapSet{} = set), do: Enum.map(set, &jsonable/1)
+  # Dates and times as ISO 8601, as JSON writes them, not as their struct fields.
+  def jsonable(%type{} = value) when type in @calendar_types, do: type.to_iso8601(value)
   def jsonable(%_{} = struct), do: struct |> Map.from_struct() |> jsonable()
   def jsonable(map) when is_map(map), do: Map.new(map, fn {k, v} -> {key(k), jsonable(v)} end)
   def jsonable(list) when is_list(list), do: Enum.map(list, &jsonable/1)
@@ -1692,4 +1712,47 @@ defmodule GPUI.Inspector.Server do
 
   defp key(k) when is_atom(k) or is_binary(k) or is_number(k), do: k
   defp key(k), do: inspect(k)
+
+  @doc false
+  # JSON as replies are written: floats in decimal notation (`2000.0`, not `2.0e3`).
+  @spec encode!(term()) :: String.t()
+  def encode!(term), do: JSON.encode!(term, &encode_value/2)
+
+  defp encode_value(float, _encoder) when is_float(float), do: float_json(float)
+  defp encode_value(term, encoder), do: JSON.protocol_encode(term, encoder)
+
+  @doc false
+  # The shortest text that reads back as `float`, in decimal notation: Erlang's shortest
+  # form, with an exponent moved into the digits (`2.0e3` is `2000.0`, `1.5e-7`
+  # `0.00000015`). Exponents beyond ±20 stay, as no one reads those digits.
+  @spec float_json(float()) :: String.t()
+  def float_json(float) when is_float(float) do
+    short = Float.to_string(float)
+
+    with [mantissa, exponent] <- String.split(short, "e"),
+         exponent = String.to_integer(exponent),
+         true <- abs(exponent) <= 20 do
+      {sign, mantissa} = String.split_at(mantissa, if(float < 0, do: 1, else: 0))
+      IO.iodata_to_binary([sign | decimal(mantissa, exponent)])
+    else
+      _plain_or_huge -> short
+    end
+  end
+
+  # The digits of `mantissa` (unsigned) times ten to `exponent`, as `[whole, ".", fraction]`.
+  defp decimal(mantissa, exponent) do
+    [whole, fraction] = String.split(mantissa, ".")
+    digits = whole <> fraction
+    point = byte_size(whole) + exponent
+    padded = digits <> String.duplicate("0", max(point - byte_size(digits), 0))
+
+    {whole, fraction} =
+      if point <= 0,
+        do: {"0", String.duplicate("0", -point) <> digits},
+        else: String.split_at(padded, point)
+
+    whole = String.trim_leading(whole, "0")
+    fraction = String.trim_trailing(fraction, "0")
+    [if(whole == "", do: "0", else: whole), ".", if(fraction == "", do: "0", else: fraction)]
+  end
 end

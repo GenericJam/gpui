@@ -12,8 +12,10 @@ defmodule Mix.Tasks.Gpui.Inspect do
   Looking:
 
       mix gpui.inspect list                      # running inspectable apps
-      mix gpui.inspect aria_snapshot [--within TARGET] [--format tree]
-      mix gpui.inspect find QUERY                # by id, label, name or text (or a selector)
+      mix gpui.inspect aria_snapshot [--within TARGET] [--format tree] [--json]
+                                                 # the outline as text; --json: {"snapshot": ...}
+      mix gpui.inspect find QUERY                # by id, label, name or text (or a selector;
+                                                 # with "nth" only that match)
       mix gpui.inspect layout | tree [--all]     # every element with bounds and state
       mix gpui.inspect at X Y                    # what a press / drag / drop at a point reaches
       mix gpui.inspect windows | dialogs | assigns | events [N]
@@ -57,8 +59,11 @@ defmodule Mix.Tasks.Gpui.Inspect do
   Asserting, waiting and the application:
 
       mix gpui.inspect expect TARGET text Saved [--exact]  # also value, visible, hidden,
-                                                 # enabled, disabled, checked, focused, count,
+                                                 # enabled, disabled, checked, focused,
+                                                 # selected, expanded, count,
                                                  # interaction (e.g. hover, focus-visible)
+                                                 # (text matches a part, case-insensitive:
+                                                 # pass --exact for the whole text)
       mix gpui.inspect expect assigns PATH VALUE # e.g. expect assigns user.name '"Ada"'
       mix gpui.inspect expect screenshot NAME [--target TARGET] [--mask TARGET]...
                                                  # the window looks like its baseline
@@ -139,6 +144,9 @@ defmodule Mix.Tasks.Gpui.Inspect do
   naming the running copies' endpoints and pids instead of driving one of them; when a
   newer endpoint was left by an app that exited, a note on stderr says which one it
   drives instead.
+
+  Output is JSON (floats written out, `2000.0`), except `aria_snapshot`, which prints its
+  outline as text (`--json` for the JSON object, `{"snapshot": "..."}`).
   """
 
   use Mix.Task
@@ -193,7 +201,8 @@ defmodule Mix.Tasks.Gpui.Inspect do
     slow_ms: :float,
     gc: :boolean,
     video: :boolean,
-    fps: :integer
+    fps: :integer,
+    json: :boolean
   ]
 
   @impl Mix.Task
@@ -203,7 +212,7 @@ defmodule Mix.Tasks.Gpui.Inspect do
     case args do
       ["list"] -> print(Enum.map(Client.endpoints(), &Map.drop(&1, ["token"])))
       [] -> Mix.shell().info(@moduledoc)
-      [cmd | rest] -> print(request(endpoint!(opts), cmd, args(cmd, rest, opts)))
+      [cmd | rest] -> print(request(endpoint!(opts), cmd, args(cmd, rest, opts)), cmd, opts)
     end
   end
 
@@ -351,7 +360,7 @@ defmodule Mix.Tasks.Gpui.Inspect do
     do: %{announced: text, since: opts[:since]}
 
   defp command_args("expect", [target, kind], _opts)
-       when kind in ~w(visible hidden enabled disabled checked focused),
+       when kind in ~w(visible hidden enabled disabled checked focused selected expanded),
        do: %{:target => target(target), kind => true}
 
   defp command_args("expect", ["screenshot", name], opts),
@@ -494,11 +503,24 @@ defmodule Mix.Tasks.Gpui.Inspect do
     end
   end
 
-  defp print(value), do: Mix.shell().info(JSON.encode!(value) |> pretty())
+  # An outline is text to read: printed as it is, not as one escaped JSON string.
+  defp print(%{"snapshot" => snapshot} = result, "aria_snapshot", opts)
+       when map_size(result) == 1 and is_binary(snapshot) do
+    if opts[:json], do: print(result), else: Mix.shell().info(String.trim_trailing(snapshot))
+  end
+
+  defp print(result, _cmd, _opts), do: print(result)
+
+  defp print(value), do: Mix.shell().info(GPUI.Inspector.Server.encode!(value) |> pretty())
 
   defp pretty(json) do
-    if function_exported?(:json, :format, 1),
-      do: json |> :json.decode() |> :json.format() |> IO.iodata_to_binary(),
+    if Code.ensure_loaded?(:json) and function_exported?(:json, :format, 2),
+      do: json |> :json.decode() |> :json.format(&format_value/3) |> IO.iodata_to_binary(),
       else: json
   end
+
+  defp format_value(float, _encoder, _state) when is_float(float),
+    do: GPUI.Inspector.Server.float_json(float)
+
+  defp format_value(value, encoder, state), do: :json.format_value(value, encoder, state)
 end

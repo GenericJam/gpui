@@ -101,6 +101,7 @@ defmodule GPUI.Inspector do
     :enabled,
     :checked,
     :selected,
+    :expanded,
     :value,
     :focused,
     :editable,
@@ -319,7 +320,8 @@ defmodule GPUI.Inspector do
   text contains it (case-insensitive; `#id` matches ids containing `id`): the element
   with exactly that id first, then those whose label, name or text it is, then the rest,
   each in paint order. A selector (see `GPUI.Inspector.Locator`) matches as it does for
-  actions, every match, in paint order.
+  actions: every match, or with `nth:` only the one actions take, counted among a virtual
+  list's undrawn items too, once it is drawn (`[]` until then, or when there is none).
   """
   @spec find(GenServer.server(), String.t() | target(), keyword()) :: [map()]
   def find(runtime, query, opts \\ []) do
@@ -350,7 +352,23 @@ defmodule GPUI.Inspector do
     end)
   end
 
-  defp matching(model, selector), do: Locator.all(model, selector)
+  # A selector's `nth` counts as actions count it (`resolve/3`): among every item, drawn or
+  # not (a virtual list's items out of view, `Model.offstage/1`), so it names the same
+  # element an action on it takes; that element only when it is drawn.
+  defp matching(model, selector) do
+    case Locator.parse(selector) do
+      {:selector, %{nth: nth}} when is_integer(nth) ->
+        everything = %{model | elements: model.elements ++ Model.offstage(model)}
+
+        case everything |> Locator.all(selector) |> Enum.at(nth) do
+          nil -> []
+          element -> Enum.filter(model.elements, &(&1.index == element.index))
+        end
+
+      _point_or_all ->
+        Locator.all(model, selector)
+    end
+  end
 
   @doc """
   What is under a point: `stack` (every laid-out element containing it, topmost first),
@@ -1839,17 +1857,26 @@ defmodule GPUI.Inspector do
   simulation is the native application's, so every display in it that follows the system
   sees it. Returns `%{text_scale:, simulated:, ui_scale:, system:}` (the last two are
   this app's UI scale, as `ui_scale/2`), after a change once the app is quiet and drawn.
+
+  An app whose UI scale doesn't follow the system (`system: false`, a fixed `ui_scale`)
+  draws nothing differently at any text size, so the result then has a
+  `note` saying so: change its own scale with `ui_scale/2` instead.
   """
   @spec text_scale(GenServer.server(), number() | :system | nil) :: %{
-          text_scale: float(),
-          simulated: boolean(),
-          ui_scale: float(),
-          system: boolean()
+          required(:text_scale) => float(),
+          required(:simulated) => boolean(),
+          required(:ui_scale) => float(),
+          required(:system) => boolean(),
+          optional(:note) => String.t()
         }
   def text_scale(runtime, scale \\ nil)
 
-  def text_scale(runtime, nil),
-    do: Map.merge(environment!(runtime, :text_scale), environment!(runtime, :ui_scale))
+  def text_scale(runtime, nil) do
+    runtime
+    |> environment!(:text_scale)
+    |> Map.merge(environment!(runtime, :ui_scale))
+    |> text_scale_note()
+  end
 
   def text_scale(runtime, :system) do
     change_environment!(runtime, {:text_scale, :system})
@@ -1867,6 +1894,17 @@ defmodule GPUI.Inspector do
         ArgumentError,
         "text_scale must be a positive number or :system, got: #{inspect(scale)}"
       )
+
+  defp text_scale_note(%{system: false} = result),
+    do:
+      Map.put(
+        result,
+        :note,
+        "this app's ui_scale isn't :system, so it doesn't follow the system's text size: " <>
+          "text_scale changes nothing it draws; use ui_scale to change its scale"
+      )
+
+  defp text_scale_note(result), do: result
 
   @doc """
   The light or dark appearance the app's windows report. Without `mode`, reads it.
@@ -2027,7 +2065,11 @@ defmodule GPUI.Inspector do
 
   @doc """
   Waits until an element matching `query` (as `find/3`) is laid out, or with
-  `gone: true` until none is; `:timeout` in ms (default 5000). Returns the matches.
+  `gone: true` until none is; `:timeout` in ms (default 5000). Returns `%{query:, found:
+  [element, ...]}`, or `%{query:, gone: true}`. A string query matches as a
+  case-insensitive part of an id, label, name or text (`"Saved"` finds "changes saved as
+  a new version"); when none of the matches is exactly it, `note` says so. Use a selector
+  with `exact: true` (`[text: "Saved", exact: true]`) to wait for the whole text.
   """
   @spec wait_for(GenServer.server(), String.t() | target(), keyword()) :: map()
   def wait_for(runtime, query, opts \\ []) do
@@ -2043,12 +2085,38 @@ defmodule GPUI.Inspector do
 
       {:ok, found} ->
         %{query: query, found: Enum.map(found, &Model.public/1)}
+        |> with_note(substring_note(query, found))
 
       {:timeout, _found} ->
         raise ArgumentError,
               "timed out waiting for #{Locator.describe(query)} to #{if gone?, do: "disappear", else: "appear"}"
     end
   end
+
+  defp with_note(result, nil), do: result
+  defp with_note(result, note), do: Map.put(result, :note, note)
+
+  # A string query found only as part of longer text ("Saved" in "changes saved as a new
+  # version") is often not what was meant: say so, and how to ask for the whole text.
+  defp substring_note(query, found) when is_binary(query) do
+    needle = query |> String.replace_prefix("#", "") |> String.downcase()
+
+    whole? =
+      Enum.any?(found, fn element ->
+        Enum.any?(
+          [element.id, element.label, element.name, element[:text]],
+          &(is_binary(&1) and String.downcase(&1) == needle)
+        )
+      end)
+
+    unless whole? do
+      "#{inspect(query)} matched #{length(found)} element(s) as a case-insensitive part of " <>
+        "their id, label, name or text, none exactly (first: #{Model.describe(hd(found))}); " <>
+        "for the whole text use the selector {\"text\": #{inspect(query)}, \"exact\": true}"
+    end
+  end
+
+  defp substring_note(_selector, _found), do: nil
 
   @a11y_assertions ~w(tab_order a11y announced)a
 
@@ -2058,12 +2126,16 @@ defmodule GPUI.Inspector do
 
     * `text: pattern` - its text (a text run's, else the text inside it, else its label)
       contains `pattern` (case-insensitive), equals it with `exact: true`, or matches a
-      `/regex/`;
+      `/regex/`. Prefer `exact: true`: `"Saved"` passes on "changes saved as a new
+      version", and a pass on a part of the text carries a `note` saying so;
     * `value: value` - an input's or select's value, a pan/zoom viewport's zoom
       (`"150%"`);
     * `visible: boolean`, `hidden: true` (absent counts as hidden);
     * `enabled: boolean`, `disabled: true`;
     * `checked: boolean`, `focused: boolean`;
+    * `selected: boolean`, `expanded: boolean` - its selected state (a tab, a list
+      item, a grid row, an option) or expanded state (`accessibility_expanded`), as
+      `find` and `aria_snapshot` report them; one that says nothing reads `false`;
     * `interaction: state` - the element's state `state` holds now (`"hover"`,
       `"active"`, `"focus-visible"`, `"group-hover/row"`...; see `interaction` in
       "Elements and their state"), or a list of states that all hold; `[]` for none;
@@ -2071,7 +2143,7 @@ defmodule GPUI.Inspector do
     * `assigns: path, equals: value` - the root assigns at `path` (a list of keys)
       equal `value` (`target` is ignored; pass nil), compared as JSON carries it: a
       `MapSet` equals a list of its elements in any order, a tuple the list of its
-      elements;
+      elements, a `DateTime` (or `Date`, `Time`, `NaiveDateTime`) its ISO 8601 text;
     * `screenshot: name` - the window, or `target` when given, looks like the baseline
       image `name`, with `max_diff_pixels`, `max_diff_pixel_ratio`, `threshold`, `mask`,
       `animations`, `caret`, `update` and `dir` (see `GPUI.Inspector.Screenshot`);
@@ -2088,8 +2160,8 @@ defmodule GPUI.Inspector do
       once (`GPUI.Inspector.Perf.expect/3`; `target` is ignored, `:window` checks one
       window).
 
-  Returns `%{pass: true, observed: value}`; raises with the last observed value when it
-  never held.
+  Returns `%{pass: true, assertion:, observed: value}` (with a `note` when `text:` held on
+  a part of the text only); raises with the last observed value when it never held.
   """
   @spec expect(GenServer.server(), target() | nil, keyword() | map(), keyword()) :: map()
   def expect(runtime, target, assertion, opts \\ []) do
@@ -2213,6 +2285,7 @@ defmodule GPUI.Inspector do
     case poll(runtime, window_id, opts, observe, holds?) do
       {:ok, observed} ->
         passed(kind, expected, observed)
+        |> with_note(text_note(kind, expected, observed, exact))
 
       {:timeout, observed} ->
         subject = if kind == :assigns, do: "assigns", else: Locator.describe(target)
@@ -2223,8 +2296,20 @@ defmodule GPUI.Inspector do
     end
   end
 
-  @assertions ~w(text value visible hidden enabled disabled checked focused interaction count
-                 assigns tab_order a11y announced perf)a
+  # A text assertion that held on part of the text only (or ignoring case) says so, as
+  # "Saved" passing on "changes saved as a new version" rarely means what it should.
+  defp text_note(:text, pattern, observed, false)
+       when is_binary(pattern) and is_binary(observed) do
+    unless Locator.regex(pattern) || Locator.text?(observed, pattern, true) do
+      "#{inspect(pattern)} passed as a case-insensitive part of #{inspect(observed)}; " <>
+        "exact: true (--exact) asserts the whole text"
+    end
+  end
+
+  defp text_note(_kind, _expected, _observed, _exact), do: nil
+
+  @assertions ~w(text value visible hidden enabled disabled checked focused selected expanded
+                 interaction count assigns tab_order a11y announced perf)a
   @screenshot_options ~w(screenshot max_diff_pixels max_diff_pixel_ratio threshold mask
                          animations caret update dir)a
 
@@ -2286,6 +2371,10 @@ defmodule GPUI.Inspector do
 
   defp holds(key, value, target, _exact) when key in [:enabled, :checked, :focused],
     do: {state(target, key), &(&1 == value)}
+
+  # Left out of the tree when false: not saying so reads as not selected or expanded.
+  defp holds(key, value, target, _exact) when key in [:selected, :expanded] and is_boolean(value),
+    do: {state(target, key), &(&1 == true == value)}
 
   defp holds(kind, expected, _target, _exact),
     do: raise(ArgumentError, "expect #{kind}: #{inspect(expected)} is no assertion")
@@ -2374,6 +2463,11 @@ defmodule GPUI.Inspector do
     do:
       length(observed) == length(expected) and
         Enum.all?(Enum.zip_with(observed, expected, &same?/2))
+
+  # A date or time equals its ISO 8601 text, as the endpoint writes it.
+  defp same?(%type{} = observed, expected)
+       when type in [DateTime, NaiveDateTime, Date, Time] and is_binary(expected),
+       do: type.to_iso8601(observed) == expected
 
   defp same?(%_{} = observed, expected), do: same?(Map.from_struct(observed), expected)
   defp same?(observed, %_{} = expected), do: same?(observed, Map.from_struct(expected))
