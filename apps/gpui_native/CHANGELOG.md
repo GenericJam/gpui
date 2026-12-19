@@ -4,6 +4,13 @@
 
 ### Fixed
 
+- A visible window other windows cover entirely (the terminal or editor driving the app,
+  or on another macOS Space) is read and acted on by the inspector: macOS draws no frames
+  for it, nor does X11 for a window without the Composite extension, so every read of it
+  failed saying it hadn't drawn its latest change. While a frame of it is waited for
+  (the inspector's reads and actions, `GPUI.Display.Native.await_frame/3`, the clock) it
+  now draws as if uncovered. A minimized or hidden window still draws nothing, and reads
+  of it still fail saying so. (#54)
 - Nested `flex flex-col` containers lay out in time proportional to their depth. Each
   level used to double the layout time (18 levels took over a second; 21 timed out), from
   the layout engine's cache (Taffy 0.13), now patched with Taffy 0.14's fix.

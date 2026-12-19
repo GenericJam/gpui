@@ -28,6 +28,8 @@ use component_options::{radio_options_to_owner, select_options_to_owner};
 mod announce;
 #[cfg(feature = "real-gpui")]
 mod clock;
+#[cfg(feature = "real-gpui")]
+mod covered;
 mod crash;
 #[cfg(not(feature = "real-gpui"))]
 mod disabled;

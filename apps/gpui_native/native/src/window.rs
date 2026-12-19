@@ -273,6 +273,15 @@ impl WindowState {
         self
     }
 
+    /// Whether a frame of the window is waited for (`await_frame`, `await_frame_after`,
+    /// the clock's frames): `crate::covered` draws it meanwhile where the system doesn't.
+    #[cfg(any(target_os = "macos", all(target_os = "linux", feature = "desktop")))]
+    pub(crate) fn awaits_frame(&self) -> bool {
+        [&self.frame_waiters, &self.next_frame_waiters]
+            .iter()
+            .any(|waiters| waiters.lock().is_ok_and(|waiters| !waiters.is_empty()))
+    }
+
     /// Takes the view's latest tree, rendered after it handled the events up to
     /// `acknowledged_events`, as the window's next generation: returns it (None when the
     /// tree's lock is poisoned).
@@ -1201,6 +1210,8 @@ pub(crate) enum WindowCommand {
     AwaitFrame {
         runtime_id: u64,
         window_id: u64,
+        /// How long the frame is waited for.
+        timeout: std::time::Duration,
         reply: WindowCommandReply,
     },
     FrameToken {
@@ -1212,6 +1223,8 @@ pub(crate) enum WindowCommand {
         runtime_id: u64,
         window_id: u64,
         generation: u64,
+        /// How long the frame is waited for.
+        timeout: std::time::Duration,
         reply: WindowCommandReply,
     },
     ShutdownRuntime {
@@ -1554,8 +1567,9 @@ fn handle_window_command(
         WindowCommand::AwaitFrame {
             runtime_id,
             window_id,
+            timeout,
             reply,
-        } => await_gpui_frame(windows, (runtime_id, window_id), reply, cx),
+        } => await_gpui_frame(windows, (runtime_id, window_id), timeout, reply, cx),
         WindowCommand::FrameToken {
             runtime_id,
             window_id,
@@ -1565,8 +1579,16 @@ fn handle_window_command(
             runtime_id,
             window_id,
             generation,
+            timeout,
             reply,
-        } => await_gpui_frame_after(windows, (runtime_id, window_id), generation, reply),
+        } => await_gpui_frame_after(
+            windows,
+            (runtime_id, window_id),
+            generation,
+            timeout,
+            reply,
+            cx,
+        ),
         WindowCommand::ShutdownRuntime { runtime_id, reply } => {
             let keys = windows
                 .keys()
@@ -1788,10 +1810,15 @@ fn handle_window_command(
             let frames = if request == crate::clock::ClockRequest::Status {
                 Vec::new()
             } else {
+                let until = std::time::Instant::now() + crate::clock::FRAME_TIMEOUT;
                 windows
                     .iter()
                     .filter(|((owner_id, _window_id), _window)| *owner_id == runtime_id)
-                    .map(|(_key, window)| next_frame(&window.state))
+                    .map(|(_key, window)| {
+                        let frame = next_frame(&window.state);
+                        crate::covered::drive(window.handle.into(), &window.state, until, cx);
+                        frame
+                    })
                     .collect()
             };
             let _ = reply.send(Ok(crate::clock::ClockChange { status, frames }));
@@ -2168,8 +2195,9 @@ fn update_gpui_window(
 fn await_gpui_frame(
     windows: &HashMap<WindowKey, ManagedWindow>,
     key: WindowKey,
+    timeout: std::time::Duration,
     reply: WindowCommandReply,
-    _cx: &mut gpui::App,
+    cx: &mut gpui::App,
 ) {
     use std::sync::atomic::Ordering;
 
@@ -2185,6 +2213,8 @@ fn await_gpui_frame(
         target,
         reply,
     );
+    let until = std::time::Instant::now() + timeout;
+    crate::covered::drive(window.handle.into(), &window.state, until, cx);
 }
 
 /// Completes with the first frame of `state`'s window prepared after now: the frame
@@ -2229,7 +2259,9 @@ fn await_gpui_frame_after(
     windows: &HashMap<WindowKey, ManagedWindow>,
     key: WindowKey,
     generation: u64,
+    timeout: std::time::Duration,
     reply: WindowCommandReply,
+    cx: &mut gpui::App,
 ) {
     let Some(window) = windows.get(&key) else {
         send_reply(reply, Err("unknown_window".to_string()));
@@ -2242,6 +2274,8 @@ fn await_gpui_frame_after(
         generation.saturating_add(1),
         reply,
     );
+    let until = std::time::Instant::now() + timeout;
+    crate::covered::drive(window.handle.into(), &window.state, until, cx);
 }
 
 #[cfg(feature = "real-gpui")]

@@ -78,7 +78,7 @@ pub(crate) struct ClockChange {
 
 /// How long a change waits for every window to draw at the new time (software rendering
 /// can be slow).
-const FRAME_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+pub(crate) const FRAME_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// Applies `request` to the global clock and redraws every window so they show it. Runs
 /// on the GPUI thread.

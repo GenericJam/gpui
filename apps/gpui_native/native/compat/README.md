@@ -13,7 +13,7 @@ way through `[patch.crates-io]`. `cargo tree -i gpui` shows `gpui` coming from
 | --- | --- | --- |
 | `gpui` | Zed `crates/gpui` at `1662f5f3f6497c5f80830ccdca1edfd1fc0c6c6a` | animation clock, a focus handle tracked twice is one Tab stop (`PATCHES.md`) |
 | `gpui-component` | gpui-component `crates/ui` at `5c5eb1db04dc1146bdec903a8ac74407bd6c2098` | caret and transitions follow the clock (`README.md`) |
-| `gpui_linux` | Zed `crates/gpui_linux` | window capture, headless mode (`README.md`) |
+| `gpui_linux` | Zed `crates/gpui_linux` | window capture, headless mode, drawing obscured X11 windows (`README.md`) |
 | `gpui_wgpu` | Zed `crates/gpui_wgpu` | window capture on Linux (`README.md`) |
 | `taffy` | crates.io `taffy` 0.13.0, the version gpui pins | nested `flex-col` layout no longer exponential (`PATCHES.md`) |
 | `ztracing` | stands in for Zed's `crates/ztracing` | a minimal re-export of `tracing` |

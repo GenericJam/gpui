@@ -412,11 +412,15 @@ app keeps changing its view; it may then be a frame behind the newest change, wh
 next read or `expect` sees. With a display that can't say, a read during which the
 window's tree changed is made again. A read fails, saying why, once its `--timeout`
 (5000 ms for reads without one) passes without such a frame: when the window doesn't
-draw (minimized, or hidden where the system stops drawing it), or, with a display that
+draw (minimized, or hidden: on macOS a hidden app's windows), or, with a display that
 can't say which tree it drew, when the app changed the window's tree during every read
-until then. The recorder (`record_start`, `mix gpui.record`) resolves clicks the same
-way; a window it can't read as drawn keeps the last one it could for resolving input,
-and reports no field values from it.
+until then. A window covered by others (the terminal or editor driving the app, or on
+another macOS Space) is read and acted on as any other: while a read waits for its frame
+it draws, although the system draws nothing for it (macOS stops a covered window's
+frames, and so does X11 for a window without the Composite extension). The recorder
+(`record_start`, `mix gpui.record`) resolves clicks the same way; a window it can't read
+as drawn keeps the last one it could for resolving input, and reports no field values
+from it.
 
 ### Dialogs
 

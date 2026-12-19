@@ -44,9 +44,9 @@ defmodule GPUI.Inspector do
   pair even while the view keeps changing; with another display a read during which the
   window's tree changed is made again. These raise once the `:timeout` of the action,
   `expect/4` or `wait_for/3` (5000 ms for other reads) passes without such a read: when
-  the window doesn't draw (minimized, or hidden where the system stops drawing it), or,
-  with a display that doesn't name the trees, the window's tree changed during every
-  read until then.
+  the window doesn't draw (minimized, or hidden; one other windows cover draws while a
+  read waits for it), or, with a display that doesn't name the trees, the window's tree
+  changed during every read until then.
 
   ## Actions wait until they can act
 

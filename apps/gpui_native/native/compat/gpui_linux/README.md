@@ -60,4 +60,14 @@ Changes from upstream:
   press, not a held key. Without it, a release waiting is let through before the next
   replaces it (upstream lost the first of two releases in a row, and its key stayed
   held).
+- `src/linux/x11/client.rs`, `src/linux/x11.rs`, `src/linux.rs`, `src/gpui_linux.rs`:
+  `gpui_linux::draw_if_obscured_x11(x_window)` draws a frame of a mapped window the
+  server reports fully obscured (its refresh loop stopped), the frame an Expose would
+  draw, and leaves any other window alone; the client remembers itself in a thread-local
+  for it. `gpui_nif` calls it while a frame of such a window is waited for
+  (`src/covered.rs`), so the inspector reads a covered window (#54). Only a window the
+  Composite extension doesn't redirect is ever reported obscured: on a server without
+  it (`Xvfb -extension Composite`; GPUI then finds no 32-bit visual), so the E2E suite's
+  Xvfb never reports one; `gpui_native`'s `covered_window_test.exs` fails without the
+  patch under `xvfb-run -s "-screen 0 1280x1024x24 -extension Composite"`.
 - `LICENSE-APACHE`: a copy of Zed's root `LICENSE-APACHE` in place of upstream's symlink to it.

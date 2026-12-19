@@ -230,6 +230,44 @@ pub struct X11ClientState {
     pub(crate) xdnd_state: Xdnd,
 }
 
+// GPUI-ELIXIR PATCH: the X11 client of this (the main) thread, for `draw_if_obscured`.
+thread_local! {
+    static CLIENT: RefCell<Weak<RefCell<X11ClientState>>> = const { RefCell::new(Weak::new()) };
+}
+
+// GPUI-ELIXIR PATCH: draws a frame of `x_window` when it is on screen (mapped) but the
+// server reports it fully obscured, which stops its refresh loop
+// (`update_refresh_loop`): the frame an Expose of it would draw. Returns whether it drew
+// one. A window that is drawn, unmapped (minimized) or not this client's is left alone.
+// Call it outside any update of the app (the frame updates it).
+pub fn draw_if_obscured(x_window: u32) -> bool {
+    let Some(client) = CLIENT.with_borrow(Weak::upgrade) else {
+        return false;
+    };
+    let window = {
+        let Ok(state) = client.try_borrow() else {
+            return false;
+        };
+        state
+            .windows
+            .get(&x_window)
+            .filter(|window_ref| {
+                window_ref.is_mapped
+                    && matches!(window_ref.last_visibility, Visibility::FULLY_OBSCURED)
+                    && !window_ref.window.state.borrow().destroyed
+            })
+            .map(|window_ref| window_ref.window.clone())
+    };
+    let Some(window) = window else {
+        return false;
+    };
+    window.refresh(RequestFrameOptions {
+        require_presentation: true,
+        force_render: false,
+    });
+    true
+}
+
 #[derive(Clone)]
 pub struct X11ClientStatePtr(pub Weak<RefCell<X11ClientState>>);
 
@@ -551,7 +589,7 @@ impl X11Client {
 
         xcb_flush(&xcb_connection);
 
-        Ok(X11Client(Rc::new(RefCell::new(X11ClientState {
+        let client = Rc::new(RefCell::new(X11ClientState {
             modifiers: Modifiers::default(),
             capslock: Capslock::default(),
             last_modifiers_changed_event: Modifiers::default(),
@@ -603,7 +641,10 @@ impl X11Client {
             clipboard,
             clipboard_item: None,
             xdnd_state: Xdnd::default(),
-        }))))
+        }));
+        // GPUI-ELIXIR PATCH: remembered for `draw_if_obscured`.
+        CLIENT.with_borrow_mut(|current| *current = Rc::downgrade(&client));
+        Ok(X11Client(client))
     }
 
     pub fn process_x11_events(

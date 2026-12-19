@@ -23,6 +23,9 @@ pub(crate) use text_system::*;
 pub(crate) use wayland::*;
 #[cfg(feature = "x11")]
 pub(crate) use x11::*;
+// GPUI-ELIXIR PATCH: see `x11::draw_if_obscured`.
+#[cfg(feature = "x11")]
+pub use x11::draw_if_obscured as draw_if_obscured_x11;
 
 use std::rc::Rc;
 

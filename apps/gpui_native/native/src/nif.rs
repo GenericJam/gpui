@@ -447,6 +447,7 @@ pub(crate) fn await_frame_impl<'a>(
     let command = WindowCommand::AwaitFrame {
         runtime_id: runtime.id,
         window_id,
+        timeout: std::time::Duration::from_millis(timeout_ms),
         reply,
     };
 
@@ -503,6 +504,7 @@ pub(crate) fn await_frame_after_impl<'a>(
         runtime_id: runtime.id,
         window_id,
         generation,
+        timeout: std::time::Duration::from_millis(timeout_ms),
         reply,
     };
 

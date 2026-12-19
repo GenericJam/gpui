@@ -24,9 +24,10 @@
   the display's latest tree. Before, a read could get the frame before it, so an
   element the message had just added was missing about one time in four (#33).
   `send_view/3`'s documentation says what it waits for and what it doesn't. A window
-  that doesn't draw (minimized, or hidden where the system stops drawing it) fails such
-  a read with a message saying so once the action's, `expect`'s or `wait_for`'s
-  `timeout` passes (5000 ms for other reads), instead of returning the frame before.
+  that doesn't draw (minimized, or hidden) fails such a read with a message saying so
+  once the action's, `expect`'s or `wait_for`'s `timeout` passes (5000 ms for other
+  reads), instead of returning the frame before; one other windows cover draws while a
+  read waits for it (#54).
 - The inspector and the recorder pair a window's layout with the tree that frame drew.
   Before, a read could take a frame's layout with the tree the view rendered after it
   (pictures or icons arriving just after start), and every element after the change got

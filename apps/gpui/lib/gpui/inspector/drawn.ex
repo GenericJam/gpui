@@ -163,8 +163,9 @@ defmodule GPUI.Inspector.Drawn do
   end
 
   # Waits until the window drew the display's latest tree. A window that draws nothing
-  # (minimized, or hidden behind others where the system stops its frames) still has the
-  # layout of the frame before: an error, rather than that layout as if it were current.
+  # (minimized, or hidden) still has the layout of the frame before: an error, rather than
+  # that layout as if it were current. One that others cover draws while it is waited for
+  # (`GPUI.Display.Native`).
   # A display without frame barriers has only the layout as it stands.
   defp await_drawn(runtime, window_id, {_deadline, timeout} = budget) do
     case Runtime.await_frame(runtime, window_id, frame_wait(budget)) do
@@ -177,8 +178,7 @@ defmodule GPUI.Inspector.Drawn do
       {:error, :timeout} ->
         {:error,
          "window #{window_id} hadn't drawn its latest change when the #{timeout}ms " <>
-           "timeout ran out, so its layout is out of date (is it minimized, or hidden " <>
-           "where the system stops drawing it?)"}
+           "timeout ran out, so its layout is out of date (is it minimized, or hidden?)"}
 
       {:error, reason} ->
         {:error, "layout unavailable: window #{window_id}: #{inspect(reason)}"}

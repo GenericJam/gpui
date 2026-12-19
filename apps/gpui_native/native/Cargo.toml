@@ -18,7 +18,7 @@ unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("cargo-cli
 default = ["gpui-component-host"]
 nif_version_2_15 = ["rustler/nif_version_2_15"]
 real-gpui = ["dep:zed_gpui", "gpui_core/native-render", "dep:gpui_platform", "dep:futures", "dep:unicode-segmentation", "dep:anyhow", "dep:ashpd", "dep:x11rb", "dep:zune-jpeg"]
-desktop = ["real-gpui", "gpui_platform/font-kit", "gpui_platform/wayland", "gpui_platform/x11"]
+desktop = ["real-gpui", "gpui_platform/font-kit", "gpui_platform/wayland", "gpui_platform/x11", "dep:gpui_linux"]
 # Window capture for GPUI.Inspector screenshots (`Window::render_to_image`), which gpui
 # keeps behind its test-support features; gpui_linux's comes from compat/gpui_linux.
 # Those features make gpui draw eagerly and track entity leaks, so only development
@@ -56,7 +56,8 @@ zed_gpui = { git = "https://github.com/zed-industries/zed", package = "gpui", fe
 smallvec = "1"
 
 [target.'cfg(target_os = "linux")'.dependencies]
-# Only to turn on its test-support feature (`inspect`); gpui_platform brings it in.
+# gpui_platform brings it in; named for its test-support feature (`inspect`) and to draw
+# fully obscured X11 windows a frame is waited for (`src/covered.rs`).
 gpui_linux = { git = "https://github.com/zed-industries/zed", package = "gpui_linux", default-features = false, optional = true }
 # The desktop's text size and its changes, through the XDG desktop portal's Settings
 # (`src/system_text_scale.rs`). gpui_linux's version and executor.
