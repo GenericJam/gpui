@@ -13,7 +13,7 @@ use log::Level;
 use smallvec::SmallVec;
 use std::{
     cell::RefCell,
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, HashSet, VecDeque},
     ops::Deref,
     path::PathBuf,
     rc::{Rc, Weak},
@@ -208,9 +208,9 @@ pub struct X11ClientState {
     pub(crate) pre_edit_text: Option<String>,
     pub(crate) composing: bool,
     pub(crate) pre_key_char_down: Option<Keystroke>,
-    // GPUI-ELIXIR PATCH: the keys held down (keycodes), so a key press of a key already
-    // down is reported as an auto-repeat (`KeyDownEvent::is_held`).
-    pub(crate) held_keys: HashSet<xproto::Keycode>,
+    // GPUI-ELIXIR PATCH: the keys held down, so a key press of a key already down is
+    // reported as an auto-repeat (`KeyDownEvent::is_held`).
+    pub(crate) held_keys: HeldKeys,
     // GPUI-ELIXIR PATCH: whether the server granted XKB detectable auto-repeat: every
     // release it sends is then a real one.
     pub(crate) detectable_auto_repeat: bool,
@@ -586,7 +586,7 @@ impl X11Client {
             compose_state,
             pre_edit_text: None,
             pre_key_char_down: None,
-            held_keys: HashSet::new(),
+            held_keys: HeldKeys::default(),
             detectable_auto_repeat,
             composing: false,
 
@@ -992,8 +992,7 @@ impl X11Client {
             // window gets the focus is held: its next auto-repeat isn't a new press.
             Event::KeymapNotify(event) => {
                 let mut state = self.0.borrow_mut();
-                state.held_keys.clear();
-                state.held_keys.extend(keymap_keycodes(&event.keys));
+                state.held_keys.set(keymap_keycodes(&event.keys));
             }
             Event::XkbNewKeyboardNotify(_) | Event::XkbMapNotify(_) => {
                 let mut state = self.0.borrow_mut();
@@ -1060,7 +1059,7 @@ impl X11Client {
                 let modifiers = modifiers_from_state(event.state);
                 state.modifiers = modifiers;
                 // GPUI-ELIXIR PATCH: a press of a key already down is an auto-repeat.
-                let is_held = !state.held_keys.insert(event.detail);
+                let is_held = state.held_keys.press(&event);
                 state.pre_key_char_down.take();
                 let key_event_state = xkb_state_for_key_event(&state.xkb, event.state);
 
@@ -1126,7 +1125,7 @@ impl X11Client {
                 let modifiers = modifiers_from_state(event.state);
                 state.modifiers = modifiers;
                 // GPUI-ELIXIR PATCH: the key is up (see `held_keys`).
-                state.held_keys.remove(&event.detail);
+                state.held_keys.release(&event);
                 let key_event_state = xkb_state_for_key_event(&state.xkb, event.state);
 
                 let keystroke = {
@@ -1437,6 +1436,9 @@ impl X11Client {
     }
 
     fn xim_handle_event(&self, event: Event) -> Option<()> {
+        // GPUI-ELIXIR PATCH: the keys down change as a key event is read, in order with
+        // KeymapNotify, not as the input method sends it back (see `HeldKeys`).
+        self.0.borrow_mut().held_keys.forward(&event);
         match event {
             Event::KeyPress(event) | Event::KeyRelease(event) => {
                 let mut state = self.0.borrow_mut();
@@ -2901,6 +2903,85 @@ fn is_auto_repeat_release(
     release.detail == press.detail && press.time.saturating_sub(release.time) <= 20
 }
 
+// GPUI-ELIXIR PATCH: the keys held down (keycodes), changing in the order the client
+// reads key events and KeymapNotify. With an input method connected (XIM) a key event
+// goes to it (`forward`), to come back later, possibly after a KeymapNotify read
+// meanwhile, which already lists a key pressed: the event changes the keys down as it is
+// forwarded, and a press keeps the `is_held` it had then when it comes back (matched by
+// keycode and time, which the input method returns unchanged), so that snapshot doesn't
+// make a first press look held.
+#[derive(Default)]
+pub(crate) struct HeldKeys {
+    down: HashSet<xproto::Keycode>,
+    // The key events forwarded and not back yet, oldest first: keycode, time, and for a
+    // press (`Some`) whether it was held. The input method keeps some (composing), so
+    // only the latest `MAX_FORWARDED_KEYS` are remembered.
+    forwarded: VecDeque<(xproto::Keycode, xproto::Timestamp, Option<bool>)>,
+}
+
+const MAX_FORWARDED_KEYS: usize = 64;
+
+impl HeldKeys {
+    // Whether a key press is held, its key already down; the key is down now.
+    fn press(&mut self, event: &xproto::KeyPressEvent) -> bool {
+        match self.take_forwarded(event, true) {
+            Some(Some(is_held)) => is_held,
+            _ => !self.down.insert(event.detail),
+        }
+    }
+
+    fn release(&mut self, event: &xproto::KeyReleaseEvent) {
+        if self.take_forwarded(event, false).is_none() {
+            self.down.remove(&event.detail);
+        }
+    }
+
+    // A key event going to the input method, to come back through `press` or `release`.
+    fn forward(&mut self, event: &Event) {
+        let forwarded = match event {
+            Event::KeyPress(event) => (
+                event.detail,
+                event.time,
+                Some(!self.down.insert(event.detail)),
+            ),
+            Event::KeyRelease(event) => {
+                self.down.remove(&event.detail);
+                (event.detail, event.time, None)
+            }
+            _ => return,
+        };
+        if self.forwarded.len() == MAX_FORWARDED_KEYS {
+            self.forwarded.pop_front();
+        }
+        self.forwarded.push_back(forwarded);
+    }
+
+    fn take_forwarded(
+        &mut self,
+        event: &xproto::KeyPressEvent,
+        press: bool,
+    ) -> Option<Option<bool>> {
+        let index = self
+            .forwarded
+            .iter()
+            .position(|&(keycode, time, is_held)| {
+                keycode == event.detail && time == event.time && is_held.is_some() == press
+            })?;
+        self.forwarded.remove(index).map(|(_, _, is_held)| is_held)
+    }
+
+    // No key down: the keys that come up next go unheard.
+    fn clear(&mut self) {
+        self.down.clear();
+    }
+
+    // The keys down are these (a KeymapNotify).
+    fn set(&mut self, keys: impl IntoIterator<Item = xproto::Keycode>) {
+        self.down.clear();
+        self.down.extend(keys);
+    }
+}
+
 // GPUI-ELIXIR PATCH: the keycodes a KeymapNotify says are down: bit `n` of byte `i` is
 // keycode `8 * (i + 1) + n` (the event leaves out keycodes 0-7, which no key has).
 fn keymap_keycodes(keys: &[u8; 31]) -> impl Iterator<Item = xproto::Keycode> + '_ {
@@ -2996,6 +3077,35 @@ mod tests {
                 "detectable auto-repeat {detectable_auto_repeat}"
             );
         }
+    }
+
+    // GPUI-ELIXIR PATCH: see `HeldKeys`. A press forwarded to the input method, then a
+    // KeymapNotify listing its key (the window got the focus), then the press back.
+    #[test]
+    fn a_keymap_notify_read_while_a_press_is_with_the_input_method_leaves_it_a_press() {
+        let mut held_keys = HeldKeys::default();
+        let press = key(65, 1_000);
+
+        held_keys.forward(&Event::KeyPress(press));
+        held_keys.set([65]);
+        assert!(!held_keys.press(&press));
+
+        // Its auto-repeat, forwarded and back, is held; its release, forwarded, lets the
+        // next press be a press, also with a snapshot read before the release is back.
+        let repeat = key(65, 1_500);
+        held_keys.forward(&Event::KeyPress(repeat));
+        assert!(held_keys.press(&repeat));
+        let (release, next) = (key(65, 1_600), key(65, 1_700));
+        held_keys.forward(&Event::KeyRelease(release));
+        held_keys.forward(&Event::KeyPress(next));
+        held_keys.set([65]);
+        held_keys.release(&release);
+        assert!(!held_keys.press(&next));
+
+        // Key events read directly (no input method) change the keys down as read.
+        held_keys.release(&key(65, 1_800));
+        assert!(!held_keys.press(&key(65, 1_900)));
+        assert!(held_keys.press(&key(65, 1_950)));
     }
 
     fn test_keymap(layouts: &str) -> xkbc::Keymap {

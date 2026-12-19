@@ -42,12 +42,16 @@ Changes from upstream:
   it. Windows select `KEYMAP_STATE` (`window.rs`), so after each FocusIn the server sends
   a KeymapNotify, in order with the key events, and `held_keys` becomes the keys down
   then: a key held across a focus change stays held, and its next repeat is a repeat,
-  not a new press. A server without detectable auto-repeat keeps reporting repeats as new
-  presses (logged once at start). `process_x11_events`' coalescing of the events read in
-  one go is `KeyEventCoalescer`'s: with detectable auto-repeat on
-  (`detectable_auto_repeat`) a release no longer waits to be dropped if a press of the
-  same key follows it within 20 ms (`is_auto_repeat_release`, upstream's heuristic, kept
-  without it): every release is real, so a quick second press is a press, not a held
-  key. Without it, a release waiting is let through before the next replaces it
-  (upstream lost the first of two releases in a row, and its key stayed held).
+  not a new press. With an input method (XIM) connected, a key event changes the keys
+  down as it is read and forwarded to it (`HeldKeys::forward`), and a press keeps the
+  `is_held` it had then when the input method sends it back, so a KeymapNotify read in
+  between doesn't make a first press look held. A server without detectable auto-repeat
+  keeps reporting repeats as new presses (logged once at start). `process_x11_events`'
+  coalescing of the events read in one go is `KeyEventCoalescer`'s: with detectable
+  auto-repeat on (`detectable_auto_repeat`) a release no longer waits to be dropped if a
+  press of the same key follows it within 20 ms (`is_auto_repeat_release`, upstream's
+  heuristic, kept without it): every release is real, so a quick second press is a
+  press, not a held key. Without it, a release waiting is let through before the next
+  replaces it (upstream lost the first of two releases in a row, and its key stayed
+  held).
 - `LICENSE-APACHE`: a copy of Zed's root `LICENSE-APACHE` in place of upstream's symlink to it.
