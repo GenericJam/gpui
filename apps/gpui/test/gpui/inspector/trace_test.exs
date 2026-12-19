@@ -264,11 +264,13 @@ defmodule GPUI.Inspector.TraceTest do
 
       assert %{"type" => "end", "reason" => "stopped", "steps" => 5} = List.last(lines(dir))
 
-      # The trace's coverage: the checkbox's handler was never reached.
+      # The trace's coverage: the checkbox's and the discard button's handlers were never
+      # reached.
       assert %{"views" => [view]} = summary.coverage |> File.read!() |> JSON.decode!()
       assert view["module"] == inspect(FormView)
-      assert view["never_handled"] == ["toggle"]
-      assert [%{"target" => "#agree", "label" => "Agree"}] = view["never_acted"]
+      assert view["never_handled"] == ["discard", "toggle"]
+      assert [%{"target" => "#agree", "label" => "Agree"}, discard] = view["never_acted"]
+      assert %{"label" => "Discard draft"} = discard
 
       html = File.read!(summary.index)
       assert html =~ ~s(<img src="shots/0001-before.png")
