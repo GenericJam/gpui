@@ -123,9 +123,15 @@ defmodule FakeApp do
 
   def fake_error(_args), do: nil
 
+  # Only the group this app leads (a launched app does: Erlang starts port programs with
+  # setsid), and `--` before the negative operand: without it, Ubuntu 24.04's procps
+  # `kill` (4.0.4) reads `-TERM -1443247` as kill(-1, SIGTERM), every process the user
+  # owns, the test VM and CI's runner included.
   def signal_own_group do
     {pgid, 0} = System.cmd("ps", ["-o", "pgid=", "-p", System.pid()])
-    System.cmd("kill", ["-TERM", "-" <> String.trim(pgid)])
+
+    if String.trim(pgid) == System.pid(),
+      do: System.cmd("kill", ["-s", "TERM", "--", "-" <> System.pid()])
   end
 
   def accept(socket, token) do

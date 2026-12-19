@@ -53,22 +53,74 @@ defmodule GPUI.DevServer.LauncherTest do
     assert message =~ "stopped"
   end
 
+  # A `kill` that records what it is asked and refuses what could reach beyond the app it
+  # was meant for: a negative operand before `--` (Ubuntu 24.04's procps 4.0.4 reads
+  # `-TERM -1443247` as kill(-1), every process the user owns: on CI the runner itself),
+  # or this VM's own group.
+  defp recording_kill(dir) do
+    log = Path.join(dir, "kill.log")
+    shim = Path.join(dir, "kill")
+
+    File.write!(shim, """
+    #!/bin/sh
+    log="${0%/*}/kill.log"
+    printf '%s\\n' "$*" >> "$log"
+    after=
+    for arg in "$@"; do
+      case "$arg" in
+        --) after=1 ;;
+        -#{pgid(System.pid())}) echo refused >> "$log"; exit 1 ;;
+        -[0-9]*) [ -n "$after" ] || { echo refused >> "$log"; exit 1; } ;;
+      esac
+    done
+    exec #{System.find_executable("kill")} "$@"
+    """)
+
+    File.chmod!(shim, 0o755)
+    {dir, log}
+  end
+
+  defp calls(log) do
+    case File.read(log) do
+      {:ok, text} -> String.split(text, "\n", trim: true)
+      {:error, :enoent} -> []
+    end
+  end
+
+  # Puts `recording_kill/1` first on this VM's PATH for the rest of the test; its log.
+  defp record_kills_in_this_vm(dir) do
+    {bin, log} = recording_kill(dir)
+    path = System.get_env("PATH")
+    System.put_env("PATH", bin <> ":" <> path)
+    on_exit(fn -> System.put_env("PATH", path) end)
+    log
+  end
+
   # A signal an app sends to its process group (or that its group gets) must not reach the
-  # server: launched apps run in their own session. Were they not, this SIGTERM would stop
-  # the test VM itself.
+  # server: launched apps run in their own session, and the app signals only that group.
+  # Were either not so, this SIGTERM would stop the test VM itself (on CI, the runner too).
+  @tag :tmp_dir
   @tag skip: match?({:win32, _}, :os.type()) && "process groups are Unix-only"
-  test "stopping an app never signals the server, even when the app signals its own group" do
+  test "stopping an app never signals the server, even when the app signals its own group",
+       %{tmp_dir: tmp} do
+    {bin, log} = recording_kill(tmp)
+
     info =
       launch!(%{
         "command" => "elixir #{@fake_app}",
         "name" => "group",
-        "env" => %{"FAKE_APP_SIGNAL_GROUP" => "1"}
+        "env" => %{
+          "FAKE_APP_SIGNAL_GROUP" => "1",
+          "PATH" => bin <> ":" <> System.get_env("PATH")
+        }
       })
 
-    refute pgid(info.os_pid) == pgid(System.pid())
+    app_group = pgid(info.os_pid)
+    refute app_group == pgid(System.pid())
     assert {:ok, %{status: :stopped}} = Launcher.stop("group")
     assert {:ok, %{lines: lines}} = Launcher.output("group")
     assert "fake app stopping" in lines
+    assert calls(log) == ["-s TERM -- -#{app_group}"]
   end
 
   test "host tools act on the most recent live app when no app is given" do
@@ -186,13 +238,22 @@ defmodule GPUI.DevServer.LauncherTest do
     Launcher.stop("running-copy")
   end
 
-  test "an app that never opens an endpoint is killed on stop" do
+  # Killed by pid, never as a group: an exited app's group id could already belong to an
+  # unrelated group. On Unix the kills go through `recording_kill/1`.
+  @tag :tmp_dir
+  test "an app that never opens an endpoint is killed on stop, by its pid alone", %{
+    tmp_dir: tmp
+  } do
     command = ["elixir", "-e", "IO.puts(\"compiling\"); Process.sleep(:infinity)"]
 
-    assert {:ok, %{status: :starting, handle: handle}} =
+    assert {:ok, %{status: :starting, handle: handle, os_pid: os_pid}} =
              Launcher.launch(%{"command" => command, "timeout" => 500})
 
+    unix? = not match?({:win32, _}, :os.type())
+    log = if unix?, do: record_kills_in_this_vm(tmp)
+
     assert {:ok, %{status: :stopped}} = Launcher.stop(handle)
+    if unix?, do: assert(calls(log) == ["-s KILL -- #{os_pid}"])
   end
 
   test "output pages forward from a mark" do
