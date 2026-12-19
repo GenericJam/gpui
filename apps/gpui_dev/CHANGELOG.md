@@ -7,8 +7,14 @@
 - The inspector's `compose` command is a tool: agents compose text in an input as an
   input method (IME) does, marked text, its commit or cancel, and dead keys, and see
   when the app hears it. (#56)
-
-## 0.2.0-carascan.1 - 2026-12-19
+- `mix gpui.monkey --setup FLOW.json` (repeatable) replays flows on each instance once
+  it is up, before the first random step, to put test data in place (`eval` steps) or
+  start from a screen. A setup flow that fails stops the run, naming its failing step;
+  the written `flow.json` begins with the setup steps and the reproduce command carries
+  `--setup`. (#72)
+- The README and the inspector guide say how to run `mix gpui.smoke`, `gpui.monkey`,
+  `gpui.record` and `gpui.server` from an application's directory (`gpui_dev` as a
+  development dependency, `path:` for a GPUI checkout) or from the checkout. (#72)
 
 ### Changed
 
@@ -17,6 +23,20 @@
   its flow, naming the step. A step that never returned (an `eval` waiting forever)
   used to hang the run without output for up to ten minutes; a step that legitimately
   takes longer than a minute now needs `--step-timeout`. (#65)
+
+### Fixed
+
+- Killing a launched app that didn't stop when asked signals its processes by pid with
+  the operand after `--`, and never the server itself, pid 1 or anything that isn't a
+  pid (the endpoint file names the app's pid). Without `--`, Ubuntu 24.04's procps
+  `kill` reads `-TERM -1443247` as `kill(-1)`, every process the user owns: the test app
+  that signals its own process group did exactly that, which stopped CI's runner
+  mid-run; it now runs `kill -s TERM -- -PGID`, and only for the group it leads. (#83)
+
+## 0.2.0-carascan.1 - 2026-12-19
+
+### Changed
+
 - `mix gpui.monkey --jobs N` launches the first instance alone and the rest once it is
   up (as `mix gpui.smoke --jobs` does), so instances of a stale build no longer all
   consolidate protocols at once and fail with "could not write consolidated/*.beam".
@@ -38,23 +58,9 @@
 - `mix compile` in `apps/gpui_dev` (and the other apps) of a fresh checkout compiles:
   the sibling's `hex:` option, needed only by `mix hex.build`, made Mix leave out
   `gpui`'s own dependencies (SafeRPC, Phoenix LiveView) there.
-- Killing a launched app that didn't stop when asked signals its processes by pid with
-  the operand after `--`, and never the server itself, pid 1 or anything that isn't a
-  pid (the endpoint file names the app's pid). Without `--`, Ubuntu 24.04's procps
-  `kill` reads `-TERM -1443247` as `kill(-1)`, every process the user owns: the test app
-  that signals its own process group did exactly that, which stopped CI's runner
-  mid-run; it now runs `kill -s TERM -- -PGID`, and only for the group it leads. (#83)
 
 ### Added
 
-- `mix gpui.monkey --setup FLOW.json` (repeatable) replays flows on each instance once
-  it is up, before the first random step, to put test data in place (`eval` steps) or
-  start from a screen. A setup flow that fails stops the run, naming its failing step;
-  the written `flow.json` begins with the setup steps and the reproduce command carries
-  `--setup`. (#72)
-- The README and the inspector guide say how to run `mix gpui.smoke`, `gpui.monkey`,
-  `gpui.record` and `gpui.server` from an application's directory (`gpui_dev` as a
-  development dependency, `path:` for a GPUI checkout) or from the checkout. (#72)
 - A launched app that exits cleanly before it opens its endpoint while another copy runs
   in the same directory (an app that allows one instance hands off to its running copy
   and exits) says so: `launch` fails with `the launched process … exited; endpoint …
