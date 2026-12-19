@@ -1,5 +1,26 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- `mix gpui.smoke` writes `ARTIFACTS/coverage.json` (what the flows exercised on every
+  instance, merged: handlers never reached, elements never acted on, views never
+  rendered) and prints its summary line; `mix gpui.monkey` prints its trace's. Both take
+  `--cover` for Erlang `:cover` line coverage of the app's modules. (#61)
+- Tools for the window's state, `minimize`, `restore`, `maximize`, `unmaximize`,
+  `fullscreen`, `move_window`, `displays` and `display_scale` (#57), and for gestures,
+  `swipe`, `long_press` and `touch` (#58).
+
+### Fixed
+
+- Killing a launched app that didn't stop when asked signals its processes by pid with
+  the operand after `--`, and never the server itself, pid 1 or anything that isn't a
+  pid (the endpoint file names the app's pid). Without `--`, Ubuntu 24.04's procps
+  `kill` reads `-TERM -1443247` as `kill(-1)`, every process the user owns: the test app
+  that signals its own process group did exactly that, which stopped CI's runner
+  mid-run; it now runs `kill -s TERM -- -PGID`, and only for the group it leads. (#83)
+
 ## 0.2.0-carascan.1 - 2026-12-19
 
 ### Changed
@@ -25,22 +46,9 @@
 - `mix compile` in `apps/gpui_dev` (and the other apps) of a fresh checkout compiles:
   the sibling's `hex:` option, needed only by `mix hex.build`, made Mix leave out
   `gpui`'s own dependencies (SafeRPC, Phoenix LiveView) there.
-- Killing a launched app that didn't stop when asked signals its processes by pid with
-  the operand after `--`, and never the server itself, pid 1 or anything that isn't a
-  pid (the endpoint file names the app's pid). Without `--`, Ubuntu 24.04's procps
-  `kill` reads `-TERM -1443247` as `kill(-1)`, every process the user owns: the test app
-  that signals its own process group did exactly that, which stopped CI's runner
-  mid-run; it now runs `kill -s TERM -- -PGID`, and only for the group it leads. (#83)
 
 ### Added
 
-- `mix gpui.smoke` writes `ARTIFACTS/coverage.json` (what the flows exercised on every
-  instance, merged: handlers never reached, elements never acted on, views never
-  rendered) and prints its summary line; `mix gpui.monkey` prints its trace's. Both take
-  `--cover` for Erlang `:cover` line coverage of the app's modules. (#61)
-- Tools for the window's state, `minimize`, `restore`, `maximize`, `unmaximize`,
-  `fullscreen`, `move_window`, `displays` and `display_scale` (#57), and for gestures,
-  `swipe`, `long_press` and `touch` (#58).
 - A launched app that exits cleanly before it opens its endpoint while another copy runs
   in the same directory (an app that allows one instance hands off to its running copy
   and exits) says so: `launch` fails with `the launched process … exited; endpoint …
