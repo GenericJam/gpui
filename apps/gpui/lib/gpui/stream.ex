@@ -34,7 +34,8 @@ defmodule GPUI.Stream do
   Frames are shown in the order they were pushed.
 
   An `img` whose stream has no frame yet shows the installed resource (`GPUI.Runtime.put_resource/3`)
-  of the same id, if any, else nothing. Sized images scale the frame to fit, as other
+  of the same id, if any, else nothing; so does one rendered before the stream opens or
+  after it closes. Sized images scale the frame to fit, as other
   images do, and the display's UI scale applies. Inspector screenshots show the latest
   frame drawn.
 

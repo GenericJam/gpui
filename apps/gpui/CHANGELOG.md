@@ -25,6 +25,12 @@
   announcements and other windows' changes don't count. The recorder reports what a
   field shows only from a window it just read as drawn: before, a window it couldn't
   read reported its last model's text, which could drop what was typed from the `fill`.
+- Lines painted with `UI.paint` inside a `rounded-* overflow-hidden` element are clipped
+  to its rounded corners, as pictures and backgrounds are; before, an outline along the
+  element's edges kept square corners past the rounded ones.
+- An `img` showing a `GPUI.ResourceRef` with no installed resource and no streamed
+  frame (a stream not opened yet, or closed) draws nothing, as `GPUI.Stream`'s docs
+  say, instead of a dark red "missing resource" box.
 - The recorder (`record_start`/`record_stop`, `mix gpui.record`) writes a `fill` with
   the text the field held when Enter, Tab or a click ended the typing, also when that
   key comes right after the last keystroke or the field goes away with it; before, it

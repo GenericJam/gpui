@@ -233,9 +233,14 @@
 - A picture or a panel inside a `rounded-* overflow-hidden` element gets the element's
   rounded corners where it reaches into them (they were square: gpui clips to
   rectangles). The patched gpui keeps the element's inner corner radii while its
-  children paint and rounds the corners of images and quads that fill them
-  (`compat/gpui/PATCHES.md`); text, SVGs and paths are still clipped to the rectangle.
-  `rounded-*` on an `img` rounds the picture itself.
+  children prepaint and paint, rounds the corners of images and quads that fill them,
+  and cuts painted paths (`UI.paint` lines) to the rounded shape; a cached view inside
+  paints again when the rounding around it changes (`compat/gpui/PATCHES.md`). Text and
+  SVGs are still clipped to the rectangle. `rounded-*` on an `img` rounds the picture
+  itself.
+- An `img` whose `GPUI.ResourceRef` has no installed resource and no open stream draws
+  nothing instead of a dark red "missing resource" box; the display still reports
+  `missing_resource`.
 - Text wrapping never breaks next to a no-break space (U+00A0, U+202F, U+2007), word
   joiner (U+2060) or non-breaking hyphen, and a line never starts with a separator
   (`·`, `•`, `–`, `—`…): `Saved to Documents\u00A0·\u00A0ready` no longer leaves a
