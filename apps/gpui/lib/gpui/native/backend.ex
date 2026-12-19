@@ -233,6 +233,15 @@ defmodule GPUI.Native.Backend do
   def observe_input(runtime, action), do: call(:observe_input, [runtime, action])
 
   @doc """
+  A window as the operating system's accessibility API shows it to screen readers
+  (`GPUI.Inspector.os_a11y/2`): `{:ok, %{platform:, api:, foreground:, nodes: [...]}}`,
+  each node the platform's description of an element with its `parent`'s position in the
+  list. Windows (UI Automation) only so far; elsewhere `{:error,
+  "os_accessibility_unsupported: ..."}`.
+  """
+  def os_accessibility(runtime, window_id), do: call(:os_accessibility, [runtime, window_id])
+
+  @doc """
   Dispatches pointer or key input into a window as its platform would (`GPUI.Inspector`):
   `names` is `[kind, button, key]`, `numbers` is `[x, y, delta_x, delta_y]`.
   """

@@ -56,6 +56,16 @@
   a tap, or a pan), dispatched through GPUI as the platforms deliver them. The recorder
   writes a held press as `long_press` and touches as `touch`. Rotate isn't possible: GPUI
   has no rotation event.
+- `os_a11y` (`GPUI.Inspector.os_a11y/2`, `mix gpui.inspect os_a11y`): reads a window's
+  accessibility tree as the operating system exposes it to screen readers and compares
+  it with `aria_snapshot`. It reports nodes missing or extra on either side, and role,
+  name, description, value, state and live differences, reading order and keyboard
+  focus (#62).
+  - On Windows it reads UI Automation, through a UI Automation client in the NIF; visible
+    and headless windows both work. The tree format and the comparison
+    (`GPUI.Inspector.OSA11y`) are platform-neutral, and the AT-SPI and AXUIElement
+    readers plug into `c:GPUI.Display.os_accessibility/2`.
+  - `mix gpui.test.e2e` now runs on Windows, with the Windows E2E tests.
 
 ### Changed
 

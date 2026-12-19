@@ -222,6 +222,16 @@ defmodule GPUI.Display.Native do
       do: GenServer.call(display, {:frame_times, window_id, since})
 
   @doc """
+  A window as the platform's accessibility API shows it to screen readers
+  (`c:GPUI.Display.os_accessibility/2`, `GPUI.Inspector.os_a11y/2`): UI Automation's
+  control view on Windows. Reading it turns the window's accessibility on, as a screen
+  reader does; a window whose last frame was drawn with it off is drawn again first.
+  """
+  @impl GPUI.Display
+  def os_accessibility(display, window_id) when is_integer(window_id) and window_id > 0,
+    do: GenServer.call(display, {:os_accessibility, window_id}, 30_000)
+
+  @doc """
   Opens a streamed image resource (`c:GPUI.Display.open_stream/3`,
   `GPUI.Runtime.stream_resource/3`). Its frames go from `GPUI.Stream.push/3` to the native
   runtime directly; a thread of the stream's own decodes them.
@@ -735,6 +745,23 @@ defmodule GPUI.Display.Native do
 
   def handle_call({:frame_times, window_id, since}, _from, state),
     do: {:reply, GPUI.Native.Backend.frame_times(state.runtime, window_id, since), state}
+
+  # Reading can wait for a frame (see `os_accessibility/2`): the reply comes from a task.
+  def handle_call({:os_accessibility, window_id}, from, state) do
+    runtime = state.runtime
+
+    GPUI.Display.Support.async_reply(
+      from,
+      fn -> GPUI.Native.Backend.os_accessibility(runtime, window_id) end,
+      fn
+        {:error, "unknown_window"} -> {:error, :window_not_found}
+        {:error, "os_accessibility_unsupported: " <> reason} -> {:error, {:unsupported, reason}}
+        reply -> reply
+      end
+    )
+
+    {:noreply, state}
+  end
 
   # The display keeps each stream's handle, so that it lives (rather than closing when the
   # app drops its handle) until it is closed, its owner exits or the display stops; a
