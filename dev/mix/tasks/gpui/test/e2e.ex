@@ -20,6 +20,7 @@ defmodule Mix.Tasks.Gpui.Test.E2e do
     {"overlays and topology", ~w(
        apps/gpui_native/test/e2e/gpui/native/overlay_test.exs
        apps/gpui_native/test/e2e/gpui/native/multi_window_topology_test.exs
+       apps/gpui_native/test/e2e/gpui/native/covered_window_test.exs
      )},
     {"remote display", ~w(apps/gpui_native/test/e2e/gpui/remote)},
     {"agent tooling", ~w(apps/gpui_dev/test/e2e)},
@@ -30,12 +31,14 @@ defmodule Mix.Tasks.Gpui.Test.E2e do
        apps/gpui_native/test/e2e/gpui/native/code_viewer_test.exs
        apps/gpui_native/test/e2e/gpui/native/components_test.exs
        apps/gpui_native/test/e2e/gpui/native/data_table_test.exs
+       apps/gpui_native/test/e2e/gpui/native/deep_tree_test.exs
        apps/gpui_native/test/e2e/gpui/native/display_controls_test.exs
        apps/gpui_native/test/e2e/gpui/native/environment_test.exs
        apps/gpui_native/test/e2e/gpui/native/file_drop_test.exs
        apps/gpui_native/test/e2e/gpui/native/form_controls_test.exs
        apps/gpui_native/test/e2e/gpui/native/halt_test.exs
        apps/gpui_native/test/e2e/gpui/native/headless_test.exs
+       apps/gpui_native/test/e2e/gpui/native/image_atlas_edge_test.exs
        apps/gpui_native/test/e2e/gpui/native/image_lab_test.exs
        apps/gpui_native/test/e2e/gpui/native/inspector_agent_test.exs
        apps/gpui_native/test/e2e/gpui/native/interactivity_test.exs
@@ -53,6 +56,7 @@ defmodule Mix.Tasks.Gpui.Test.E2e do
        apps/gpui_native/test/e2e/gpui/native/headless_no_display_test.exs
        apps/gpui_native/test/e2e/gpui/native/rounded_clip_test.exs
        apps/gpui_native/test/e2e/gpui/native/select_inspector_test.exs
+       apps/gpui_native/test/e2e/gpui/native/state_styles_test.exs
        apps/gpui_native/test/e2e/gpui/native/system_text_scale_test.exs
        apps/gpui_native/test/e2e/gpui/native/stream_test.exs
        apps/gpui_native/test/e2e/gpui/native/tree_test.exs
