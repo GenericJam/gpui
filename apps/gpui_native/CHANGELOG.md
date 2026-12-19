@@ -14,7 +14,12 @@
   repeat reading as a new press. (#38)
 - Under X11 with no window manager (Xvfb), a newly shown window gets the input focus
   as a window manager would give it, so it is active and its focus events fire without
-  the inspector's `activate`. Headless windows are never shown and never get it. (#37)
+  the inspector's `activate`. Headless windows are never shown and never get it. A
+  window manager counts as running when it owns the root window (SubstructureRedirect)
+  or its EWMH supporting window is alive, not when the root merely lists
+  `_NET_ACTIVE_WINDOW`: under one without EWMH (as twm) the app leaves the focus to it
+  and asks it to activate windows, and one that crashed leaving its properties behind
+  no longer stops windows getting the focus. (#37)
 - Observed real input (the recorder's) marks a held key's auto-repeats `held`, so a
   recorded hold replays as one held `press`, not a press per repeat. (#38)
 - A controlled `UI.input` (and select, combobox, slider, popover, dialog and dropdown

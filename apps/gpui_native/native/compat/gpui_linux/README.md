@@ -21,12 +21,18 @@ Changes from upstream:
   (feature `test-support`, as on macOS and Windows) calls the window's
   `WgpuRenderer::render_to_image`.
 - `src/linux/x11/window.rs`: `PlatformWindow::activate` with no window manager running
-  (none lists `_NET_ACTIVE_WINDOW` in the root window's `_NET_SUPPORTED`, as on a bare
-  Xvfb) raises the window and gives it the input focus itself, so it becomes active;
-  upstream's `_NET_ACTIVE_WINDOW` request went unanswered. `map_window` with no window
-  manager likewise gives a newly opened (shown) window the input focus, as a window
-  manager gives it to a new window, so it is active and its focus events fire without
-  an `activate`; headless windows are never mapped and never get it.
+  (as on a bare Xvfb) raises the window and gives it the input focus itself, so it
+  becomes active; upstream's `_NET_ACTIVE_WINDOW` request went unanswered. With one
+  running it sends that request, as upstream. `map_window` with no window manager
+  likewise gives a newly opened (shown) window the input focus, as a window manager
+  gives it to a new window, so it is active and its focus events fire without an
+  `activate`; headless windows are never mapped and never get it. A window manager is
+  running (`window_manager_running`) when the root's `_NET_SUPPORTING_WM_CHECK` names a
+  window whose own `_NET_SUPPORTING_WM_CHECK` names itself (a live EWMH one; a crashed
+  one leaves a property naming a window that is gone), or else when another client owns
+  the root's SubstructureRedirect (any window manager, EWMH or not): selecting it fails
+  with Access, and a selection that succeeds is undone at once with the server grabbed
+  (`substructure_redirected`). Windows also select `KEYMAP_STATE` (see `client.rs`).
 - `src/linux/x11/client.rs`: key auto-repeat is reported as `KeyDownEvent::is_held`, as
   on macOS, Windows and Wayland (upstream always said `false` on X11). The client turns
   on XKB's detectable auto-repeat, so the server sends a held key's repeats as presses

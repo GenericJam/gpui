@@ -1,8 +1,16 @@
-use std::{env, error::Error, fs::File, io, io::Write};
+use std::{env, error::Error, fs::File, io, io::Write, process, thread};
 use x11rb::{
     connection::Connection,
     properties::WmSizeHints,
-    protocol::xproto::{ClientMessageEvent, ConnectionExt, EventMask, ImageFormat},
+    protocol::{
+        xproto::{
+            AtomEnum, ChangeWindowAttributesAux, ClientMessageEvent, ConfigureWindowAux,
+            ConnectionExt, CreateWindowAux, EventMask, ImageFormat, PropMode, WindowClass,
+        },
+        Event,
+    },
+    rust_connection::RustConnection,
+    wrapper::ConnectionExt as _,
     CURRENT_TIME,
 };
 
@@ -15,10 +23,14 @@ fn main() -> Result<(), Box<dyn Error>> {
         [command, window, path] if command == "capture-window" => {
             capture_window(window.parse()?, path)
         }
+        [command] if command == "window-manager" => window_manager(),
+        [command] if command == "stale-window-manager" => stale_window_manager(),
+        [command] if command == "clear-window-manager" => clear_window_manager(),
         _ => Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "usage: gpui-e2e-driver close-window WINDOW_ID | minimum-size WINDOW_ID | \
-             capture-window WINDOW_ID PATH",
+             capture-window WINDOW_ID PATH | window-manager | stale-window-manager | \
+             clear-window-manager",
         )
         .into()),
     }
@@ -57,6 +69,96 @@ fn minimum_size(window: u32) -> Result<(), Box<dyn Error>> {
         println!("{width} {height}");
     }
     Ok(())
+}
+
+/// A window manager without EWMH (as twm): owns the root window's substructure redirect,
+/// maps the windows that ask to be mapped and configures them as they ask. Prints `ready`,
+/// then `activate WINDOW` for each `_NET_ACTIVE_WINDOW` request, which it doesn't act on.
+/// Stops when its standard input gets a line or closes.
+fn window_manager() -> Result<(), Box<dyn Error>> {
+    let (connection, screen) = x11rb::connect(None)?;
+    let root = connection.setup().roots[screen].root;
+    let active_window = atom(&connection, b"_NET_ACTIVE_WINDOW")?;
+    let redirect = ChangeWindowAttributesAux::new()
+        .event_mask(EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY);
+    connection
+        .change_window_attributes(root, &redirect)?
+        .check()?;
+    println!("ready");
+
+    thread::spawn(|| {
+        let _ = io::stdin().read_line(&mut String::new());
+        process::exit(0);
+    });
+
+    loop {
+        match connection.wait_for_event()? {
+            Event::MapRequest(request) => {
+                connection.map_window(request.window)?;
+            }
+            Event::ConfigureRequest(request) => {
+                let configure = ConfigureWindowAux::from_configure_request(&request);
+                connection.configure_window(request.window, &configure)?;
+            }
+            Event::ClientMessage(message) if message.type_ == active_window => {
+                println!("activate {}", message.window);
+            }
+            _ => {}
+        }
+        connection.flush()?;
+    }
+}
+
+/// Leaves on the root window the EWMH properties of a window manager that died: it
+/// supports `_NET_ACTIVE_WINDOW`, and its supporting window goes away with this process.
+fn stale_window_manager() -> Result<(), Box<dyn Error>> {
+    let (connection, screen) = x11rb::connect(None)?;
+    let root = connection.setup().roots[screen].root;
+    let supported = atom(&connection, b"_NET_SUPPORTED")?;
+    let active_window = atom(&connection, b"_NET_ACTIVE_WINDOW")?;
+    let check = atom(&connection, b"_NET_SUPPORTING_WM_CHECK")?;
+
+    let window = connection.generate_id()?;
+    connection
+        .create_window(
+            0,
+            window,
+            root,
+            0,
+            0,
+            1,
+            1,
+            0,
+            WindowClass::INPUT_ONLY,
+            0,
+            &CreateWindowAux::new(),
+        )?
+        .check()?;
+    for (on, property, kind, value) in [
+        (window, check, AtomEnum::WINDOW, window),
+        (root, check, AtomEnum::WINDOW, window),
+        (root, supported, AtomEnum::ATOM, active_window),
+    ] {
+        connection
+            .change_property32(PropMode::REPLACE, on, property, kind, &[value])?
+            .check()?;
+    }
+    Ok(())
+}
+
+/// Removes what `stale_window_manager` left.
+fn clear_window_manager() -> Result<(), Box<dyn Error>> {
+    let (connection, screen) = x11rb::connect(None)?;
+    let root = connection.setup().roots[screen].root;
+    for name in [&b"_NET_SUPPORTED"[..], b"_NET_SUPPORTING_WM_CHECK"] {
+        let property = atom(&connection, name)?;
+        connection.delete_property(root, property)?.check()?;
+    }
+    Ok(())
+}
+
+fn atom(connection: &RustConnection, name: &[u8]) -> Result<u32, Box<dyn Error>> {
+    Ok(connection.intern_atom(false, name)?.reply()?.atom)
 }
 
 fn capture_window(window: u32, path: &str) -> Result<(), Box<dyn Error>> {

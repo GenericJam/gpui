@@ -3,6 +3,7 @@ defmodule GPUI.Native.FocusEventsE2ETest do
 
   alias GPUI.Inspector
   alias GPUI.TestSupport.Desktop
+  alias GPUI.TestSupport.Desktop.Linux
 
   import GPUI.TestSupport.Desktop, only: [start_runtime!: 2]
 
@@ -65,10 +66,7 @@ defmodule GPUI.Native.FocusEventsE2ETest do
 
   test "activate makes a window active, and its element focus changes reach the view",
        %{desktop: desktop} do
-    title = "GPUI Focus Events E2E #{System.unique_integer([:positive])}"
-    runtime = start_runtime!(desktop, app: FieldsApp, args: %{title: title, test: self()})
-    first = window_id!(runtime, title <> " first")
-    second = window_id!(runtime, title <> " second")
+    %{runtime: runtime, first: first, second: second} = start_fields!(desktop)
 
     # A newly opened window is active, as a window manager makes it, also with none (Xvfb):
     # the second, opened last, has the focus without an `activate`.
@@ -93,6 +91,50 @@ defmodule GPUI.Native.FocusEventsE2ETest do
     Inspector.blur(runtime, window: first)
     assert_receive {"blurred", "first-name"}
     refute_received {"focused", "second-name"}
+  end
+
+  # A window manager that crashed leaves its EWMH properties on the root window: it listed
+  # _NET_ACTIVE_WINDOW, and its supporting window is gone. None runs, so the app gives its
+  # windows the focus itself.
+  @tag skip: not match?({:unix, :linux}, :os.type()) && "X11 window managers"
+  test "a dead window manager's properties don't keep the focus from the windows",
+       %{desktop: desktop} do
+    Linux.stale_window_manager!()
+    on_exit(&Linux.clear_window_manager!/0)
+    %{runtime: runtime, first: first, second: second} = start_fields!(desktop)
+
+    assert await_focused(runtime, second) == %{first => false, second => true}
+    Inspector.activate(runtime, window: first)
+    assert focused(runtime) == %{first => true, second => false}
+  end
+
+  # A window manager without EWMH (as twm) runs: the focus is its to give. The app asks it
+  # to activate a window (_NET_ACTIVE_WINDOW) rather than take the focus itself; this one
+  # leaves the request unanswered.
+  @tag skip: not match?({:unix, :linux}, :os.type()) && "X11 window managers"
+  test "with a window manager running, the focus is the window manager's",
+       %{desktop: desktop} do
+    start_supervised!({Linux.WindowManager, owner: self()})
+    # Off the windows: the X server would focus the window under the pointer.
+    Desktop.park_pointer!(desktop)
+    %{runtime: runtime, title: title, first: first, second: second} = start_fields!(desktop)
+    %Desktop.Window{id: x_first} = Desktop.window!(desktop, title <> " first")
+
+    Inspector.activate(runtime, window: first)
+    assert_receive {:window_manager, :activate, ^x_first}, 3_000
+    assert focused(runtime) == %{first => false, second => false}
+  end
+
+  defp start_fields!(desktop) do
+    title = "GPUI Focus Events E2E #{System.unique_integer([:positive])}"
+    runtime = start_runtime!(desktop, app: FieldsApp, args: %{title: title, test: self()})
+
+    %{
+      runtime: runtime,
+      title: title,
+      first: window_id!(runtime, title <> " first"),
+      second: window_id!(runtime, title <> " second")
+    }
   end
 
   defp window_id!(runtime, title) do

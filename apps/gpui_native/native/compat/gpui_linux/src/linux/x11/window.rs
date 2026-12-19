@@ -78,6 +78,8 @@ x11rb::atom_manager! {
         _NET_WM_STATE_MODAL,
         _NET_WM_SYNC,
         _NET_SUPPORTED,
+        // GPUI-ELIXIR PATCH: see `window_manager_running`.
+        _NET_SUPPORTING_WM_CHECK,
         _MOTIF_WM_HINTS,
         _GTK_SHOW_WINDOW_MENU,
         _GTK_FRAME_EXTENTS,
@@ -97,27 +99,62 @@ fn query_render_extent(
     })
 }
 
-// GPUI-ELIXIR PATCH: whether a window manager is running that activates windows on request:
-// it lists _NET_ACTIVE_WINDOW in the root window's _NET_SUPPORTED.
-fn window_manager_activates(xcb: &XCBConnection, root: xproto::Window, atoms: &XcbAtoms) -> bool {
-    get_reply(
-        || "X11 GetProperty for _NET_SUPPORTED failed.",
+// GPUI-ELIXIR PATCH: whether a window manager is running. A live EWMH window manager
+// names a supporting window in the root's _NET_SUPPORTING_WM_CHECK that names itself in
+// its own; one that died leaves the property naming a window that is gone. Failing that,
+// a running window manager, EWMH or not (as twm), owns the root's SubstructureRedirect.
+fn window_manager_running(xcb: &XCBConnection, root: xproto::Window, atoms: &XcbAtoms) -> bool {
+    let supporting_window = |window| {
         xcb.get_property(
             false,
-            root,
-            atoms._NET_SUPPORTED,
-            xproto::AtomEnum::ATOM,
+            window,
+            atoms._NET_SUPPORTING_WM_CHECK,
+            xproto::AtomEnum::WINDOW,
             0,
-            1024,
+            1,
+        )
+        .ok()
+        .and_then(|cookie| cookie.reply().ok())
+        .and_then(|reply| reply.value32()?.next())
+    };
+    supporting_window(root).is_some_and(|check| supporting_window(check) == Some(check))
+        || substructure_redirected(xcb, root)
+}
+
+// GPUI-ELIXIR PATCH: whether another client owns the root's SubstructureRedirect, as a
+// window manager does: selecting it too fails with Access. A selection that succeeds is
+// undone at once, the server grabbed meanwhile, so no other client's map or configure
+// request is redirected to this one. When the root can't be read, assume a window
+// manager, as upstream does.
+fn substructure_redirected(xcb: &XCBConnection, root: xproto::Window) -> bool {
+    let Ok(attributes) = get_reply(
+        || "X11 GetWindowAttributes for the root window failed.",
+        xcb.get_window_attributes(root),
+    ) else {
+        return true;
+    };
+    let event_mask = |mask| xproto::ChangeWindowAttributesAux::new().event_mask(mask);
+    let selected = attributes.your_event_mask;
+
+    xcb.grab_server().log_err();
+    let redirected = check_reply(
+        || "X11 ChangeWindowAttributes selecting SubstructureRedirect failed.",
+        xcb.change_window_attributes(
+            root,
+            &event_mask(selected | xproto::EventMask::SUBSTRUCTURE_REDIRECT),
         ),
     )
-    .ok()
-    .and_then(|reply| {
-        reply
-            .value32()
-            .map(|mut supported| supported.any(|atom| atom == atoms._NET_ACTIVE_WINDOW))
-    })
-    .unwrap_or(false)
+    .is_err();
+    if !redirected {
+        check_reply(
+            || "X11 ChangeWindowAttributes restoring the root's event mask failed.",
+            xcb.change_window_attributes(root, &event_mask(selected)),
+        )
+        .log_err();
+    }
+    xcb.ungrab_server().log_err();
+    xcb_flush(xcb);
+    redirected
 }
 
 fn resize_edge_to_moveresize(edge: ResizeEdge) -> u32 {
@@ -1531,15 +1568,15 @@ impl PlatformWindow for X11Window {
     }
 
     fn activate(&self) {
-        // GPUI-ELIXIR PATCH: with no window manager (a bare X server, Xvfb in CI) nothing
-        // acts on _NET_ACTIVE_WINDOW and the window never became active. Raise it and give
-        // it the input focus as a window manager would; the server's FocusIn then makes
-        // it active.
+        // GPUI-ELIXIR PATCH: with no window manager running (a bare X server, Xvfb in CI)
+        // nothing acts on _NET_ACTIVE_WINDOW and the window never became active. Raise it
+        // and give it the input focus as a window manager would; the server's FocusIn then
+        // makes it active. With one, the request is its to grant, as upstream.
         let (root, atoms) = {
             let state = self.0.state.borrow();
             (state.x_root_window, state.atoms)
         };
-        if !window_manager_activates(&self.0.xcb, root, &atoms) {
+        if !window_manager_running(&self.0.xcb, root, &atoms) {
             self.0
                 .xcb
                 .configure_window(
@@ -1645,15 +1682,16 @@ impl PlatformWindow for X11Window {
             || "X11 MapWindow failed.",
             self.0.xcb.map_window(self.0.x_window),
         )?;
-        // GPUI-ELIXIR PATCH: with no window manager (Xvfb in CI) a newly opened window
-        // gets the input focus, as a window manager gives it to a new window, so it is
-        // active and its focus events fire without an explicit `activate`. Mapped without
-        // a window manager redirecting it, the window is viewable at once.
+        // GPUI-ELIXIR PATCH: with no window manager running (Xvfb in CI) a newly opened
+        // window gets the input focus, as a window manager gives it to a new window, so it
+        // is active and its focus events fire without an explicit `activate`. Mapped
+        // without a window manager redirecting it, the window is viewable at once. With
+        // one, focus is its policy.
         let (root, atoms) = {
             let state = self.0.state.borrow();
             (state.x_root_window, state.atoms)
         };
-        if !window_manager_activates(&self.0.xcb, root, &atoms) {
+        if !window_manager_running(&self.0.xcb, root, &atoms) {
             self.0
                 .xcb
                 .set_input_focus(
