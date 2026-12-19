@@ -140,10 +140,52 @@ fn sidebar_item(
     }
 }
 
+/// Records a part of a sidebar gpui-component draws (a group, a menu) where its node
+/// stands: the observer goes first inside the part's element.
+#[cfg(feature = "components")]
+#[derive(Clone)]
+struct SidebarPartRecord {
+    id: String,
+    /// The part's tree position.
+    index: usize,
+    tag: &'static str,
+    runtime: crate::SharedRuntime,
+    window_id: u64,
+}
+
+#[cfg(feature = "components")]
+impl SidebarPartRecord {
+    fn new(
+        id: String,
+        index: usize,
+        tag: &'static str,
+        context: &ElementRenderContext<'_, '_>,
+    ) -> Self {
+        Self {
+            id,
+            index,
+            tag,
+            runtime: context.runtime.clone(),
+            window_id: context.window_id,
+        }
+    }
+
+    fn observer(self) -> Option<gpui::AnyElement> {
+        self.runtime.inspector.enabled().then(|| {
+            let meta = crate::inspect::InspectMeta {
+                id: Some(self.id),
+                ..crate::inspect::InspectMeta::leaf(self.index, self.tag, None, None)
+            };
+            crate::inspect::element_observer(meta, self.runtime, self.window_id)
+        })
+    }
+}
+
 #[cfg(feature = "components")]
 #[derive(Clone)]
 struct AccessibleSidebarMenu {
     items: Vec<AccessibleSidebarItem>,
+    record: SidebarPartRecord,
 }
 
 #[cfg(feature = "components")]
@@ -175,6 +217,7 @@ impl gpui_component::sidebar::SidebarItem for AccessibleSidebarMenu {
         let id: gpui::ElementId = id.into();
         gpui_component::v_flex()
             .gap_2()
+            .children(self.record.observer())
             .children(self.items.into_iter().enumerate().map(|(index, item)| {
                 item.render(format!("{id}-{index}"), window, cx)
                     .into_any_element()
@@ -200,6 +243,44 @@ fn sidebar_menu(
 
     AccessibleSidebarMenu {
         items: items.collect(),
+        record: SidebarPartRecord::new(node.id, index, "ui_sidebar_menu", context),
+    }
+}
+
+/// A sidebar group: an item of the list the sidebar draws its groups in, drawn only while
+/// it is in or near the list's view.
+#[cfg(feature = "components")]
+#[derive(Clone)]
+struct AccessibleSidebarGroup {
+    visual: gpui_component::sidebar::SidebarGroup<AccessibleSidebarMenu>,
+    record: SidebarPartRecord,
+}
+
+#[cfg(feature = "components")]
+impl gpui_component::Collapsible for AccessibleSidebarGroup {
+    fn collapsed(mut self, collapsed: bool) -> Self {
+        self.visual = gpui_component::Collapsible::collapsed(self.visual, collapsed);
+        self
+    }
+
+    fn is_collapsed(&self) -> bool {
+        gpui_component::Collapsible::is_collapsed(&self.visual)
+    }
+}
+
+#[cfg(feature = "components")]
+impl gpui_component::sidebar::SidebarItem for AccessibleSidebarGroup {
+    fn render(
+        self,
+        id: impl Into<gpui::ElementId>,
+        window: &mut gpui::Window,
+        cx: &mut gpui::App,
+    ) -> impl gpui::IntoElement {
+        use gpui::{IntoElement, ParentElement};
+
+        gpui_component::v_flex()
+            .children(self.record.observer())
+            .child(self.visual.render(id, window, cx).into_any_element())
     }
 }
 
@@ -208,7 +289,7 @@ fn sidebar_group(
     node: SidebarGroupComponentNode,
     index: usize,
     context: &ElementRenderContext<'_, '_>,
-) -> gpui_component::sidebar::SidebarGroup<AccessibleSidebarMenu> {
+) -> AccessibleSidebarGroup {
     use gpui_component::sidebar::SidebarGroup;
 
     let positions = crate::element::child_positions(index, &node.children);
@@ -221,7 +302,10 @@ fn sidebar_group(
             _ => None,
         });
 
-    SidebarGroup::<AccessibleSidebarMenu>::new(node.label).children(menus)
+    AccessibleSidebarGroup {
+        visual: SidebarGroup::<AccessibleSidebarMenu>::new(node.label).children(menus),
+        record: SidebarPartRecord::new(node.id, index, "ui_sidebar_group", context),
+    }
 }
 
 #[cfg(feature = "components")]
@@ -231,7 +315,7 @@ pub(crate) fn render_sidebar_component(
     context: &mut ElementRenderContext<'_, '_>,
 ) -> gpui::AnyElement {
     use gpui::{IntoElement, ParentElement};
-    use gpui_component::sidebar::{Sidebar, SidebarCollapsible, SidebarGroup};
+    use gpui_component::sidebar::{Sidebar, SidebarCollapsible};
 
     let side = if node.side.as_deref() == Some("right") {
         gpui_component::Side::Right
@@ -248,7 +332,7 @@ pub(crate) fn render_sidebar_component(
     // where they stand.
     let positions = crate::element::child_positions(element_id, &node.children);
     let mut header = None;
-    let mut groups: Vec<SidebarGroup<AccessibleSidebarMenu>> = Vec::new();
+    let mut groups: Vec<AccessibleSidebarGroup> = Vec::new();
     for (child, index) in node.children.into_iter().zip(positions) {
         match child {
             ElementNode::SidebarHeaderComponent(header_node) => {
@@ -265,13 +349,55 @@ pub(crate) fn render_sidebar_component(
         }
     }
 
+    // The groups are drawn in a list, only those in or near its view: it is kept here so
+    // the inspector can read how far it is scrolled and scroll a group into view.
+    let list_state = context
+        .window
+        .use_keyed_state(
+            format!("{}-sidebar-list-state", node.id),
+            context.cx,
+            |window, _cx| {
+                let overdraw = gpui::px(window.viewport_size().height.as_f32() * 0.3);
+                gpui::ListState::new(groups.len(), gpui::ListAlignment::Top, overdraw)
+            },
+        )
+        .read(context.cx)
+        .clone();
+    if list_state.item_count() != groups.len() {
+        list_state.reset(groups.len());
+    }
+    // A group the inspector scrolls to (`Inspector::request_reveal`), at the top.
+    if let Some(position) = context
+        .runtime
+        .inspector
+        .take_reveal(context.window_id, &node.id)
+        .filter(|position| *position < groups.len())
+    {
+        list_state.scroll_to(gpui::ListOffset {
+            item_ix: position,
+            offset_in_item: gpui::px(0.0),
+        });
+    }
+    let observer = crate::element::collection_observer(
+        element_id,
+        &node.id,
+        "ui_sidebar",
+        crate::inspect::InspectScroll::List(list_state.clone()),
+        None,
+        context,
+    );
+
     let mut sidebar = Sidebar::new(node.id)
         .side(side)
         .collapsible(collapsible)
         .collapsed(node.collapsed)
+        .list_state(list_state)
         .children(groups);
     if let Some(header) = header {
         sidebar = sidebar.header(header);
+    }
+    if let Some(observer) = observer {
+        sidebar = sidebar.underlay(observer);
     }
 
     apply_component_styles(sidebar, node.style).into_any_element()

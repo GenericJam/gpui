@@ -193,6 +193,12 @@ A list fed a window of its items at a time (`total_count` and `offset` with `phx
 has only those in the tree: scroll it with `scroll` until the app loads the one you
 want.
 
+`UI.sidebar` draws its groups the same way, in a list below its header: the sidebar
+(`ui_sidebar`, its bounds the list's) is scrollable like the lists above, its groups and
+menus are in the layout while drawn, and an action or `scroll_to` on an item in a group
+it doesn't draw scrolls that group to its top first (`mix gpui.inspect click
+'#story-tree'` in the component gallery's default window).
+
 ### Pan and zoom
 
 A pan/zoom viewport (`GPUI.UI.pan_zoom/1`, a scanned page or an image) is driven

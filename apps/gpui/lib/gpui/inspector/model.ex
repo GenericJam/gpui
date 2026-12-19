@@ -27,17 +27,19 @@ defmodule GPUI.Inspector.Model do
     ui_tree_item: "treeitem",
     ui_data_table: "grid",
     ui_table_row: "row",
+    ui_sidebar_item: "button",
     img: "img",
     scroll: "scrollable"
   }
 
-  # Collections that render only the items in view (`GPUI.UI.virtual_collection/1` and
-  # the uniform lists), and the type of their items.
+  # Collections that render only the items in view (`GPUI.UI.virtual_collection/1`, the
+  # uniform lists, and a sidebar's groups), and the type of their items.
   @lazy_items %{
     ui_virtual_collection: :ui_virtual_item,
     ui_virtual_list: :ui_virtual_list_item,
     ui_tree: :ui_tree_item,
-    ui_data_table: :ui_table_row
+    ui_data_table: :ui_table_row,
+    ui_sidebar: :ui_sidebar_group
   }
 
   # Roles whose name comes from the text inside them when they have no label.
