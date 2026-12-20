@@ -288,10 +288,10 @@ that the validation rules above ask for.
   through `GPUI.Inspector.OSA11y.ATSPI`. `accesskit_unix` exposes the app only while
   `org.a11y.Status.ScreenReaderEnabled` is on; when it is off or the bus isn't running,
   reading fails with an error explaining why. `accesskit_unix` 0.21 exposes neither
-  `expanded` nor live-region attributes on nodes. On Linux, `accesskit_atspi_common`
-  0.18.1 also registers `org.a11y.atspi.Text` only when a node supports text ranges
-  (`TextRun` children), so text inputs that only set `node.value` report `value: nil`
-  over AT-SPI.
+  `expanded` nor live-region attributes on nodes. `accesskit_atspi_common` 0.18.1
+  registers `org.a11y.atspi.Text` only for a node that supports text ranges (`TextRun`
+  children), so a text input's node carries its text as runs as well as its value
+  (#108): a value alone reached Orca as no text at all.
 - **Other readers.** Any future reader returns the same neutral tree through
   `c:GPUI.Display.os_accessibility/2`, with its own `api` and its `equivalent_roles`.
   The comparison is shared.
@@ -308,7 +308,8 @@ The first finding of `os_a11y` was that standalone text (headings, status lines,
 validation messages written as plain `<text>`) had no accessibility node: a text run
 (`StyledText`) has no id or role, so GPUI never made an AccessKit node of it. Text runs
 are now labels named by their text (the "text" bullet under "What gpui_ex already
-maps", #102), which UI Automation exposes as Text elements in its control view. A
+maps", #102), which UI Automation exposes as Text elements in its control view, AT-SPI
+as labels and AX as static text.
 control still carries its own name, as a text box keeps its label. `os_a11y` reads the
 control view; it doesn't read the text a TextPattern would give.
 

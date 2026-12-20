@@ -49,10 +49,8 @@ defmodule GPUI.DevServer.OSA11yATSPIE2ETest do
   @root Path.expand("../../../..", __DIR__)
   @command "mix run --no-halt apps/gpui/examples/getting_started/04_controlled_form.exs"
 
-  # Plain `<text>` currently has no AccessKit node (#102, fixed on a separate unmerged
-  # branch), so the heading, field label and status line are expected to show as missing.
-  # The text box keeps "Display name" as its name.
-  @unexposed ["Profile", "Display name (required)", "Saved"]
+  # The heading, the field's label and the status line are AT-SPI labels named by their
+  # text (#102), and the text box gives its value through the Text interface (#108).
 
   setup do
     start_supervised!({Phoenix.PubSub, name: GPUI.DevServer.PubSub})
@@ -311,14 +309,7 @@ defmodule GPUI.DevServer.OSA11yATSPIE2ETest do
     result
   end
 
-  defp missing(report),
-    do:
-      for(
-        %{"kind" => "missing", "element" => %{"name" => name}} <- report["differences"],
-        do: name
-      )
-
-  test "AT-SPI follows the form; only plain text runs (#102) aren't exposed" do
+  test "AT-SPI follows the form, its text and the field's value included" do
     with_atspi_bus(fn env ->
       with_form("form-atspi", env, fn endpoint ->
         report = request!(endpoint, "os_a11y")
@@ -326,19 +317,23 @@ defmodule GPUI.DevServer.OSA11yATSPIE2ETest do
         assert %{"platform" => "linux", "api" => "atspi", "window" => "Controlled Form"} = report
 
         assert report["snapshot"] ==
-                 ~s(- textbox "Display name" #display-name: Ada Lovelace\n) <>
+                 ~s(- text: Profile\n) <>
+                   ~s(- text: Display name \(required\)\n) <>
+                   ~s(- textbox "Display name" #display-name: Ada Lovelace\n) <>
                    ~s(- button "Desktop notifications" #notifications [checked]\n) <>
-                   ~s(- button "Save" #save\n)
+                   ~s(- button "Save" #save\n) <>
+                   ~s(- text: Saved\n)
 
-        # Plain `<text>` has no AccessKit node until #102 lands.
-        assert missing(report) == @unexposed
-        assert report["counts"] == %{"missing" => 3}
+        assert report["differences"] == []
+        assert report["counts"] == %{}
 
         request!(endpoint, "fill", %{"target" => "display-name", "text" => "Grace Hopper"})
         request!(endpoint, "uncheck", %{"target" => "notifications"})
         report = request!(endpoint, "os_a11y", %{"format" => "tree"})
 
         assert [
+                 %{"role" => "text", "name" => "Profile", "native" => %{"atspi_role" => "label"}},
+                 %{"role" => "text", "name" => "Display name (required)"},
                  %{
                    "id" => "display-name",
                    "name" => "Display name",
@@ -347,11 +342,12 @@ defmodule GPUI.DevServer.OSA11yATSPIE2ETest do
                  },
                  %{"id" => "notifications", "native" => %{"atspi_role" => "toggle button"}} =
                    switch,
-                 %{"id" => "save", "role" => "button", "native" => %{"atspi_role" => "button"}}
+                 %{"id" => "save", "role" => "button", "native" => %{"atspi_role" => "button"}},
+                 %{"role" => "text", "name" => "Unsaved"}
                ] = report["nodes"]
 
         assert switch["checked"] == false
-        assert report["counts"] == %{"missing" => 3}
+        assert report["counts"] == %{}
 
         # A headless window is never active: focus isn't compared.
         assert %{"compared" => false, "reason" => "AT-SPI reports" <> _} = report["focus"]
