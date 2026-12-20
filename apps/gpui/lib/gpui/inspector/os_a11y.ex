@@ -9,8 +9,8 @@ defmodule GPUI.Inspector.OSA11y do
   ## The platform-neutral tree
 
   A platform reader (UI Automation on Windows, `GPUI.Inspector.OSA11y.UIA`;
-  NSAccessibility on macOS, `GPUI.Inspector.OSA11y.AX`; AT-SPI can follow) turns what its
-  API exposes into nodes of the shape
+  NSAccessibility on macOS, `GPUI.Inspector.OSA11y.AX`; AT-SPI on Linux,
+  `GPUI.Inspector.OSA11y.ATSPI`) turns what its API exposes into nodes of the shape
   `aria_snapshot/2`'s `format: :tree` gives, so `GPUI.Inspector.A11y.outline/1` prints
   them and `diff/3` compares them:
 
@@ -23,7 +23,8 @@ defmodule GPUI.Inspector.OSA11y do
       `focused`, `enabled: false`, `live` (`"polite"` or `"assertive"`);
     * `offscreen: true` for an element the platform reports outside the visible area;
     * `native` - the platform's own description (UI Automation: `control_type`,
-      `localized_control_type`, `aria_role`, `class_name`, `framework_id`);
+      `localized_control_type`, `aria_role`, `class_name`, `framework_id`; AT-SPI:
+      `atspi_role`, `localized_role`);
     * `rect` - `[x, y, width, height]` in window points;
     * `children`.
 
@@ -46,7 +47,8 @@ defmodule GPUI.Inspector.OSA11y do
       `expanded`, `enabled`) or `live` - a paired node differs;
     * `order` - a paired node is read at another place;
     * `focus` - the platform has keyboard focus on another node, compared only while it
-      reports focus in the window (on Windows, while the window is the foreground one).
+      reports focus in the window (on Windows, while the window is the foreground one; on
+      Linux, while its frame is active).
 
   It also has the `element` (`role`, `name`, `id`; the inspector's, or the platform's for
   `extra`), what the `inspector` has, what the `os` has and a `message`.
@@ -73,21 +75,8 @@ defmodule GPUI.Inspector.OSA11y do
           optional(:children) => [tree_node()]
         }
 
-  @typedoc """
-  What a platform reader returns: the `platform` (`"windows"`, `"linux"`, `"macos"`), its
-  `api` (`"uia"`, `"atspi"`, `"ax"`) and `api_name` for messages, the window's `name`,
-  the `nodes` under the window, whether `focus` is reported in the window (`true`, or
-  the reason it isn't) and the `equivalent_roles`.
-  """
-  @type tree :: %{
-          platform: String.t(),
-          api: String.t(),
-          api_name: String.t(),
-          name: String.t() | nil,
-          nodes: [tree_node()],
-          focus: true | String.t(),
-          equivalent_roles: %{String.t() => [String.t()]}
-        }
+  @typedoc "What a platform reader returns (`GPUI.Inspector.OSA11y.Tree`)."
+  @type tree :: GPUI.Inspector.OSA11y.Tree.t()
 
   @typedoc "One difference (see the module documentation)."
   @type difference :: %{
@@ -106,18 +95,23 @@ defmodule GPUI.Inspector.OSA11y do
 
   @doc """
   The neutral tree of what a display read (`c:GPUI.Display.os_accessibility/2`), by the
-  reader of its `api`: `"uia"` (`GPUI.Inspector.OSA11y.UIA`).
+  reader of its `api`: `"uia"` (`GPUI.Inspector.OSA11y.UIA`), `"ax"`
+  (`GPUI.Inspector.OSA11y.AX`) or `"atspi"` (`GPUI.Inspector.OSA11y.ATSPI`).
   """
   @spec read(map()) :: tree()
   def read(%{api: "uia"} = read), do: __MODULE__.UIA.tree(read)
   def read(%{api: "ax"} = read), do: __MODULE__.AX.tree(read)
+  def read(%{api: "atspi"} = read), do: __MODULE__.ATSPI.tree(read)
 
   @doc """
-  Whether the operating system this runs on has a reader: Windows (UI Automation) and
-  macOS (NSAccessibility) so far.
+  Whether the operating system this runs on has a reader: Windows (UI Automation), macOS
+  (NSAccessibility) and Linux (AT-SPI).
   """
   @spec reader?() :: boolean()
-  def reader?, do: match?({:win32, _}, :os.type()) or match?({:unix, :darwin}, :os.type())
+  def reader?,
+    do:
+      match?({:win32, _}, :os.type()) or match?({:unix, :darwin}, :os.type()) or
+        match?({:unix, :linux}, :os.type())
 
   @doc "The kinds of difference, in the order `diff/3` reports them."
   @spec kinds() :: [String.t()]

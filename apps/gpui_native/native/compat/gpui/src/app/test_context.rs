@@ -900,6 +900,19 @@ impl VisualTestContext {
         self.cx.test_window(self.window).a11y_tree()
     }
 
+    // GPUI-ELIXIR PATCH: see `simulate_a11y_activation`.
+    /// Dispatches an accessibility action request to the window and runs queued work.
+    pub fn simulate_a11y_action(&mut self, request: accesskit::ActionRequest) -> bool {
+        let dispatched = self
+            .cx
+            .test_window(self.window)
+            .simulate_a11y_action(request);
+        if dispatched {
+            self.run_until_parked();
+        }
+        dispatched
+    }
+
     /// debug_bounds returns the bounds of the element with the given selector.
     pub fn debug_bounds(&mut self, selector: &'static str) -> Option<Bounds<Pixels>> {
         self.update(|window, _| window.rendered_frame.debug_bounds.get(selector).copied())

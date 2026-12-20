@@ -83,8 +83,10 @@ Changes from upstream (each marked `// GPUI-ELIXIR PATCH:`):
 - `LICENSE-APACHE`: a copy of Zed's root `LICENSE-APACHE` in place of upstream's symlink.
 - `src/platform/test/window.rs`, `src/app/test_context.rs`: test windows keep the
   accessibility callbacks and the last tree update; `simulate_a11y_activation` connects a
-  simulated screen reader and `a11y_tree` returns what the window sent the adapter
-  (`GPUI.Test.aria_snapshot/2`).
+  simulated screen reader, `a11y_tree` returns what the window sent the adapter
+  (`GPUI.Test.aria_snapshot/2`), and `simulate_a11y_action` dispatches an
+  `accesskit::ActionRequest` through the window's action callback (used by
+  `gpui_nif`'s text-input a11y action tests).
 - `src/window/a11y.rs`: a focus handle tracked by a wrapper and the control inside it
   focuses the inner node; upstream's second `set_focus` panicked in debug builds.
 

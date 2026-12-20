@@ -269,7 +269,19 @@ that the validation rules above ask for.
   real `NSWindow`s never shown, read the same. Each attribute is read only where the
   element allows it (`isAccessibilitySelectorAllowed:`), as the accessibility server
   asks. `GPUI.Inspector.OSA11y.AX` maps AX roles and subroles to the neutral tree.
-- **Other readers.** An AT-SPI reader returns the same neutral tree through
+- **Linux.** An AT-SPI client inside the NIF (`src/os_accessibility_linux.rs`, using
+  `zbus` and `atspi-proxies` at the versions `accesskit_unix` already brings in) reads
+  the accessibility bus over D-Bus with bounded timeouts. It locates this process's
+  application on the registry by its D-Bus connection's unix pid (not by name), finds
+  the frame matching the window title, and walks its descendants into the neutral tree
+  through `GPUI.Inspector.OSA11y.ATSPI`. `accesskit_unix` exposes the app only while
+  `org.a11y.Status.ScreenReaderEnabled` is on; when it is off or the bus isn't running,
+  reading fails with an error explaining why. `accesskit_unix` 0.21 exposes neither
+  `expanded` nor live-region attributes on nodes. On Linux, `accesskit_atspi_common`
+  0.18.1 also registers `org.a11y.atspi.Text` only when a node supports text ranges
+  (`TextRun` children), so text inputs that only set `node.value` report `value: nil`
+  over AT-SPI.
+- **Other readers.** Any future reader returns the same neutral tree through
   `c:GPUI.Display.os_accessibility/2`, with its own `api` and its `equivalent_roles`.
   The comparison is shared.
 - **Activation.** AccessKit's adapter starts on the first request, and GPUI sends it the
@@ -277,6 +289,9 @@ that the validation rules above ask for.
   drawn with accessibility off before it reads that window. On macOS the reader asks the
   content view for its children, as VoiceOver does, and reads once the frame after the
   one that sees accessibility on is drawn: that first frame only turns GPUI's flag on.
+  On Linux the reader similarly waits for a completed post-activation frame via
+  `WindowCommand::AwaitFrameAfter` (even when `is_a11y_active()` is already true on
+  entry, in case the previous frame was the sync-only frame) before reading AT-SPI.
 
 A first finding: standalone text (headings, status lines, validation messages written as
 plain `<text>`) has no accessibility node. A text run (`StyledText`) has no id or role,

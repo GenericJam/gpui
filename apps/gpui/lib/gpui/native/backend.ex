@@ -236,7 +236,8 @@ defmodule GPUI.Native.Backend do
   A window as the operating system's accessibility API shows it to screen readers
   (`GPUI.Inspector.os_a11y/2`): `{:ok, %{platform:, api:, foreground:, nodes: [...]}}`,
   each node the platform's description of an element with its `parent`'s position in the
-  list. Windows (UI Automation) and macOS (NSAccessibility) so far; elsewhere `{:error,
+  list. Windows (UI Automation), macOS (NSAccessibility) and Linux (AT-SPI) so far;
+  elsewhere `{:error,
   "os_accessibility_unsupported: ..."}`.
   """
   def os_accessibility(runtime, window_id), do: call(:os_accessibility, [runtime, window_id])

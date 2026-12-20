@@ -127,18 +127,10 @@ fn read(runtime: &ResourceArc<RuntimeResource>, window_id: u64) -> Result<OsTree
                 if activated {
                     ready_after = Some(generation + 2);
                 }
-                let (reply, receiver) = std::sync::mpsc::sync_channel(1);
-                let command = WindowCommand::AwaitFrameAfter {
-                    runtime_id: runtime.id,
+                crate::window::await_frame_after(
+                    runtime,
                     window_id,
                     generation,
-                    timeout: Duration::from_secs(2),
-                    reply,
-                };
-                execute_window_command_with_timeout(
-                    runtime,
-                    command,
-                    receiver,
                     Duration::from_secs(2),
                 )?;
             }

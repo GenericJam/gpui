@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
@@ -18,6 +19,7 @@ use crate::{Sizable, StyleSized};
 
 use super::{
     InputContentType, InputState, content_type::sync_native_content_type, element::EditorScrollbar,
+    is_exposed_text_input_role,
 };
 
 /// Returns `(background, foreground)` colors for input-like components.
@@ -360,6 +362,12 @@ impl RenderOnce for Input {
         let disabled = self.disabled;
         let is_multi_line = state.mode.is_multi_line();
         let accessibility_role = Self::accessibility_role(is_multi_line, content_type, self.role);
+        // GPUI-ELIXIR PATCH: expose TextRun children and TextSelection only while a11y is active (#108).
+        let a11y_text = (window.is_a11y_active()
+            && !state.masked
+            && is_exposed_text_input_role(accessibility_role))
+        .then(|| state.a11y_text_runs())
+        .flatten();
         let focused = state.focus_handle.is_focused(window) && !state.disabled;
         if focused {
             sync_native_content_type(window, content_type, state.disabled);
@@ -395,7 +403,45 @@ impl RenderOnce for Input {
 
         div()
             .id(("input", self.state.entity_id()))
-            .role(accessibility_role)
+            // GPUI-ELIXIR PATCH: `UI.input` passes `Role::GenericContainer` so its outer
+            // wrapper owns the textbox node; `div().role(GenericContainer)` panics in debug
+            // builds and is filtered out by `a11y_role()` anyway.
+            .when(accessibility_role != Role::GenericContainer, |this| {
+                this.role(accessibility_role)
+            })
+            .when_some(a11y_text, |this, text_runs| {
+                let run_ids = Rc::new(RefCell::new(Vec::new()));
+                let run_ids_for_children = run_ids.clone();
+                let state_for_selection = self.state.clone();
+                let state_for_value = self.state.clone();
+                this.a11y_synthetic_children(move |builder| {
+                    *run_ids_for_children.borrow_mut() = text_runs.write_to(builder);
+                })
+                .on_a11y_action(
+                    gpui::accesskit::Action::SetTextSelection,
+                    move |data, _window, cx| {
+                        if let Some(gpui::accesskit::ActionData::SetTextSelection(selection)) = data
+                        {
+                            let run_ids = run_ids.borrow();
+                            state_for_selection.update(cx, |state, cx| {
+                                state.set_a11y_text_selection(selection, &run_ids, cx);
+                            });
+                        }
+                    },
+                )
+                .when(!disabled, |this| {
+                    this.on_a11y_action(
+                        gpui::accesskit::Action::SetValue,
+                        move |data, window, cx| {
+                            if let Some(gpui::accesskit::ActionData::Value(value)) = data {
+                                state_for_value.update(cx, |state, cx| {
+                                    state.set_a11y_value(value.to_string(), window, cx);
+                                });
+                            }
+                        },
+                    )
+                })
+            })
             .flex()
             .key_context(crate::input::CONTEXT)
             .track_focus(&state.focus_handle.clone())

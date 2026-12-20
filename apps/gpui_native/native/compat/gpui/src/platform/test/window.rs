@@ -143,6 +143,17 @@ impl TestWindow {
         self.0.lock().a11y_tree.clone()
     }
 
+    // GPUI-ELIXIR PATCH: see `simulate_a11y_activation`.
+    /// Dispatches an accessibility action request to the window's action callback.
+    pub fn simulate_a11y_action(&self, request: accesskit::ActionRequest) -> bool {
+        let lock = self.0.lock();
+        let Some(callbacks) = lock.a11y_callbacks.as_ref() else {
+            return false;
+        };
+        (callbacks.action)(request);
+        true
+    }
+
     pub fn simulate_scheduled_frame(&self) -> bool {
         let callback = {
             let mut state = self.0.lock();

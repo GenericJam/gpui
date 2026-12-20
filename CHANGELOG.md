@@ -74,12 +74,17 @@
   focus (#62).
   - On Windows it reads UI Automation, through a UI Automation client in the NIF; visible
     and headless windows both work. The tree format and the comparison
-    (`GPUI.Inspector.OSA11y`) are platform-neutral, and the AT-SPI reader can plug into
-    `c:GPUI.Display.os_accessibility/2`.
+    (`GPUI.Inspector.OSA11y`) are platform-neutral.
   - On macOS it reads NSAccessibility inside the app, the tree AccessKit's adapter
     hands VoiceOver, with no Accessibility permission needed; visible and headless
     windows both work. `GPUI.Inspector.OSA11y.AX` names AX roles as VoiceOver presents
     them. AccessKit's macOS adapter exposes no expanded state and no live setting.
+  - On Linux it reads AT-SPI over D-Bus (`src/os_accessibility_linux.rs`,
+    `GPUI.Inspector.OSA11y.ATSPI`), using `zbus` and `atspi-proxies` (the versions
+    `accesskit_unix` already brings in) and finding the app by its D-Bus connection's
+    pid. Visible and headless windows both work when the session's
+    `org.a11y.Status.ScreenReaderEnabled` is on; when it is off or the accessibility bus
+    isn't running, the read fails with an error explaining why (#62).
   - `mix gpui.test.e2e` now runs on Windows, with the Windows E2E tests.
 
 ### Changed
@@ -96,6 +101,13 @@
 
 ### Fixed
 
+- Text fields expose their text to screen readers on Linux over AT-SPI (#108):
+  `gpui-component`'s text input (and `gpui_nif`'s `UI.input` / `UI.input multiline`
+  wrapper) now emit AccessKit `Role::TextRun` children (one per paragraph, with UTF-8
+  `character_lengths` counting CRLF as a single 2-byte character) and a `TextSelection`
+  for the caret or selection while accessibility is active. Masked/password inputs and
+  `Role::PasswordInput` still omit their value and emit no runs. `os_a11y` on Linux
+  reads the field's value over AT-SPI's `Text` interface instead of `nil`.
 - An open `GPUI.UI.Overlay.dialog` is a node of its own in the inspector (#69):
   `aria_snapshot` shows `dialog "Title" #id [modal]` holding its content and its close
   button (the rest of the window takes no input while it is open), the dialog's id is a

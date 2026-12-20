@@ -1,6 +1,8 @@
 /// The character used to mask password input fields.
 pub(super) const MASK_CHAR: char = '•';
 
+// GPUI-ELIXIR PATCH: AccessKit TextRun children and TextSelection (#108).
+mod a11y;
 mod blink_cursor;
 mod change;
 mod clear_button;
@@ -26,6 +28,10 @@ mod selection;
 mod state;
 
 pub(crate) use clear_button::*;
+pub use a11y::{
+    A11yTextRun, InputA11yText, build_text_runs, is_exposed_text_input_role,
+    position_to_byte_offset, text_selection_to_byte_offsets,
+};
 pub use content_type::*;
 pub use cursor::*;
 pub use decorations::*;

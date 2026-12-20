@@ -320,7 +320,8 @@ defmodule GPUI.Codegen.Native.Window do
 
   # The window as the operating system's accessibility API shows it to screen readers,
   # for `GPUI.Inspector.os_a11y`: Windows reads UI Automation's control view of it, macOS
-  # its NSAccessibility tree in-process; other platforms answer
+  # its NSAccessibility tree in-process, Linux its AT-SPI tree over D-Bus; other platforms
+  # answer
   # `{:error, "os_accessibility_unsupported: ..."}`.
   @nif schedule: :dirty_io
   @spec os_accessibility(R.resource(RuntimeResource.t()), R.u64()) :: R.nif_result(term())

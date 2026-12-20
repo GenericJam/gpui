@@ -133,7 +133,7 @@ defmodule GPUI.Inspector.OSA11y.AX do
       |> Enum.with_index(1)
       |> Enum.group_by(fn {element, _index} -> element.parent end)
 
-    %{
+    %GPUI.Inspector.OSA11y.Tree{
       platform: "macos",
       api: "ax",
       api_name: "NSAccessibility",

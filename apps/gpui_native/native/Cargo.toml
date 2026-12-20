@@ -17,7 +17,7 @@ unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("cargo-cli
 [features]
 default = ["gpui-component-host"]
 nif_version_2_15 = ["rustler/nif_version_2_15"]
-real-gpui = ["dep:zed_gpui", "gpui_core/native-render", "dep:gpui_platform", "dep:futures", "dep:unicode-segmentation", "dep:anyhow", "dep:ashpd", "dep:x11rb", "dep:zune-jpeg"]
+real-gpui = ["dep:zed_gpui", "gpui_core/native-render", "dep:gpui_platform", "dep:futures", "dep:unicode-segmentation", "dep:anyhow", "dep:ashpd", "dep:x11rb", "dep:zune-jpeg", "dep:atspi-proxies", "dep:zbus"]
 desktop = ["real-gpui", "gpui_platform/font-kit", "gpui_platform/wayland", "gpui_platform/x11", "dep:gpui_linux"]
 # Window capture for GPUI.Inspector screenshots (`Window::render_to_image`), which gpui
 # keeps behind its test-support features; gpui_linux's comes from compat/gpui_linux.
@@ -65,6 +65,10 @@ ashpd = { version = "0.13", default-features = false, features = ["async-io", "s
 # `Xft.dpi`, which GPUI's X11 window scale follows (`src/system_text_scale.rs`). gpui_linux's
 # version.
 x11rb = { version = "0.13.1", features = ["resource_manager"], optional = true }
+# An AT-SPI client reading what screen readers get of a window (`src/os_accessibility_linux.rs`):
+# accesskit_unix's versions (gpui_linux's accessibility adapter), already in Cargo.lock.
+atspi-proxies = { version = "0.13", default-features = false, optional = true }
+zbus = { version = "5.5", default-features = false, features = ["async-io"], optional = true }
 
 [target.'cfg(unix)'.dependencies]
 # Finds the BEAM's main-thread bridge (macOS) and `enif_set_option` (`runtime.rs`).

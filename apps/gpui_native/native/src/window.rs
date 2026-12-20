@@ -1440,6 +1440,10 @@ struct ManagedWindow {
     allowance: Allowance,
     /// How the UI scale last made the window larger, and its placement still to be made.
     scaling: crate::ui_scale::Scaling,
+    /// The title it opened with: the name of its window in the platform's accessibility
+    /// tree (`crate::os_accessibility`). macOS reads the window's own tree instead.
+    #[cfg(not(target_os = "macos"))]
+    title: String,
 }
 
 #[cfg(feature = "real-gpui")]
@@ -1584,7 +1588,7 @@ fn handle_window_command(
                 .and_then(|icon| icon.window_options_icon());
             let result = open_gpui_window(
                 WindowOpenConfig {
-                    title,
+                    title: title.clone(),
                     window_id,
                     width: width * scale,
                     height: height * scale,
@@ -1615,6 +1619,8 @@ fn handle_window_command(
                         min_size,
                         allowance: Allowance::new(content_chrome),
                         scaling: Default::default(),
+                        #[cfg(not(target_os = "macos"))]
+                        title,
                     },
                 );
             });
@@ -1878,13 +1884,21 @@ fn handle_window_command(
                 .get(&(runtime_id, window_id))
                 .ok_or_else(|| "unknown_window".to_string())
                 .and_then(|window| {
+                    let generation = window
+                        .state
+                        .completed_frame_generation
+                        .load(std::sync::atomic::Ordering::Acquire);
                     let handle: gpui::AnyWindowHandle = window.handle.into();
                     let target = handle
                         .update(cx, |_root, native_window, _cx| {
                             if redraw {
                                 native_window.refresh();
                             }
-                            crate::os_accessibility::target(native_window)
+                            crate::os_accessibility::target(
+                                native_window,
+                                &window.title,
+                                generation,
+                            )
                         })
                         .map_err(|error| error.to_string());
                     if redraw {
@@ -2388,6 +2402,24 @@ fn gpui_frame_token(
         })
         .ok_or_else(|| "unknown_window".to_string());
     let _ = reply.send(result);
+}
+
+#[cfg(all(feature = "real-gpui", any(target_os = "macos", target_os = "linux")))]
+pub(crate) fn await_frame_after(
+    runtime: &ResourceArc<RuntimeResource>,
+    window_id: u64,
+    generation: u64,
+    timeout: std::time::Duration,
+) -> Result<(), String> {
+    let (reply, receiver) = std::sync::mpsc::sync_channel(1);
+    let command = WindowCommand::AwaitFrameAfter {
+        runtime_id: runtime.id,
+        window_id,
+        generation,
+        timeout,
+        reply,
+    };
+    crate::nif::execute_window_command_with_timeout(runtime, command, receiver, timeout)
 }
 
 #[cfg(feature = "real-gpui")]

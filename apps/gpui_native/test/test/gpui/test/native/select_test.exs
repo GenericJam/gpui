@@ -153,4 +153,51 @@ defmodule GPUI.Test.Native.SelectTest do
     # A fraction of the parent's width, applied once.
     assert %{width: 200.0} = bounds(ui, "half")
   end
+
+  defmodule ComboboxView do
+    use GPUI.View
+
+    @impl GPUI.View
+    def render(assigns) do
+      ~GPUI"""
+      <div class="flex p-4">
+        <div class="w-[240px]">
+          <GPUI.UI.combobox
+            id="city"
+            label="City"
+            value={assigns.value}
+            search_placeholder="Search cities..."
+            options={[
+              %{label: "Austin", value: "aus"},
+              %{label: "Boston", value: "bos"},
+              %{label: "Chicago", value: "chi"}
+            ]}
+            phx-change="city_changed"
+            phx-search="city_searched"
+          />
+        </div>
+      </div>
+      """
+    end
+  end
+
+  test "an open searchable combobox focuses its search textbox", %{ui: ui} do
+    render(ui, ComboboxView, value: "aus")
+    settle(ui)
+
+    click(ui, "city")
+    settle(ui)
+
+    assert %{role: "textbox", focused: true} = accessible(ui, :focused)
+
+    type(ui, "Bos")
+    settle(ui)
+
+    assert %{
+             role: "textbox",
+             value: "Bos",
+             focused: true,
+             children: [%{role: "text", name: "Bos"}]
+           } = accessible(ui, :focused)
+  end
 end
