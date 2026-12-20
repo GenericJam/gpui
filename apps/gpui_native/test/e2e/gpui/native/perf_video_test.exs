@@ -66,17 +66,25 @@ defmodule GPUI.Native.PerfVideoE2ETest do
     assert %{"video" => true} =
              request!(wire, "trace_start", %{"path" => trace, "video" => true, "fps" => 10})
 
-    for count <- 1..3 do
-      request!(wire, "click", @count)
-      request!(wire, "expect", %{"target" => "status", "text" => "Count: #{count}"})
-    end
+    # Video samples at 10 fps, not once per inspector command. Keep each visible count
+    # on screen until the recorder has captured it before advancing to the next.
+    expected =
+      for count <- 0..3 do
+        if count > 0, do: request!(wire, "click", @count)
+        request!(wire, "expect", %{"target" => "status", "text" => "Count: #{count}"})
+        path = Path.join(tmp, "count-#{count}.png")
+        request!(wire, "screenshot", %{"path" => path})
+        pixels = PNG.decode!(File.read!(path)).pixels
+        await_video_frame(trace, pixels, System.monotonic_time(:millisecond) + 5_000)
+        pixels
+      end
 
     assert %{"video" => video, "files" => files} = request!(wire, "trace_stop")
     assert video == Path.join(trace, "video.png")
     assert "video.png" in files
 
-    # The status line's four counts are different frames of the animation, each the
-    # window's size in pixels.
+    # The animation preserves the four observed screen states in order, at the
+    # window's size in pixels; extra samples during input are allowed.
     [%{"scale" => scale}] = request!(wire, "windows")
     {width, height} = {round(420 * scale), round(360 * scale)}
 
@@ -84,7 +92,7 @@ defmodule GPUI.Native.PerfVideoE2ETest do
              PNG.decode_animation(File.read!(video))
 
     assert Enum.all?(frames, &(&1.width == width and &1.height == height and &1.delay_ms > 0))
-    assert frames |> Enum.map(& &1.image.pixels) |> Enum.uniq() |> length() >= 4
+    assert_frames_in_order(frames, expected)
     refute File.exists?(Path.join(trace, "video"))
 
     assert {:ok, %{ended: %{"video" => %{"file" => "video.png", "frames" => recorded}}} = read} =
@@ -97,5 +105,41 @@ defmodule GPUI.Native.PerfVideoE2ETest do
     html = File.read!(Path.join(trace, "index.html"))
     assert html =~ ~s(<img class="video" src="video.png")
     assert html =~ ~s(class="at")
+  end
+
+  defp await_video_frame(trace, pixels, deadline) do
+    frame =
+      trace
+      |> Path.join("video/frames.jsonl")
+      |> File.read!()
+      |> String.split("\n", trim: true)
+      |> Enum.reverse()
+      |> Enum.find_value(fn line ->
+        case JSON.decode(line) do
+          {:ok, %{"file" => file}} -> file
+          _header_or_pending_line -> nil
+        end
+      end)
+
+    cond do
+      frame && PNG.decode!(File.read!(Path.join([trace, "video", frame]))).pixels == pixels ->
+        :ok
+
+      System.monotonic_time(:millisecond) >= deadline ->
+        flunk("trace video did not capture the current screen state")
+
+      true ->
+        Process.sleep(10)
+        await_video_frame(trace, pixels, deadline)
+    end
+  end
+
+  defp assert_frames_in_order(_frames, []), do: :ok
+
+  defp assert_frames_in_order(frames, [pixels | expected]) do
+    case Enum.drop_while(frames, &(&1.image.pixels != pixels)) do
+      [_matched | rest] -> assert_frames_in_order(rest, expected)
+      [] -> flunk("encoded trace video omitted or reordered an observed screen state")
+    end
   end
 end

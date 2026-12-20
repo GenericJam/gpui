@@ -44,6 +44,9 @@
 
 ### Fixed
 
+- The trace-video desktop regression waits for each visible counter state to be sampled
+  before advancing and checks those states in the encoded animation in order (#112),
+  instead of assuming fixed-rate video records every fast command.
 - Text inputs expose AccessKit `Role::TextRun` children (one per paragraph, with UTF-8
   `character_lengths` counting CRLF as a single 2-byte character; positions, widths and
   word starts omitted) and a `TextSelection` for the caret or selection while

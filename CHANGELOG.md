@@ -125,6 +125,10 @@
 
 ### Fixed
 
+- The trace-video desktop regression waits for each visible counter state to be sampled
+  before advancing, then checks that the encoded animation preserves those states in
+  order (#112). Fast commands no longer make the test assume one frame per command;
+  the recorder's fixed-rate sampling behavior is unchanged.
 - `GPUI.Stub` no longer fails supervisor startup when `GPUI_STUBS` names an unregistered
   fake or when no fake modules are registered (#110): unknown or unregistered names in
   `GPUI_STUBS` log one warning naming them and are ignored (and with no fakes registered,
