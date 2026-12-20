@@ -83,6 +83,19 @@ defmodule GPUI.Stub do
     end
   end
 
+  defmodule CancelledError do
+    @moduledoc """
+    Raised when an active fake is reset or stopped while a seam call to it is in flight,
+    rather than falling through to the real dependency.
+    """
+    defexception [:seam, :fun, :arity]
+
+    @impl Exception
+    def message(%{seam: seam, fun: fun, arity: arity}) do
+      "stub #{inspect(seam)} was reset or stopped while #{fun}/#{arity} was in flight"
+    end
+  end
+
   @doc """
   Initializes the fake with the `with` value (a scenario string, JSON map or Elixir term).
   Return `{:ok, state}` or `{:error, reason}`.
@@ -105,7 +118,10 @@ defmodule GPUI.Stub do
   @doc "Optional list of scenario names or descriptions advertised by `stubs`."
   @callback scenarios() :: [String.t() | map()]
 
-  @optional_callbacks scenarios: 0
+  @doc "Optional cleanup callback invoked when an active fake stops or is reset."
+  @callback terminate(term()) :: term()
+
+  @optional_callbacks scenarios: 0, terminate: 1
 
   defmacro __using__(opts) do
     name = Keyword.fetch!(opts, :name)
@@ -138,7 +154,10 @@ defmodule GPUI.Stub do
       @impl GPUI.Stub
       def scenarios, do: unquote(scenarios)
 
-      defoverridable init: 1, handle_call: 3, handle_emit: 3, scenarios: 0
+      @impl GPUI.Stub
+      def terminate(_state), do: :ok
+
+      defoverridable init: 1, handle_call: 3, handle_emit: 3, scenarios: 0, terminate: 1
     end
   end
 
@@ -216,24 +235,24 @@ defmodule GPUI.Stub do
       nil ->
         real_fun.()
 
-      worker ->
-        invoke_worker(worker, name, fun, args, real_fun)
+      {worker, gen} ->
+        invoke_worker(worker, gen, name, fun, args, real_fun)
     end
   end
 
   defp lookup_active(tid, name) do
     case :ets.lookup(tid, {:active, name}) do
-      [{{:active, ^name}, worker, _module, _with}] -> worker
+      [{{:active, ^name}, worker, _module, _with, gen}] -> {worker, gen}
       [] -> nil
     end
   rescue
     ArgumentError -> nil
   end
 
-  defp invoke_worker(worker, name, fun, args, real_fun) do
+  defp invoke_worker(worker, gen, name, fun, args, real_fun) do
     case GPUI.Stub.Worker.call(worker, fun, args) do
       {:reply, value} ->
-        Registry.record_call(name, fun, args, value)
+        Registry.record_call(name, gen, fun, args, value)
         value
 
       :passthrough ->
@@ -242,8 +261,11 @@ defmodule GPUI.Stub do
       {:raise, exception, stacktrace} ->
         reraise exception, stacktrace
 
-      :noproc ->
-        real_fun.()
+      {:error, message} ->
+        raise RuntimeError, message
+
+      :stopped ->
+        raise CancelledError, seam: name, fun: fun, arity: length(args)
     end
   end
 
@@ -261,13 +283,15 @@ defmodule GPUI.Stub do
   end
 
   @doc """
-  Starts the stub supervisor (`GPUI.Stub.Workers` and `GPUI.Stub.Registry`), or returns
-  `:ignore` when inspection is off and `enabled: true` is not set.
+  Starts the stub supervisor (`GPUI.Stub.Support`, `GPUI.Stub.Workers`, and
+  `GPUI.Stub.Registry`), or returns `:ignore` when inspection is off and `enabled: true`
+  is not set.
   """
   @spec start_link(keyword()) :: Supervisor.on_start()
   def start_link(opts \\ []) when is_list(opts) do
     if enabled?(opts) do
       children = [
+        {DynamicSupervisor, name: GPUI.Stub.Support, strategy: :one_for_one},
         {DynamicSupervisor, name: GPUI.Stub.Workers, strategy: :one_for_one},
         {Registry, opts}
       ]
@@ -340,9 +364,9 @@ defmodule GPUI.Stub do
   end
 
   @doc false
-  @spec record_call(atom(), atom(), list(), term()) :: :ok
-  def record_call(name, fun, args, result) when is_atom(name) and is_atom(fun) do
-    if running?(), do: Registry.record_call(name, fun, args, result), else: :ok
+  @spec record_call(atom(), pos_integer() | pid() | :any, atom(), list(), term()) :: :ok
+  def record_call(name, token \\ :any, fun, args, result) when is_atom(name) and is_atom(fun) do
+    if running?(), do: Registry.record_call(name, token, fun, args, result), else: :ok
   end
 
   @doc false
@@ -352,11 +376,13 @@ defmodule GPUI.Stub do
   end
 
   @doc false
-  @spec calls_since(non_neg_integer() | nil) :: [map()]
-  def calls_since(nil), do: []
+  @spec calls_since(non_neg_integer() | nil, non_neg_integer() | :infinity | nil) :: [map()]
+  def calls_since(from_mark, to_mark \\ :infinity)
+  def calls_since(nil, _to_mark), do: []
 
-  def calls_since(mark) when is_integer(mark) do
-    if running?(), do: Registry.calls_since(mark), else: []
+  def calls_since(from_mark, to_mark) when is_integer(from_mark) do
+    upper = if is_integer(to_mark), do: to_mark, else: :infinity
+    if running?(), do: Registry.calls_since(from_mark, upper), else: []
   end
 
   @doc false

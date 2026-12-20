@@ -89,6 +89,7 @@ defmodule GPUI.Inspector.Recorder do
          stable_targets: Keyword.get(opts, :stable_targets, false) == true,
          recording: Recording.new(),
          stub_mark: GPUI.Stub.action_mark(),
+         clock_offset: nil,
          models: %{},
          history: %{},
          written: nil,
@@ -122,7 +123,7 @@ defmodule GPUI.Inspector.Recorder do
             {:error, _} -> []
           end
 
-        state |> observe(inputs) |> take_answers() |> take_stub_actions() |> settle_typing()
+        state |> merge_events(inputs) |> take_answers() |> settle_typing()
       else
         state
       end
@@ -137,7 +138,7 @@ defmodule GPUI.Inspector.Recorder do
     state =
       case Runtime.observe_input(state.runtime, :drain) do
         {:ok, inputs} ->
-          state |> observe(inputs) |> take_answers() |> take_stub_actions() |> refresh_models()
+          state |> merge_events(inputs) |> take_answers() |> refresh_models()
 
         {:error, _gone} ->
           state
@@ -175,16 +176,81 @@ defmodule GPUI.Inspector.Recorder do
 
   ## Observing
 
-  defp observe(state, inputs) do
-    inputs
-    |> Enum.filter(&(state.window in [nil, &1.window_id]))
-    |> Enum.reduce(state, fn input, state ->
-      {model, state} = model_at(state, input.window_id, input.frame)
-      observation = resolve(model, input, first_window(state), stable: state.stable_targets)
+  # Drained inputs and stub control actions are merged chronologically onto one monotonic
+  # clock so a stub enabled or emitted before a click in the same poll stays before it.
+  defp merge_events(state, inputs) do
+    poll_now = System.monotonic_time(:millisecond)
+    filtered = Enum.filter(inputs, &(state.window in [nil, &1.window_id]))
+    {actions, stub_mark} = GPUI.Stub.actions_since(state.stub_mark)
+    {state, timed_inputs} = stamp_inputs(state, filtered, poll_now)
 
-      state = if before_flush?(state, observation), do: settle_typing(state), else: state
-      %{state | recording: Recording.add(state.recording, observation)}
+    timed_stubs =
+      Enum.map(actions, fn action ->
+        {action.time_ms, 0, action.seq, {:stub, action.args}}
+      end)
+
+    events =
+      (timed_inputs ++ timed_stubs)
+      |> Enum.sort_by(fn {time_ms, kind_order, seq, _payload} -> {time_ms, kind_order, seq} end)
+
+    state = %{state | stub_mark: stub_mark}
+
+    Enum.reduce(events, state, fn
+      {_ts, _kind, _seq, {:input, input}}, acc -> apply_input(acc, input)
+      {_ts, _kind, _seq, {:stub, args}}, acc -> apply_stub(acc, args)
     end)
+  end
+
+  defp stamp_inputs(state, [], _poll_now), do: {state, []}
+
+  defp stamp_inputs(state, inputs, poll_now) do
+    times = for input <- inputs, is_integer(input[:time_ms]), do: input.time_ms
+    offset = calibrate_offset(state.clock_offset, times, poll_now)
+    state = %{state | clock_offset: offset}
+
+    timed =
+      inputs
+      |> Enum.with_index()
+      |> Enum.map(fn {input, idx} ->
+        ts =
+          case input[:time_ms] do
+            t when is_integer(t) -> t + offset
+            _none -> poll_now
+          end
+
+        {ts, 1, idx, {:input, input}}
+      end)
+
+    {state, timed}
+  end
+
+  # Test displays may supply `System.monotonic_time(:millisecond)` directly (offset 0),
+  # while native inputs count from Rust's process EPOCH (`0..N`): calibrate an offset
+  # mapping native timestamps onto the monotonic clock without placing inputs in the future.
+  defp calibrate_offset(offset, [], _poll_now), do: offset || 0
+
+  defp calibrate_offset(offset, times, poll_now) do
+    max_t = Enum.max(times)
+
+    cond do
+      abs(poll_now - max_t) < 86_400_000 -> 0
+      offset == nil -> poll_now - max_t
+      max_t + offset > poll_now -> poll_now - max_t
+      true -> offset
+    end
+  end
+
+  defp apply_input(state, input) do
+    {model, state} = model_at(state, input.window_id, input.frame)
+    observation = resolve(model, input, first_window(state), stable: state.stable_targets)
+
+    state = if before_flush?(state, observation), do: settle_typing(state), else: state
+    %{state | recording: Recording.add(state.recording, observation)}
+  end
+
+  defp apply_stub(state, args) do
+    state = settle_typing(state)
+    %{state | recording: Recording.add(state.recording, %{kind: :stub, args: args})}
   end
 
   # Anything but more text (or a typed key's release) may end what is being typed: learn
@@ -222,23 +288,6 @@ defmodule GPUI.Inspector.Recorder do
 
       _none ->
         state
-    end
-  end
-
-  defp take_stub_actions(state) do
-    case GPUI.Stub.actions_since(state.stub_mark) do
-      {[], mark} ->
-        %{state | stub_mark: mark}
-
-      {actions, mark} ->
-        state = settle_typing(state)
-
-        recording =
-          Enum.reduce(actions, state.recording, fn args, recording ->
-            Recording.add(recording, %{kind: :stub, args: args})
-          end)
-
-        %{state | recording: recording, stub_mark: mark}
     end
   end
 

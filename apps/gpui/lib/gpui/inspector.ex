@@ -3973,7 +3973,7 @@ defmodule GPUI.Inspector do
 
   defp effect(
          {assigns_before, frame_before, clipboard_before, stub_mark},
-         {assigns_after, frame_after, clipboard_after, _stub_mark_after},
+         {assigns_after, frame_after, clipboard_after, stub_mark_after},
          events
        ) do
     changed =
@@ -3983,7 +3983,7 @@ defmodule GPUI.Inspector do
 
     redrawn = frame_before != nil and frame_after != frame_before
     copied = clipboard_before not in [nil, false] and clipboard_after != clipboard_before
-    stub_calls = GPUI.Stub.calls_since(stub_mark)
+    stub_calls = GPUI.Stub.calls_since(stub_mark, stub_mark_after)
 
     %{
       handled: length(events),

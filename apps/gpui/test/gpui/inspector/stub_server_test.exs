@@ -4,7 +4,7 @@ defmodule GPUI.Inspector.StubServerTest do
   require GPUI.Stub
 
   alias GPUI.Inspector
-  alias GPUI.Inspector.{Flow, Recording, Server, Trace}
+  alias GPUI.Inspector.{Flow, Recorder, Recording, Server, Trace}
   alias GPUI.Inspector.Flow.Codegen
 
   @moduletag :capture_log
@@ -100,6 +100,18 @@ defmodule GPUI.Inspector.StubServerTest do
     end
 
     def inject_input(_display, _window_id, _input), do: :ok
+
+    @impl GPUI.Display
+    def observe_input(_display, :start) do
+      :persistent_term.put({__MODULE__, :observed}, [])
+      {:ok, []}
+    end
+
+    def observe_input(_display, _drain_or_stop) do
+      inputs = :persistent_term.get({__MODULE__, :observed}, [])
+      :persistent_term.put({__MODULE__, :observed}, [])
+      {:ok, inputs}
+    end
   end
 
   defmodule StubView do
@@ -369,5 +381,62 @@ defmodule GPUI.Inspector.StubServerTest do
       Mix.shell(shell)
       GenServer.stop(server)
     end
+  end
+
+  test "Recorder merges stub controls and drained inputs in chronological order", %{
+    runtime: runtime
+  } do
+    GPUI.Stub.sink(:fake_link, self())
+    on_exit(fn -> :persistent_term.erase({StubDisplay, :observed}) end)
+
+    {:ok, recorder} = Recorder.start(runtime, name: "chrono")
+
+    # Enable stub BEFORE the click, then emit AFTER the click, all within one drain.
+    GPUI.Stub.enable(:fake_link, "connected")
+    Process.sleep(5)
+    t_click = System.monotonic_time(:millisecond)
+
+    :persistent_term.put({StubDisplay, :observed}, [
+      %{
+        window_id: 1,
+        kind: "down",
+        x: 50.0,
+        y: 25.0,
+        button: "left",
+        clicks: 1,
+        modifiers: [],
+        frame: 0,
+        time_ms: t_click
+      },
+      %{
+        window_id: 1,
+        kind: "up",
+        x: 50.0,
+        y: 25.0,
+        button: "left",
+        clicks: 1,
+        modifiers: [],
+        frame: 0,
+        time_ms: t_click + 2
+      }
+    ])
+
+    Process.sleep(10)
+    GPUI.Stub.emit(:fake_link, "page_received", %{"title" => "AfterClick"})
+
+    %{steps: steps} = Recorder.stop(recorder)
+
+    assert [
+             %{"cmd" => "stub", "args" => %{"name" => "fake_link", "with" => "connected"}},
+             %{"cmd" => "click", "args" => %{"target" => "remove"}},
+             %{
+               "cmd" => "stub",
+               "args" => %{
+                 "name" => "fake_link",
+                 "emit" => "page_received",
+                 "args" => %{"title" => "AfterClick"}
+               }
+             }
+           ] = steps
   end
 end

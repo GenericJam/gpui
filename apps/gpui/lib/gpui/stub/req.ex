@@ -1,5 +1,162 @@
 if Code.ensure_loaded?(Req) and Code.ensure_loaded?(Req.Test) and
      Code.ensure_loaded?(Plug.Conn) do
+  defmodule GPUI.Stub.Req.Owner do
+    @moduledoc false
+    # Supervised under `GPUI.Stub.Support`: owns `Req.Test` stubs while HTTP stubs are
+    # active and releases `Req.Test` back to private mode as soon as no HTTP stubs remain
+    # active or when the stub supervisor shuts down.
+
+    use GenServer
+
+    @spec start_link(keyword()) :: GenServer.on_start()
+    def start_link(_opts) do
+      GenServer.start_link(__MODULE__, :ok, name: __MODULE__)
+    end
+
+    @spec register(term(), pid(), (Plug.Conn.t() -> Plug.Conn.t())) :: :ok
+    def register(key, worker, plug) when is_pid(worker) and is_function(plug, 1) do
+      owner = ensure_started()
+      GenServer.call(owner, {:register, key, worker, plug}, :infinity)
+    end
+
+    @spec unregister(term(), pid()) :: :ok
+    def unregister(key, worker) when is_pid(worker) do
+      case Process.whereis(__MODULE__) do
+        pid when is_pid(pid) ->
+          GenServer.call(pid, {:unregister, key, worker}, 5_000)
+
+        nil ->
+          :ok
+      end
+    catch
+      :exit, _gone -> :ok
+    end
+
+    defp ensure_started do
+      case Process.whereis(__MODULE__) do
+        pid when is_pid(pid) ->
+          pid
+
+        nil ->
+          spec =
+            Supervisor.child_spec({__MODULE__, []},
+              id: __MODULE__,
+              restart: :temporary
+            )
+
+          case DynamicSupervisor.start_child(GPUI.Stub.Support, spec) do
+            {:ok, pid} -> pid
+            {:error, {:already_started, pid}} -> pid
+          end
+      end
+    end
+
+    @impl GenServer
+    def init(:ok) do
+      Process.flag(:trap_exit, true)
+      {:ok, %{active: %{}, monitors: %{}, shared?: false}}
+    end
+
+    @impl GenServer
+    def handle_call({:register, key, worker, plug}, _from, state) do
+      state =
+        if state.shared? do
+          state
+        else
+          Req.Test.set_req_test_to_shared()
+          %{state | shared?: true}
+        end
+
+      Req.Test.stub(key, plug)
+      state = drop_existing(state, key)
+      ref = Process.monitor(worker)
+
+      state = %{
+        state
+        | active: Map.put(state.active, key, {worker, ref}),
+          monitors: Map.put(state.monitors, ref, {key, worker})
+      }
+
+      {:reply, :ok, state}
+    end
+
+    def handle_call({:unregister, key, worker}, _from, state) do
+      state = remove_worker(state, key, worker)
+      {:reply, :ok, maybe_release_shared(state)}
+    end
+
+    @impl GenServer
+    def handle_info({:DOWN, ref, :process, worker, _reason}, state) do
+      case Map.pop(state.monitors, ref) do
+        {nil, monitors} ->
+          {:noreply, %{state | monitors: monitors}}
+
+        {{key, ^worker}, monitors} ->
+          state = %{state | monitors: monitors}
+          state = remove_matching(state, key, worker, ref)
+          {:noreply, maybe_release_shared(state)}
+
+        {_other, monitors} ->
+          {:noreply, %{state | monitors: monitors}}
+      end
+    end
+
+    @impl GenServer
+    def terminate(_reason, state) do
+      if state.shared? do
+        try do
+          Req.Test.set_req_test_to_private()
+        catch
+          :exit, _gone -> :ok
+        end
+      end
+
+      :ok
+    end
+
+    defp drop_existing(state, key) do
+      case Map.pop(state.active, key) do
+        {nil, active} ->
+          %{state | active: active}
+
+        {{_worker, ref}, active} ->
+          Process.demonitor(ref, [:flush])
+          %{state | active: active, monitors: Map.delete(state.monitors, ref)}
+      end
+    end
+
+    defp remove_worker(state, key, worker) do
+      case Map.get(state.active, key) do
+        {^worker, ref} ->
+          Process.demonitor(ref, [:flush])
+
+          %{
+            state
+            | active: Map.delete(state.active, key),
+              monitors: Map.delete(state.monitors, ref)
+          }
+
+        _other ->
+          state
+      end
+    end
+
+    defp remove_matching(state, key, worker, ref) do
+      case Map.get(state.active, key) do
+        {^worker, ^ref} -> %{state | active: Map.delete(state.active, key)}
+        _other -> state
+      end
+    end
+
+    defp maybe_release_shared(%{shared?: true, active: active} = state)
+         when map_size(active) == 0 do
+      Req.Test.set_req_test_to_private()
+      %{state | shared?: false}
+    end
+
+    defp maybe_release_shared(state), do: state
+  end
+
   defmodule GPUI.Stub.Req do
     @moduledoc """
     Ready-made HTTP stub backed by `Req.Test`. Compiled only when `:req` (and `:plug`)
@@ -44,7 +201,7 @@ if Code.ensure_loaded?(Req) and Code.ensure_loaded?(Req.Test) and
       name: :http,
       doc: "Stub Req HTTP requests through Req.Test"
 
-    @owner_name GPUI.Stub.Req.Owner
+    alias GPUI.Stub.Req.Owner
 
     @transport_errors %{
       "timeout" => :timeout,
@@ -64,7 +221,10 @@ if Code.ensure_loaded?(Req) and Code.ensure_loaded?(Req.Test) and
         @impl GPUI.Stub
         def init(spec), do: GPUI.Stub.Req.init_for(unquote(name), spec)
 
-        defoverridable init: 1
+        @impl GPUI.Stub
+        def terminate(state), do: GPUI.Stub.Req.terminate(state)
+
+        defoverridable init: 1, terminate: 1
       end
     end
 
@@ -108,60 +268,46 @@ if Code.ensure_loaded?(Req) and Code.ensure_loaded?(Req.Test) and
     @impl GPUI.Stub
     def init(spec), do: init_for(:http, spec)
 
+    @impl GPUI.Stub
+    def terminate(%{key: key}) do
+      Owner.unregister(key, self())
+    end
+
+    def terminate(_state), do: :ok
+
     @doc false
     @spec init_for(atom(), term()) :: {:ok, map()} | {:error, String.t()}
     def init_for(name, spec) when is_atom(name) do
-      with {:ok, plug} <- build_plug(name, spec),
-           :ok <- register_plug({__MODULE__, name}, plug) do
+      worker = self()
+
+      with {:ok, plug} <- build_plug(name, worker, spec),
+           :ok <- Owner.register({__MODULE__, name}, worker, plug) do
         {:ok, %{name: name, key: {__MODULE__, name}}}
       end
     end
 
-    defp register_plug(key, plug) do
-      owner = ensure_owner()
-
-      Agent.get(owner, fn :ok ->
-        Req.Test.set_req_test_to_shared()
-        Req.Test.stub(key, plug)
-        :ok
-      end)
-    end
-
-    defp ensure_owner do
-      case Process.whereis(@owner_name) do
-        pid when is_pid(pid) ->
-          pid
-
-        nil ->
-          case Agent.start(fn -> :ok end, name: @owner_name) do
-            {:ok, pid} -> pid
-            {:error, {:already_started, pid}} -> pid
-          end
-      end
-    end
-
-    defp build_plug(name, fun) when is_function(fun, 1) do
+    defp build_plug(name, worker, fun) when is_function(fun, 1) do
       {:ok,
        fn conn ->
          resp = fun.(conn)
-         record(name, conn, %{status: resp.status})
+         record(name, worker, conn, %{status: resp.status})
          resp
        end}
     end
 
-    defp build_plug(name, %{"routes" => routes}) when is_list(routes) do
+    defp build_plug(name, worker, %{"routes" => routes}) when is_list(routes) do
       with :ok <- validate_routes(routes) do
-        {:ok, fn conn -> dispatch_routes(name, conn, routes) end}
+        {:ok, fn conn -> dispatch_routes(name, worker, conn, routes) end}
       end
     end
 
-    defp build_plug(name, %{} = response) do
+    defp build_plug(name, worker, %{} = response) do
       with :ok <- validate_response(response) do
-        {:ok, fn conn -> send_response(name, conn, response) end}
+        {:ok, fn conn -> send_response(name, worker, conn, response) end}
       end
     end
 
-    defp build_plug(_name, other) do
+    defp build_plug(_name, _worker, other) do
       {:error,
        "GPUI.Stub.Req expects a response map, %{\"routes\" => [...]} or a 1-arity plug " <>
          "function, got: #{inspect(other)}"}
@@ -194,15 +340,15 @@ if Code.ensure_loaded?(Req) and Code.ensure_loaded?(Req.Test) and
 
     defp validate_response(_response), do: :ok
 
-    defp dispatch_routes(name, conn, routes) do
+    defp dispatch_routes(name, worker, conn, routes) do
       case Enum.find(routes, &route_matches?(&1, conn)) do
         nil ->
           resp = Plug.Conn.send_resp(conn, 404, "no matching stub route")
-          record(name, conn, %{status: 404})
+          record(name, worker, conn, %{status: 404})
           resp
 
         route ->
-          send_response(name, conn, route)
+          send_response(name, worker, conn, route)
       end
     end
 
@@ -221,13 +367,13 @@ if Code.ensure_loaded?(Req) and Code.ensure_loaded?(Req.Test) and
     defp host_match?(nil, _host), do: true
     defp host_match?(wanted, actual), do: wanted == actual
 
-    defp send_response(name, conn, %{"error" => error}) do
+    defp send_response(name, worker, conn, %{"error" => error}) do
       reason = Map.fetch!(@transport_errors, error)
-      record(name, conn, %{error: error})
+      record(name, worker, conn, %{error: error})
       Req.Test.transport_error(conn, reason)
     end
 
-    defp send_response(name, conn, spec) do
+    defp send_response(name, worker, conn, spec) do
       conn =
         conn
         |> put_status(spec["status"])
@@ -241,7 +387,7 @@ if Code.ensure_loaded?(Req) and Code.ensure_loaded?(Req.Test) and
           true -> Plug.Conn.send_resp(conn, conn.status || 200, to_string(spec["body"] || ""))
         end
 
-      record(name, conn, %{status: resp.status})
+      record(name, worker, conn, %{status: resp.status})
       resp
     end
 
@@ -256,9 +402,9 @@ if Code.ensure_loaded?(Req) and Code.ensure_loaded?(Req.Test) and
 
     defp put_headers(conn, _none), do: conn
 
-    defp record(name, conn, result) do
+    defp record(name, worker, conn, result) do
       args = [conn.method, conn.request_path, conn.query_string]
-      GPUI.Stub.record_call(name, :request, args, result)
+      GPUI.Stub.record_call(name, worker, :request, args, result)
     end
   end
 end

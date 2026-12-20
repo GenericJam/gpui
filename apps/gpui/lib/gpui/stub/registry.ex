@@ -48,9 +48,9 @@ defmodule GPUI.Stub.Registry do
   @spec calls(atom() | String.t(), keyword()) :: [map()]
   def calls(name, opts), do: call!({:calls, name, opts})
 
-  @spec record_call(atom(), atom(), list(), term()) :: :ok
-  def record_call(name, fun, args, result) do
-    GenServer.call(__MODULE__, {:record_call, name, fun, args, result})
+  @spec record_call(atom(), pos_integer() | pid() | :any, atom(), list(), term()) :: :ok
+  def record_call(name, token, fun, args, result) do
+    GenServer.call(__MODULE__, {:record_call, name, token, fun, args, result})
   catch
     :exit, _gone -> :ok
   end
@@ -65,9 +65,9 @@ defmodule GPUI.Stub.Registry do
     ArgumentError -> 0
   end
 
-  @spec calls_since(non_neg_integer()) :: [map()]
-  def calls_since(mark) do
-    GenServer.call(__MODULE__, {:calls_since, mark})
+  @spec calls_since(non_neg_integer(), non_neg_integer() | :infinity) :: [map()]
+  def calls_since(from_mark, to_mark \\ :infinity) do
+    GenServer.call(__MODULE__, {:calls_since, from_mark, to_mark})
   catch
     :exit, _gone -> []
   end
@@ -114,6 +114,7 @@ defmodule GPUI.Stub.Registry do
       worker_monitors: %{},
       logs: %{},
       seq: 0,
+      gen: 0,
       actions: [],
       action_seq: 0
     }
@@ -247,30 +248,34 @@ defmodule GPUI.Stub.Registry do
     end
   end
 
-  def handle_call({:record_call, name, fun, args, result}, _from, state) do
-    seq = state.seq + 1
-    :ets.insert(state.table, {:call_seq, seq})
+  def handle_call({:record_call, name, token, fun, args, result}, _from, state) do
+    if active_matches?(Map.get(state.active, name), token) do
+      seq = state.seq + 1
+      :ets.insert(state.table, {:call_seq, seq})
 
-    entry = %{
-      seq: seq,
-      name: name,
-      fun: fun,
-      args: args,
-      result: result,
-      at_ms: System.system_time(:millisecond)
-    }
+      entry = %{
+        seq: seq,
+        name: name,
+        fun: fun,
+        args: args,
+        result: result,
+        at_ms: System.system_time(:millisecond)
+      }
 
-    existing = Map.get(state.logs, name, [])
-    updated = [entry | Enum.take(existing, @log_limit - 1)]
-    {:reply, :ok, %{state | seq: seq, logs: Map.put(state.logs, name, updated)}}
+      existing = Map.get(state.logs, name, [])
+      updated = [entry | Enum.take(existing, @log_limit - 1)]
+      {:reply, :ok, %{state | seq: seq, logs: Map.put(state.logs, name, updated)}}
+    else
+      {:reply, :ok, state}
+    end
   end
 
-  def handle_call({:calls_since, mark}, _from, state) do
+  def handle_call({:calls_since, from_mark, to_mark}, _from, state) do
     entries =
       state.logs
       |> Map.values()
       |> List.flatten()
-      |> Enum.filter(&(&1.seq > mark))
+      |> Enum.filter(&(&1.seq > from_mark and within_upper?(&1.seq, to_mark)))
       |> Enum.sort_by(& &1.seq)
       |> Enum.map(&Map.take(&1, [:name, :fun, :args, :result, :at_ms]))
 
@@ -284,7 +289,6 @@ defmodule GPUI.Stub.Registry do
       state.actions
       |> Enum.filter(&(&1.seq > mark))
       |> Enum.sort_by(& &1.seq)
-      |> Enum.map(& &1.args)
 
     {:reply, {entries, state.action_seq}, state}
   end
@@ -363,9 +367,9 @@ defmodule GPUI.Stub.Registry do
     end
   end
 
+  # Initialize the replacement worker BEFORE committing the switch so a failed `init/1`
+  # leaves any previously active worker, ETS entry, and log completely intact.
   defp activate_fake(state, fake, with_value, record?) do
-    state = state |> stop_active(fake.name) |> clear_log(fake.name)
-
     spec =
       Supervisor.child_spec(
         {Worker, [name: fake.name, module: fake.module, with: with_value]},
@@ -375,15 +379,24 @@ defmodule GPUI.Stub.Registry do
 
     case DynamicSupervisor.start_child(GPUI.Stub.Workers, spec) do
       {:ok, worker} ->
+        gen = state.gen + 1
         ref = Process.monitor(worker)
-        :ets.insert(state.table, {{:active, fake.name}, worker, fake.module, with_value})
+        :ets.insert(state.table, {{:active, fake.name}, worker, fake.module, with_value, gen})
 
-        state = %{
-          state
-          | active:
-              Map.put(state.active, fake.name, %{worker: worker, ref: ref, with: with_value}),
-            worker_monitors: Map.put(state.worker_monitors, ref, {fake.name, worker})
-        }
+        {previous, active} = Map.pop(state.active, fake.name)
+        state = stop_previous_worker(state, previous)
+
+        active =
+          Map.put(active, fake.name, %{worker: worker, ref: ref, with: with_value, gen: gen})
+
+        state =
+          %{
+            state
+            | gen: gen,
+              active: active,
+              worker_monitors: Map.put(state.worker_monitors, ref, {fake.name, worker})
+          }
+          |> clear_log(fake.name)
 
         state =
           if record?,
@@ -411,17 +424,25 @@ defmodule GPUI.Stub.Registry do
 
   defp stop_active(state, name) do
     :ets.delete(state.table, {:active, name})
-
-    case Map.pop(state.active, name) do
-      {nil, active} ->
-        %{state | active: active}
-
-      {%{worker: worker, ref: ref}, active} ->
-        Process.demonitor(ref, [:flush])
-        _ = DynamicSupervisor.terminate_child(GPUI.Stub.Workers, worker)
-        %{state | active: active, worker_monitors: Map.delete(state.worker_monitors, ref)}
-    end
+    {previous, active} = Map.pop(state.active, name)
+    stop_previous_worker(%{state | active: active}, previous)
   end
+
+  defp stop_previous_worker(state, nil), do: state
+
+  defp stop_previous_worker(state, %{worker: worker, ref: ref}) do
+    Process.demonitor(ref, [:flush])
+    Worker.stop_gracefully(worker)
+    %{state | worker_monitors: Map.delete(state.worker_monitors, ref)}
+  end
+
+  defp active_matches?(%{}, :any), do: true
+  defp active_matches?(%{gen: gen}, token) when is_integer(token), do: gen == token
+  defp active_matches?(%{worker: worker}, token) when is_pid(token), do: worker == token
+  defp active_matches?(_none, _token), do: false
+
+  defp within_upper?(_seq, :infinity), do: true
+  defp within_upper?(seq, to_mark) when is_integer(to_mark), do: seq <= to_mark
 
   defp fetch_active(state, fake) do
     case Map.fetch(state.active, fake.name) do
@@ -562,7 +583,8 @@ defmodule GPUI.Stub.Registry do
 
   defp record_action(state, args) do
     seq = state.action_seq + 1
-    actions = [%{seq: seq, args: args} | Enum.take(state.actions, @action_limit - 1)]
+    entry = %{seq: seq, time_ms: System.monotonic_time(:millisecond), args: args}
+    actions = [entry | Enum.take(state.actions, @action_limit - 1)]
     %{state | action_seq: seq, actions: actions}
   end
 

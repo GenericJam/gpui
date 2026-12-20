@@ -37,6 +37,24 @@ defmodule GPUI.StubTest do
       {:reply, result, state}
     end
 
+    def handle_call(:slow_reply, [notify_pid, delay_ms], state) do
+      send(notify_pid, {:in_flight, self()})
+      Process.sleep(delay_ms)
+      {:reply, :slow_ok, state}
+    end
+
+    def handle_call(:block_forever, [notify_pid], state) do
+      send(notify_pid, {:blocked, self()})
+
+      receive do
+        :never -> {:reply, :never, state}
+      end
+    end
+
+    def handle_call(:bad_arith, _args, state) do
+      {:reply, apply(Kernel, :-, ["1", 1]), state}
+    end
+
     @impl GPUI.Stub
     def handle_emit("arrived", %{"item" => item}, state) do
       {:emit, [{:device_event, self(), {:arrived, item}}], state}
@@ -45,6 +63,14 @@ defmodule GPUI.StubTest do
     def handle_emit("batch", %{"items" => items}, state) do
       msgs = Enum.map(items, &{:device_event, self(), {:arrived, &1}})
       {:emit, msgs, state}
+    end
+
+    def handle_emit("bad_arith", _args, state) do
+      {:emit, [apply(Kernel, :-, ["1", 1])], state}
+    end
+
+    def handle_emit("throw_val", _args, _state) do
+      throw(:boom)
     end
 
     def handle_emit(event, _args, _state), do: {:error, "unknown emit #{inspect(event)}"}
@@ -205,6 +231,114 @@ defmodule GPUI.StubTest do
 
       # Worker stays alive and responsive after the error.
       assert {:ok, []} == seam_list_devices()
+    end
+
+    test "reset drains accepted in-flight calls and cancels stuck calls without calling real_fun" do
+      parent = self()
+      real_called = :atomics.new(1, [])
+      GPUI.Stub.enable(:fake_device, "empty")
+
+      # Short in-flight call drains cleanly and does not pollute the post-reset log.
+      task =
+        Task.async(fn ->
+          GPUI.Stub.call(:fake_device, :slow_reply, [parent, 60], fn ->
+            :atomics.add(real_called, 1, 1)
+            :real
+          end)
+        end)
+
+      assert_receive {:in_flight, _worker}
+      GPUI.Stub.reset(:fake_device)
+      assert :slow_ok == Task.await(task, 2_000)
+      assert :atomics.get(real_called, 1) == 0
+      assert GPUI.Stub.calls(:fake_device) == []
+
+      # Blocked in-flight call is cancelled with CancelledError, never falls through to real_fun.
+      GPUI.Stub.enable(:fake_device, "empty")
+
+      blocked =
+        Task.async(fn ->
+          try do
+            GPUI.Stub.call(:fake_device, :block_forever, [parent], fn ->
+              :atomics.add(real_called, 1, 1)
+              :real
+            end)
+          rescue
+            e in GPUI.Stub.CancelledError -> {:cancelled, Exception.message(e)}
+          end
+        end)
+
+      assert_receive {:blocked, _worker}
+      GPUI.Stub.reset(:fake_device)
+      assert {:cancelled, msg} = Task.await(blocked, 3_000)
+      assert msg =~ "was reset or stopped while block_forever/1 was in flight"
+      assert :atomics.get(real_called, 1) == 0
+    end
+
+    test "failed re-enable keeps the previous active worker, ETS entry, log, and emit intact" do
+      GPUI.Stub.sink(:fake_device, self())
+      GPUI.Stub.enable(:fake_device, "paired")
+      assert {:ok, ["Pixel"]} == seam_list_devices()
+
+      assert_raise ArgumentError, ~r/init failed/, fn ->
+        GPUI.Stub.enable(:fake_device, "invalid_scenario")
+      end
+
+      assert [%{name: :fake_device, active: true, with: "paired", calls: [%{fun: :list_devices}]}] =
+               GPUI.Stub.list(name: :fake_device)
+
+      assert {:ok, ["Pixel"]} == seam_list_devices()
+      assert %{count: 1} = GPUI.Stub.emit(:fake_device, "arrived", %{"item" => "still-alive"})
+      assert_receive {:device_event, _pid, {:arrived, "still-alive"}}
+    end
+
+    test "stale call records from a prior generation are discarded after reset or re-enable" do
+      GPUI.Stub.enable(:fake_device, "empty")
+
+      [{{:active, :fake_device}, _w1, _m1, _with1, gen1}] =
+        :ets.lookup(:gpui_stubs, {:active, :fake_device})
+
+      GPUI.Stub.enable(:fake_device, "paired")
+      :ok = GPUI.Stub.record_call(:fake_device, gen1, :stale_op, [], :stale)
+      assert GPUI.Stub.calls(:fake_device) == []
+
+      assert {:ok, ["Pixel"]} == seam_list_devices()
+      assert [%{fun: :list_devices}] = GPUI.Stub.calls(:fake_device)
+    end
+
+    test "calls_since/2 bounds results by both start and end cursors" do
+      GPUI.Stub.enable(:fake_device, "empty")
+      m0 = GPUI.Stub.call_mark()
+      seam_ping(:first)
+      m1 = GPUI.Stub.call_mark()
+      seam_ping(:second)
+      m2 = GPUI.Stub.call_mark()
+
+      assert [%{fun: :ping, args: [:first]}] = GPUI.Stub.calls_since(m0, m1)
+      assert [%{fun: :ping, args: [:second]}] = GPUI.Stub.calls_since(m1, m2)
+    end
+
+    test "unanticipated exceptions and throws in fake callbacks never crash Registry or lose sinks" do
+      registry_pid = Process.whereis(GPUI.Stub.Registry)
+      GPUI.Stub.sink(:fake_device, self())
+      GPUI.Stub.enable(:fake_device, "paired")
+
+      assert_raise ArithmeticError, fn ->
+        GPUI.Stub.call(:fake_device, :bad_arith, [], fn -> :real end)
+      end
+
+      assert_raise ArithmeticError, fn ->
+        GPUI.Stub.emit(:fake_device, "bad_arith", %{})
+      end
+
+      assert_raise ArgumentError, ~r/threw: :boom/, fn ->
+        GPUI.Stub.emit(:fake_device, "throw_val", %{})
+      end
+
+      assert Process.whereis(GPUI.Stub.Registry) == registry_pid
+      assert {:ok, ["Pixel"]} == seam_list_devices()
+      assert %{count: 1} = GPUI.Stub.emit(:fake_device, "arrived", %{"item" => "ok"})
+      assert_receive {:device_event, _pid, {:arrived, "ok"}}
     end
   end
 
@@ -399,6 +533,42 @@ defmodule GPUI.StubTest do
       end
 
       assert_raise ArgumentError, fn -> String.to_existing_atom(bogus) end
+    end
+
+    test "supervises Req.Test owner and restores private mode when HTTP stubbing ends" do
+      GPUI.Stub.enable(:http, %{"status" => 200, "text" => "stubbed"})
+      owner_pid = Process.whereis(GPUI.Stub.Req.Owner)
+      assert is_pid(owner_pid)
+      assert Process.alive?(owner_pid)
+
+      assert Req.get!("https://example.test/ok", GPUI.Stub.Req.options(:http)).body == "stubbed"
+
+      # Resetting the last active HTTP stub releases Req.Test back to private mode so
+      # ordinary Req.Test.stub/2 calls from other processes succeed without :not_shared_owner.
+      GPUI.Stub.reset(:http)
+
+      task =
+        Task.async(fn ->
+          Req.Test.stub(:ordinary_test_stub, fn conn -> Req.Test.text(conn, "private-ok") end)
+          Req.get!("https://example.test/p", plug: {Req.Test, :ordinary_test_stub}).body
+        end)
+
+      assert "private-ok" == Task.await(task, 2_000)
+
+      # Re-enabling and stopping the stub supervisor also stops the supervised owner and
+      # releases shared mode.
+      GPUI.Stub.enable(:http, %{"status" => 200, "text" => "again"})
+      ref = Process.monitor(Process.whereis(GPUI.Stub.Req.Owner))
+      stop_supervised!(GPUI.Stub)
+      assert_receive {:DOWN, ^ref, :process, _pid, _reason}
+
+      task2 =
+        Task.async(fn ->
+          Req.Test.stub(:after_stop_stub, fn conn -> Req.Test.text(conn, "after-stop") end)
+          Req.get!("https://example.test/p2", plug: {Req.Test, :after_stop_stub}).body
+        end)
+
+      assert "after-stop" == Task.await(task2, 2_000)
     end
   end
 end

@@ -164,7 +164,15 @@ defmodule GPUI.MixProject do
           GPUI.Remote.Server,
           GPUI.Remote.Client
         ],
-        Testing: [GPUI.Test, GPUI.Test.UI, GPUI.Test.Display, GPUI.Stub, GPUI.Stub.ReentryError, GPUI.Stub.Req],
+        Testing: [
+          GPUI.Test,
+          GPUI.Test.UI,
+          GPUI.Test.Display,
+          GPUI.Stub,
+          GPUI.Stub.ReentryError,
+          GPUI.Stub.CancelledError,
+          GPUI.Stub.Req
+        ],
         Inspection: [
           GPUI.Inspector,
           GPUI.Inspector.Locator,
@@ -254,6 +262,7 @@ defmodule GPUI.MixProject do
       GPUI.Test.Display,
       GPUI.Stub,
       GPUI.Stub.ReentryError,
+      GPUI.Stub.CancelledError,
       GPUI.Stub.Req,
       GPUI.Inspector,
       GPUI.Inspector.Locator,
