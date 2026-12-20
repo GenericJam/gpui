@@ -83,4 +83,53 @@ defmodule GPUI.Test.Native.TextInputTest do
     type(ui, "z")
     assert_receive {:gpui, ^ui, {:event, %{type: :change, event: "changed", value: "z"}}}
   end
+
+  defmodule AccessibleFieldsView do
+    use GPUI.View
+
+    @impl GPUI.View
+    def render(assigns) do
+      ~GPUI"""
+      <div class="flex flex-col gap-2 p-4">
+        <GPUI.UI.input id="name" label="Display name" value={assigns.name} phx-change="name" />
+        <GPUI.UI.input
+          id="notes"
+          label="Notes"
+          value={assigns.notes}
+          multiline={true}
+          phx-change="notes"
+        />
+        <GPUI.UI.input id="secret" label="Password" value={assigns.secret} masked={true} phx-change="secret" />
+      </div>
+      """
+    end
+  end
+
+  test "text inputs expose TextRun children in the AccessKit tree while masked inputs do not",
+       %{ui: ui} do
+    render(ui, AccessibleFieldsView, name: "Ada", notes: "line 1\nline 2", secret: "hunter2")
+    settle(ui)
+
+    assert %{
+             role: "textbox",
+             name: "Display name",
+             value: "Ada",
+             children: [%{role: "text", name: "Ada"}]
+           } = accessible(ui, "name")
+
+    assert %{
+             role: "textbox",
+             name: "Notes",
+             multiline: true,
+             value: "line 1\nline 2",
+             children: [%{role: "text", name: "line 1\n"}, %{role: "text", name: "line 2"}]
+           } = accessible(ui, "notes")
+
+    secret = accessible(ui, "secret")
+    assert secret.role == "passwordinput"
+    assert secret.name == "Password"
+    refute Map.has_key?(secret, :value)
+    # The only child is the mask-toggle button: no TextRun or secret text is exposed.
+    assert [%{role: "button"}] = secret.children
+  end
 end

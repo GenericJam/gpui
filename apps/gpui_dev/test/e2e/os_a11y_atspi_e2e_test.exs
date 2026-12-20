@@ -318,7 +318,7 @@ defmodule GPUI.DevServer.OSA11yATSPIE2ETest do
         do: name
       )
 
-  test "AT-SPI follows the form; plain text runs (#102) and textbox value aren't exposed" do
+  test "AT-SPI follows the form; only plain text runs (#102) aren't exposed" do
     with_atspi_bus(fn env ->
       with_form("form-atspi", env, fn endpoint ->
         report = request!(endpoint, "os_a11y")
@@ -326,25 +326,13 @@ defmodule GPUI.DevServer.OSA11yATSPIE2ETest do
         assert %{"platform" => "linux", "api" => "atspi", "window" => "Controlled Form"} = report
 
         assert report["snapshot"] ==
-                 ~s(- textbox "Display name" #display-name\n) <>
+                 ~s(- textbox "Display name" #display-name: Ada Lovelace\n) <>
                    ~s(- button "Desktop notifications" #notifications [checked]\n) <>
                    ~s(- button "Save" #save\n)
 
-        # Plain `<text>` has no AccessKit node until #102 lands. In addition,
-        # accesskit_atspi_common 0.18.1 only registers org.a11y.atspi.Text when a node
-        # supports text ranges (TextRun children), not from node.set_value/1, so the
-        # textbox value is nil on AT-SPI until the input exposes text ranges.
+        # Plain `<text>` has no AccessKit node until #102 lands.
         assert missing(report) == @unexposed
-        assert report["counts"] == %{"missing" => 3, "value" => 1}
-
-        assert [
-                 %{
-                   "kind" => "value",
-                   "element" => %{"id" => "display-name", "role" => "textbox"},
-                   "inspector" => "Ada Lovelace",
-                   "os" => nil
-                 }
-               ] = Enum.filter(report["differences"], &(&1["kind"] == "value"))
+        assert report["counts"] == %{"missing" => 3}
 
         request!(endpoint, "fill", %{"target" => "display-name", "text" => "Grace Hopper"})
         request!(endpoint, "uncheck", %{"target" => "notifications"})
@@ -354,25 +342,16 @@ defmodule GPUI.DevServer.OSA11yATSPIE2ETest do
                  %{
                    "id" => "display-name",
                    "name" => "Display name",
+                   "value" => "Grace Hopper",
                    "native" => %{"atspi_role" => "entry"}
-                 } = input,
+                 },
                  %{"id" => "notifications", "native" => %{"atspi_role" => "toggle button"}} =
                    switch,
                  %{"id" => "save", "role" => "button", "native" => %{"atspi_role" => "button"}}
                ] = report["nodes"]
 
-        refute Map.has_key?(input, "value")
         assert switch["checked"] == false
-        assert report["counts"] == %{"missing" => 3, "value" => 1}
-
-        assert [
-                 %{
-                   "kind" => "value",
-                   "element" => %{"id" => "display-name"},
-                   "inspector" => "Grace Hopper",
-                   "os" => nil
-                 }
-               ] = Enum.filter(report["differences"], &(&1["kind"] == "value"))
+        assert report["counts"] == %{"missing" => 3}
 
         # A headless window is never active: focus isn't compared.
         assert %{"compared" => false, "reason" => "AT-SPI reports" <> _} = report["focus"]

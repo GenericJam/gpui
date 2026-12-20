@@ -56,6 +56,15 @@ Changes from upstream (each marked `// GPUI-ELIXIR PATCH:`):
   Upstream converted it against the whole document and added the replaced range's end
   to its end, so composing `に` after `ab` with the caret at its end put the caret at
   byte 3, inside `に`. Unit-tested in `gpui_nif` (`src/element/component/form.rs`).
+- `src/input/a11y.rs` (new), `src/input/mod.rs`, `src/input/state.rs`,
+  `src/input/input.rs`: expose AccessKit `Role::TextRun` children (one per logical
+  paragraph, with UTF-8 `character_lengths` counting CRLF as a single 2-byte character;
+  positions, widths and word starts omitted) and `TextSelection` for non-password text
+  inputs while `window.is_a11y_active()`. Masked inputs and `Role::PasswordInput`
+  return none. `accesskit_atspi_common` 0.18.1 only registers AT-SPI `Text` on nodes
+  that support text ranges (#108). `gpui_nif`'s `src/element/component/form.rs` reuses
+  `InputState::a11y_text_runs` on its outer accessible wrapper (where `Input` itself has
+  `Role::GenericContainer`). Unit-tested in `gpui_nif` (`src/element/component/form.rs`).
 - `src/sidebar/mod.rs`: `Sidebar::list_state` takes the state of the list the groups are
   drawn in from the caller, so `gpui_nif` can scroll a group into view and record the
   sidebar's scroll position for the inspector; `Sidebar::underlay` draws an element first

@@ -1224,6 +1224,22 @@ impl InputState {
         &self.text
     }
 
+    // GPUI-ELIXIR PATCH: AccessKit TextRun snapshot built only while a11y is active (#108).
+    /// Return a snapshot of this input's AccessKit `TextRun` children and selection,
+    /// or `None` when the input is masked (password).
+    pub fn a11y_text_runs(&self) -> Option<super::InputA11yText> {
+        if self.masked {
+            return None;
+        }
+        let text = self.text.to_string();
+        let (anchor, focus) = if self.selection_reversed {
+            (self.selected_range.end, self.selected_range.start)
+        } else {
+            (self.selected_range.start, self.selected_range.end)
+        };
+        Some(super::build_text_runs(&text, Some((anchor, focus))))
+    }
+
     /// Return the (0-based) [`Position`] of the cursor.
     pub fn cursor_position(&self) -> Position {
         let offset = self.cursor();

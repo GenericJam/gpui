@@ -36,6 +36,14 @@
 
 ### Fixed
 
+- Text inputs expose AccessKit `Role::TextRun` children (one per paragraph, with UTF-8
+  `character_lengths` counting CRLF as a single 2-byte character; positions, widths and
+  word starts omitted) and a `TextSelection` for the caret or selection while
+  accessibility is active (`gpui-component` patch in `src/input/a11y.rs`, `mod.rs`,
+  `state.rs`, `input.rs`, reused on `UI.input`'s wrapper in
+  `src/element/component/form.rs`), so `accesskit_atspi_common` 0.18.1 registers the
+  AT-SPI `Text` interface and Linux screen readers can read text fields' values and
+  follow the caret. Masked inputs and `Role::PasswordInput` expose none. (#108)
 - A `UI.input` or `text_surface` places the caret (or selection) an input method gives
   with marked text within that text, as macOS and Windows input methods mean it; it
   landed elsewhere in the document, possibly inside a character (gpui-component patch).

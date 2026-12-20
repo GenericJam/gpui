@@ -18,6 +18,7 @@ use crate::{Sizable, StyleSized};
 
 use super::{
     InputContentType, InputState, content_type::sync_native_content_type, element::EditorScrollbar,
+    is_exposed_text_input_role,
 };
 
 /// Returns `(background, foreground)` colors for input-like components.
@@ -360,6 +361,12 @@ impl RenderOnce for Input {
         let disabled = self.disabled;
         let is_multi_line = state.mode.is_multi_line();
         let accessibility_role = Self::accessibility_role(is_multi_line, content_type, self.role);
+        // GPUI-ELIXIR PATCH: expose TextRun children and TextSelection only while a11y is active (#108).
+        let a11y_text = (window.is_a11y_active()
+            && !state.masked
+            && is_exposed_text_input_role(accessibility_role))
+        .then(|| state.a11y_text_runs())
+        .flatten();
         let focused = state.focus_handle.is_focused(window) && !state.disabled;
         if focused {
             sync_native_content_type(window, content_type, state.disabled);
@@ -396,6 +403,11 @@ impl RenderOnce for Input {
         div()
             .id(("input", self.state.entity_id()))
             .role(accessibility_role)
+            .when_some(a11y_text, |this, text_runs| {
+                this.a11y_synthetic_children(move |builder| {
+                    text_runs.write_to(builder);
+                })
+            })
             .flex()
             .key_context(crate::input::CONTEXT)
             .track_focus(&state.focus_handle.clone())

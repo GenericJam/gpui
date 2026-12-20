@@ -430,6 +430,16 @@ pub(crate) fn render_input_component(
     if let Some(value) = accessibility_value {
         accessible_element = accessible_element.aria_value(value);
     }
+    if context.window.is_a11y_active()
+        && !node.masked
+        && gpui_component::input::is_exposed_text_input_role(accessibility.role)
+    {
+        if let Some(text_runs) = input.state.read(context.cx).a11y_text_runs() {
+            accessible_element = accessible_element.a11y_synthetic_children(move |builder| {
+                text_runs.write_to(builder);
+            });
+        }
+    }
     if let Some(placeholder) = accessibility.placeholder {
         accessible_element = accessible_element.aria_placeholder(placeholder);
     }
@@ -1034,6 +1044,73 @@ mod tests {
                 placeholder: None,
             }
         );
+    }
+
+    #[test]
+    fn input_a11y_text_runs_handle_multibyte_lines_and_selection() {
+        use gpui_component::input::{build_text_runs, is_exposed_text_input_role, A11yTextRun};
+
+        let empty = build_text_runs("", Some((0, 0)));
+        assert_eq!(
+            empty.runs,
+            vec![A11yTextRun {
+                value: String::new(),
+                character_lengths: vec![],
+            }]
+        );
+        assert_eq!(empty.selection, Some(((0, 0), (0, 0))));
+
+        // Multi-byte UTF-8: h(1) é(2) l(1) l(1) o(1) ' '(1) 😀(4) = 11 bytes.
+        let multibyte = "héllo 😀";
+        let built = build_text_runs(multibyte, Some((3, multibyte.len())));
+        assert_eq!(built.runs.len(), 1);
+        assert_eq!(built.runs[0].value, multibyte);
+        assert_eq!(built.runs[0].character_lengths, vec![1, 2, 1, 1, 1, 1, 4]);
+        assert_eq!(built.selection, Some(((0, 2), (0, 7))));
+
+        // Multi-line LF with trailing newline and reversed selection.
+        let multiline = "a\né\n";
+        let built = build_text_runs(multiline, Some((multiline.len(), 1)));
+        assert_eq!(
+            built.runs,
+            vec![
+                A11yTextRun {
+                    value: "a\n".to_string(),
+                    character_lengths: vec![1, 1],
+                },
+                A11yTextRun {
+                    value: "é\n".to_string(),
+                    character_lengths: vec![2, 1],
+                },
+                A11yTextRun {
+                    value: String::new(),
+                    character_lengths: vec![],
+                },
+            ]
+        );
+        assert_eq!(built.selection, Some(((2, 0), (0, 1))));
+
+        // CRLF counts as a single 2-byte character; mid-CRLF clamps to that index.
+        let crlf = "ab\r\nc";
+        let built = build_text_runs(crlf, Some((2, 4)));
+        assert_eq!(built.runs[0].character_lengths, vec![1, 1, 2]);
+        assert_eq!(built.runs[1].character_lengths, vec![1]);
+        assert_eq!(built.selection, Some(((0, 2), (1, 0))));
+        assert_eq!(
+            build_text_runs(crlf, Some((3, 3))).selection,
+            Some(((0, 2), (0, 2)))
+        );
+
+        assert!(is_exposed_text_input_role(crate::gpui::Role::TextInput));
+        assert!(is_exposed_text_input_role(
+            crate::gpui::Role::MultilineTextInput
+        ));
+        assert!(!is_exposed_text_input_role(
+            crate::gpui::Role::PasswordInput
+        ));
+        assert!(!is_exposed_text_input_role(
+            crate::gpui::Role::GenericContainer
+        ));
     }
 
     #[test]

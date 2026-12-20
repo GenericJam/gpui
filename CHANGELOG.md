@@ -98,6 +98,13 @@
 
 ### Fixed
 
+- Text fields expose their text to screen readers on Linux over AT-SPI (#108):
+  `gpui-component`'s text input (and `gpui_nif`'s `UI.input` / `UI.input multiline`
+  wrapper) now emit AccessKit `Role::TextRun` children (one per paragraph, with UTF-8
+  `character_lengths` counting CRLF as a single 2-byte character) and a `TextSelection`
+  for the caret or selection while accessibility is active. Masked/password inputs and
+  `Role::PasswordInput` still omit their value and emit no runs. `os_a11y` on Linux
+  reads the field's value over AT-SPI's `Text` interface instead of `nil`.
 - An open `GPUI.UI.Overlay.dialog` is a node of its own in the inspector (#69):
   `aria_snapshot` shows `dialog "Title" #id [modal]` holding its content and its close
   button (the rest of the window takes no input while it is open), the dialog's id is a
