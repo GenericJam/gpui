@@ -44,6 +44,10 @@
 
 ### Fixed
 
+- Disabled `UI.input` wrappers now mark their exposed AccessKit node disabled (#119).
+  Text-run children and selection support are preserved; masked and empty fields are
+  covered too, and the state clears when the input is re-enabled.
+
 - The trace-video desktop regression waits for each visible counter state to be sampled
   before advancing and checks those states in the encoded animation in order (#112),
   instead of assuming fixed-rate video records every fast command.
