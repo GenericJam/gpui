@@ -1010,12 +1010,12 @@ and platform differences in the native accessibility tree.
 `os_a11y` reads what a screen reader actually gets: the window's tree as the operating
 system's accessibility API exposes it, from GPUI's AccessKit tree through the platform
 adapter. It then compares that tree with `aria_snapshot`. The readers are UI Automation
-on Windows and AT-SPI on Linux; the AXUIElement (macOS) reader is still to come, and until
-then `os_a11y` there answers with an error saying so. Visible and headless windows are
-read alike. On Windows it reads UI Automation's control view, the elements screen readers
-move between; it doesn't read the text a TextPattern would give. On Linux it reads AT-SPI
-over D-Bus from the accessibility bus's registry down to this process's window (matched by
-the D-Bus connection's pid, then window title).
+on Windows, NSAccessibility on macOS, and AT-SPI on Linux. Visible and headless windows
+are read alike. It reads the elements screen readers move between (UI Automation's
+control view, the NSAccessibility tree, the AT-SPI tree); it doesn't read the text a
+TextPattern would give. On Linux it reads AT-SPI over D-Bus from the accessibility bus's
+registry down to this process's window (matched by the D-Bus connection's pid, then
+window title).
 
 ```sh
 mix gpui.inspect os_a11y                  # the OS tree as an outline, and the differences
@@ -1056,6 +1056,20 @@ GNOME). The reader never flips that setting; with it off, or when the accessibil
 isn't running, `os_a11y` fails with a clear error. In an isolated session
 (`dbus-run-session`, `GSETTINGS_BACKEND=memory`) you can enable it without touching your
 desktop.
+
+On macOS the tree is read inside the app, through NSAccessibility: the object graph
+AccessKit's adapter hands VoiceOver, from the window's content view down. It needs no
+Accessibility permission, which reading it from another process
+(`AXUIElementCreateApplication`) would, so it works on CI machines and for headless
+windows. Roles are named as VoiceOver presents them: `AXTextField` is `textbox`,
+`AXCheckBox` with the `AXSwitch` subrole is `switch`, `AXGroup` with
+`AXApplicationStatus` is `status`; `native` has the AX role, subrole, role description
+and identifier (the `#id`). Elements VoiceOver passes over (`AXUnknown`: generic
+containers and scroll areas) give way to their children. AX gives some roles another's:
+a listbox is a list, an option or label static text, a list item a group. Focus is
+compared only in the key window, the one AX reports focus in. AccessKit's macOS adapter
+exposes no expanded state and no live setting, so those are reported as differences
+wherever the inspector has them.
 
 Reading turns the app's accessibility on, as a screen reader does. A window that last
 drew with it off is drawn again first, and accessibility stays on afterwards.
@@ -1115,8 +1129,10 @@ The directory holds:
   failed screenshot comparison's expected, actual and diff images in `0003/`;
 - `video.png` — with `--video`, the window during the trace, as an animated PNG;
 - `index.html` — a viewer to open in a browser, with no server and nothing fetched from
-  the network: each step with its screenshots, arguments, result or error, logs and
-  frames drawn, failed steps expanded, and the video beside them;
+  the network: the trace's coverage first (per view, the bound events handled, those
+  never handled with where they're bound, the elements never acted on), then each step
+  with its screenshots, arguments, result or error, logs and frames drawn, failed steps
+  expanded, and the video beside them;
 - `flow.json` — the steps worth replaying (below);
 - `coverage.json` — what the trace exercised and never touched (see "Coverage").
 
@@ -1293,9 +1309,11 @@ display, and makes one `GPUI.Inspector` call per step, in order, with the same t
 an id, label or text as a string, a point as `{x, y}`, a selector as a map. Each
 `expect` is an `assert`, so a failing one reports what it expected and observed last
 at its line. An `eval` step's code is written into the test as it is, with `runtime`
-bound; steps that only look (`aria_snapshot`, `find`, ...) are kept as comments. An app
-that starts its own runtime when the project starts shouldn't do so in the test
-environment, or the test drives a second copy. From Elixir:
+bound; steps that only look (`aria_snapshot`, `find`, ...) are kept as comments, and a
+step that changes or checks the app but has no `GPUI.Inspector` call in the generator
+fails the export naming it rather than being skipped. An app that starts its own
+runtime when the project starts shouldn't do so in the test environment, or the test
+drives a second copy. From Elixir:
 `GPUI.Inspector.Flow.Codegen.to_exunit(flow, app: MyApp.App)`.
 
 ## Monkey testing and parallel runs
@@ -1328,14 +1346,36 @@ mix gpui.inspect coverage stop               # the report, and stop counting
 From `start` on, every tree the app renders and every event its views handle is
 counted. The report, per window root view module (`views`):
 
-- `events`: each `phx-*` event the view's rendered templates bound (`bindings`, the
-  attribute without `phx-`; `command` for a window command), how many `elements` bind
-  it and how often it was `handled` (with its `types` and the `errors` its handler
-  raised);
-- `never_handled`: bound events nothing reached;
+- `events`: each `phx-*` event the view binds (`bindings`, the attribute without
+  `phx-`; `command` for a window command), where its templates bind it (`locations`,
+  each a `file` and `line`), whether a rendered tree bound it (`rendered`), how many
+  `elements` bind it and how often it was `handled` (with its `types` and the `errors`
+  its handler raised);
+- `never_handled`: bound events nothing reached, each with its `event`, `bindings`,
+  `rendered`, the `file` and `line` it is first bound at and all its `locations`;
 - `never_acted`: elements with handlers none of whose events ran, each with its `tag`,
   `label` or `text`, `events` and a `target` (`#id`) to act on;
-- `handled_unbound`: events handled that no rendered template bound (sent by code).
+- `handled_unbound`: events handled that no template bound (sent by code).
+
+A view's events are those the trees its windows rendered bound and those its templates
+name: `~GPUI` records each `phx-*` attribute given a literal name, with its file and
+line, when it compiles (`GPUI.Template.bindings/1` lists a module's, and those of the
+components it calls), so an event bound only in an `:if`/`:else` branch or a `:for` that
+never rendered is listed too (`rendered: false`), with where it is bound. A name built
+in braces (`phx-click={"open-" <> id}`) is known once a tree renders it, with no
+location. Templates in other modules count when they are called as components
+(`<Toolbar.render>`, `<Toolbar.button>`) or once they render.
+
+```json
+{"event": "delete", "bindings": ["click"], "rendered": false,
+ "file": "lib/my_app/editor_view.ex", "line": 42,
+ "locations": [{"file": "lib/my_app/editor_view.ex", "line": 42}]}
+```
+
+`file` is relative to the directory the module was compiled in: in an umbrella, the app's
+directory (`lib/my_app/editor_view.ex`); for a script, the directory `mix run` ran in.
+Reports from before locations (their `never_handled` lists event names) still merge and
+show in a trace's `index.html`, without locations.
 
 `never_rendered` lists the app's view modules (`use GPUI.View`, from its OTP application
 and the loaded modules) that were never a window's root, `summary` counts it all and
@@ -1343,7 +1383,8 @@ and the loaded modules) that were never a window's root, `summary` counts it all
 
 ```text
 Coverage: 2/3 views rendered, 7/12 bound events handled, 15/20 elements with handlers
-acted on; never handled: delete, export (Editor); never rendered: Settings
+acted on; never handled: delete (lib/my_app/editor_view.ex:42), export (Editor); never
+rendered: Settings
 ```
 
 Events are matched by name within a view, so elements that bind the same event count as

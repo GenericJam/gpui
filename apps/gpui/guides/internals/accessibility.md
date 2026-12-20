@@ -260,6 +260,15 @@ that the validation rules above ask for.
   goes through UI Automation core, `WM_GETOBJECT` and the `accesskit_windows` provider,
   as Narrator and NVDA do. `GPUI.Inspector.OSA11y.UIA` maps control types and patterns
   to the neutral tree.
+- **macOS.** The NIF reads NSAccessibility in-process on the main thread
+  (`src/os_accessibility_macos.rs`): from the NSWindow's content view, which
+  `accesskit_macos` subclasses (GPUI's view is inside it), down `accessibilityChildren`,
+  the object graph the accessibility server hands VoiceOver. Reading from another
+  process (`AXUIElementCreateApplication`) would need the Accessibility (TCC) permission,
+  which CI runners and agents don't have; in-process needs none, and headless windows,
+  real `NSWindow`s never shown, read the same. Each attribute is read only where the
+  element allows it (`isAccessibilitySelectorAllowed:`), as the accessibility server
+  asks. `GPUI.Inspector.OSA11y.AX` maps AX roles and subroles to the neutral tree.
 - **Linux.** An AT-SPI client inside the NIF (`src/os_accessibility_linux.rs`, using
   `zbus` and `atspi-proxies` at the versions `accesskit_unix` already brings in) reads
   the accessibility bus over D-Bus with bounded timeouts. It locates this process's
@@ -272,19 +281,28 @@ that the validation rules above ask for.
   0.18.1 also registers `org.a11y.atspi.Text` only when a node supports text ranges
   (`TextRun` children), so text inputs that only set `node.value` report `value: nil`
   over AT-SPI.
-- **Other readers.** An AXUIElement reader returns the same neutral tree through
+- **Other readers.** Any future reader returns the same neutral tree through
   `c:GPUI.Display.os_accessibility/2`, with its own `api` and its `equivalent_roles`.
   The comparison is shared.
 - **Activation.** AccessKit's adapter starts on the first request, and GPUI sends it the
   real tree on its next frame, so the harness redraws a window whose last frame was
-  drawn with accessibility off before it reads that window (and waits one extra frame past
-  activation so the real tree has been sent).
+  drawn with accessibility off before it reads that window. On macOS the reader asks the
+  content view for its children, as VoiceOver does, and reads once the frame after the
+  one that sees accessibility on is drawn: that first frame only turns GPUI's flag on.
+  On Linux the reader similarly waits for a completed post-activation frame via
+  `WindowCommand::AwaitFrameAfter` (even when `is_a11y_active()` is already true on
+  entry, in case the previous frame was the sync-only frame) before reading AT-SPI.
 
 A first finding: standalone text (headings, status lines, validation messages written as
 plain `<text>`) has no accessibility node. A text run (`StyledText`) has no id or role,
 so GPUI never makes an AccessKit node of it. A control still carries its own name, as a
 text box keeps its label. `os_a11y` reads the control view; it doesn't read the text a
 TextPattern would give.
+
+On macOS `accesskit_macos` 0.26 also exposes neither expanded state nor `AXARIALive`
+(VoiceOver hears live regions as announcements instead), names a heading's role
+`Heading` rather than `AXHeading`, and AccessKit's generic containers and scroll areas
+are `AXUnknown`, which VoiceOver passes over.
 
 ## Explicitly unsupported claims
 

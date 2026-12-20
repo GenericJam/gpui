@@ -30,6 +30,7 @@ use atspi_proxies::value::ValueProxy;
 use atspi_proxies::{CoordType, Interface};
 use rustler::{Env, NifMap, NifResult, ResourceArc, Term};
 use std::collections::HashMap;
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 use zbus::names::{BusName, UniqueName};
 use zbus::proxy::CacheProperties;
@@ -44,14 +45,18 @@ pub(crate) struct Target {
     scale: f64,
     /// Whether its last frame was drawn with accessibility on: AccessKit has its tree.
     pub(crate) active: bool,
+    /// Its last completed frame generation at the time of the snapshot.
+    generation: u64,
 }
 
-/// The window's title and accessibility state. Runs on the GPUI thread.
-pub(crate) fn target(window: &gpui::Window, title: &str) -> Target {
+/// The window's title, accessibility state, and completed frame generation. Runs on the
+/// GPUI thread.
+pub(crate) fn target(window: &gpui::Window, title: &str, generation: u64) -> Target {
     Target {
         title: title.to_string(),
         scale: f64::from(window.scale_factor()),
         active: window.is_a11y_active(),
+        generation,
     }
 }
 
@@ -96,6 +101,9 @@ pub(crate) struct OsTree {
 const ACTIVATION_TIMEOUT: Duration = Duration::from_secs(10);
 /// How often a window being activated is asked whether it has drawn that frame.
 const ACTIVATION_POLL: Duration = Duration::from_millis(16);
+/// How long a single awaited frame may take while waiting for activation or the
+/// post-activation frame.
+const FRAME_WAIT_TIMEOUT: Duration = Duration::from_secs(2);
 /// How long AccessKit may take to put the window on the accessibility bus.
 const REGISTRATION_TIMEOUT: Duration = Duration::from_secs(5);
 /// How often the reader looks again while it waits for AccessKit's objects.
@@ -122,26 +130,7 @@ pub(crate) fn os_accessibility_impl<'a>(
 
 fn read(runtime: &ResourceArc<RuntimeResource>, window_id: u64) -> Result<OsTree, String> {
     let bus = connect_accessibility_bus()?;
-    let mut found = ask(runtime, window_id, false)?;
-    if !found.active {
-        // Bounded OS discovery: AccessKit turned active hands GPUI's thread the request
-        // for a tree; the frame drawn after that sends it. Each ask also draws a frame.
-        let deadline = Instant::now() + ACTIVATION_TIMEOUT;
-        while !found.active {
-            if Instant::now() > deadline {
-                return Err(
-                    "os_accessibility_failed: AccessKit didn't turn the window's \
-                     accessibility on within 10 s (is the app on another session bus?)"
-                        .to_string(),
-                );
-            }
-            std::thread::sleep(ACTIVATION_POLL);
-            found = ask(runtime, window_id, true)?;
-        }
-        // The frame that first sees accessibility on only turns GPUI's flag on; the one
-        // after it sends the tree.
-        found = ask(runtime, window_id, true)?;
-    }
+    let found = await_post_activation_frame(runtime, window_id)?;
 
     // AccessKit registers its objects on the bus from its own thread, after the frame:
     // bounded discovery of the frame, then of a tree that reads through.
@@ -162,6 +151,65 @@ fn read(runtime: &ResourceArc<RuntimeResource>, window_id: u64) -> Result<OsTree
             Err(Lookup::Unavailable(_reason)) => std::thread::sleep(REGISTRATION_POLL),
         }
     }
+}
+
+/// Waits until AccessKit is active and a completed frame has run after activation, using
+/// `WindowCommand::AwaitFrameAfter` (same frame-generation mechanism macOS uses).
+///
+/// The frame that first sees AccessKit active only syncs GPUI's flag and does not send
+/// the real tree; the next frame sends it, and `completed_frame_generation` advances when
+/// the frame after that starts. Waiting for `generation + 2` even when `active` is
+/// already true on entry guarantees a full frame with accessibility on has finished and
+/// sent the real tree before AT-SPI traversal begins.
+fn await_post_activation_frame(
+    runtime: &ResourceArc<RuntimeResource>,
+    window_id: u64,
+) -> Result<Target, String> {
+    let deadline = Instant::now() + ACTIVATION_TIMEOUT;
+    let mut found = ask(runtime, window_id, false)?;
+    let mut ready_after = found.active.then_some(found.generation.saturating_add(2));
+
+    while !found.active || ready_after.is_some_and(|ready| found.generation < ready) {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(if found.active {
+                "os_accessibility_failed: the window drew no frame with accessibility on \
+                 within 10 s"
+                    .to_string()
+            } else {
+                "os_accessibility_failed: AccessKit didn't turn the window's accessibility \
+                 on within 10 s (is the app on another session bus?)"
+                    .to_string()
+            });
+        }
+
+        let before = ask(runtime, window_id, true)?;
+        if before.active && ready_after.is_none() {
+            ready_after = Some(before.generation.saturating_add(2));
+        }
+        if before.active && ready_after.is_some_and(|ready| before.generation >= ready) {
+            return Ok(before);
+        }
+
+        let wait = remaining.min(FRAME_WAIT_TIMEOUT);
+        match crate::window::await_frame_after(runtime, window_id, before.generation, wait) {
+            Ok(()) => {}
+            Err(error) if !before.active && error == "gpui_command_timeout" => {
+                std::thread::sleep(ACTIVATION_POLL);
+            }
+            Err(error) => return Err(error),
+        }
+
+        found = ask(runtime, window_id, false)?;
+        if found.active && ready_after.is_none() {
+            ready_after = Some(found.generation.saturating_add(2));
+        }
+        if !found.active {
+            std::thread::sleep(ACTIVATION_POLL);
+        }
+    }
+
+    Ok(found)
 }
 
 /// Asks the GPUI thread for the window's `Target`, with `redraw` drawing it again first.
@@ -191,21 +239,84 @@ enum Lookup {
     Failed(String),
 }
 
-/// Connects to the accessibility bus with a hard wall-clock timeout covering socket
-/// connect and SASL authentication as well as method calls.
-fn connect_accessibility_bus() -> Result<Connection, String> {
-    let (sender, receiver) = std::sync::mpsc::sync_channel(1);
-    std::thread::Builder::new()
-        .name("gpui-atspi-connect".to_string())
+/// Stops and joins the timeout helper thread on exit so no sleeping thread leaks when
+/// the future completes before its deadline (or after it times out).
+struct DeadlineGuard {
+    cancel: Arc<(Mutex<bool>, Condvar)>,
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Drop for DeadlineGuard {
+    fn drop(&mut self) {
+        let (lock, cvar) = &*self.cancel;
+        *lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = true;
+        cvar.notify_one();
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+/// Runs `future` on `futures::executor::block_on`, racing it against a wall-clock timer
+/// inside the same executor. On timeout, `future` is dropped immediately so in-flight
+/// connects and SASL handshakes are cancelled and their sockets closed.
+fn block_on_with_timeout<F, T>(
+    timeout: Duration,
+    future: F,
+    timeout_message: &str,
+) -> Result<T, String>
+where
+    F: std::future::Future<Output = Result<T, String>>,
+{
+    let (sender, receiver) = futures::channel::oneshot::channel::<()>();
+    let cancel = Arc::new((Mutex::new(false), Condvar::new()));
+    let timer_cancel = Arc::clone(&cancel);
+    let handle = std::thread::Builder::new()
+        .name("gpui-atspi-timeout".to_string())
         .spawn(move || {
-            let _ = sender.send(futures::executor::block_on(accessibility_bus()));
+            let (lock, cvar) = &*timer_cancel;
+            let deadline = Instant::now() + timeout;
+            let mut cancelled = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            while !*cancelled {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    let _ = sender.send(());
+                    return;
+                }
+                let (guard, _result) = cvar
+                    .wait_timeout(cancelled, remaining)
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                cancelled = guard;
+            }
         })
         .map_err(|error| format!("os_accessibility_failed: {error}"))?;
-    receiver.recv_timeout(BUS_CONNECT_TIMEOUT).map_err(|_| {
+    let _guard = DeadlineGuard {
+        cancel,
+        handle: Some(handle),
+    };
+
+    futures::executor::block_on(async {
+        let future = std::pin::pin!(future);
+        match futures::future::select(future, receiver).await {
+            futures::future::Either::Left((result, _timer)) => result,
+            futures::future::Either::Right((_fired, _pending)) => {
+                // `future` is dropped as this block returns, cancelling any in-flight
+                // connect/SASL handshake and closing the socket immediately.
+                Err(timeout_message.to_string())
+            }
+        }
+    })
+}
+
+/// Connects to the accessibility bus with a cancellable wall-clock timeout covering
+/// socket connect and SASL authentication as well as method calls.
+fn connect_accessibility_bus() -> Result<Connection, String> {
+    block_on_with_timeout(
+        BUS_CONNECT_TIMEOUT,
+        accessibility_bus(),
         "os_accessibility_failed: the accessibility bus isn't running or didn't answer \
-         within 10 s"
-            .to_string()
-    })?
+         within 10 s",
+    )
 }
 
 /// A connection to the accessibility bus, once the session says a screen reader is on.
@@ -237,10 +348,12 @@ async fn accessibility_bus() -> Result<Connection, String> {
         return Err(
             "os_accessibility_failed: AT-SPI's ScreenReaderEnabled is off on this session \
              bus, so AccessKit doesn't expose the app (it does once a screen reader is on). \
-             It is the whole session's setting, and on GNOME it starts Orca: in a session of \
-             its own (dbus-run-session, GSETTINGS_BACKEND=memory) turn it on with `dbus-send \
-             --session --dest=org.a11y.Bus /org/a11y/bus \
-             org.freedesktop.DBus.Properties.Set string:org.a11y.Status \
+             Do not enable it on a real desktop session: it is a session-wide setting and \
+             on GNOME writes `org.gnome.desktop.a11y.applications screen-reader-enabled` \
+             (which can start Orca). In an isolated session of its own (dbus-run-session \
+             with GSETTINGS_BACKEND=memory and isolated XDG dirs), enable it on that private \
+             session bus with `dbus-send --session --print-reply --dest=org.a11y.Bus \
+             /org/a11y/bus org.freedesktop.DBus.Properties.Set string:org.a11y.Status \
              string:ScreenReaderEnabled variant:boolean:true`"
                 .to_string(),
         );
@@ -477,7 +590,10 @@ fn points(pixels: i32, scale: f64) -> f64 {
 
 #[cfg(test)]
 mod tests {
-    use super::{points, rect_points};
+    use super::{block_on_with_timeout, points, rect_points, CALL_TIMEOUT};
+    use std::io::Read;
+    use std::os::unix::net::UnixListener;
+    use std::time::{Duration, Instant};
 
     #[test]
     fn converts_pixels_to_points_with_scale_and_rounding() {
@@ -501,5 +617,60 @@ mod tests {
             rect_points((0, 0, 0, 0), 1.0),
             Some(vec![0.0, 0.0, 0.0, 0.0])
         );
+    }
+
+    #[test]
+    fn cancels_hanging_sasl_handshake_and_closes_socket() {
+        let dir = std::env::temp_dir().join(format!(
+            "gpui-atspi-timeout-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let socket_path = dir.join("bus");
+        let listener = UnixListener::bind(&socket_path).unwrap();
+        let address = format!("unix:path={}", socket_path.display());
+
+        let (accepted_tx, accepted_rx) = std::sync::mpsc::channel();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _addr) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            let _ = accepted_tx.send(());
+            // Never reply to SASL auth; wait until the client drops the socket (EOF).
+            let mut buf = [0u8; 64];
+            loop {
+                match stream.read(&mut buf) {
+                    Ok(0) => return true,
+                    Ok(_) => continue,
+                    Err(_) => return false,
+                }
+            }
+        });
+
+        let started = Instant::now();
+        let connect = async {
+            zbus::connection::Builder::address(address.as_str())
+                .map_err(|error| error.to_string())?
+                .method_timeout(CALL_TIMEOUT)
+                .build()
+                .await
+                .map_err(|error| error.to_string())
+        };
+        let result = block_on_with_timeout(Duration::from_millis(150), connect, "timed out");
+        let elapsed = started.elapsed();
+
+        assert_eq!(result.unwrap_err(), "timed out");
+        assert!(elapsed < Duration::from_secs(2), "took {elapsed:?}");
+        accepted_rx
+            .recv_timeout(Duration::from_secs(1))
+            .expect("client never connected");
+        let saw_eof = server.join().unwrap();
+        assert!(saw_eof, "server did not observe client closing socket");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -6,8 +6,9 @@
 //! screen readers navigate) of the window's `HWND` the way Narrator or NVDA do: through
 //! UI Automation core, `WM_GETOBJECT` and AccessKit's provider, merged with the window's
 //! own proxy (its frame and title bar). It runs on a thread of its own in the
-//! multithreaded apartment; the GPUI thread answers `WM_GETOBJECT` meanwhile. Linux has a
-//! reader of its own (`src/os_accessibility_linux.rs`); other platforms answer
+//! multithreaded apartment; the GPUI thread answers `WM_GETOBJECT` meanwhile. macOS has a
+//! reader of its own (`src/os_accessibility_macos.rs`) and Linux has one of its own
+//! (`src/os_accessibility_linux.rs`); other platforms answer
 //! `os_accessibility_unsupported`.
 //!
 //! AccessKit's adapter starts on the first `WM_GETOBJECT`, and GPUI sends it the window's
@@ -31,7 +32,7 @@ pub(crate) struct Target {
 
 /// The window's handle and accessibility state. Runs on the GPUI thread. UI Automation
 /// finds the window by its handle, not by its `title`.
-pub(crate) fn target(window: &crate::gpui::Window, _title: &str) -> Target {
+pub(crate) fn target(window: &crate::gpui::Window, _title: &str, _generation: u64) -> Target {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
     let handle = match HasWindowHandle::window_handle(window).map(|handle| handle.as_raw()) {
@@ -462,7 +463,8 @@ mod platform {
     pub(super) fn supported() -> Result<(), String> {
         Err(
             "os_accessibility_unsupported: reading the platform's accessibility tree is \
-             implemented for Windows (UI Automation) and Linux (AT-SPI) only so far"
+             implemented for Windows (UI Automation), macOS (NSAccessibility) and Linux (AT-SPI) \
+             only so far"
                 .to_string(),
         )
     }

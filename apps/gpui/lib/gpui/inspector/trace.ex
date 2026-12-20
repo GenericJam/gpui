@@ -28,7 +28,7 @@ defmodule GPUI.Inspector.Trace do
     * `video.png` — with `video: true`, the window recorded continuously as an animated
       PNG (development builds), shown next to the steps;
     * `index.html` — a viewer that needs no server and loads nothing from the network:
-      open it in a browser;
+      open it in a browser; the trace's coverage comes first, then the steps;
     * `flow.json` — the replayable steps that succeeded, as a `GPUI.Inspector.Flow`
       (`eval` steps too with `keep_eval: true`). A target by an id that looks generated
       (`GPUI.Inspector.Locator.generated_id?/1`) is kept as sent and the summary's `notes`
@@ -270,8 +270,9 @@ defmodule GPUI.Inspector.Trace do
   end
 
   @doc """
-  Reads a trace directory: `%{trace: header, steps: [step], ended: end_line | nil}`, steps
-  in index order. A line cut short by a crash is skipped.
+  Reads a trace directory: `%{trace: header, steps: [step], ended: end_line | nil,
+  coverage: report | nil}`, steps in index order, `coverage` its `coverage.json`. A line
+  cut short by a crash is skipped.
   """
   @spec read(Path.t()) :: {:ok, map()} | {:error, String.t()}
   def read(dir) do
@@ -286,11 +287,21 @@ defmodule GPUI.Inspector.Trace do
          %{
            trace: Enum.find(lines, %{}, &(&1["type"] == "trace")),
            steps: lines |> Enum.filter(&(&1["type"] == "step")) |> Enum.sort_by(& &1["index"]),
-           ended: Enum.find(lines, &(&1["type"] == "end"))
+           ended: Enum.find(lines, &(&1["type"] == "end")),
+           coverage: read_coverage(dir)
          }}
 
       {:error, reason} ->
         {:error, "no trace in #{dir}: #{:file.format_error(reason)}"}
+    end
+  end
+
+  defp read_coverage(dir) do
+    with {:ok, body} <- File.read(Path.join(dir, "coverage.json")),
+         {:ok, %{} = report} <- JSON.decode(body) do
+      report
+    else
+      _none -> nil
     end
   end
 

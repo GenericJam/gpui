@@ -532,8 +532,8 @@ defmodule GPUI.Inspector.Server do
       name: "os_a11y",
       description:
         "What the operating system's accessibility API gives screen readers for the " <>
-          "window (UI Automation on Windows, AT-SPI on Linux), compared with " <>
-          "aria_snapshot. Returns {platform, api, window, snapshot (the OS tree as an " <>
+          "window (UI Automation on Windows, NSAccessibility on macOS, AT-SPI on Linux), " <>
+          "compared with aria_snapshot. Returns {platform, api, window, snapshot (the OS tree as an " <>
           "aria_snapshot outline; format \"tree\" returns {nodes} with each node's native " <>
           "role and rect), differences: [{kind, element {role, name, id}, inspector, os, " <>
           "message}], counts, compared {inspector, os, paired}, focus {compared, reason}}. " <>
@@ -1189,8 +1189,10 @@ defmodule GPUI.Inspector.Server do
           "a collection: from then on every tree the app renders and every event its views " <>
           "handle is counted. Without start or stop it reports collection since (default " <>
           "\"default\") so far; stop: NAME reports and ends it. The report, per window root " <>
-          "view module: events (each phx-* event its templates bound, with bindings, " <>
-          "elements and times handled), never_handled (bound handlers nothing reached), " <>
+          "view module: events (each phx-* event its rendered trees or templates bind, " <>
+          "with bindings, locations (file, line), rendered, elements and times handled), " <>
+          "never_handled (bound handlers nothing reached, each with the file and line it " <>
+          "is bound at; a branch that never rendered counts too), " <>
           "never_acted (elements with handlers none of whose events ran, with a target), " <>
           "handled_unbound; never_rendered (the app's view modules never a window's root); " <>
           "summary and summary_line. cover: true on start also runs the app's compiled " <>

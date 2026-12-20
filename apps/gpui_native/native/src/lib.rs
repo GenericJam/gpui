@@ -54,7 +54,14 @@ use inspect::{
 mod native_build;
 use native_build::native_build_impl;
 mod native_test;
-#[cfg(all(feature = "real-gpui", not(target_os = "linux")))]
+#[cfg(all(
+    feature = "real-gpui",
+    not(any(target_os = "macos", target_os = "linux"))
+))]
+mod os_accessibility;
+// macOS reads NSAccessibility on the main thread, so its reader is a module of its own.
+#[cfg(all(feature = "real-gpui", target_os = "macos"))]
+#[path = "os_accessibility_macos.rs"]
 mod os_accessibility;
 // Linux reads AT-SPI over D-Bus, an AT-SPI client of its own.
 #[cfg(all(feature = "real-gpui", target_os = "linux"))]

@@ -64,7 +64,7 @@ defmodule GPUI.DevServer.OSA11yATSPIE2ETest do
     System.find_executable("at-spi2-registryd") || Enum.find(@registryd_paths, &File.exists?/1)
   end
 
-  defp start_daemon!(args, env) do
+  defp start_daemon!(args, env, runtime_dir) do
     dbus_daemon = System.find_executable("dbus-daemon")
 
     port =
@@ -78,6 +78,7 @@ defmodule GPUI.DevServer.OSA11yATSPIE2ETest do
       ])
 
     {:os_pid, os_pid} = Port.info(port, :os_pid)
+    on_exit(fn -> stop_os_pid(os_pid, runtime_dir) end)
     address = read_address!(port, "")
     {port, os_pid, address}
   end
@@ -104,14 +105,56 @@ defmodule GPUI.DevServer.OSA11yATSPIE2ETest do
     end
   end
 
-  defp stop_os_process(port, os_pid) do
+  defp stop_os_process(port, os_pid, runtime_dir) do
     if Port.info(port) != nil, do: Port.close(port)
-    System.cmd("kill", ["-TERM", Integer.to_string(os_pid)], stderr_to_stdout: true)
+    stop_os_pid(os_pid, runtime_dir)
+  end
+
+  defp stop_os_pid(os_pid, runtime_dir) do
+    if running_for_run?(os_pid, runtime_dir) do
+      System.cmd("kill", ["-TERM", Integer.to_string(os_pid)], stderr_to_stdout: true)
+      wait_for_exit(os_pid, runtime_dir, 20)
+    end
+
     :ok
+  end
+
+  defp wait_for_exit(os_pid, runtime_dir, 0) do
+    if running_for_run?(os_pid, runtime_dir) do
+      System.cmd("kill", ["-KILL", Integer.to_string(os_pid)], stderr_to_stdout: true)
+    end
+
+    :ok
+  end
+
+  defp wait_for_exit(os_pid, runtime_dir, attempts) do
+    if running_for_run?(os_pid, runtime_dir) do
+      Process.sleep(50)
+      wait_for_exit(os_pid, runtime_dir, attempts - 1)
+    else
+      :ok
+    end
+  end
+
+  # Guard against ever signalling a reused PID or a user session daemon: only signal
+  # live (non-zombie) processes carrying this test's isolated XDG_RUNTIME_DIR.
+  defp running_for_run?(os_pid, runtime_dir) do
+    marker = "XDG_RUNTIME_DIR=#{runtime_dir}"
+
+    with {:ok, stat} <- File.read("/proc/#{os_pid}/stat"),
+         [_, rest] <- String.split(stat, ") ", parts: 2),
+         false <- String.starts_with?(rest, ["Z ", "X "]),
+         {:ok, environ} <- File.read("/proc/#{os_pid}/environ") do
+      marker in String.split(environ, <<0>>, trim: true)
+    else
+      _ -> false
+    end
   end
 
   defp with_atspi_bus(fun) do
     tmp = Path.join(System.tmp_dir!(), "gpui-atspi-e2e-#{System.unique_integer([:positive])}")
+    on_exit(fn -> File.rm_rf(tmp) end)
+
     runtime_dir = Path.join(tmp, "run")
     config_dir = Path.join(tmp, "config")
     File.mkdir_p!(runtime_dir)
@@ -130,12 +173,13 @@ defmodule GPUI.DevServer.OSA11yATSPIE2ETest do
     ]
 
     {session_port, session_pid, session_addr} =
-      start_daemon!(["--session", "--print-address=1", "--nofork"], base_env)
+      start_daemon!(["--session", "--print-address=1", "--nofork"], base_env, runtime_dir)
 
     {a11y_port, a11y_pid, a11y_addr} =
       start_daemon!(
         ["--config-file=#{@accessibility_conf}", "--print-address=1", "--nofork"],
-        [{"DBUS_SESSION_BUS_ADDRESS", session_addr} | base_env]
+        [{"DBUS_SESSION_BUS_ADDRESS", session_addr} | base_env],
+        runtime_dir
       )
 
     reg_port =
@@ -152,6 +196,7 @@ defmodule GPUI.DevServer.OSA11yATSPIE2ETest do
       ])
 
     {:os_pid, reg_pid} = Port.info(reg_port, :os_pid)
+    on_exit(fn -> stop_os_pid(reg_pid, runtime_dir) end)
 
     try do
       env = [
@@ -203,9 +248,9 @@ defmodule GPUI.DevServer.OSA11yATSPIE2ETest do
       assert check =~ "boolean true"
       fun.(Map.new(env))
     after
-      stop_os_process(reg_port, reg_pid)
-      stop_os_process(a11y_port, a11y_pid)
-      stop_os_process(session_port, session_pid)
+      stop_os_process(reg_port, reg_pid, runtime_dir)
+      stop_os_process(a11y_port, a11y_pid, runtime_dir)
+      stop_os_process(session_port, session_pid, runtime_dir)
       File.rm_rf(tmp)
     end
   end
