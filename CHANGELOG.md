@@ -125,6 +125,10 @@
 
 ### Fixed
 
+- The accessibility desktop fixtures explicitly select the light component theme for
+  their white surfaces (#111). The contrast regression starts after a dark-themed
+  runtime and hovers the enabled button, covering the shared-theme and pointer-state
+  combination that previously produced an intermittent 4.25:1 finding.
 - Package documentation includes the OS accessibility comparison APIs and builds
   without hidden-module link warnings. (#116)
 - The trace-video desktop regression waits for each visible counter state to be sampled

@@ -44,6 +44,10 @@
 
 ### Fixed
 
+- The accessibility desktop fixtures pin the light component theme to match their
+  white surfaces (#111); the contrast regression covers a preceding dark-themed
+  runtime and a hovered enabled button instead of depending on test order or pointer
+  position.
 - The trace-video desktop regression waits for each visible counter state to be sampled
   before advancing and checks those states in the encoded animation in order (#112),
   instead of assuming fixed-rate video records every fast command.
