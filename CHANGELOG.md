@@ -4,6 +4,20 @@
 
 ### Added
 
+- Stubbing outside dependencies for agent tests and flows (#60): `GPUI.Stub` provides
+  named fakes (`use GPUI.Stub, name:, doc:`), a call seam macro `GPUI.Stub.call/4` that
+  compiles directly to `real_fun.()` when `config :gpui, stubs: false` (default in
+  `:prod`), event sinks (`GPUI.Stub.sink/2`), an ETS-backed registry child
+  (`{GPUI.Stub, fakes: [...]}`) active only with `GPUI_INSPECT=1`, per-stub servers with
+  re-entry protection (`GPUI.Stub.ReentryError`), a 200-entry call log per stub, and
+  boot-time activation via `GPUI_STUBS`. The inspector endpoint, MCP server (`mix
+  gpui.server`), `GPUI.Inspector`, and `mix gpui.inspect` gain `stub`, `stubs`,
+  `effect.stub_calls`, and retrying `expect {"stub": {"name", "called", "times"}}`.
+  `Flow.replayable?` keeps `stub` (and `stubs` with `clear`), `Flow.run` resets all stubs
+  before and after each flow, and traces, the recorder, and `Flow.Codegen.to_exunit`
+  handle stub steps. `GPUI.Test.stub/3` and `GPUI.Test.stub_calls/2` bring the same
+  fakes to ExUnit tests, and optional `GPUI.Stub.Req` (when `:req` is loaded) answers
+  HTTP requests through `Req.Test`. Guide: `guides/testing/stubs.md`.
 - `trace_start {"keep_eval": true}` (`mix gpui.inspect trace_start --keep-eval`,
   `keep_eval: true` to `GPUI.Inspector.Trace.start/2`) keeps the `eval` steps that
   succeeded in the trace's `flow.json`, for an `eval` that puts test data in place

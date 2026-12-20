@@ -64,6 +64,7 @@ defmodule Mix.Tasks.Gpui.Test.E2e do
        apps/gpui_native/test/e2e/gpui/native/rounded_clip_test.exs
        apps/gpui_native/test/e2e/gpui/native/select_inspector_test.exs
        apps/gpui_native/test/e2e/gpui/native/state_styles_test.exs
+       apps/gpui_native/test/e2e/gpui/native/stubs_test.exs
        apps/gpui_native/test/e2e/gpui/native/system_text_scale_test.exs
        apps/gpui_native/test/e2e/gpui/native/stream_test.exs
        apps/gpui_native/test/e2e/gpui/native/tree_test.exs

@@ -88,6 +88,7 @@ defmodule GPUI.Inspector.Recorder do
          window: opts[:window],
          stable_targets: Keyword.get(opts, :stable_targets, false) == true,
          recording: Recording.new(),
+         stub_mark: GPUI.Stub.action_mark(),
          models: %{},
          history: %{},
          written: nil,
@@ -121,7 +122,7 @@ defmodule GPUI.Inspector.Recorder do
             {:error, _} -> []
           end
 
-        state |> observe(inputs) |> take_answers() |> settle_typing()
+        state |> merge_events(inputs) |> take_answers() |> settle_typing()
       else
         state
       end
@@ -135,8 +136,11 @@ defmodule GPUI.Inspector.Recorder do
   def handle_info(:poll, %{alive: true} = state) do
     state =
       case Runtime.observe_input(state.runtime, :drain) do
-        {:ok, inputs} -> state |> observe(inputs) |> take_answers() |> refresh_models()
-        {:error, _gone} -> state
+        {:ok, inputs} ->
+          state |> merge_events(inputs) |> take_answers() |> refresh_models()
+
+        {:error, _gone} ->
+          state
       end
 
     schedule()
@@ -171,16 +175,50 @@ defmodule GPUI.Inspector.Recorder do
 
   ## Observing
 
-  defp observe(state, inputs) do
-    inputs
-    |> Enum.filter(&(state.window in [nil, &1.window_id]))
-    |> Enum.reduce(state, fn input, state ->
-      {model, state} = model_at(state, input.window_id, input.frame)
-      observation = resolve(model, input, first_window(state), stable: state.stable_targets)
+  # Drained inputs and stub control actions both carry wall-clock UNIX milliseconds
+  # (`time_ms`), so merging them by `{time_ms, kind_order, seq}` preserves exact order
+  # within a poll.
+  defp merge_events(state, inputs) do
+    poll_now = System.os_time(:millisecond)
+    filtered = Enum.filter(inputs, &(state.window in [nil, &1.window_id]))
+    {actions, stub_mark} = GPUI.Stub.actions_since(state.stub_mark)
 
-      state = if before_flush?(state, observation), do: settle_typing(state), else: state
-      %{state | recording: Recording.add(state.recording, observation)}
+    timed_inputs =
+      filtered
+      |> Enum.with_index()
+      |> Enum.map(fn {input, idx} ->
+        ts = if is_integer(input[:time_ms]), do: input.time_ms, else: poll_now
+        {ts, 1, idx, {:input, input}}
+      end)
+
+    timed_stubs =
+      Enum.map(actions, fn action ->
+        {action.time_ms, 0, action.seq, {:stub, action.args}}
+      end)
+
+    events =
+      (timed_inputs ++ timed_stubs)
+      |> Enum.sort_by(fn {time_ms, kind_order, seq, _payload} -> {time_ms, kind_order, seq} end)
+
+    state = %{state | stub_mark: stub_mark}
+
+    Enum.reduce(events, state, fn
+      {_ts, _kind, _seq, {:input, input}}, acc -> apply_input(acc, input)
+      {_ts, _kind, _seq, {:stub, args}}, acc -> apply_stub(acc, args)
     end)
+  end
+
+  defp apply_input(state, input) do
+    {model, state} = model_at(state, input.window_id, input.frame)
+    observation = resolve(model, input, first_window(state), stable: state.stable_targets)
+
+    state = if before_flush?(state, observation), do: settle_typing(state), else: state
+    %{state | recording: Recording.add(state.recording, observation)}
+  end
+
+  defp apply_stub(state, args) do
+    state = settle_typing(state)
+    %{state | recording: Recording.add(state.recording, %{kind: :stub, args: args})}
   end
 
   # Anything but more text (or a typed key's release) may end what is being typed: learn

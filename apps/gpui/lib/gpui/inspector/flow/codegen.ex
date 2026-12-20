@@ -35,7 +35,7 @@ defmodule GPUI.Inspector.Flow.Codegen do
 
   # Assertion kinds first, in `GPUI.Inspector.expect/4`'s order, then their options.
   @assertion_order ~w(text value visible hidden enabled disabled checked focused interaction
-                      count assigns equals tab_order a11y announced perf screenshot)
+                      count assigns equals tab_order a11y announced perf stub screenshot)
 
   # The atoms a step's strings become, each from a known set: an unknown one fails the
   # conversion (as it fails the step) instead of making an atom from the flow's input.
@@ -47,12 +47,12 @@ defmodule GPUI.Inspector.Flow.Codegen do
   @options Map.new(
              ~w(button click_count modifiers exact force timeout window option steps cancel
                 hold repeat held release since clear mark slow_ms gc commit dead_keys selection
-                distance duration touch by display)a,
+                distance duration touch by display name with emit args reset)a,
              &{Atom.to_string(&1), &1}
            )
   @assertions Map.new(
                 ~w(text value visible hidden enabled disabled checked focused interaction count
-                   assigns equals tab_order a11y announced perf screenshot max_diff_pixels
+                   assigns equals tab_order a11y announced perf stub screenshot max_diff_pixels
                    max_diff_pixel_ratio threshold mask animations caret update dir exact since)a,
                 &{Atom.to_string(&1), &1}
               )
@@ -63,7 +63,8 @@ defmodule GPUI.Inspector.Flow.Codegen do
            beam_growth_mb since slow_ms)a,
         &{Atom.to_string(&1), &1}
       ),
-    "a11y" => Map.new(~w(max rules exclude severity within pixels)a, &{Atom.to_string(&1), &1})
+    "a11y" => Map.new(~w(max rules exclude severity within pixels)a, &{Atom.to_string(&1), &1}),
+    "stub" => Map.new(~w(name called times)a, &{Atom.to_string(&1), &1})
   }
   @modes %{"light" => :light, "dark" => :dark, "system" => :system}
   @carets %{"hide" => :hide, "initial" => :initial}
@@ -367,6 +368,29 @@ defmodule GPUI.Inspector.Flow.Codegen do
 
   defp call("opened", %{"clear" => true}), do: inspector(:opened, [], clear: true)
 
+  defp call("stub", args) do
+    case GPUI.Stub.parse_command(args) do
+      {:ok, :reset_all} ->
+        inspector(:stub, [], reset: true)
+
+      {:ok, {:reset, name}} ->
+        inspector(:stub, [name], reset: true)
+
+      {:ok, {:with, name, value}} ->
+        inspector(:stub, [name], with: literal(value))
+
+      {:ok, {:emit, name, event, emit_args}} ->
+        extra = if args["args"], do: [args: literal(emit_args)], else: []
+        inspector(:stub, [name], [{:emit, literal(event)} | extra])
+
+      {:error, message} ->
+        raise ArgumentError, message
+    end
+  end
+
+  defp call("stubs", %{"clear" => true} = args),
+    do: inspector(:stubs, [], given(args, ~w(name clear)))
+
   defp call("screenshot", args) do
     target = if t = args["target"], do: [target: target(t)], else: []
     inspector(:screenshot, [args["path"]], target ++ opts(args))
@@ -480,7 +504,7 @@ defmodule GPUI.Inspector.Flow.Codegen do
   end
 
   # Limits read as options: atom keys. Masks are targets.
-  defp assertion_value(key, %{} = limits) when key in ~w(perf a11y),
+  defp assertion_value(key, %{} = limits) when key in ~w(perf a11y stub),
     do:
       {:%{}, [],
        Enum.map(limits, fn {k, v} ->

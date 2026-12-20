@@ -37,10 +37,10 @@ defmodule GPUI.Inspector.Recording do
     * `%{kind: :value, target:, value:}`: what an element (the input being typed into, a
       select being chosen in) shows now.
 
-  Presses, releases and touches may carry `time_ms`, when they arrived (milliseconds on
-  any one clock): a left press released unmodified where it began at least 500 ms later
-  is a `long_press` held that long, and a touch held as long without moving a `touch`
-  with that `hold`.
+  Presses, releases and touches may carry `time_ms`, when they arrived (wall-clock
+  milliseconds since the UNIX epoch): a left press released unmodified where it began at
+  least 500 ms later is a `long_press` held that long, and a touch held as long without
+  moving a `touch` with that `hold`.
 
   A press or keystroke may carry `field_value`: the text of the focused text field just
   before it was handled. When it ends what was being typed, that is the text typed: the
@@ -334,6 +334,10 @@ defmodule GPUI.Inspector.Recording do
 
   def add(state, %{kind: :file_drop}), do: state
   def add(state, %{kind: :file_exit}), do: %{state | files: nil}
+
+  def add(state, %{kind: :stub, args: args}) when is_map(args) do
+    state |> flush() |> unwatch_select() |> push(step("stub", args))
+  end
 
   def add(state, %{kind: :answer, value: value} = answered) do
     state = flush(state)

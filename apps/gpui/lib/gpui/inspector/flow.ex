@@ -67,20 +67,26 @@ defmodule GPUI.Inspector.Flow do
 
   @doc """
   Whether a trace captures screenshots and the accessibility outline around this step:
-  actions, assertions and changes of the UI scale, text size or appearance.
+  actions, assertions, `stub` emits and changes of the UI scale, text size or appearance.
   """
   @spec captured?(String.t(), map()) :: boolean()
   def captured?(cmd, args) when cmd in ~w(ui_scale text_scale appearance),
     do: environment_change?(cmd, args)
 
+  def captured?("stub", args), do: args["emit"] != nil
+
   def captured?(cmd, _args), do: cmd in @acting or cmd in @asserting
 
   @doc """
-  Whether a recorded step belongs in a flow: actions, assertions, waits and file dialog
-  answers (queued, cancelled or cleared), clock changes, clearing announcements, changes
-  of the UI scale, text size, appearance or clipboard; not looking, `eval` or `reload`.
+  Whether a recorded step belongs in a flow: actions, assertions, waits, `stub` commands,
+  `stubs` clears, file dialog answers (queued, cancelled or cleared), clock changes,
+  clearing announcements, changes of the UI scale, text size, appearance or clipboard;
+  not looking, `eval` or `reload`.
   """
   @spec replayable?(String.t(), map()) :: boolean()
+  def replayable?("stub", _args), do: true
+  def replayable?("stubs", args), do: args["clear"] == true
+
   def replayable?("file_chooser", args),
     do: args["cancel"] == true or args["clear"] == true or is_list(args["paths"])
 
@@ -319,7 +325,15 @@ defmodule GPUI.Inspector.Flow do
     trace = start_trace(runtime, name, opts)
     context = if opts[:update_screenshots], do: [update_screenshots: true], else: []
     limit = opts[:step_timeout]
-    {executed, failed} = replay(runtime, trace && elem(trace, 0), steps, context, limit)
+    _ = GPUI.Stub.reset_all()
+
+    {executed, failed} =
+      try do
+        replay(runtime, trace && elem(trace, 0), steps, context, limit)
+      after
+        _ = GPUI.Stub.reset_all()
+      end
+
     trace_summary = if trace, do: stop_trace(trace)
 
     findings =

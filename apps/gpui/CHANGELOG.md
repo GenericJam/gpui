@@ -4,6 +4,16 @@
 
 ### Added
 
+- `GPUI.Stub`, `GPUI.Stub.ReentryError`, and optional `GPUI.Stub.Req` (compiled only when
+  `:req` is loaded, backed by `Req.Test`): named dependency fakes with a compile-out call
+  seam macro `GPUI.Stub.call/4`, event sinks `GPUI.Stub.sink/2`, an ETS-backed registry
+  child `{GPUI.Stub, fakes: [...]}` active only with `GPUI_INSPECT=1`, `GPUI_STUBS`
+  boot-time activation, per-stub servers with re-entry detection, and 200-entry call
+  logs. Inspector commands `stub` (`with`, `emit`, `reset`), `stubs` (optional `name`,
+  `clear`), `effect.stub_calls`, retrying `expect {"stub": {"name", "called", "times"}}`,
+  `GPUI.Inspector.stub/2,3` and `stubs/2`, `mix gpui.inspect stub|stubs`, `Flow` replay
+  and before/after reset, trace/recorder/`Flow.Codegen.to_exunit` support, and
+  `GPUI.Test.stub/3` and `GPUI.Test.stub_calls/2`. (#60)
 - `GPUI.Inspector.compose/4` (the endpoint's and MCP's `compose`, `mix gpui.inspect
   compose TARGET [TEXT] [--commit | --cancel | --dead-keys] [--selection S,E]`, a flow
   step) composes text in an input as an input method (IME) does, through the focused

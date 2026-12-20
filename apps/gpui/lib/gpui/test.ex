@@ -408,6 +408,101 @@ defmodule GPUI.Test do
   def search(runtime, event, query, opts \\ []),
     do: dispatch_value(runtime, :search, event, query, opts)
 
+  @doc """
+  Enables a `GPUI.Stub` fake for the duration of the current ExUnit test, starting the
+  stub registry if it is not already running and resetting the stub automatically on test
+  exit.
+
+  Accepts either:
+
+    * `stub(FakeModule, with_value, opts \\\\ [])` — registers `FakeModule` (if needed)
+      and enables it with `with_value`; `opts` may pass `sink: pid`.
+    * `stub(:name, with_value, opts \\\\ [])` — enables an already-registered stub by
+      name.
+    * `stub(:name, FakeModule, with_value)` — registers `FakeModule` (checking its name
+      matches `:name`) and enables it with `with_value`.
+  """
+  @spec stub(module() | atom() | String.t(), term(), term()) :: map()
+  def stub(target, arg2, arg3 \\ []) do
+    ensure_stub_registry!()
+
+    {name, module, with_value, opts} = parse_stub_args!(target, arg2, arg3)
+
+    if module do
+      GPUI.Stub.register(module)
+    end
+
+    if sink = opts[:sink] do
+      GPUI.Stub.sink(name, sink)
+    end
+
+    reply = GPUI.Stub.enable(name, with_value)
+
+    ExUnit.Callbacks.on_exit(fn ->
+      if GPUI.Stub.running?() do
+        try do
+          GPUI.Stub.reset(name)
+        rescue
+          ArgumentError -> :ok
+        end
+      end
+    end)
+
+    reply
+  end
+
+  @doc """
+  Returns the recorded calls for `stub` (a stub name or `GPUI.Stub` module) in the
+  current test. Options: `:fun` (filter by function name atom or string), `clear: true`
+  (clear the stub's call log after reading).
+  """
+  @spec stub_calls(module() | GPUI.Stub.name(), keyword()) :: [GPUI.Stub.call_entry()]
+  def stub_calls(stub, opts \\ []) do
+    name =
+      if stub_module?(stub),
+        do: stub.__stub__(:name),
+        else: stub
+
+    GPUI.Stub.calls(name, opts)
+  end
+
+  defp ensure_stub_registry! do
+    unless GPUI.Stub.running?() do
+      ExUnit.Callbacks.start_supervised!({GPUI.Stub, enabled: true, fakes: []})
+    end
+
+    :ok
+  end
+
+  defp parse_stub_args!(target, arg2, arg3) do
+    cond do
+      stub_module?(arg2) ->
+        mod_name = arg2.__stub__(:name)
+
+        unless target == mod_name or to_string(target) == Atom.to_string(mod_name) do
+          raise ArgumentError,
+                "stub name #{inspect(target)} does not match #{inspect(arg2)}'s name #{inspect(mod_name)}"
+        end
+
+        {mod_name, arg2, arg3, []}
+
+      stub_module?(target) and is_list(arg3) ->
+        {target.__stub__(:name), target, arg2, arg3}
+
+      (is_atom(target) or is_binary(target)) and is_list(arg3) ->
+        {target, nil, arg2, arg3}
+
+      true ->
+        raise ArgumentError,
+              "invalid arguments to GPUI.Test.stub/3: #{inspect({target, arg2, arg3})}"
+    end
+  end
+
+  defp stub_module?(mod) when is_atom(mod) and not is_nil(mod),
+    do: Code.ensure_loaded?(mod) and function_exported?(mod, :__stub__, 1)
+
+  defp stub_module?(_other), do: false
+
   defp session_opts!(_name, true), do: []
   defp session_opts!(_name, opts) when is_list(opts), do: opts
   defp session_opts!(_name, nil), do: nil
