@@ -470,8 +470,15 @@ defmodule GPUI.Inspector.CoverageTest do
     source = Path.join(dir, "probe.ex")
     File.write!(source, @probe)
 
-    {:ok, peer, _node} = :peer.start_link(%{connection: :standard_io})
+    try do
+      {:ok, peer, _node} = :peer.start_link(%{connection: :standard_io})
+      run_in_peer(peer, scenario, source, dir)
+    after
+      File.rm_rf(dir)
+    end
+  end
 
+  defp run_in_peer(peer, scenario, source, dir) do
     try do
       :ok = :peer.call(peer, :code, :add_paths, [:code.get_path()])
 
@@ -504,7 +511,6 @@ defmodule GPUI.Inspector.CoverageTest do
       result
     after
       :peer.stop(peer)
-      File.rm_rf(dir)
     end
   end
 
@@ -555,6 +561,31 @@ defmodule GPUI.Inspector.CoverageTest do
       assert "pong/1" in view["functions_never_called"]
       refute "ping/1" in view["functions_never_called"]
       assert view["lines"] > 0 and view["covered"] < view["lines"]
+    end
+
+    test "a :cover owner resetting its counters mid-collection doesn't make code look run" do
+      result =
+        in_peer("""
+        {:ok, _} = :cover.start()
+        {:ok, CoverProbe.Counted} = :cover.compile_beam(CoverProbe.Counted)
+        {:ok, CoverProbe.View} = :cover.compile_beam(CoverProbe.View)
+        CoverProbe.Counted.touch()
+        GPUI.Test.click(runtime, "ping")
+        GPUI.Test.click(runtime, "ping")
+        GPUI.Inspector.Coverage.start(runtime, name: "s", cover: true)
+        # The :cover's owner resets both; touch/0 doesn't run again, ping/1 runs once.
+        :ok = :cover.reset(CoverProbe.Counted)
+        :ok = :cover.reset(CoverProbe.View)
+        GPUI.Test.click(runtime, "ping")
+        GPUI.Inspector.Coverage.stop(runtime, "s")
+        """)
+
+      counted = cover_module(result, "CoverProbe.Counted")
+      assert "touch/0" in counted["functions_never_called"]
+      assert counted["covered"] == 0
+
+      # Ran after the reset: a count below the start's, but above zero.
+      refute "ping/1" in cover_module(result, "CoverProbe.View")["functions_never_called"]
     end
 
     test "a collection with cover restarts, and runs alongside another one" do

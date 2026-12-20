@@ -97,11 +97,11 @@ defmodule GPUI.Inspector.Coverage.Cover do
       before = baseline[module] || %{lines: %{}, functions: %{}}
 
       uncovered =
-        for {line, n} <- Enum.sort(lines), n == Map.get(before.lines, line, 0), do: line
+        for {line, n} <- Enum.sort(lines), not ran?(n, Map.get(before.lines, line, 0)), do: line
 
       never =
         for {{name, arity} = function, n} <- functions,
-            n == Map.get(before.functions, function, 0),
+            not ran?(n, Map.get(before.functions, function, 0)),
             name = Atom.to_string(name),
             not String.starts_with?(name, ["__", "-"]) and name != "module_info",
             do: "#{name}/#{arity}"
@@ -109,6 +109,14 @@ defmodule GPUI.Inspector.Coverage.Cover do
       module_report(inspect(module), map_size(lines), uncovered, Enum.sort(never))
     end
   end
+
+  # Whether code counted `before` at the start and `now` at the end ran in between. A
+  # :cover someone else owns may reset its counters meanwhile (`:cover.reset/1`); a count
+  # lower than at the start then counts the runs since that reset, so only a positive one
+  # is evidence. A reset followed by exactly `before` runs reads as none.
+  defp ran?(now, before) when now > before, do: true
+  defp ran?(now, before) when now < before, do: now > 0
+  defp ran?(_now, _before), do: false
 
   @doc "One module's entry: `lines` executable, `covered`, `percent` and what never ran."
   @spec module_report(String.t(), non_neg_integer(), [pos_integer()], [String.t()]) :: map()

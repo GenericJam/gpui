@@ -1381,9 +1381,11 @@ acted on together. Bindings the layout fires itself (`phx-bounds-change`,
 `phx-viewport-change`, `phx-geometry-change`, `phx-range-geometry-change`, `phx-range`,
 `phx-hit-test`) are listed with `observer: true` and never count as untouched.
 
-A view keeps at most 1000 distinct elements and as many bound event names (an element
-without an `id` whose text changes counts as a new one each time); `capped: true` says
-some were left out.
+While collecting, a view keeps at most 1000 distinct elements and as many bound event
+names seen in what it rendered (an element without an `id` whose text changes counts as
+a new one each time); `capped: true` says some were left out. Bindings found in the
+view's templates are added on top when the report is built, and a merged report holds
+the union of its instances'.
 
 `coverage start --cover` (`{"start": true, "cover": true}`) also runs the app's compiled
 modules under Erlang's `:cover`: `cover.modules` gives each module's executable `lines`,
