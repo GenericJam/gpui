@@ -127,6 +127,10 @@
 
 - macOS desktop tests verify that the intended window is active and unobscured before
   sending OS input, and use logical window geometry during opening animations. (#118)
+- The accessibility desktop fixtures explicitly select the light component theme for
+  their white surfaces (#111). The contrast regression starts after a dark-themed
+  runtime and hovers the enabled button, covering the shared-theme and pointer-state
+  combination that previously produced an intermittent 4.25:1 finding.
 - Package documentation includes the OS accessibility comparison APIs and builds
   without hidden-module link warnings. (#116)
 - `UI.input` exposes its disabled state on the outer AccessKit textbox (#119), including

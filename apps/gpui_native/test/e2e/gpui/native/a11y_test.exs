@@ -124,7 +124,18 @@ defmodule GPUI.Native.A11yE2ETest do
   end
 
   setup %{desktop: desktop} = context do
-    runtime = start_runtime!(desktop, app: context[:app] || FormApp)
+    # Component themes outlive runtimes; reproduce a preceding dark-themed test.
+    if context[:dark_predecessor] do
+      previous = start_runtime!(desktop, app: ModalApp, display_opts: [theme: :dark])
+      Desktop.stop_process(previous)
+    end
+
+    runtime =
+      start_runtime!(desktop,
+        app: context[:app] || FormApp,
+        display_opts: [theme: :light]
+      )
+
     Inspector.settle(runtime)
     %{runtime: runtime}
   end
@@ -195,10 +206,12 @@ defmodule GPUI.Native.A11yE2ETest do
              Inspector.announcements(runtime)
   end
 
-  @tag app: ModalApp
+  @tag app: ModalApp, dark_predecessor: true
   test "a badge's own background and a disabled button raise no contrast finding",
        %{runtime: runtime} do
-    assert %{findings: [], contrast: %{style: style}} =
+    Inspector.hover(runtime, "ask")
+
+    assert %{findings: [], contrast: %{style: style, pixels: 1, unchecked: []}} =
              Inspector.a11y_audit(runtime, rules: ["contrast"])
 
     assert style >= 1
