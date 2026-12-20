@@ -39,10 +39,20 @@ defmodule GPUI.Stub do
 
   ## Supervision
 
-  Add `{GPUI.Stub, fakes: [MyApp.Stubs.PhoneLink]}` to the application's supervision
-  tree ahead of the processes that call the seams. The registry starts only when
-  inspection is on (`GPUI_INSPECT=1` or `config :gpui, inspect: true`); otherwise its
-  `start_link/1` returns `:ignore` and seams pass straight through.
+  Add `{GPUI.Stub, fakes: [MyApp.Stubs.PhoneLink]}` (or `{GPUI.Stub, fakes: stub_fakes()}`
+  returning `[]` when fake modules are compiled out) to the application's supervision
+  tree ahead of the processes that call the seams. `GPUI.Stub` is harmless in `:prod`
+  and may stay in the supervision tree in every environment:
+
+    * When `config :gpui, stubs: false` (the default in `:prod`), `call/4` compiles
+      directly to `real_fun.()`.
+    * When inspection is off (`GPUI_INSPECT=1` and `config :gpui, inspect: true` are
+      both unset), `start_link/1` returns `:ignore` and seams pass straight through.
+    * When inspection is on with no fake modules registered, `GPUI.Stub` starts inert
+      regardless of `GPUI_STUBS` and never fails supervisor startup.
+    * Unknown or unregistered names in `GPUI_STUBS` log one warning naming them and are
+      ignored; explicit runtime requests (`enable/2`, the inspector `stub` command)
+      remain strict and report an error.
 
   To enable fakes from boot (for dependencies that start during `init/1`), set
   `GPUI_STUBS` to a JSON object mapping stub names to their `with` value, e.g.

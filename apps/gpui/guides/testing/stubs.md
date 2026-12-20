@@ -113,8 +113,13 @@ defp stub_fakes do
 end
 ```
 
-`GPUI.Stub` starts only when inspection is enabled (`GPUI_INSPECT=1` or
-`config :gpui, inspect: true`); otherwise `start_link/1` returns `:ignore`.
+`GPUI.Stub` is harmless in `:prod` and may stay in the supervision tree in every
+environment. When `config :gpui, stubs: false` (the default in `:prod`), `call/4`
+compiles directly to `real_fun.()`. When inspection is off (`GPUI_INSPECT=1` and
+`config :gpui, inspect: true` are both unset), `start_link/1` returns `:ignore`. Even if
+a production release is started with `GPUI_INSPECT=1` and `GPUI_STUBS` naming fakes that
+were compiled out, `GPUI.Stub` starts inert with no registered fakes, logs one warning
+naming the ignored entries, and never fails supervisor startup.
 
 ## 4. Drive stubs from the inspector, CLI, and flows
 
@@ -126,6 +131,12 @@ values in `GPUI_STUBS` (for example in `launch`'s `env` or `mix gpui.smoke --env
 ```sh
 GPUI_INSPECT=1 GPUI_STUBS='{"device_link":"none"}' mix run --no-halt
 ```
+
+Unknown or unregistered names in `GPUI_STUBS` log one warning naming them and are
+ignored so startup never fails on fakes that are absent from the build. With no fakes
+registered, invalid `GPUI_STUBS` values are warned about and ignored too. Explicit
+runtime `stub` and `GPUI.Stub.enable/2` calls remain strict and report an error for
+unknown names.
 
 ### Runtime commands
 

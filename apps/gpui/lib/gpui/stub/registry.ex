@@ -7,6 +7,8 @@ defmodule GPUI.Stub.Registry do
 
   use GenServer
 
+  require Logger
+
   alias GPUI.Stub.Worker
 
   @table :gpui_stubs
@@ -339,24 +341,66 @@ defmodule GPUI.Stub.Registry do
   defp resolve_fake(state, other), do: {:error, unknown_stub_message(state, other)}
 
   defp unknown_stub_message(state, name) do
-    registered = state.fakes |> Map.keys() |> Enum.sort() |> Enum.join(", ")
-    suffix = if registered == "", do: " (none registered)", else: " (registered: #{registered})"
-    "unknown stub #{inspect(name)}#{suffix}"
+    "unknown stub #{inspect(name)}#{registered_suffix(state)}"
+  end
+
+  defp registered_suffix(state) do
+    case state.fakes |> Map.keys() |> Enum.sort() do
+      [] -> " (none registered)"
+      keys -> " (registered: #{Enum.join(keys, ", ")})"
+    end
   end
 
   defp apply_env_stubs(state, value) when value in [nil, ""], do: {:ok, state}
 
   defp apply_env_stubs(state, json) when is_binary(json) do
-    with {:ok, %{} = map} <- decode_env_stubs(json) do
-      Enum.reduce_while(map, {:ok, state}, fn {name, with_value}, {:ok, acc} ->
-        with {:ok, fake} <- resolve_fake(acc, name),
-             {:ok, next, _reply} <- activate_fake(acc, fake, with_value, false) do
-          {:cont, {:ok, next}}
-        else
-          {:error, message} -> {:halt, {:error, "GPUI_STUBS: #{message}"}}
+    case decode_env_stubs(json) do
+      {:ok, %{} = map} ->
+        {known, unknown} = partition_env_stubs(state, map)
+        log_unknown_env_stubs(unknown, state)
+        activate_env_entries(state, known)
+
+      {:error, message} when map_size(state.fakes) == 0 ->
+        Logger.warning("#{message}; ignoring GPUI_STUBS because no fakes are registered")
+        {:ok, state}
+
+      {:error, message} ->
+        {:error, message}
+    end
+  end
+
+  defp partition_env_stubs(state, map) do
+    {known, unknown} =
+      map
+      |> Enum.sort_by(fn {name, _with_value} -> name end)
+      |> Enum.reduce({[], []}, fn {name, with_value}, {known_acc, unknown_acc} ->
+        case resolve_fake(state, name) do
+          {:ok, fake} -> {[{fake, with_value} | known_acc], unknown_acc}
+          {:error, _msg} -> {known_acc, [name | unknown_acc]}
         end
       end)
-    end
+
+    {Enum.reverse(known), Enum.reverse(unknown)}
+  end
+
+  defp activate_env_entries(state, entries) do
+    Enum.reduce_while(entries, {:ok, state}, fn {fake, with_value}, {:ok, acc} ->
+      case activate_fake(acc, fake, with_value, false) do
+        {:ok, next, _reply} -> {:cont, {:ok, next}}
+        {:error, message} -> {:halt, {:error, "GPUI_STUBS: #{message}"}}
+      end
+    end)
+  end
+
+  defp log_unknown_env_stubs([], _state), do: :ok
+
+  defp log_unknown_env_stubs(names, state) do
+    label = if length(names) == 1, do: "stub", else: "stubs"
+    joined = Enum.map_join(names, ", ", &inspect/1)
+
+    Logger.warning(
+      "GPUI_STUBS: ignoring unregistered #{label} #{joined}#{registered_suffix(state)}"
+    )
   end
 
   defp decode_env_stubs(json) do

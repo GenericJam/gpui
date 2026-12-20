@@ -115,6 +115,13 @@
 
 ### Fixed
 
+- `GPUI.Stub` no longer fails supervisor startup when `GPUI_STUBS` names an unregistered
+  fake or when no fake modules are registered (#110): unknown or unregistered names in
+  `GPUI_STUBS` log one warning naming them and are ignored (and with no fakes registered,
+  malformed `GPUI_STUBS` values are warned about and ignored too), so `{GPUI.Stub,
+  fakes: ...}` is harmless in `:prod` and may stay in the supervision tree in every
+  environment. Explicit runtime `GPUI.Stub.enable/2` and inspector `stub` requests stay
+  strict.
 - Text fields expose their text to screen readers on Linux over AT-SPI (#108):
   `gpui-component`'s text input (and `gpui_nif`'s `UI.input` / `UI.input multiline`
   wrapper) now emit AccessKit `Role::TextRun` children (one per paragraph, with UTF-8

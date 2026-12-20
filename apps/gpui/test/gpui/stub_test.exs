@@ -1,6 +1,8 @@
 defmodule GPUI.StubTest do
   use GPUI.Test, async: false
 
+  import ExUnit.CaptureLog
+
   require GPUI.Stub
   require GPUI.Stub.Req
 
@@ -400,6 +402,97 @@ defmodule GPUI.StubTest do
       assert 999 == GPUI.Stub.call(:fake_clock, :now, [], fn -> 0 end)
     end
 
+    test "GPUI_STUBS ignores unregistered names with one warning and activates known fakes" do
+      unique = System.unique_integer([:positive])
+      missing_a = "missing_a_#{unique}"
+      missing_b = "missing_b_#{unique}"
+
+      put_env_with_restore("GPUI_INSPECT", "1")
+
+      put_env_with_restore(
+        "GPUI_STUBS",
+        JSON.encode!(%{
+          "fake_device" => "paired",
+          missing_b => "none",
+          missing_a => "none"
+        })
+      )
+
+      log =
+        capture_log(fn ->
+          start_supervised!({GPUI.Stub, fakes: [FakeDevice]})
+        end)
+
+      assert log =~ "GPUI_STUBS: ignoring unregistered stubs"
+      assert log =~ inspect(missing_a)
+      assert log =~ inspect(missing_b)
+      assert length(Regex.scan(~r/GPUI_STUBS: ignoring unregistered/, log)) == 1
+
+      assert {:ok, ["Pixel"]} == seam_list_devices()
+
+      for str <- [missing_a, missing_b] do
+        assert_raise ArgumentError, fn -> String.to_existing_atom(str) end
+      end
+
+      assert_raise ArgumentError, ~r/unknown stub/, fn ->
+        GPUI.Stub.enable(missing_a, "none")
+      end
+    end
+
+    test "no fakes registered starts inert regardless of GPUI_STUBS and keeps runtime enable strict" do
+      missing = "absent_fake_#{System.unique_integer([:positive])}"
+      put_env_with_restore("GPUI_INSPECT", "1")
+      put_env_with_restore("GPUI_STUBS", JSON.encode!(%{missing => "none"}))
+
+      log =
+        capture_log(fn ->
+          start_supervised!({GPUI.Stub, fakes: []})
+        end)
+
+      assert log =~ "GPUI_STUBS: ignoring unregistered stub"
+      assert log =~ inspect(missing)
+      assert log =~ "(none registered)"
+      assert length(Regex.scan(~r/GPUI_STUBS: ignoring unregistered/, log)) == 1
+
+      assert GPUI.Stub.list() == []
+      assert {:real, :devices} == seam_list_devices()
+
+      assert_raise ArgumentError, fn -> String.to_existing_atom(missing) end
+
+      assert_raise ArgumentError, ~r/unknown stub .* \(none registered\)/, fn ->
+        GPUI.Stub.enable(missing, "none")
+      end
+    end
+
+    test "no fakes registered ignores malformed GPUI_STUBS with a warning" do
+      put_env_with_restore("GPUI_INSPECT", "1")
+      put_env_with_restore("GPUI_STUBS", "{not valid json")
+
+      log =
+        capture_log(fn ->
+          start_supervised!({GPUI.Stub, fakes: []})
+        end)
+
+      assert log =~ "GPUI_STUBS is not valid JSON"
+      assert log =~ "no fakes are registered"
+      assert GPUI.Stub.list() == []
+      assert {:real, :devices} == seam_list_devices()
+    end
+
+    test "no fakes registered with no GPUI_STUBS starts inert and rejects runtime enable" do
+      put_env_with_restore("GPUI_INSPECT", "1")
+      put_env_with_restore("GPUI_STUBS", nil)
+
+      start_supervised!({GPUI.Stub, fakes: []})
+
+      assert GPUI.Stub.list() == []
+      assert {:real, :devices} == seam_list_devices()
+
+      assert_raise ArgumentError, ~r/unknown stub .* \(none registered\)/, fn ->
+        GPUI.Stub.enable("phone_link", "none")
+      end
+    end
+
     test "unknown stub names, JSON keys, and emit events from outside never create atoms" do
       _sup = start_supervised!({GPUI.Stub, enabled: true, fakes: [FakeDevice]})
       GPUI.Stub.sink(:fake_device, self())
@@ -570,5 +663,19 @@ defmodule GPUI.StubTest do
 
       assert "after-stop" == Task.await(task2, 2_000)
     end
+  end
+
+  defp put_env_with_restore(key, value) do
+    prev = System.get_env(key)
+
+    if value == nil,
+      do: System.delete_env(key),
+      else: System.put_env(key, value)
+
+    on_exit(fn ->
+      if prev == nil,
+        do: System.delete_env(key),
+        else: System.put_env(key, prev)
+    end)
   end
 end

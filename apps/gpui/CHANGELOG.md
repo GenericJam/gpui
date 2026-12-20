@@ -94,6 +94,12 @@
 
 ### Fixed
 
+- `GPUI.Stub` no longer fails supervisor startup when `GPUI_STUBS` names an unregistered
+  fake or when no fake modules are registered (for example in a `:prod` release started
+  with `GPUI_INSPECT=1` and `GPUI_STUBS` set). Unknown or unregistered names in
+  `GPUI_STUBS` log one warning naming them and are ignored (and with no fakes registered,
+  malformed `GPUI_STUBS` values are warned about and ignored too); explicit runtime
+  `GPUI.Stub.enable/2` and inspector `stub` requests remain strict. (#110)
 - `GPUI.Inspector.Flow.Codegen.to_exunit/2` (`mix gpui.gen.flow_test`) writes a flow's
   `swipe`, `long_press`, `touch`, `minimize`, `restore`, `maximize`, `unmaximize`,
   `fullscreen` and `move_window` steps as their `GPUI.Inspector` calls with their
