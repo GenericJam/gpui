@@ -265,10 +265,19 @@ defmodule GPUI.Inspector.TraceTest do
       assert %{"type" => "end", "reason" => "stopped", "steps" => 5} = List.last(lines(dir))
 
       # The trace's coverage: the checkbox's and the discard button's handlers were never
-      # reached.
+      # reached, each with where FormView binds it (the discard twin's too).
       assert %{"views" => [view]} = summary.coverage |> File.read!() |> JSON.decode!()
       assert view["module"] == inspect(FormView)
-      assert view["never_handled"] == ["discard", "toggle"]
+      here = Path.relative_to_cwd(__ENV__.file)
+
+      assert [
+               %{"event" => "discard", "locations" => [_discard, _twin]},
+               %{"event" => "toggle", "bindings" => ["click"], "file" => ^here, "line" => line}
+             ] = view["never_handled"]
+
+      assert __ENV__.file |> File.read!() |> String.split("\n") |> Enum.at(line - 1) =~
+               ~s(phx-click="toggle")
+
       assert [%{"target" => "#agree", "label" => "Agree"}, discard] = view["never_acted"]
       assert %{"label" => "Discard draft"} = discard
 
@@ -279,6 +288,23 @@ defmodule GPUI.Inspector.TraceTest do
       assert html =~ "observed &quot;Ada&quot;"
       assert html =~ "careful"
       refute html =~ ~r/<(script|link)\b/
+
+      # Its coverage first: what was handled, the handler never reached and where it is
+      # bound, the element never acted on.
+      assert html =~ ~s(<span class="cmd">Coverage</span>)
+      assert html =~ "1 of 3 bound events handled · 1 of 3 elements acted on"
+
+      assert html =~
+               ~s(<tr class="bad"><td>toggle</td><td>click</td><td>#{here}:#{line}</td></tr>)
+
+      assert html =~ "<li>div #agree &quot;Agree&quot; (click: toggle)</li>"
+      assert html =~ ~s(<a href="coverage.json">coverage.json</a>)
+
+      [coverage_at, steps_at] =
+        for part <- [~s(class="coverage"), ~s(id="step-)],
+            do: html |> :binary.match(part) |> elem(0)
+
+      assert coverage_at < steps_at
 
       # Only what changed or checked the app and succeeded is replayed.
       assert %{"name" => "profile", "steps" => flow_steps} =
@@ -436,6 +462,45 @@ defmodule GPUI.Inspector.TraceTest do
       assert {:ok, %{index: index, flow: flow}} = Trace.write_report(dir)
       assert File.read!(index) =~ "still recording, or cut short"
       assert %{"steps" => [%{"cmd" => "check"}]} = flow |> File.read!() |> JSON.decode!()
+    end
+
+    test "the viewer shows a coverage.json from before binding locations", %{dir: dir} do
+      File.mkdir_p!(dir)
+
+      File.write!(Path.join(dir, "trace.jsonl"), [
+        ~s({"type":"trace","started_at":"2026-12-17T10:00:00Z"}\n),
+        ~s({"type":"step","index":1,"cmd":"click","args":{},"ok":true,"time":"2026-12-17T10:00:01Z"}\n)
+      ])
+
+      # never_handled as event names; events without locations or rendered.
+      File.write!(
+        Path.join(dir, "coverage.json"),
+        JSON.encode!(%{
+          "summary_line" => "Coverage: 1/1 views rendered; never handled: delete, find",
+          "views" => [
+            %{
+              "module" => "Demo.Editor",
+              "events" => [
+                %{"event" => "delete", "bindings" => ["click"], "handled" => 0},
+                %{"event" => "save", "bindings" => ["click"], "handled" => 2}
+              ],
+              "never_handled" => ["delete", "find"],
+              "elements" => [],
+              "never_acted" => []
+            }
+          ]
+        })
+      )
+
+      assert {:ok, %{index: index}} = Trace.write_report(dir)
+      html = File.read!(index)
+      assert html =~ "1 of 2 bound events handled"
+
+      assert html =~
+               ~s|<tr class="bad"><td>delete</td><td>click</td><td>not recorded (a report from before locations)</td></tr>|
+
+      assert html =~
+               ~s|<tr class="bad"><td>find</td><td></td><td>not recorded (a report from before locations)</td></tr>|
     end
 
     test "the video frames of a trace whose app crashed become its video, kept from then on",
