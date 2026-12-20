@@ -49,13 +49,10 @@ pub(crate) struct ObservedInput {
     /// The text of the focused text field before the input was handled (none: no text
     /// field has the focus): what a person typed up to a key or click that ends it.
     pub(crate) value: Option<String>,
-    /// When it arrived, in milliseconds from a moment fixed for the process: how long a
-    /// press or touch was held.
+    /// When it arrived, in wall-clock milliseconds since the UNIX epoch: used to measure
+    /// how long a press or touch was held and to order recorded inputs against stub controls.
     pub(crate) time_ms: u64,
 }
-
-/// The moment `ObservedInput::time_ms` counts from.
-static EPOCH: LazyLock<std::time::Instant> = LazyLock::new(std::time::Instant::now);
 
 /// A runtime's observation: on or off, and what was observed since the last drain.
 pub(crate) struct Recorder {
@@ -204,7 +201,11 @@ fn record(
     if let Some(mut input) = observation(origin, window.line_height()) {
         input.window_id = window_id;
         input.frame = runtime.inspector.frame(window_id);
-        input.time_ms = EPOCH.elapsed().as_millis() as u64;
+        input.time_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| {
+                u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
+            });
         input.value = focused_text(&runtime, window_id, window);
         runtime.recorder.push(input);
     }

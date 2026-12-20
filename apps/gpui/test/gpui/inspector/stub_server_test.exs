@@ -383,20 +383,8 @@ defmodule GPUI.Inspector.StubServerTest do
     end
   end
 
-  test "Recorder merges stub controls and drained inputs in chronological order", %{
-    runtime: runtime
-  } do
-    GPUI.Stub.sink(:fake_link, self())
-    on_exit(fn -> :persistent_term.erase({StubDisplay, :observed}) end)
-
-    {:ok, recorder} = Recorder.start(runtime, name: "chrono")
-
-    # Enable stub BEFORE the click, then emit AFTER the click, all within one drain.
-    GPUI.Stub.enable(:fake_link, "connected")
-    Process.sleep(5)
-    t_click = System.monotonic_time(:millisecond)
-
-    :persistent_term.put({StubDisplay, :observed}, [
+  defp click_inputs(t_click) do
+    [
       %{
         window_id: 1,
         kind: "down",
@@ -419,7 +407,21 @@ defmodule GPUI.Inspector.StubServerTest do
         frame: 0,
         time_ms: t_click + 2
       }
-    ])
+    ]
+  end
+
+  test "Recorder merges stub controls and drained inputs in chronological order", %{
+    runtime: runtime
+  } do
+    GPUI.Stub.sink(:fake_link, self())
+    on_exit(fn -> :persistent_term.erase({StubDisplay, :observed}) end)
+
+    {:ok, recorder} = Recorder.start(runtime, name: "chrono")
+
+    # Enable stub BEFORE the click, then emit AFTER the click, all within one drain.
+    GPUI.Stub.enable(:fake_link, "connected")
+    Process.sleep(5)
+    :persistent_term.put({StubDisplay, :observed}, click_inputs(System.os_time(:millisecond)))
 
     Process.sleep(10)
     GPUI.Stub.emit(:fake_link, "page_received", %{"title" => "AfterClick"})
@@ -437,6 +439,28 @@ defmodule GPUI.Inspector.StubServerTest do
                  "args" => %{"title" => "AfterClick"}
                }
              }
+           ] = steps
+  end
+
+  test "Recorder preserves click then stub control on the first drain using wall-clock time_ms",
+       %{runtime: runtime} do
+    on_exit(fn -> :persistent_term.erase({StubDisplay, :observed}) end)
+    GPUI.Stub.enable(:fake_link, "connected")
+
+    {:ok, recorder} = Recorder.start(runtime, name: "click-then-reset")
+
+    # Click occurs first (wall-clock UNIX ms, as native inputs arrive), followed by a stub
+    # reset before the first poll drains either source.
+    :persistent_term.put({StubDisplay, :observed}, click_inputs(System.os_time(:millisecond)))
+
+    Process.sleep(10)
+    GPUI.Stub.reset(:fake_link)
+
+    %{steps: steps} = Recorder.stop(recorder)
+
+    assert [
+             %{"cmd" => "click", "args" => %{"target" => "remove"}},
+             %{"cmd" => "stub", "args" => %{"name" => "fake_link", "reset" => true}}
            ] = steps
   end
 end

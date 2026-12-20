@@ -583,7 +583,7 @@ defmodule GPUI.Stub.Registry do
 
   defp record_action(state, args) do
     seq = state.action_seq + 1
-    entry = %{seq: seq, time_ms: System.monotonic_time(:millisecond), args: args}
+    entry = %{seq: seq, time_ms: System.os_time(:millisecond), args: args}
     actions = [entry | Enum.take(state.actions, @action_limit - 1)]
     %{state | action_seq: seq, actions: actions}
   end
