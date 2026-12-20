@@ -71,8 +71,12 @@
   focus (#62).
   - On Windows it reads UI Automation, through a UI Automation client in the NIF; visible
     and headless windows both work. The tree format and the comparison
-    (`GPUI.Inspector.OSA11y`) are platform-neutral, and the AT-SPI and AXUIElement
-    readers plug into `c:GPUI.Display.os_accessibility/2`.
+    (`GPUI.Inspector.OSA11y`) are platform-neutral, and the AT-SPI reader can plug into
+    `c:GPUI.Display.os_accessibility/2`.
+  - On macOS it reads NSAccessibility inside the app, the tree AccessKit's adapter
+    hands VoiceOver, with no Accessibility permission needed; visible and headless
+    windows both work. `GPUI.Inspector.OSA11y.AX` names AX roles as VoiceOver presents
+    them. AccessKit's macOS adapter exposes no expanded state and no live setting.
   - `mix gpui.test.e2e` now runs on Windows, with the Windows E2E tests.
 
 ### Changed

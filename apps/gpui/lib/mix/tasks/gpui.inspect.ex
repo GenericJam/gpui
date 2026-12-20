@@ -154,7 +154,8 @@ defmodule Mix.Tasks.Gpui.Inspect do
       mix gpui.inspect tab_order [--max N] [--no-reverse]  # Tab/Shift+Tab order, traps
       mix gpui.inspect announcements [--since MARK] [--clear]  # what live regions said
       mix gpui.inspect os_a11y [--format tree]   # the OS accessibility tree (UI Automation
-                                                 # on Windows) against aria_snapshot
+                                                 # on Windows, NSAccessibility on macOS)
+                                                 # against aria_snapshot
 
   Recording and replaying (`GPUI.Inspector.Trace`, `GPUI.Inspector.Flow`):
 
