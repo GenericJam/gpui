@@ -293,9 +293,8 @@ defmodule GPUI.Stub do
   end
 
   @doc """
-  Starts the stub supervisor (`GPUI.Stub.Support`, `GPUI.Stub.Workers`, and
-  `GPUI.Stub.Registry`), or returns `:ignore` when inspection is off and `enabled: true`
-  is not set.
+  Starts the fake registry and worker supervisors, or returns `:ignore` when inspection
+  is off and `enabled: true` is not set.
   """
   @spec start_link(keyword()) :: Supervisor.on_start()
   def start_link(opts \\ []) when is_list(opts) do

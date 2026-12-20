@@ -8,11 +8,11 @@
   (`"priv/branding/icon-small.png"`), and `small_file/2` (resolving an explicit
   `small_source` or the conventional `priv/branding/icon-small.png` when present with
   default icon config). `mix gpui.icon` gains `--small-source PATH` (square PNG, at
-  least 32×32), reports the small icon in check mode when present, and passes it to
-  `GPUI.Native.Backend.package_app_icon/2` for sizes of 32 px and below.
+  least 32×32), reports the small icon in check mode when present, and uses it for
+  packaging sizes of 32 px and below.
   `mix gpui.doctor`'s icon check reports the small icon when present (no warning when
-  absent). `GPUI.Native.Backend.set_app_icon/2` and `package_app_icon/2` accept an
-  optional small icon path (`nil` by default). (#76)
+  absent). Without a small icon, runtime and packaging icons continue to use the
+  master image. (#76)
 
 - `GPUI.Stub`, `GPUI.Stub.ReentryError`, and optional `GPUI.Stub.Req` (compiled only when
   `:req` is loaded, backed by `Req.Test`): named dependency fakes with a compile-out call
@@ -104,6 +104,8 @@
 
 ### Fixed
 
+- OS accessibility comparison APIs and platform readers appear in the package's API
+  reference, and package documentation builds without hidden-module link warnings. (#116)
 - `GPUI.Stub` no longer fails supervisor startup when `GPUI_STUBS` names an unregistered
   fake or when no fake modules are registered (for example in a `:prod` release started
   with `GPUI_INSPECT=1` and `GPUI_STUBS` set). Unknown or unregistered names in

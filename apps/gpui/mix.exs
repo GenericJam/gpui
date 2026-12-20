@@ -188,6 +188,11 @@ defmodule GPUI.MixProject do
           GPUI.Inspector.PNG,
           GPUI.Inspector.Perf,
           GPUI.Inspector.Coverage,
+          GPUI.Inspector.OSA11y,
+          GPUI.Inspector.OSA11y.Tree,
+          GPUI.Inspector.OSA11y.UIA,
+          GPUI.Inspector.OSA11y.AX,
+          GPUI.Inspector.OSA11y.ATSPI,
           Mix.Tasks.Gpui.Inspect
         ]
       ]
@@ -278,6 +283,11 @@ defmodule GPUI.MixProject do
       GPUI.Inspector.PNG,
       GPUI.Inspector.Perf,
       GPUI.Inspector.Coverage,
+      GPUI.Inspector.OSA11y,
+      GPUI.Inspector.OSA11y.Tree,
+      GPUI.Inspector.OSA11y.UIA,
+      GPUI.Inspector.OSA11y.AX,
+      GPUI.Inspector.OSA11y.ATSPI,
       GPUI.Inspector.A11y,
       GPUI.Inspector.Announcements,
       GPUI.Inspector.Recorder,
