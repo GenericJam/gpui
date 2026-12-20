@@ -1569,61 +1569,6 @@ mod tests {
         assert_eq!(changes.borrow().as_slice(), &["Grace".to_string()]);
     }
 
-    #[gpui::test]
-    fn shared_focus_handle_keeps_outer_a11y_node_focused(cx: &mut gpui::TestAppContext) {
-        use gpui::{
-            accesskit::Role, div, FocusHandle, InteractiveElement as _, IntoElement,
-            ParentElement as _, Render, StatefulInteractiveElement as _, Window,
-        };
-
-        struct NestedFocusView {
-            focus_handle: FocusHandle,
-        }
-
-        impl Render for NestedFocusView {
-            fn render(
-                &mut self,
-                _window: &mut Window,
-                _cx: &mut gpui::Context<Self>,
-            ) -> impl IntoElement {
-                div()
-                    .id("outer-textbox")
-                    .role(Role::TextInput)
-                    .aria_label("Outer")
-                    .track_focus(&self.focus_handle.clone().tab_stop(true))
-                    .child(
-                        div()
-                            .id("inner-group")
-                            .role(Role::Group)
-                            .aria_label("Inner")
-                            .track_focus(&self.focus_handle.clone()),
-                    )
-            }
-        }
-
-        let (view, cx) = cx.add_window_view(|_window, cx| NestedFocusView {
-            focus_handle: cx.focus_handle(),
-        });
-        assert!(cx.simulate_a11y_activation());
-        cx.run_until_parked();
-
-        let focus_handle = view.read_with(cx, |v, _| v.focus_handle.clone());
-        cx.update(|window, cx| {
-            window.focus(&focus_handle, cx);
-        });
-        cx.run_until_parked();
-
-        let update = cx.a11y_tree().expect("a11y tree update");
-        let focused_node = update
-            .nodes
-            .iter()
-            .find(|(id, _)| *id == update.focus)
-            .map(|(_, node)| node)
-            .expect("focused node in tree");
-        assert_eq!(focused_node.role(), Role::TextInput);
-        assert_eq!(focused_node.label(), Some("Outer"));
-    }
-
     #[test]
     fn choice_accessibility_uses_the_selected_visible_label() {
         let options = native_select_options(&[SelectOptionNode {

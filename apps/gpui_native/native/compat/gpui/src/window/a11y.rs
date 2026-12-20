@@ -241,23 +241,14 @@ impl A11y {
             // The focused element is properly exposed; reset the dedup so a
             // later focus on a node-less element logs again.
             self.last_focus_without_node = None;
-            // GPUI-ELIXIR PATCH: a focus handle tracked by two elements reports focus
-            // for both; upstream panicked (debug) or warned on the second call. A group
-            // wrapper (`Group` / `RadioGroup`, e.g. `UI.radio_group` -> checked `Radio`)
-            // passes focus to the inner node; other wrappers (such as `UI.input`'s outer
-            // textbox owning the text runs and selection) keep focus on the outer node,
-            // matching `TabStopMap::insert`.
+            // GPUI-ELIXIR PATCH: a focus handle tracked by two elements (a wrapper giving a
+            // control its role and the control inside tracking the same handle) reports
+            // focus for both; the inner one, set last, is the focused node. Upstream
+            // panicked (debug) or warned on the second call.
             if let Some(previous) = self.nodes.focus
                 && self.focus_ids.get(&previous) == self.focus_ids.get(&node_id)
             {
-                if matches!(
-                    self.nodes.node_role(previous),
-                    Some(accesskit::Role::Group | accesskit::Role::RadioGroup)
-                ) {
-                    self.nodes.focus = None;
-                } else {
-                    return;
-                }
+                self.nodes.focus = None;
             }
             self.nodes.set_focus(node_id);
         } else {
@@ -511,21 +502,6 @@ impl A11yNodeBuilder {
     /// Returns whether `id` is the node currently reported as focused.
     pub(crate) fn node_is_focused(&self, id: NodeId) -> bool {
         self.focus == Some(id)
-    }
-
-    /// Returns the role of `id` if it has already been pushed this frame.
-    pub(crate) fn node_role(&self, id: NodeId) -> Option<accesskit::Role> {
-        self.ids_stack
-            .iter()
-            .position(|&nid| nid == id)
-            .and_then(|idx| self.nodes_stack.get(idx))
-            .or_else(|| {
-                self.all_nodes
-                    .iter()
-                    .find(|(nid, _)| *nid == id)
-                    .map(|(_, node)| node)
-            })
-            .map(accesskit::Node::role)
     }
 
     pub(crate) fn focus_is_ancestor_of_current(&self) -> bool {

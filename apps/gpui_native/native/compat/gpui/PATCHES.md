@@ -88,11 +88,7 @@ Changes from upstream (each marked `// GPUI-ELIXIR PATCH:`):
   `accesskit::ActionRequest` through the window's action callback (used by
   `gpui_nif`'s text-input a11y action tests).
 - `src/window/a11y.rs`: a focus handle tracked by a wrapper and the control inside it
-  passes focus to the inner node for group wrappers (`Role::Group` / `Role::RadioGroup`,
-  e.g. `UI.radio_group` to its checked `Radio` option) and keeps focus on the outer node
-  for other wrappers (matching `TabStopMap::insert`), so `UI.input`'s outer textbox —
-  which owns the `TextRun` children and `TextSelection` — stays focused instead of any
-  inner node; upstream's second `set_focus` panicked in debug builds.
+  focuses the inner node; upstream's second `set_focus` panicked in debug builds.
 
 - `src/text_system/line_wrapper.rs`, `src/text_system/line_layout.rs`: one break rule,
   `LineWrapper::is_wrap_opportunity`, for `wrap_line`, `truncate_wrapped_line` and the
