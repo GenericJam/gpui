@@ -16,7 +16,10 @@ defmodule GPUI.Test.Native.ScrollTest do
             request: 0,
             top: 0,
             to: nil,
-            event: "scrolled"
+            event: "scrolled",
+            role: nil,
+            label: nil,
+            motion: 0
           },
           assigns
         )
@@ -27,6 +30,11 @@ defmodule GPUI.Test.Native.ScrollTest do
           :if={assigns.show}
           id="pane"
           class="flex flex-col w-[200px] h-[100px]"
+          accessibility_role={assigns.role}
+          accessibility_label={assigns.label}
+          motion_request={assigns.motion}
+          motion_duration={100}
+          motion_from_y={16}
           scrollbar={assigns.scrollbar}
           scroll_request={assigns.request}
           scroll_top={assigns.top}
@@ -46,6 +54,26 @@ defmodule GPUI.Test.Native.ScrollTest do
       <div id={"row-#{assigns.n}"} class="w-full h-[30px] shrink-0"><text>Row {assigns.n}</text></div>
       """
     end
+  end
+
+  defmodule AnonymousScrollView do
+    use GPUI.View
+
+    @impl GPUI.View
+    def render(_assigns) do
+      ~GPUI"""
+      <div class="flex flex-col w-full h-full">
+        <scroll class="flex flex-col w-[200px] h-[100px]">
+          <text>Notes</text>
+          <button id="action" phx-click="save">Save</button>
+        </scroll>
+      </div>
+      """
+    end
+  end
+
+  defp default_scroll_role do
+    if match?({:unix, :darwin}, :os.type()), do: "group", else: "scrollview"
   end
 
   test "wheel scrolling reports the offset at once, then at most every 50 ms with the last",
@@ -182,5 +210,62 @@ defmodule GPUI.Test.Native.ScrollTest do
     render(ui, ListView, show: true)
     settle(ui)
     assert_in_delta bounds(ui, "row-0").y, 0, 0.1
+  end
+
+  test "a scroll container exposes its author id and role and respects explicit role overrides",
+       %{ui: ui} do
+    expected_role = default_scroll_role()
+
+    render(ui, ListView, rows: 3)
+    settle(ui)
+
+    assert %{id: "pane", role: ^expected_role, children: children} = accessible(ui, "pane")
+    assert Enum.any?(children, &match?(%{role: "text", name: "Row 0"}, &1))
+    assert Enum.any?(children, &match?(%{role: "text", name: "Row 2"}, &1))
+
+    render(ui, ListView, rows: 3, role: "list")
+    settle(ui)
+
+    assert %{id: "pane", role: "list", children: list_children} = accessible(ui, "pane")
+    assert Enum.any?(list_children, &match?(%{role: "text", name: "Row 0"}, &1))
+  end
+
+  test "animated scroll containers keep their author id and explicit role", %{ui: ui} do
+    for role <- [nil, "list"] do
+      render(ui, ListView, rows: 3, role: role, motion: 1)
+      settle(ui)
+      advance(ui, 100)
+      expected_role = role || default_scroll_role()
+
+      assert %{id: "pane", role: ^expected_role, children: children} = accessible(ui, "pane")
+      assert Enum.any?(children, &match?(%{role: "text", name: "Row 0"}, &1))
+    end
+  end
+
+  test "a named scroll container does not repeat text its name already says", %{ui: ui} do
+    for motion <- [0, 1], role <- [nil, "list"] do
+      render(ui, ListView, rows: 3, label: "Row 0", motion: motion, role: role)
+      settle(ui)
+      advance(ui, 100)
+
+      assert %{name: "Row 0", children: children} = accessible(ui, "pane")
+      refute Enum.any?(children, &match?(%{role: "text", name: "Row 0"}, &1))
+      assert Enum.any?(children, &match?(%{role: "text", name: "Row 1"}, &1))
+    end
+  end
+
+  test "an anonymous scroll container exposes its role and controls without a synthetic id",
+       %{ui: ui} do
+    expected_role = default_scroll_role()
+
+    render(ui, AnonymousScrollView, [])
+    settle(ui)
+
+    assert %{role: ^expected_role, children: children} =
+             node = accessible(ui, role: expected_role)
+
+    refute Map.has_key?(node, :id)
+    assert Enum.any?(children, &match?(%{role: "text", name: "Notes"}, &1))
+    assert Enum.any?(children, &match?(%{role: "button", id: "action", name: "Save"}, &1))
   end
 end

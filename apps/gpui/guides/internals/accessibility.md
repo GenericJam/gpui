@@ -265,6 +265,11 @@ through the operating system's accessibility API and compares it with the inspec
 `aria_snapshot` (`GPUI.Inspector.OSA11y`). It is the platform/AccessKit-tree inspection
 that the validation rules above ask for.
 
+For OS comparison, the inspector retains geometrically off-screen live regions without
+admitting CSS-hidden or unrendered nodes. Select option labels are resolved only for the
+comparison; the public visual snapshot continues to report the application's value.
+Neither rule discards actual missing nodes or incorrect text.
+
 - **Windows.** A UI Automation client inside the NIF (`src/os_accessibility.rs`) runs on
   a thread of its own in the multithreaded apartment. It calls `ElementFromHandle` on
   the window's HWND and reads the control view with one `BuildUpdatedCache` call, which
@@ -315,8 +320,10 @@ control view; it doesn't read the text a TextPattern would give.
 
 On macOS `accesskit_macos` 0.26 also exposes neither expanded state nor `AXARIALive`
 (VoiceOver hears live regions as announcements instead), names a heading's role
-`Heading` rather than `AXHeading`, and AccessKit's generic containers and scroll areas
-are `AXUnknown`, which VoiceOver passes over.
+`Heading` rather than `AXHeading`, and AccessKit's generic containers are `AXUnknown`,
+which VoiceOver passes over. Its `ScrollView` mapping is also `AXUnknown`; GPUI's
+`<scroll>` defaults to an exposed group on macOS to retain the container and its author
+id. Other platforms use the native scroll-view role.
 
 ## Explicitly unsupported claims
 

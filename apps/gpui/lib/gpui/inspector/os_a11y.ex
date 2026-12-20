@@ -52,6 +52,10 @@ defmodule GPUI.Inspector.OSA11y do
 
   It also has the `element` (`role`, `name`, `id`; the inspector's, or the platform's for
   `extra`), what the `inspector` has, what the `os` has and a `message`.
+
+  Selects compare the selected option's label, while `aria_snapshot/2` keeps its
+  application value. The OS comparison's expected tree also includes off-screen live
+  regions: their announcements remain accessible without a visible rectangle.
   """
 
   alias GPUI.Inspector.A11y
@@ -88,7 +92,7 @@ defmodule GPUI.Inspector.OSA11y do
         }
 
   @kinds ~w(missing extra role name description value state live order focus)
-  @containers ~w(group pane generic custom none presentation)
+  @containers ~w(group pane generic custom none presentation scrollable)
   @valued ~w(textbox combobox slider spinbutton progress progressbar progressindicator)
   @numeric ~w(slider spinbutton progress progressbar progressindicator)
   @states [:checked, :selected, :expanded, :enabled]
@@ -181,36 +185,38 @@ defmodule GPUI.Inspector.OSA11y do
 
   ## Reading order
 
-  # The nodes a screen reader goes through, depth first, each with its position. A node
-  # the platform reports off screen is left out with what it holds: the inspector's nodes
-  # are the visible ones.
+  # Off-screen controls aren't in the visual snapshot, but live regions still reach
+  # assistive technology. Follow off-screen wrappers only to find those regions.
   defp flatten(nodes) do
     nodes
-    |> Enum.flat_map(&walk(&1, ""))
+    |> Enum.flat_map(&walk(&1, "", false))
     |> Enum.with_index(fn node, index -> Map.put(node, :index, index) end)
   end
 
-  defp walk(node, said) do
+  defp walk(node, said, inherited_offscreen) do
     children = node[:children] || []
+    offscreen = inherited_offscreen or node[:offscreen] == true
 
     cond do
-      node[:offscreen] ->
-        []
+      offscreen and node[:live] not in ["polite", "assertive", :polite, :assertive] ->
+        Enum.flat_map(children, &walk(&1, said, true))
 
       container?(node) ->
-        Enum.flat_map(children, &walk(&1, said))
+        Enum.flat_map(children, &walk(&1, said, offscreen))
 
       node.role == "text" and said?(node[:name], said) ->
         []
 
       true ->
         name = node[:name] || ""
-        [Map.delete(node, :children) | Enum.flat_map(children, &walk(&1, name))]
+        [Map.delete(node, :children) | Enum.flat_map(children, &walk(&1, name, offscreen))]
     end
   end
 
   defp container?(node),
-    do: node.role in @containers and blank?(node[:name]) and is_nil(node[:id])
+    do:
+      node.role in @containers and blank?(node[:name]) and is_nil(node[:id]) and
+        node[:live] not in ["polite", "assertive", :polite, :assertive]
 
   defp said?(text, said), do: not blank?(text) and String.contains?(said, squish(text))
 
@@ -322,16 +328,30 @@ defmodule GPUI.Inspector.OSA11y do
   end
 
   defp value_difference({e, a}, api) do
-    if e.role in @valued and not same_value?(e.role, e[:value], a[:value]) do
+    expected = expected_value(e)
+
+    if e.role in @valued and not same_value?(e.role, expected, a[:value]) do
       difference(
         "value",
         e,
-        e[:value],
+        expected,
         a[:value],
         "#{api} gives its value as #{inspect(a[:value])}"
       )
     end
   end
+
+  # Native selects expose their selected label, not the backing application key.
+  # Free text in an editable combobox (not one of its options) remains literal text.
+  defp expected_value(%{role: "combobox", value: value, options: options})
+       when not is_nil(value) do
+    case Enum.find(options, &(&1[:value] == value)) do
+      %{label: label} -> label
+      _unlisted -> value
+    end
+  end
+
+  defp expected_value(node), do: node[:value]
 
   # A numeric role's values (a slider's) compare as numbers; a text field's or a
   # combobox's as the text they are ("00123" isn't "123"). nil is "".

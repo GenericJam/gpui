@@ -841,40 +841,6 @@ fn points(length: Option<gpui::DefiniteLength>) -> Option<f32> {
 }
 
 #[cfg(feature = "real-gpui")]
-fn write_accessibility_info(
-    node: &mut gpui::accesskit::Node,
-    accessibility: &AccessibilitySemantics,
-) {
-    if let Some(label) = &accessibility.label {
-        node.set_label(label.clone());
-    }
-    if let Some(description) = &accessibility.description {
-        node.set_description(description.clone());
-    }
-    if let Some(value) = &accessibility.value {
-        node.set_value(value.clone());
-    }
-    if let Some(selected) = accessibility.selected {
-        node.set_selected(selected);
-    }
-    if let Some(expanded) = accessibility.expanded {
-        node.set_expanded(expanded);
-    }
-    if let Some(checked) = &accessibility.checked {
-        node.set_toggled(checked.toggled());
-    }
-    if let Some(orientation) = &accessibility.orientation {
-        node.set_orientation(orientation.gpui_orientation());
-    }
-    if accessibility.disabled {
-        node.set_disabled();
-    }
-    if let Some(live) = &accessibility.live {
-        node.set_live(live.gpui_live());
-    }
-}
-
-#[cfg(feature = "real-gpui")]
 pub(crate) fn apply_accessibility_semantics(
     mut element: gpui::Stateful<gpui::Div>,
     accessibility: AccessibilitySemantics,
@@ -1108,104 +1074,20 @@ pub(crate) struct ContainerMotion {
     from_y: f64,
 }
 
-impl<E: gpui::IntoElement + 'static> gpui::IntoElement for MotionElement<E> {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
-}
-
-impl<E: gpui::IntoElement + 'static> gpui::Element for MotionElement<E> {
-    type RequestLayoutState = <gpui::AnimationElement<E> as gpui::Element>::RequestLayoutState;
-    type PrepaintState = <gpui::AnimationElement<E> as gpui::Element>::PrepaintState;
-
-    fn id(&self) -> Option<gpui::ElementId> {
-        gpui::Element::id(&self.animation)
-    }
-
-    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
-        gpui::Element::source_location(&self.animation)
-    }
-
-    fn a11y_role(&self) -> Option<gpui::Role> {
-        self.accessibility
-            .role
-            .as_ref()
-            .map(AccessibilityRole::gpui_role)
-    }
-
-    fn write_a11y_info(&self, node: &mut gpui::accesskit::Node) {
-        write_accessibility_info(node, &self.accessibility);
-        for action in &self.actions {
-            node.add_action(*action);
-        }
-    }
-
-    fn request_layout(
-        &mut self,
-        id: Option<&gpui::GlobalElementId>,
-        inspector_id: Option<&gpui::InspectorElementId>,
-        window: &mut gpui::Window,
-        cx: &mut gpui::App,
-    ) -> (gpui::LayoutId, Self::RequestLayoutState) {
-        self.animation.request_layout(id, inspector_id, window, cx)
-    }
-
-    fn prepaint(
-        &mut self,
-        id: Option<&gpui::GlobalElementId>,
-        inspector_id: Option<&gpui::InspectorElementId>,
-        bounds: gpui::Bounds<gpui::Pixels>,
-        state: &mut Self::RequestLayoutState,
-        window: &mut gpui::Window,
-        cx: &mut gpui::App,
-    ) -> Self::PrepaintState {
-        self.animation
-            .prepaint(id, inspector_id, bounds, state, window, cx)
-    }
-
-    fn paint(
-        &mut self,
-        id: Option<&gpui::GlobalElementId>,
-        inspector_id: Option<&gpui::InspectorElementId>,
-        bounds: gpui::Bounds<gpui::Pixels>,
-        request_layout: &mut Self::RequestLayoutState,
-        prepaint: &mut Self::PrepaintState,
-        window: &mut gpui::Window,
-        cx: &mut gpui::App,
-    ) {
-        self.animation.paint(
-            id,
-            inspector_id,
-            bounds,
-            request_layout,
-            prepaint,
-            window,
-            cx,
-        );
-    }
-}
-
-#[cfg(feature = "real-gpui")]
-struct MotionElement<E> {
-    animation: gpui::AnimationElement<E>,
-    accessibility: AccessibilitySemantics,
-    actions: Vec<gpui::AccessibleAction>,
-}
-
 #[cfg(feature = "real-gpui")]
 fn apply_container_motion(
     element: gpui::Stateful<gpui::Div>,
     motion: ContainerMotion,
     accessibility: AccessibilitySemantics,
-    actions: Vec<gpui::AccessibleAction>,
 ) -> gpui::AnyElement {
     use gpui::{Animation, AnimationExt, IntoElement, Styled};
     use std::time::Duration;
 
+    // The actual control owns its role, identity and actions. Animation is only a
+    // visual wrapper; a second semantic node would duplicate the keyboard target.
+    let element = apply_accessibility_semantics(element, accessibility);
     if !motion.enabled {
-        return apply_accessibility_semantics(element, accessibility).into_any_element();
+        return element.into_any_element();
     }
 
     let id = format!("gpui-motion-{}-{}", motion.stable_id, motion.request);
@@ -1222,19 +1104,15 @@ fn apply_container_motion(
     let from_x = motion.from_x;
     let from_y = motion.from_y;
 
-    MotionElement {
-        animation: element
-            .relative()
-            .with_animation(id, animation, move |element, delta| {
-                element
-                    .opacity(lerp(from_opacity as f32, 1.0, delta))
-                    .left(gpui::px(lerp(from_x as f32, 0.0, delta)))
-                    .top(gpui::px(lerp(from_y as f32, 0.0, delta)))
-            }),
-        accessibility,
-        actions,
-    }
-    .into_any_element()
+    element
+        .relative()
+        .with_animation(id, animation, move |element, delta| {
+            element
+                .opacity(lerp(from_opacity as f32, 1.0, delta))
+                .left(gpui::px(lerp(from_x as f32, 0.0, delta)))
+                .top(gpui::px(lerp(from_y as f32, 0.0, delta)))
+        })
+        .into_any_element()
 }
 
 #[cfg(feature = "real-gpui")]
@@ -1270,40 +1148,8 @@ mod motion_tests {
 
 #[cfg(all(test, feature = "real-gpui"))]
 mod accessibility_tests {
-    use super::{accessible_text, write_accessibility_info};
-    use crate::gpui::accesskit::{Live, Node, Role};
+    use super::accessible_text;
     use crate::gpui::SharedString;
-    use crate::{AccessibilityLive, AccessibilityRole, AccessibilitySemantics};
-
-    #[test]
-    fn a_live_region_reports_its_politeness_and_name() {
-        let mut node = Node::new(Role::Status);
-        write_accessibility_info(
-            &mut node,
-            &AccessibilitySemantics {
-                role: Some(AccessibilityRole::Status),
-                label: Some("Saved to Documents".to_string()),
-                live: Some(AccessibilityLive::Polite),
-                ..Default::default()
-            },
-        );
-        assert_eq!(node.live(), Some(Live::Polite));
-        assert_eq!(node.label(), Some("Saved to Documents"));
-
-        let mut urgent = Node::new(Role::Status);
-        write_accessibility_info(
-            &mut urgent,
-            &AccessibilitySemantics {
-                live: Some(AccessibilityLive::Assertive),
-                ..Default::default()
-            },
-        );
-        assert_eq!(urgent.live(), Some(Live::Assertive));
-
-        let mut quiet = Node::new(Role::Group);
-        write_accessibility_info(&mut quiet, &AccessibilitySemantics::default());
-        assert_eq!(quiet.live(), None);
-    }
 
     #[test]
     fn a_text_run_reads_its_text_with_whitespace_collapsed() {
@@ -1896,8 +1742,9 @@ pub(crate) fn render_container_primitive(
     };
     // Inside a node, its name speaks for the text runs it says; a role-less wrapper has no
     // node, so the node around it still does.
-    let outer_said = (accessibility.role.is_some() && context.window.is_a11y_active())
-        .then(|| std::mem::replace(&mut context.said, accessibility.label.clone()));
+    let outer_said = ((accessibility.role.is_some() || tag == GeneratedElementTag::Scroll)
+        && context.window.is_a11y_active())
+    .then(|| std::mem::replace(&mut context.said, accessibility.label.clone()));
     let mut component_metas = Vec::new();
     for (position, child) in children.into_iter().enumerate() {
         if inspecting {
@@ -2056,7 +1903,26 @@ pub(crate) fn render_container_primitive(
         } else {
             element
         };
-        apply_container_motion(element, motion(scroll_id), accessibility, vec![])
+        // A scroll container gets a real accessibility node unless the template gives it
+        // another role; keep its author id strictly from `stable_id` so anonymous scroll
+        // areas don't expose their synthetic `scroll_id`. AccessKit's pinned macOS
+        // adapter (accesskit_macos 0.26.3) maps `Role::ScrollView` to `AXUnknown`, which
+        // VoiceOver skips, so macOS falls back to `Role::Group`.
+        let element = match stable_id {
+            Some(id) => element.accessibility_id(id),
+            None => element,
+        };
+        let element = if accessibility.role.is_none() {
+            let role = if cfg!(target_os = "macos") {
+                gpui::Role::Group
+            } else {
+                gpui::Role::ScrollView
+            };
+            element.role(role)
+        } else {
+            element
+        };
+        apply_container_motion(element, motion(scroll_id), accessibility)
     } else {
         let accessibility_id = stable_id.clone();
         let element_id =

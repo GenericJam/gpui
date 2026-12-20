@@ -224,6 +224,44 @@ defmodule GPUI.Inspector.OSA11yTest do
                OSA11y.diff(nodes, os(read)).differences
     end
 
+    test "select values compare their displayed labels without accepting wrong labels or keys" do
+      nodes = [
+        %{
+          role: "combobox",
+          id: "device",
+          name: "Scan with",
+          value: "phone",
+          options: [%{value: "phone", label: "My phone"}, %{value: "camera", label: "Webcam"}]
+        }
+      ]
+
+      read = fn value ->
+        os(
+          uia_read(%{
+            nodes: [
+              element(nil, "Window"),
+              element(0, "ComboBox", name: "Scan with", automation_id: "device", value: value)
+            ]
+          })
+        )
+      end
+
+      assert %{differences: []} = OSA11y.diff(nodes, read.("My phone"))
+
+      for {wrong, normalized} <- [{"phone", "phone"}, {"Webcam", "Webcam"}, {"", nil}] do
+        assert [%{kind: "value", inspector: "My phone", os: ^normalized}] =
+                 OSA11y.diff(nodes, read.(wrong)).differences
+      end
+
+      [editable] = nodes
+
+      assert %{differences: []} =
+               OSA11y.diff([%{editable | value: "Custom device"}], read.("Custom device"))
+
+      assert [%{kind: "value", inspector: "00123", os: "123"}] =
+               OSA11y.diff([%{editable | value: "00123"}], read.("123")).differences
+    end
+
     test "reads a radio's checked state from SelectionItem, as AccessKit exposes it" do
       read =
         uia_read(%{
@@ -289,6 +327,26 @@ defmodule GPUI.Inspector.OSA11yTest do
       assert %{differences: []} = OSA11y.diff(nodes, os())
     end
 
+    test "anonymous scroll grouping pairs its controls, while identified missing panes remain gaps" do
+      button = %{role: "button", name: "Save", id: "save"}
+      nodes = [%{role: "scrollable", children: [button]}]
+
+      read =
+        uia_read(%{
+          nodes: [
+            element(nil, "Window"),
+            element(0, "Pane"),
+            element(1, "Button", automation_id: "save", name: "Save")
+          ]
+        })
+
+      assert %{differences: []} = OSA11y.diff(nodes, os(read))
+      [scroll] = nodes
+
+      assert [%{kind: "missing", element: %{id: "panel"}}] =
+               OSA11y.diff([Map.put(scroll, :id, "panel")], os(read)).differences
+    end
+
     test "pairs nodes without ids by role and name in order, then by name" do
       nodes = [%{role: "heading", name: "Profile"} | tl(inspector_nodes())]
       assert %{differences: []} = OSA11y.diff(nodes, os())
@@ -303,6 +361,36 @@ defmodule GPUI.Inspector.OSA11yTest do
       read = uia_read()
       read = %{read | nodes: read.nodes ++ [element(3, "Button", name: "Later", offscreen: true)]}
       assert %{differences: []} = OSA11y.diff(inspector_nodes(), os(read))
+    end
+
+    test "off-screen live regions remain comparable through off-screen ancestors" do
+      nodes = [%{role: "group", id: "announce", name: "Saved", live: "assertive"}]
+
+      read =
+        uia_read(%{
+          nodes: [
+            element(nil, "Window"),
+            element(0, "Group", offscreen: true),
+            element(1, "Group",
+              automation_id: "announce",
+              name: "Saved",
+              offscreen: true,
+              live: "assertive"
+            ),
+            element(1, "Button", name: "Not visible")
+          ]
+        })
+
+      assert %{differences: [], compared: %{inspector: 1, os: 1, paired: 1}} =
+               OSA11y.diff(nodes, os(read))
+
+      assert [%{kind: "missing", element: %{id: "announce"}}] =
+               OSA11y.diff(nodes, os(%{read | nodes: [hd(read.nodes)]})).differences
+
+      wrong = %{read | nodes: List.update_at(read.nodes, 2, &%{&1 | name: "Failed"})}
+
+      assert [%{kind: "name", inspector: "Saved", os: "Failed"}] =
+               OSA11y.diff(nodes, os(wrong)).differences
     end
 
     test "compares keyboard focus when the platform reports it in the window" do

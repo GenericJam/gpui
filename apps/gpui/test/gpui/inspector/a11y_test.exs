@@ -113,6 +113,39 @@ defmodule GPUI.Inspector.A11yTest do
     assert %{name: "A note", description: nil} = Enum.find(model.elements, &(&1.id == "note"))
   end
 
+  test "OS comparison retains off-screen live regions, not hidden or unrendered content" do
+    live = %{accessibility_role: "group", accessibility_live: "assertive"}
+
+    tree =
+      tree([
+        node(:div, %{id: "wrapper"}, [
+          node(:div, Map.merge(live, %{id: "announce", accessibility_label: "Saved"})),
+          node(:button, %{id: "outside"}, ["Outside"])
+        ]),
+        node(:div, %{style: [visibility: :hidden]}, [
+          node(:div, Map.merge(live, %{id: "hidden", accessibility_label: "Hidden"}))
+        ]),
+        node(:div, %{style: [display: :none]}, [
+          node(:div, Map.merge(live, %{id: "unrendered", accessibility_label: "Unrendered"}))
+        ])
+      ])
+
+    model =
+      model(tree, [
+        element(0, "div", {0, 0, 400, 300}, 0),
+        element(1, "div", {0, 0, 0, 0}, 1),
+        element(2, "div", {0, 0, 0, 0}, 2),
+        element(3, "div", {500, 500, 80, 24}, 3),
+        element(5, "div", {10, 10, 100, 24}, 5),
+        element(6, "div", {10, 10, 100, 24}, 6)
+      ])
+
+    assert Model.aria(model, 0) == []
+
+    assert [%{id: "announce", role: "group", name: "Saved", live: "assertive"}] =
+             Model.aria(model, 0, include_live_regions: true)
+  end
+
   describe "contrast" do
     test "the WCAG ratio of a color pair, whichever comes first" do
       assert A11y.contrast_ratio([0, 0, 0], [1, 1, 1]) == 21.0

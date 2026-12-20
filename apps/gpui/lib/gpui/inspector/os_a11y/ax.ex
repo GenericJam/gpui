@@ -10,8 +10,9 @@ defmodule GPUI.Inspector.OSA11y.AX do
   name is its label or title (static text: its value); `checked` is a checkbox's, switch's
   or radio button's value, `selected` a tab's value or `isAccessibilitySelected`,
   `description` its help. Elements VoiceOver passes over (`AXUnknown`: GPUI's generic
-  containers and scroll areas) give way to their children, and static text without text
-  is left out.
+  containers) give way to their children, and static text without text is left out.
+  Scroll containers use an exposed group: the pinned adapter maps `ScrollView` to
+  `AXUnknown`, so GPUI uses that explicit fallback rather than losing the container.
 
   AccessKit's adapter (0.26) exposes neither `AXExpanded` nor `AXARIALive`, so `expanded`
   and `live` are never read here: VoiceOver hears live regions as announcements. AX gives
@@ -104,7 +105,8 @@ defmodule GPUI.Inspector.OSA11y.AX do
     "rowheader" => ["cell"],
     "footer" => ["contentinfo"],
     "header" => ["banner"],
-    "searchbox" => ["textbox"]
+    "searchbox" => ["textbox"],
+    "scrollable" => ["group"]
   }
 
   @checkable ~w(checkbox switch radio)

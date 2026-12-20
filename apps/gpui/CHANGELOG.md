@@ -104,6 +104,10 @@
 
 ### Fixed
 
+- OS accessibility comparison resolves select option labels and retains off-screen live
+  regions (#120). Wrong labels/text and missing regions still report differences;
+  ordinary visual snapshots keep their application values and visibility rules.
+
 - OS accessibility comparison APIs and platform readers appear in the package's API
   reference, and package documentation builds without hidden-module link warnings. (#116)
 - `GPUI.Stub` no longer fails supervisor startup when `GPUI_STUBS` names an unregistered

@@ -176,6 +176,16 @@ defmodule GPUI.Inspector.OSA11y.AXTest do
     assert %{differences: []} = OSA11y.diff(inspector, os)
   end
 
+  test "the native scroll-container group pairs without hiding missing containers" do
+    expected = [%{role: "scrollable", id: "panel"}]
+    exposed = OSA11y.read(read([element(0, role: "AXGroup", identifier: "panel")]))
+
+    assert %{differences: []} = OSA11y.diff(expected, exposed)
+
+    assert [%{kind: "missing", element: %{id: "panel"}}] =
+             OSA11y.diff(expected, %{exposed | nodes: []}).differences
+  end
+
   test "reports the expanded state and live setting the macOS adapter doesn't expose" do
     inspector = [
       %{role: "button", name: "More", id: "more", expanded: true},
