@@ -18,6 +18,30 @@ defmodule GPUI.Native.IconTaskTest do
 
   defp icon(project, args), do: File.cd!(project, fn -> Mix.Tasks.Gpui.Icon.run(args) end)
   defp installed(project), do: Path.join(project, "priv/branding/icon.png")
+  defp installed_small(project), do: Path.join(project, "priv/branding/icon-small.png")
+
+  defp solid_png(dir, name, size, {r, g, b, a}) do
+    pixels = :binary.copy(<<r, g, b, a>>, size * size)
+    write!(dir, name, GPUI.Inspector.PNG.encode(pixels, size, size))
+  end
+
+  defp dib_pixel(
+         <<40::little-32, _w::little-32, _h::little-32, _::binary-size(28), b, g, r, a,
+           _::binary>>
+       ),
+       do: {r, g, b, a}
+
+  defp png_center_pixel(bytes) do
+    image =
+      case bytes do
+        <<137, "PNG", _::binary>> -> bytes
+      end
+
+    {:ok, w, h, rgba} = GPUI.Native.Backend.decode_image(image)
+    offset = (div(h, 2) * w + div(w, 2)) * 4
+    <<r, g, b, a>> = binary_part(rgba, offset, 4)
+    {r, g, b, a}
+  end
 
   defp chunk(type, data),
     do: <<byte_size(data)::32, type::binary, data::binary, :erlang.crc32(type <> data)::32>>
@@ -345,5 +369,157 @@ defmodule GPUI.Native.IconTaskTest do
     end
 
     refute File.exists?(Path.join([tmp, "icon_long_identity_app", "priv"]))
+  end
+
+  test "--small-source validates, installs, and is checked when present",
+       %{tmp_dir: tmp, project: project} do
+    wide = solid_png(tmp, "wide-small.png", 64, {0, 0, 255, 255})
+
+    File.write!(
+      wide,
+      GPUI.Inspector.PNG.encode(:binary.copy(<<0, 0, 255, 255>>, 64 * 32), 64, 32)
+    )
+
+    tiny = solid_png(tmp, "tiny-small.png", 16, {0, 0, 255, 255})
+    bad = write!(tmp, "bad-small.png", "not a png")
+    small32 = solid_png(tmp, "small32.png", 32, {20, 40, 220, 255})
+    small64 = solid_png(tmp, "small64.png", 64, {20, 40, 220, 255})
+
+    assert_raise Mix.Error, ~r/must be square; it is 64×32/, fn ->
+      icon(project, ["--small-source", wide])
+    end
+
+    assert_raise Mix.Error, ~r/is 16×16; a small icon must be at least 32×32/, fn ->
+      icon(project, ["--small-source", tiny])
+    end
+
+    assert_raise Mix.Error, ~r/bad-small\.png isn't a PNG GPUI can show/, fn ->
+      icon(project, ["--small-source", bad])
+    end
+
+    refute File.exists?(installed_small(project))
+
+    # Works without requiring a master yet.
+    icon(project, ["--small-source", small32])
+    assert File.read!(installed_small(project)) == File.read!(small32)
+
+    assert_received {:mix_shell, :info,
+                     ["Small icon written to priv/branding/icon-small.png (32×32)"]}
+
+    # Invalid replacement keeps the existing small icon.
+    assert_raise Mix.Error, ~r/at least 32×32/, fn ->
+      icon(project, ["--small-source", tiny])
+    end
+
+    assert File.read!(installed_small(project)) == File.read!(small32)
+
+    # Paired with an invalid small icon, a valid --source does not overwrite the master.
+    red = solid_png(tmp, "red.png", 256, {220, 20, 20, 255})
+
+    assert_raise Mix.Error, ~r/at least 32×32/, fn ->
+      icon(project, ["--source", red, "--small-source", tiny])
+    end
+
+    refute File.exists?(installed(project))
+
+    # Check mode reports both master and small icon when present.
+    icon(project, ["--source", red, "--small-source", small64])
+    assert File.read!(installed_small(project)) == File.read!(small64)
+    icon(project, [])
+    assert_received {:mix_shell, :info, ["Icon OK: priv/branding/icon.png (256×256)"]}
+
+    assert_received {:mix_shell, :info, ["Small icon OK: priv/branding/icon-small.png (64×64)"]}
+  end
+
+  test "installing a master preserves the old master selected as small artwork",
+       %{tmp_dir: tmp, project: project} do
+    old_master = solid_png(tmp, "blue-master.png", 256, {20, 40, 220, 255})
+    new_master = solid_png(tmp, "red-master.png", 256, {220, 20, 20, 255})
+    icon(project, ["--source", old_master])
+
+    icon(project, ["--source", new_master, "--small-source", installed(project)])
+
+    assert File.read!(installed(project)) == File.read!(new_master)
+    assert File.read!(installed_small(project)) == File.read!(old_master)
+  end
+
+  test "--platforms uses the small icon for sizes <= 32 px and the master above 32 px",
+       %{tmp_dir: tmp, project: project} do
+    red = {220, 20, 20, 255}
+    blue = {20, 40, 220, 255}
+    red_master = solid_png(tmp, "red-master.png", 256, red)
+    blue_small = solid_png(tmp, "blue-small.png", 64, blue)
+
+    icon(project, [
+      "--source",
+      red_master,
+      "--small-source",
+      blue_small,
+      "--platforms",
+      "--name",
+      "com.example.split"
+    ])
+
+    generated = Path.join(project, "priv/branding/generated")
+
+    # Windows `.ico`: 16, 24, 32 from small (blue); 48, 64, 256 from master (red).
+    for {width, _h, _planes, _bits, data} <-
+          ico_entries(File.read!(Path.join(generated, "icon.ico"))) do
+      case width do
+        0 -> assert png_center_pixel(data) == red
+        size when size <= 32 -> assert dib_pixel(data) == blue
+        _size -> assert dib_pixel(data) == red
+      end
+    end
+
+    # macOS `.icns`: icp4 (16), icp5 (32), ic11 (32) from small (blue); 64+ from master (red).
+    <<"icns", _len::32, chunks::binary>> = File.read!(Path.join(generated, "icon.icns"))
+
+    for {type, size, png_bytes} <- chunks_with_bytes(chunks) do
+      expected = if size <= 32, do: blue, else: red
+      assert png_center_pixel(png_bytes) == expected, "icns #{type} (#{size})"
+    end
+
+    # Linux hicolor: 16, 32 from small (blue); 48..512 from master (red).
+    for size <- @hicolor do
+      path = Path.join(generated, "hicolor/#{size}x#{size}/apps/com.example.split.png")
+      expected = if size <= 32, do: blue, else: red
+      assert png_center_pixel(File.read!(path)) == expected, "hicolor #{size}"
+    end
+
+    assert_received {:mix_shell, :info,
+                     ["  Small:   priv/branding/icon-small.png (sizes ≤ 32 px)"]}
+  end
+
+  test "--platforms without icon-small.png produces output identical to master-only",
+       %{tmp_dir: tmp, project: project} do
+    red = {220, 20, 20, 255}
+    red_master = solid_png(tmp, "red-only.png", 256, red)
+
+    icon(project, ["--source", red_master, "--platforms", "--name", "com.example.same"])
+    generated = Path.join(project, "priv/branding/generated")
+
+    refute_received {:mix_shell, :info, ["  Small:" <> _]}
+
+    for {width, _h, _planes, _bits, data} <-
+          ico_entries(File.read!(Path.join(generated, "icon.ico"))) do
+      if width == 0,
+        do: assert(png_center_pixel(data) == red),
+        else: assert(dib_pixel(data) == red)
+    end
+
+    for size <- @hicolor do
+      path = Path.join(generated, "hicolor/#{size}x#{size}/apps/com.example.same.png")
+      assert png_center_pixel(File.read!(path)) == red, "hicolor #{size}"
+    end
+  end
+
+  defp chunks_with_bytes(<<>>), do: []
+
+  defp chunks_with_bytes(
+         <<type::binary-4, length::32, png::binary-size(length - 8), rest::binary>>
+       ) do
+    <<137, "PNG", _::binary-4, _::32, "IHDR", width::32, _height::32, _::binary>> = png
+    [{type, width, png} | chunks_with_bytes(rest)]
   end
 end

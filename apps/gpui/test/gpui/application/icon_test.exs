@@ -119,8 +119,71 @@ defmodule GPUI.Application.IconTest do
 
   test "a module outside any OTP application has only an explicit icon to miss" do
     assert Icon.files(nil, GPUI.IconFixture.Unowned) == :none
+    assert Icon.small_file(nil, GPUI.IconFixture.Unowned) == :none
 
     assert Icon.files(Icon.new!(source: "priv/branding/icon.png"), GPUI.IconFixture.Unowned) ==
              {:error, {:no_otp_application, GPUI.IconFixture.Unowned}}
+
+    assert Icon.small_file(
+             Icon.new!(
+               source: "priv/branding/icon.png",
+               small_source: "priv/branding/icon-small.png"
+             ),
+             GPUI.IconFixture.Unowned
+           ) == {:error, {:no_otp_application, GPUI.IconFixture.Unowned}}
+  end
+
+  test "an identity without an icon uses priv/branding/icon-small.png when it is there",
+       context do
+    {module, dir} = application(context)
+    assert Icon.small_file(nil, module) == :none
+
+    small = write!(dir, "priv/branding/icon-small.png")
+    assert {:ok, found} = Icon.small_file(nil, module)
+    assert Path.expand(found) == Path.expand(small)
+
+    # Default master source still picks up the conventional small icon when present.
+    assert {:ok, found} =
+             Icon.small_file(Icon.new!(source: "priv/branding/icon.png"), module)
+
+    assert Path.expand(found) == Path.expand(small)
+  end
+
+  test "a custom source or directory set without small_source ignores the conventional small icon",
+       context do
+    {module, dir} = application(context)
+    write!(dir, "priv/branding/icon-small.png")
+    write!(dir, "priv/art/app.png")
+    write!(dir, "priv/branding/set/icon-256.png")
+
+    assert Icon.small_file(Icon.new!(source: "priv/art/app.png"), module) == :none
+    assert Icon.small_file(Icon.new!(source: "priv/branding/set"), module) == :none
+  end
+
+  test "an explicit small_source is resolved and validated", context do
+    {module, dir} = application(context)
+    small = write!(dir, "priv/art/app-small.png")
+
+    icon = Icon.new!(source: "priv/art/app.png", small_source: "priv/art/app-small.png")
+    assert {:ok, found} = Icon.small_file(icon, module)
+    assert Path.expand(found) == Path.expand(small)
+
+    missing_icon =
+      Icon.new!(source: "priv/art/app.png", small_source: "priv/art/missing-small.png")
+
+    assert {:error, {:icon_not_found, missing}} = Icon.small_file(missing_icon, module)
+    assert String.ends_with?(missing, "priv/art/missing-small.png")
+
+    File.mkdir_p!(Path.join(dir, "priv/art/small-dir"))
+    dir_icon = Icon.new!(source: "priv/art/app.png", small_source: "priv/art/small-dir")
+    assert {:error, {:icon_not_found, _path}} = Icon.small_file(dir_icon, module)
+
+    assert_raise ArgumentError, ~r/small_source must be a bounded relative path/, fn ->
+      Icon.new!(source: "priv/branding/icon.png", small_source: "../escape.png")
+    end
+
+    assert_raise ArgumentError, ~r/small_source must be a bounded relative path/, fn ->
+      Icon.new!(source: "priv/branding/icon.png", small_source: "")
+    end
   end
 end

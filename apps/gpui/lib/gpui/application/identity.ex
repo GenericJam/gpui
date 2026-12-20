@@ -4,8 +4,9 @@ defmodule GPUI.Application.Identity do
 
   The identifier should use reverse-DNS form. `icon` is the application's icon
   (`GPUI.Application.Icon`), which GPUI applies to the native windows at runtime. Leave
-  it `nil` to use the conventional `priv/branding/icon.png` when the application has
-  one (`mix gpui.icon` installs it). Packaged builds still need the platform's own
+  it `nil` to use the conventional `priv/branding/icon.png` (and optional
+  `priv/branding/icon-small.png` for sizes of 32 px and below) when the application has
+  one (`mix gpui.icon` installs them). Packaged builds still need the platform's own
   resources (macOS bundles, Windows executable resources, Linux desktop entries) from
   their release tooling; `mix gpui.icon --platforms` makes the icons they carry, the
   Linux ones named after `id`.

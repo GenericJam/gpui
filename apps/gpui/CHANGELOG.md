@@ -4,6 +4,16 @@
 
 ### Added
 
+- `GPUI.Application.Icon` gains optional `:small_source`, `default_small_source/0`
+  (`"priv/branding/icon-small.png"`), and `small_file/2` (resolving an explicit
+  `small_source` or the conventional `priv/branding/icon-small.png` when present with
+  default icon config). `mix gpui.icon` gains `--small-source PATH` (square PNG, at
+  least 32×32), reports the small icon in check mode when present, and passes it to
+  `GPUI.Native.Backend.package_app_icon/2` for sizes of 32 px and below.
+  `mix gpui.doctor`'s icon check reports the small icon when present (no warning when
+  absent). `GPUI.Native.Backend.set_app_icon/2` and `package_app_icon/2` accept an
+  optional small icon path (`nil` by default). (#76)
+
 - `GPUI.Stub`, `GPUI.Stub.ReentryError`, and optional `GPUI.Stub.Req` (compiled only when
   `:req` is loaded, backed by `Req.Test`): named dependency fakes with a compile-out call
   seam macro `GPUI.Stub.call/4`, event sinks `GPUI.Stub.sink/2`, an ETS-backed registry

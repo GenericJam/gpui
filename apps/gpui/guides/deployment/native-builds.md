@@ -192,13 +192,20 @@ export RUSTC_WRAPPER="$PWD/.githooks/rustc-wrapper"   # from the repository root
 
 ## Application icons
 
-While the app runs, GPUI puts its icon (`priv/branding/icon.png`) on the windows. What
+While the app runs, GPUI puts its icon (`priv/branding/icon.png`, and optional
+`priv/branding/icon-small.png` for sizes of 32 px and below) on the windows. What
 the operating system shows before that (the executable in Explorer, the app bundle in
 Finder, the launcher entry on Linux) comes from files the package carries.
-`mix gpui.icon --platforms` makes them from the same master into
-`priv/branding/generated/` (see
+`mix gpui.icon --platforms` makes them from the same master (and small icon when
+present) into `priv/branding/generated/` (see
 [Identity and icon](../getting-started/first-application.md#identity-and-icon)). They are
 in `priv`, so a release has them too, under `lib/<app>-<vsn>/priv/branding/generated/`.
+
+With the small artwork present, Windows selects it by the icon's physical pixel size
+(including DPI scaling). X11 publishes separate 16/32 px images alongside the 128 px
+master; the window manager chooses a representation. The macOS Dock receives a
+multi-resolution `.icns` image so AppKit can choose the small representation too.
+Wayland continues to use the packaged hicolor theme icons.
 
 - **Windows:** give the executable that starts the app the icon with
   [rcedit](https://github.com/electron/rcedit), before signing it:

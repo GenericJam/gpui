@@ -21,8 +21,12 @@ fn set_app_identity<'a>(
 }
 #[rustler::nif(schedule = "DirtyIo")]
 #[allow(unused_variables)]
-fn set_app_icon<'a>(env: Env<'a>, paths: Vec<String>) -> NifResult<Term<'a>> {
-    set_app_icon_impl(env, paths)
+fn set_app_icon<'a>(
+    env: Env<'a>,
+    paths: Vec<String>,
+    small_path: Option<String>,
+) -> NifResult<Term<'a>> {
+    set_app_icon_impl(env, paths, small_path)
 }
 #[rustler::nif(schedule = "DirtyIo")]
 #[allow(unused_variables)]
@@ -31,8 +35,12 @@ fn check_app_icon<'a>(env: Env<'a>, path: String) -> NifResult<Term<'a>> {
 }
 #[rustler::nif(schedule = "DirtyCpu")]
 #[allow(unused_variables)]
-fn package_app_icon<'a>(env: Env<'a>, path: String) -> NifResult<Term<'a>> {
-    package_app_icon_impl(env, path)
+fn package_app_icon<'a>(
+    env: Env<'a>,
+    path: String,
+    small_path: Option<String>,
+) -> NifResult<Term<'a>> {
+    package_app_icon_impl(env, path, small_path)
 }
 #[rustler::nif(schedule = "DirtyIo")]
 #[allow(unused_variables)]

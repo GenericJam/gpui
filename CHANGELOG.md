@@ -4,6 +4,16 @@
 
 ### Added
 
+- Optional small application icon `priv/branding/icon-small.png` (#76): every icon size
+  of 32 px and below uses the small icon (scaled from it if its pixel size differs),
+  and sizes above 32 px use the master `priv/branding/icon.png`, both at runtime
+  (window/taskbar icons) and in `mix gpui.icon --platforms` (Windows `.ico` 16/24/32,
+  Linux hicolor 16/32, macOS `.icns` `icp4`/`icp5`/`ic11` at 16 and 32 px; `icp6`/`ic12`
+  at 64 px and larger come from the master). Adds `GPUI.Application.Icon.small_source` /
+  `small_file/2`, `mix gpui.icon --small-source PATH` (square PNG, at least 32×32),
+  check-mode and `mix gpui.doctor` reporting when present, and keeps output identical
+  when absent.
+
 - Stubbing outside dependencies for agent tests and flows (#60): `GPUI.Stub` provides
   named fakes (`use GPUI.Stub, name:, doc:`), a call seam macro `GPUI.Stub.call/4` that
   compiles directly to `real_fun.()` when `config :gpui, stubs: false` (default in

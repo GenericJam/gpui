@@ -42,7 +42,7 @@ defmodule GPUI.Native.Generated do
         :erlang.nif_error(:nif_not_loaded)
       end
 
-      def set_app_icon(_paths) do
+      def set_app_icon(_paths, _small_path) do
         :erlang.nif_error(:nif_not_loaded)
       end
 
@@ -50,7 +50,7 @@ defmodule GPUI.Native.Generated do
         :erlang.nif_error(:nif_not_loaded)
       end
 
-      def package_app_icon(_path) do
+      def package_app_icon(_path, _small_path) do
         :erlang.nif_error(:nif_not_loaded)
       end
 
