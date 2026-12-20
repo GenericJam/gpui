@@ -8,22 +8,28 @@ defmodule GPUI.Inspector.Coverage do
   runtime renders and every event its views handle (the runtime's updates, as a
   subscriber). Its report (`report/3`, `stop/3`), per window root view module:
 
-    * `events` — each `phx-*` event the view's rendered templates bound (`bindings`:
-      the attributes without `phx-`, `command` for a window command), how many elements
-      bound it and how many times it was `handled` (by type, with `errors`, the times
-      its handler raised);
-    * `never_handled` — bound events never handled: the handlers the run never reached;
+    * `events` — each `phx-*` event the view binds (`bindings`: the attributes without
+      `phx-`, `command` for a window command), where its templates bind it by name
+      (`locations`, each a `file` and `line`; see `GPUI.Template.bindings/1`), whether a
+      rendered tree bound it (`rendered`), how many elements bound it and how many times
+      it was `handled` (by type, with `errors`, the times its handler raised);
+    * `never_handled` — bound events never handled: the handlers the run never reached,
+      each its `event`, `bindings`, `rendered`, the `file` and `line` it is first bound
+      at and all its `locations` (none for a name built at runtime);
     * `elements` / `never_acted` — the elements carrying a handler (tag, `id`, label or
       text, `events` and a `target` to act on when it has an id), and those none of whose
       events was handled;
-    * `handled_unbound` — events handled that no rendered template bound (sent by code,
-      or bound by a tree that changed between renders);
+    * `handled_unbound` — events handled that no template bound (sent by code, or bound
+      by a tree that changed between renders);
 
   and `never_rendered`: the application's view modules (`use GPUI.View`) that were never
   a window's root. `summary` counts them and `summary_line` says it in one line. A view
   keeps at most 1000 distinct elements and as many bound event names (an element
   without an `id` whose text changes is a new one each time); `capped: true` says it
   left some out.
+
+  A view binds the events of the trees its windows rendered and those its templates
+  name: an event bound only in a branch that never rendered is never handled too.
 
   Events are matched by name within a view: elements that bind the same event name count
   as acted on together. Bindings a layout fires by itself (`phx-bounds-change`,
@@ -453,7 +459,16 @@ defmodule GPUI.Inspector.Coverage do
   def build(acc, opts) do
     views =
       for {module, view} <- Enum.sort(acc.views) do
-        names = Enum.uniq(Map.keys(view.bound) ++ Map.keys(view.handled))
+        static = template_bindings(module)
+
+        bound =
+          Enum.reduce(static, view.bound, fn %{attr: name, event: event}, bound ->
+            attr = String.replace_prefix(name, "phx-", "")
+            Map.update(bound, event, MapSet.new([attr]), &MapSet.put(&1, attr))
+          end)
+
+        locations = Enum.group_by(static, & &1.event, &%{"file" => &1.file, "line" => &1.line})
+        names = Enum.uniq(Map.keys(bound) ++ Map.keys(view.handled))
 
         %{
           "module" => module,
@@ -465,7 +480,9 @@ defmodule GPUI.Inspector.Coverage do
 
               %{
                 "event" => name,
-                "bindings" => view.bound |> Map.get(name, []) |> Enum.sort(),
+                "bindings" => bound |> Map.get(name, []) |> Enum.sort(),
+                "locations" => locations |> Map.get(name, []) |> Enum.uniq(),
+                "rendered" => Map.has_key?(view.bound, name),
                 "handled" => handled.count,
                 "types" => Enum.sort(handled.types),
                 "errors" => handled.errors
@@ -486,6 +503,13 @@ defmodule GPUI.Inspector.Coverage do
       "known_views" => Enum.map(opts[:views] || [], &module_name/1),
       "cover" => opts[:cover] && %{"modules" => opts[:cover]}
     })
+  end
+
+  # The literal bindings of a view module's templates, when it is loaded here.
+  defp template_bindings(module) do
+    GPUI.Template.bindings(String.to_existing_atom("Elixir." <> module))
+  rescue
+    ArgumentError -> []
   end
 
   @doc """
@@ -528,6 +552,12 @@ defmodule GPUI.Inspector.Coverage do
         %{
           "event" => name,
           "bindings" => events |> Enum.flat_map(& &1["bindings"]) |> Enum.uniq() |> Enum.sort(),
+          "locations" =>
+            events
+            |> Enum.flat_map(&(&1["locations"] || []))
+            |> Enum.uniq()
+            |> Enum.sort_by(&{&1["file"], &1["line"]}),
+          "rendered" => Enum.any?(events, &rendered?/1),
           "handled" => Enum.sum_by(events, & &1["handled"]),
           "types" => events |> Enum.flat_map(& &1["types"]) |> Enum.uniq() |> Enum.sort(),
           "errors" => Enum.sum_by(events, & &1["errors"])
@@ -546,6 +576,11 @@ defmodule GPUI.Inspector.Coverage do
         |> Enum.uniq_by(&element_key/1)
     }
   end
+
+  # A report from before binding locations (#86) has no `locations` or `rendered`: every
+  # binding it lists came from a rendered tree.
+  defp rendered?(%{"rendered" => rendered}), do: rendered == true
+  defp rendered?(event), do: event["bindings"] != []
 
   defp merge_cover(covers) do
     covers
@@ -626,9 +661,8 @@ defmodule GPUI.Inspector.Coverage do
       "elements" => elements,
       "never_handled" =>
         for(
-          %{"bindings" => [_ | _], "observer" => false, "handled" => 0, "event" => name} <-
-            events,
-          do: name
+          %{"bindings" => [_ | _], "observer" => false, "handled" => 0} = event <- events,
+          do: never_handled(event)
         ),
       "handled_unbound" =>
         for(
@@ -638,6 +672,14 @@ defmodule GPUI.Inspector.Coverage do
         ),
       "never_acted" => Enum.reject(elements, & &1["acted"])
     })
+  end
+
+  defp never_handled(event) do
+    first = List.first(event["locations"], %{})
+
+    event
+    |> Map.take(~w(event bindings rendered locations))
+    |> Map.merge(%{"file" => first["file"], "line" => first["line"]})
   end
 
   defp summary(report, known) do
@@ -676,8 +718,12 @@ defmodule GPUI.Inspector.Coverage do
     several? = match?([_, _ | _], report["views"])
 
     never_handled =
-      for view <- report["views"], name <- view["never_handled"] do
-        if several?, do: "#{name} (#{short(view["module"])})", else: name
+      for view <- report["views"], %{"event" => name} = entry <- view["never_handled"] do
+        cond do
+          entry["file"] -> "#{name} (#{entry["file"]}:#{entry["line"]})"
+          several? -> "#{name} (#{short(view["module"])})"
+          true -> name
+        end
       end
 
     counts =

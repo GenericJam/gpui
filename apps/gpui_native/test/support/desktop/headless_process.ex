@@ -17,7 +17,9 @@ defmodule GPUI.TestSupport.Desktop.HeadlessProcess do
   Starts the app titled `title`, its endpoint file in `tmp`; returns its endpoint. Options:
   `:open`, the path its Help, Open and Show buttons hand to the system (default `tmp`),
   `:env`, more environment variables (`{name, value}` strings; a `nil` value unsets it),
-  and `:app`, another app script under `test/support/desktop/` reading the same variables.
+  `:app`, another app script under `test/support/desktop/` reading the same variables,
+  `:script`, any app script (a path from the umbrella root, such as an example), and
+  `headless: false` for windows on the screen.
   """
   @spec start!(String.t(), Path.t(), keyword()) :: map()
   def start!(title, tmp, opts \\ []) do
@@ -38,7 +40,7 @@ defmodule GPUI.TestSupport.Desktop.HeadlessProcess do
         env:
           [
             {~c"MIX_ENV", to_charlist(Mix.env())},
-            {~c"GPUI_HEADLESS", ~c"1"},
+            {~c"GPUI_HEADLESS", if(Keyword.get(opts, :headless, true), do: ~c"1", else: false)},
             {~c"GPUI_INSPECT", ~c"1"},
             {~c"GPUI_INSPECT_FILE", to_charlist(endpoint)},
             {~c"GPUI_HEADLESS_E2E_TITLE", to_charlist(title)},
@@ -59,9 +61,10 @@ defmodule GPUI.TestSupport.Desktop.HeadlessProcess do
   end
 
   defp app_script(opts) do
-    case Keyword.fetch(opts, :app) do
-      {:ok, name} -> Path.join(@project_root, "test/support/desktop/#{name}")
-      :error -> @app
+    case {Keyword.fetch(opts, :script), Keyword.fetch(opts, :app)} do
+      {{:ok, script}, _app} -> Path.expand(script, @umbrella_root)
+      {:error, {:ok, name}} -> Path.join(@project_root, "test/support/desktop/#{name}")
+      {:error, :error} -> @app
     end
   end
 

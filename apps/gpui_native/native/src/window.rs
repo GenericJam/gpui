@@ -1376,6 +1376,25 @@ pub(crate) enum WindowCommand {
         window_id: u64,
         reply: std::sync::mpsc::SyncSender<Result<crate::inspect::WindowInfo, String>>,
     },
+    /// A window's native handle and whether its last frame was drawn with accessibility on
+    /// (`crate::os_accessibility`); with `redraw`, it is asked to draw again first.
+    #[cfg(not(target_os = "macos"))]
+    OsAccessibilityTarget {
+        runtime_id: u64,
+        window_id: u64,
+        redraw: bool,
+        reply: std::sync::mpsc::SyncSender<Result<crate::os_accessibility::Target, String>>,
+    },
+    /// Reads a window's NSAccessibility tree, or turns accessibility on and asks for a
+    /// frame first (`src/os_accessibility_macos.rs`): `ready_after` is the frame generation
+    /// the tree is the window's from once it was turned on.
+    #[cfg(target_os = "macos")]
+    OsAccessibilityStep {
+        runtime_id: u64,
+        window_id: u64,
+        ready_after: Option<u64>,
+        reply: std::sync::mpsc::SyncSender<Result<crate::os_accessibility::Step, String>>,
+    },
     /// Renders a window's last frame offscreen and reads its pixels (`GPUI.Inspector`).
     Capture {
         runtime_id: u64,
@@ -1845,6 +1864,58 @@ fn handle_window_command(
                             )
                         })
                         .map_err(|error| error.to_string())
+                });
+            let _ = reply.send(result);
+        }
+        #[cfg(not(target_os = "macos"))]
+        WindowCommand::OsAccessibilityTarget {
+            runtime_id,
+            window_id,
+            redraw,
+            reply,
+        } => {
+            let result = windows
+                .get(&(runtime_id, window_id))
+                .ok_or_else(|| "unknown_window".to_string())
+                .and_then(|window| {
+                    let handle: gpui::AnyWindowHandle = window.handle.into();
+                    let target = handle
+                        .update(cx, |_root, native_window, _cx| {
+                            if redraw {
+                                native_window.refresh();
+                            }
+                            crate::os_accessibility::target(native_window)
+                        })
+                        .map_err(|error| error.to_string());
+                    if redraw {
+                        let until = std::time::Instant::now() + std::time::Duration::from_secs(1);
+                        crate::covered::drive(handle, &window.state, until, cx);
+                    }
+                    target
+                });
+            let _ = reply.send(result);
+        }
+        #[cfg(target_os = "macos")]
+        WindowCommand::OsAccessibilityStep {
+            runtime_id,
+            window_id,
+            ready_after,
+            reply,
+        } => {
+            let result = windows
+                .get(&(runtime_id, window_id))
+                .ok_or_else(|| "unknown_window".to_string())
+                .and_then(|window| {
+                    let generation = window
+                        .state
+                        .completed_frame_generation
+                        .load(std::sync::atomic::Ordering::Acquire);
+                    let handle: gpui::AnyWindowHandle = window.handle.into();
+                    handle
+                        .update(cx, |_root, native_window, _cx| {
+                            crate::os_accessibility::step(native_window, generation, ready_after)
+                        })
+                        .map_err(|error| error.to_string())?
                 });
             let _ = reply.send(result);
         }

@@ -54,6 +54,14 @@ use inspect::{
 mod native_build;
 use native_build::native_build_impl;
 mod native_test;
+#[cfg(all(feature = "real-gpui", not(target_os = "macos")))]
+mod os_accessibility;
+// macOS reads NSAccessibility on the main thread, so its reader is a module of its own.
+#[cfg(all(feature = "real-gpui", target_os = "macos"))]
+#[path = "os_accessibility_macos.rs"]
+mod os_accessibility;
+#[cfg(feature = "real-gpui")]
+use os_accessibility::os_accessibility_impl;
 #[cfg(feature = "real-gpui")]
 mod perf;
 #[cfg(feature = "real-gpui")]

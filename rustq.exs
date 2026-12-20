@@ -296,6 +296,7 @@ generate "native-stubs", "apps/gpui/lib/gpui/native/generated.ex" do
           frame_times: MetaAST.function!(GPUI.Codegen.Native.Window, :frame_times),
           test_crash: MetaAST.function!(GPUI.Codegen.Native.Window, :test_crash),
           observe_input: MetaAST.function!(GPUI.Codegen.Native.Window, :observe_input),
+          os_accessibility: MetaAST.function!(GPUI.Codegen.Native.Window, :os_accessibility),
           put_resource: MetaAST.function!(GPUI.Codegen.Native.ResourceBoundary, :put_resource),
           drop_resource: MetaAST.function!(GPUI.Codegen.Native.ResourceBoundary, :drop_resource),
           stream_open: MetaAST.function!(GPUI.Codegen.Native.ResourceBoundary, :stream_open),

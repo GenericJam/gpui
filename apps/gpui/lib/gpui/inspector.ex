@@ -81,7 +81,7 @@ defmodule GPUI.Inspector do
       GPUI.Inspector.expect(runtime, "status", text: "Saved")
   """
 
-  alias GPUI.Inspector.{A11y, Announcements, Drawn, Locator, Model, Perf, PNG, Recorder}
+  alias GPUI.Inspector.{A11y, Announcements, Drawn, Locator, Model, OSA11y, Perf, PNG, Recorder}
   alias GPUI.Inspector.Screenshot
   alias GPUI.Runtime
 
@@ -642,6 +642,50 @@ defmodule GPUI.Inspector do
       {:error, reason} ->
         {:error, inspect(reason)}
     end
+  end
+
+  @doc """
+  The window as the operating system's accessibility API gives it to screen readers,
+  compared with `aria_snapshot/2` (`GPUI.Inspector.OSA11y`). UI Automation on Windows,
+  NSAccessibility on macOS; other platforms raise until their reader lands.
+
+  `aria_snapshot/2` reads roles, names and states from the layout. This reads what
+  Narrator or NVDA get, from GPUI's AccessKit tree through the platform, and lists where
+  the two disagree: nodes one side doesn't have, roles, names, descriptions, values,
+  states and live settings that differ, nodes read at another place, and keyboard focus
+  on another node (compared only while the window is the foreground one; a headless
+  window never is). It reads names and roles as the platform exposes them, not as a
+  screen reader phrases them.
+
+  Reading turns the app's accessibility on, as a screen reader does: a window that last
+  drew with it off is drawn again first, and it stays on.
+
+  Returns `%{platform:, api:, window:, snapshot:, differences: [...], counts: %{kind =>
+  n}, compared: %{inspector:, os:, paired:}, focus: %{compared:, reason:}}`, `snapshot`
+  the platform's tree in `aria_snapshot/2`'s outline; `format: :tree` gives its `nodes`
+  instead, each with the platform's own role (`native`) and its `rect`.
+  """
+  @spec os_a11y(GenServer.server(), keyword()) :: map()
+  def os_a11y(runtime, opts \\ []) do
+    window_id = window_id(runtime, opts)
+
+    os =
+      case Runtime.os_accessibility(runtime, window_id) do
+        {:ok, read} ->
+          OSA11y.read(read)
+
+        {:error, {:unsupported, reason}} ->
+          raise ArgumentError, "os_a11y: #{reason}"
+
+        {:error, :unsupported} ->
+          raise ArgumentError, "os_a11y: this display has no operating system window to read"
+
+        {:error, reason} ->
+          raise ArgumentError, "os_a11y: #{inspect(reason)}"
+      end
+
+    %{nodes: nodes} = aria_snapshot(runtime, window: window_id, format: :tree)
+    OSA11y.report(os, nodes, opts)
   end
 
   @doc """

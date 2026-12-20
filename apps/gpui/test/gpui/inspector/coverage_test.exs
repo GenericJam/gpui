@@ -19,6 +19,31 @@ defmodule GPUI.Inspector.CoverageTest do
     do: Map.merge(%{type: type, window_id: window_id, event: event}, extra)
 
   defp view(report, module), do: Enum.find(report["views"], &(&1["module"] == module))
+  defp never_handled(view), do: Enum.map(view["never_handled"], & &1["event"])
+
+  # A report as written before binding locations (#86), read back from JSON: events
+  # without `locations` or `rendered` (and none bound only by a template that didn't
+  # render), `never_handled` as event names.
+  defp old_report(report) do
+    views =
+      for view <- report["views"] do
+        events =
+          for event <- view["events"],
+              event["rendered"] or event["bindings"] == [],
+              do: Map.drop(event, ~w(locations rendered))
+
+        names = MapSet.new(events, & &1["event"])
+
+        %{
+          view
+          | "events" => events,
+            "never_handled" =>
+              for(%{"event" => name} <- view["never_handled"], name in names, do: name)
+        }
+      end
+
+    %{report | "views" => views} |> JSON.encode!() |> JSON.decode!()
+  end
 
   defp editor(rows \\ []) do
     window(1, "Demo.Editor", [
@@ -44,7 +69,7 @@ defmodule GPUI.Inspector.CoverageTest do
       editor = view(report, "Demo.Editor")
 
       assert editor["windows"] == [%{"id" => 1, "title" => "Window 1"}]
-      assert editor["never_handled"] == ["delete"]
+      assert never_handled(editor) == ["delete"]
       assert editor["handled_unbound"] == []
 
       assert %{"bindings" => ["click", "submit"], "elements" => 2, "handled" => 2} =
@@ -103,7 +128,7 @@ defmodule GPUI.Inspector.CoverageTest do
                Enum.find(view(report, "Demo.Editor")["events"], &(&1["event"] == "delete"))
 
       assert view(report, "Demo.Editor")["handled_unbound"] == ["refresh"]
-      assert view(report, "Demo.Settings")["never_handled"] == []
+      assert never_handled(view(report, "Demo.Settings")) == []
       assert report["never_rendered"] == ["Demo.Help"]
       assert report["summary"]["views"] == %{"rendered" => 2, "known" => 3, "never_rendered" => 1}
       assert report["summary_line"] =~ "never rendered: Help"
@@ -121,7 +146,7 @@ defmodule GPUI.Inspector.CoverageTest do
 
       editor = view(report, "Demo.Editor")
       assert %{"bindings" => ["command"]} = Enum.find(editor["events"], &(&1["event"] == "find"))
-      assert "find" in editor["never_handled"]
+      assert "find" in never_handled(editor)
 
       assert ["#row-1", "#row-3"] =
                for(e <- editor["never_acted"], e["id"] =~ "row", do: e["target"])
@@ -162,7 +187,7 @@ defmodule GPUI.Inspector.CoverageTest do
 
       editor = view(merged, "Demo.Editor")
       assert merged["instances"] == 2
-      assert editor["never_handled"] == ["title"]
+      assert never_handled(editor) == ["title"]
       assert Enum.find(editor["events"], &(&1["event"] == "save"))["handled"] == 1
 
       assert merged["summary"]["elements"] == %{
@@ -179,6 +204,45 @@ defmodule GPUI.Inspector.CoverageTest do
              } = merged["cover"]
 
       assert merged["summary_line"] =~ "lines 9/10 (90.0%) ran (:cover)"
+    end
+
+    test "takes reports from before binding locations: their events were rendered" do
+      one = Coverage.new("a", [editor()]) |> Coverage.observe([handled(1, :click, "save")], [])
+      two = Coverage.new("b", [editor()]) |> Coverage.observe([handled(1, :click, "delete")], [])
+
+      merged =
+        Coverage.merge([old_report(Coverage.build(one, [])), old_report(Coverage.build(two, []))])
+
+      editor = view(merged, "Demo.Editor")
+
+      assert [%{"event" => "title", "rendered" => true, "file" => nil, "locations" => []}] =
+               editor["never_handled"]
+
+      assert %{"rendered" => true, "locations" => [], "handled" => 1} =
+               Enum.find(editor["events"], &(&1["event"] == "delete"))
+
+      assert merged["summary"]["events"] == %{"bound" => 3, "handled" => 2, "never_handled" => 1}
+    end
+
+    test "an old report merged with a new one keeps the new one's locations" do
+      module = inspect(__MODULE__.PrizeView)
+      prize = window(1, module, [node(:div, %{id: "count", "phx-click": "increment"})])
+      new = Coverage.new("a", [prize]) |> Coverage.build([])
+
+      old =
+        Coverage.new("b", [prize])
+        |> Coverage.observe([handled(1, :click, "increment")], [])
+        |> Coverage.build([])
+        |> old_report()
+
+      prize_view = view(Coverage.merge([old, new]), module)
+      here = Path.relative_to_cwd(__ENV__.file)
+
+      assert %{"rendered" => true, "handled" => 1, "locations" => [%{"file" => ^here}]} =
+               Enum.find(prize_view["events"], &(&1["event"] == "increment"))
+
+      assert [%{"event" => "claim_prize", "rendered" => false, "file" => ^here}] =
+               Enum.filter(prize_view["never_handled"], &(&1["event"] == "claim_prize"))
     end
   end
 
@@ -256,7 +320,7 @@ defmodule GPUI.Inspector.CoverageTest do
 
       # Handled before the start: not counted.
       report = Coverage.report(runtime)
-      assert view(report, inspect(MainView))["never_handled"] == ~w(increment open_settings reset)
+      assert never_handled(view(report, inspect(MainView))) == ~w(increment open_settings reset)
 
       GPUI.Test.click(runtime, "increment")
       GPUI.Test.click(runtime, "open_settings")
@@ -264,11 +328,11 @@ defmodule GPUI.Inspector.CoverageTest do
       report = Coverage.report(runtime)
       main = view(report, inspect(MainView))
 
-      assert main["never_handled"] == ["reset"]
+      assert never_handled(main) == ["reset"]
       # The counter's text changed with each click: still one element.
       assert [_, _, _] = main["elements"]
       assert [%{"target" => "#reset", "text" => "Reset"}] = main["never_acted"]
-      assert view(report, inspect(SettingsView))["never_handled"] == ["close"]
+      assert never_handled(view(report, inspect(SettingsView))) == ["close"]
       assert report["never_rendered"] == [inspect(HelpView)]
 
       path =
@@ -292,7 +356,9 @@ defmodule GPUI.Inspector.CoverageTest do
 
       assert %{"summary_line" => line} = run.(%{"since" => "smoke"})
       assert line =~ "1/3 bound events handled"
-      assert line =~ "never handled: increment, open_settings"
+
+      assert line =~
+               ~r"never handled: increment \(test/gpui/inspector/coverage_test.exs:\d+\), open_settings \("
 
       assert_raise ArgumentError, ~r/no coverage collection "default"/, fn -> run.(%{}) end
       assert %{"name" => "smoke"} = run.(%{"stop" => "smoke"})
@@ -309,15 +375,15 @@ defmodule GPUI.Inspector.CoverageTest do
       Coverage.start(runtime, name: "after", views: @views)
       GPUI.Test.click(runtime, "reset")
 
-      assert view(Coverage.report(runtime, "all"), inspect(MainView))["never_handled"] ==
+      assert never_handled(view(Coverage.report(runtime, "all"), inspect(MainView))) ==
                ["open_settings"]
 
-      assert view(Coverage.report(runtime, "after"), inspect(MainView))["never_handled"] ==
+      assert never_handled(view(Coverage.report(runtime, "after"), inspect(MainView))) ==
                ["increment", "open_settings"]
 
       Coverage.start(runtime, name: "all", views: @views)
 
-      assert view(Coverage.report(runtime, "all"), inspect(MainView))["never_handled"] ==
+      assert never_handled(view(Coverage.report(runtime, "all"), inspect(MainView))) ==
                ~w(increment open_settings reset)
     end
 
@@ -334,7 +400,7 @@ defmodule GPUI.Inspector.CoverageTest do
 
       report = Coverage.stop(runtime, "owned")
       assert report["ended"] == "the runtime stopped"
-      assert view(report, inspect(MainView))["never_handled"] == ["increment", "open_settings"]
+      assert never_handled(view(report, inspect(MainView))) == ["increment", "open_settings"]
 
       assert_raise ArgumentError, ~r/no coverage collection "unowned"/, fn ->
         Coverage.report(runtime, "unowned")
@@ -518,6 +584,71 @@ defmodule GPUI.Inspector.CoverageTest do
         assert "pong/1" in never
         refute "ping/1" in never
       end
+    end
+  end
+
+  defmodule PrizeView do
+    use GPUI.View
+
+    @impl GPUI.View
+    def render(assigns) do
+      ~GPUI"""
+      <div>
+        <div id="count" phx-click="increment"><text>{assigns.count}</text></div>
+        <div id="help" phx-click={"open-" <> "help"}><text>Help</text></div>
+        <div :if={assigns.count > 99} id="prize" phx-click="claim_prize"><text>Prize</text></div>
+      </div>
+      """
+    end
+
+    @impl GPUI.View
+    def handle_event("increment", _event, assigns),
+      do: {:noreply, %{assigns | count: assigns.count + 1}}
+  end
+
+  defmodule PrizeApp do
+    use GPUI.Application
+
+    @impl GPUI.Application
+    def mount(_args) do
+      {:ok,
+       [
+         window "Prize" do
+           root(PrizeView, count: 0)
+         end
+       ]}
+    end
+  end
+
+  describe "where events are bound" do
+    test "an event bound in a branch that never rendered is never handled, with where" do
+      runtime = start_runtime!(PrizeApp)
+      Coverage.start(runtime, views: [PrizeView])
+      GPUI.Test.click(runtime, "increment")
+      report = Coverage.report(runtime)
+      prize_view = view(report, inspect(PrizeView))
+
+      assert [%{"event" => "claim_prize", "bindings" => ["click"], "rendered" => false} = prize] =
+               Enum.filter(prize_view["never_handled"], &(&1["event"] == "claim_prize"))
+
+      here = Path.relative_to_cwd(__ENV__.file)
+      assert %{"file" => ^here, "line" => line, "locations" => [%{"file" => ^here}]} = prize
+
+      assert __ENV__.file |> File.read!() |> String.split("\n") |> Enum.at(line - 1) =~
+               "claim_prize"
+
+      assert %{"rendered" => true, "handled" => 1, "locations" => [%{"file" => ^here}]} =
+               Enum.find(prize_view["events"], &(&1["event"] == "increment"))
+
+      # Built at runtime: known once rendered, with no location.
+      assert %{"rendered" => true, "locations" => []} =
+               Enum.find(prize_view["events"], &(&1["event"] == "open-help"))
+
+      assert %{"event" => "open-help", "file" => nil, "line" => nil} =
+               Enum.find(prize_view["never_handled"], &(&1["event"] == "open-help"))
+
+      assert report["summary_line"] =~
+               ~r"never handled: claim_prize \(test/gpui/inspector/coverage_test\.exs:\d+\), open-help"
     end
   end
 end

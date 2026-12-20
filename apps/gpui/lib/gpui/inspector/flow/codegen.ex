@@ -21,7 +21,9 @@ defmodule GPUI.Inspector.Flow.Codegen do
       their `GPUI.Inspector` calls; `eval` code is written into the test as it is (it
       runs with `runtime` bound, as the endpoint runs it);
     * steps that only look at the app (`aria_snapshot`, `find`, ...) are kept as
-      comments.
+      comments. A step that changes or checks the app (`GPUI.Inspector.Flow.replayable?/2`)
+      but that this module has no call for fails the conversion naming it, rather than
+      becoming a comment the test silently skips.
   """
 
   alias GPUI.Inspector.{Flow, Locator}
@@ -29,7 +31,7 @@ defmodule GPUI.Inspector.Flow.Codegen do
   @option_keys ~w(button click_count modifiers exact force timeout window)
   @expect_option_keys @option_keys -- ["exact"]
   @target_only ~w(dblclick hover clear check uncheck focus scroll_to move down up)
-  @no_target ~w(blur activate close settle)
+  @no_target ~w(blur activate close settle minimize restore maximize unmaximize)
 
   # Assertion kinds first, in `GPUI.Inspector.expect/4`'s order, then their options.
   @assertion_order ~w(text value visible hidden enabled disabled checked focused interaction
@@ -39,12 +41,13 @@ defmodule GPUI.Inspector.Flow.Codegen do
   # conversion (as it fails the step) instead of making an atom from the flow's input.
   @functions Map.new(
                ~w(dblclick hover clear check uncheck focus scroll_to move down up blur activate
-                  close settle ui_scale text_scale)a,
+                  close settle ui_scale text_scale minimize restore maximize unmaximize)a,
                &{Atom.to_string(&1), &1}
              )
   @options Map.new(
              ~w(button click_count modifiers exact force timeout window option steps cancel
-                hold repeat held release since clear mark slow_ms gc commit dead_keys selection)a,
+                hold repeat held release since clear mark slow_ms gc commit dead_keys selection
+                distance duration touch by display)a,
              &{Atom.to_string(&1), &1}
            )
   @assertions Map.new(
@@ -64,6 +67,7 @@ defmodule GPUI.Inspector.Flow.Codegen do
   }
   @modes %{"light" => :light, "dark" => :dark, "system" => :system}
   @carets %{"hide" => :hide, "initial" => :initial}
+  @directions %{"left" => :left, "right" => :right, "up" => :up, "down" => :down}
   @clock_actions %{"pause" => :pause, "resume" => :resume, "finish" => :finish}
 
   @typedoc """
@@ -82,8 +86,9 @@ defmodule GPUI.Inspector.Flow.Codegen do
   The formatted source of an ExUnit test module replaying `flow` (from `Flow.load/1` or
   `Flow.parse/2`); see the module documentation. Raises `ArgumentError` naming the step
   for an `eval` step whose code isn't Elixir, a step missing a required argument or with
-  an assertion, `perf`/`a11y` limit or clock caret the inspector doesn't know, and for
-  `:args` that aren't Elixir.
+  an assertion, `perf`/`a11y` limit, clock caret, appearance mode or swipe direction the
+  inspector doesn't know, a step that changes or checks the app with no `GPUI.Inspector`
+  call here, and for `:args` that aren't Elixir.
   """
   @spec to_exunit(Flow.t(), [option()]) :: String.t()
   def to_exunit(%{name: name, steps: steps}, opts) do
@@ -268,8 +273,56 @@ defmodule GPUI.Inspector.Flow.Codegen do
         given(args, ~w(steps cancel)) ++ opts(args)
       )
 
+  defp call("swipe", args),
+    do:
+      inspector(
+        :swipe,
+        [
+          target(fetch(args, "target")),
+          known(@directions, fetch(args, "direction"), "swipe direction")
+        ],
+        given(args, ~w(distance steps)) ++ opts(args)
+      )
+
+  defp call("long_press", args),
+    do:
+      inspector(
+        :long_press,
+        [target(fetch(args, "target"))],
+        given(args, ~w(duration touch)) ++ opts(args)
+      )
+
+  defp call("touch", args) do
+    by =
+      case args["by"] do
+        nil -> []
+        [dx, dy] when is_number(dx) and is_number(dy) -> [by: {dx, dy}]
+        other -> raise ArgumentError, "by must be [dx, dy] points, got: #{inspect(other)}"
+      end
+
+    inspector(
+      :touch,
+      [target(fetch(args, "target"))],
+      by ++ given(args, ~w(steps hold)) ++ opts(args)
+    )
+  end
+
   defp call("resize", args),
     do: inspector(:resize, [{fetch(args, "width"), fetch(args, "height")}], opts(args))
+
+  defp call("fullscreen", args),
+    do: inspector(:fullscreen, [args["exit"] != true], opts(args))
+
+  defp call("move_window", args) do
+    to =
+      case {args["x"], args["y"]} do
+        {nil, nil} -> nil
+        {x, y} when is_number(x) and is_number(y) -> {x, y}
+        other -> raise ArgumentError, "move_window needs both x and y, got: #{inspect(other)}"
+      end
+
+    inspector(:move_window, [to], given(args, ~w(display)) ++ opts(args))
+  end
 
   defp call("menu", args), do: inspector(:menu, [fetch(args, "path")], opts(args))
 
@@ -285,8 +338,8 @@ defmodule GPUI.Inspector.Flow.Codegen do
   defp call(cmd, %{"scale" => scale}) when cmd in ~w(ui_scale text_scale) and scale != nil,
     do: inspector(Map.fetch!(@functions, cmd), [scale(scale)], [])
 
-  defp call("appearance", %{"mode" => mode}) when is_map_key(@modes, mode),
-    do: inspector(:appearance, [Map.fetch!(@modes, mode)], [])
+  defp call("appearance", %{"mode" => mode}) when mode != nil,
+    do: inspector(:appearance, [known(@modes, mode, "appearance mode")], [])
 
   defp call("clipboard", args) do
     cond do
@@ -342,7 +395,13 @@ defmodule GPUI.Inspector.Flow.Codegen do
     inspector(:wait_for, [target(fetch(args, "query"))], gone ++ opts(args))
   end
 
-  defp call(cmd, _args), do: {:looking, cmd}
+  # A step a flow replays (it changes or checks the app) that has no call above would
+  # otherwise be skipped by the test without a word: fail instead, naming the command.
+  defp call(cmd, args) do
+    if Flow.replayable?(cmd, args),
+      do: raise(ArgumentError, "#{cmd} has no GPUI.Inspector call to replay it with"),
+      else: {:looking, cmd}
+  end
 
   defp clock_action(args) do
     case Enum.filter(~w(pause resume finish advance), &(args[&1] not in [nil, false])) do
