@@ -264,23 +264,21 @@ impl ElementRenderContext<'_, '_> {
         node.render(self)
     }
 
-    /// Renders `children`, which a control component (a button, a checkbox) draws inside
-    /// its accessibility node, named by `label` (gpui-component names it so even when the
-    /// label is empty): the text runs that label says get no nodes of their own (`said`).
+    /// Runs `render` with `said` set to `label` while a screen reader is connected,
+    /// restoring the outer `said` afterwards: for components that draw their children
+    /// inside a named accessibility node themselves (a button, a checkbox, an overlay
+    /// trigger).
     #[cfg(feature = "components")]
-    pub(crate) fn render_inside_control(
+    pub(crate) fn render_inside_control<R>(
         &mut self,
         label: &str,
-        children: Vec<ElementNode>,
-    ) -> Vec<gpui::AnyElement> {
+        render: impl FnOnce(&mut Self) -> R,
+    ) -> R {
         let outer = self
             .window
             .is_a11y_active()
             .then(|| self.said.replace(label.to_string()));
-        let rendered = children
-            .into_iter()
-            .map(|child| child.render(self))
-            .collect();
+        let rendered = render(self);
         if let Some(outer) = outer {
             self.said = outer;
         }
@@ -683,26 +681,45 @@ pub(crate) fn render_text_primitive(
     }
 }
 
-/// What a text run's accessibility node reads: its text with runs of whitespace as one
-/// space (as `content_text` and the inspector read it); `None` for a blank run and for
-/// one whose text `said`, the name of the node around it, already says. A run that needs
-/// no tidying shares its text rather than copying it.
+/// Whether `c` is whitespace Elixir's `String.split/1` splits on: Unicode `White_Space`
+/// without the non-breaking spaces (U+00A0, U+2007, U+202F).
+#[cfg(feature = "real-gpui")]
+fn is_breakable_whitespace(c: char) -> bool {
+    c.is_whitespace() && !matches!(c, '\u{00A0}' | '\u{2007}' | '\u{202F}')
+}
+
+/// Splits `text` on breakable whitespace and skips empty segments, matching Elixir's
+/// `String.split/1` (`String.Break.split/1`).
+#[cfg(feature = "real-gpui")]
+fn split_breakable_whitespace(text: &str) -> impl Iterator<Item = &str> {
+    text.split(is_breakable_whitespace)
+        .filter(|word| !word.is_empty())
+}
+
+/// What a text run's accessibility node reads: its text with runs of breakable whitespace
+/// as one space (matching `content_text` and Elixir's `String.split/1`, so non-breaking
+/// spaces stay intact); `None` for a blank run and for one whose text `said`, the name of
+/// the node around it, already says. A run that needs no tidying shares its text rather
+/// than copying it.
 #[cfg(feature = "real-gpui")]
 fn accessible_text(text: &gpui::SharedString, said: Option<&str>) -> Option<gpui::SharedString> {
     let (mut words, mut bytes) = (0, 0);
-    for word in text.split_whitespace() {
+    for word in split_breakable_whitespace(text) {
         words += 1;
         bytes += word.len();
     }
     if words == 0 {
         return None;
     }
-    let tidy =
-        bytes + words - 1 == text.len() && !text.contains(|c: char| c.is_whitespace() && c != ' ');
+    let tidy = bytes + words - 1 == text.len()
+        && !text.contains(|c: char| is_breakable_whitespace(c) && c != ' ');
     let value = if tidy {
         text.clone()
     } else {
-        text.split_whitespace().collect::<Vec<_>>().join(" ").into()
+        split_breakable_whitespace(text)
+            .collect::<Vec<_>>()
+            .join(" ")
+            .into()
     };
     (!said.is_some_and(|said| said.contains(value.as_ref()))).then_some(value)
 }
@@ -1311,6 +1328,58 @@ mod accessibility_tests {
     }
 
     #[test]
+    fn non_breaking_whitespace_is_preserved_like_elixir_string_split() {
+        // Non-breaking spaces stay intact inside text (both tidy and untidy runs) and
+        // match Elixir's String.split/1.
+        let nbsp =
+            SharedString::from("Total balance:\u{00A0}10\u{00A0}000\u{2007}!\u{202F}?".to_string());
+        let value = accessible_text(&nbsp, None).expect("NBSP text has a node");
+        assert_eq!(
+            value.as_ref(),
+            "Total balance:\u{00A0}10\u{00A0}000\u{2007}!\u{202F}?"
+        );
+        // Already tidy: the node shares the run's text, no copy (long enough to be on
+        // the heap).
+        assert!(std::ptr::eq(value.as_ptr(), nbsp.as_ptr()));
+
+        let untidy_nbsp = SharedString::from("  10\u{00A0}000\n  20\u{202F}000\t30\u{2007}000 ");
+        assert_eq!(
+            accessible_text(&untidy_nbsp, None).as_deref(),
+            Some("10\u{00A0}000 20\u{202F}000 30\u{2007}000")
+        );
+
+        // Runs made only of non-breaking spaces are kept, not dropped as blank.
+        for nb_only in [
+            "\u{00A0}",
+            "\u{2007}",
+            "\u{202F}",
+            "\u{00A0}\u{2007}\u{202F}",
+        ] {
+            assert_eq!(
+                accessible_text(&SharedString::from(nb_only), None).as_deref(),
+                Some(nb_only)
+            );
+        }
+        assert_eq!(
+            accessible_text(&SharedString::from(" \u{00A0} "), None).as_deref(),
+            Some("\u{00A0}")
+        );
+
+        // `content_text` preserves non-breaking spaces too, so derived names and `said`
+        // agree with `accessible_text`.
+        let children = vec![crate::ElementNode::Text(crate::TextNode {
+            style: crate::StyleAttrs::default(),
+            text: "  10\u{00A0}000\nitems ".to_string(),
+        })];
+        let name = super::content_text(&children);
+        assert_eq!(name, "10\u{00A0}000 items");
+        assert_eq!(
+            accessible_text(&SharedString::from("10\u{00A0}000"), Some(&name)),
+            None
+        );
+    }
+
+    #[test]
     fn a_text_run_the_node_around_it_says_gets_no_node_of_its_own() {
         let save = SharedString::from("Save");
         // A button named "Save as PDF" says "Save"; a heading "Invoice March" says both
@@ -1513,8 +1582,9 @@ fn named_by_content(role: &AccessibilityRole) -> bool {
     )
 }
 
-/// The text runs inside `children`, in order, with runs of whitespace as one space. Text
-/// that isn't displayed (`display: none`, itself or a container around it) says nothing.
+/// The text runs inside `children`, in order, with runs of breakable whitespace as one
+/// space (matching `accessible_text` and Elixir's `String.split/1`). Text that isn't
+/// displayed (`display: none`, itself or a container around it) says nothing.
 #[cfg(feature = "real-gpui")]
 pub(crate) fn content_text(children: &[ElementNode]) -> String {
     fn displayed(style: &StyleAttrs) -> bool {
@@ -1533,7 +1603,7 @@ pub(crate) fn content_text(children: &[ElementNode]) -> String {
     collect(children, &mut texts);
     texts
         .iter()
-        .flat_map(|text| text.split_whitespace())
+        .flat_map(|text| split_breakable_whitespace(text))
         .collect::<Vec<_>>()
         .join(" ")
 }

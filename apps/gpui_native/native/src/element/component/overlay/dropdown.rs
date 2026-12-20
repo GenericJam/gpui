@@ -152,6 +152,10 @@ pub(crate) fn render(
     let disabled = node.disabled;
 
     let accessibility = super::overlay_trigger_accessibility(node.label, open);
+    context.enter(trigger_at);
+    let trigger_children = context.render_inside_control(&accessibility.label, |context| {
+        super::render_dropdown_menu_trigger(trigger, context)
+    });
     let trigger_element = gpui::div()
         .id(format!("{}-trigger", node.id))
         .role(Role::Button)
@@ -179,10 +183,7 @@ pub(crate) fn render(
             );
             cx.stop_propagation();
         })
-        .child({
-            context.enter(trigger_at);
-            super::render_dropdown_menu_trigger(trigger, context)
-        });
+        .child(trigger_children);
 
     let callback_runtime = runtime;
     let callback_binding = binding;

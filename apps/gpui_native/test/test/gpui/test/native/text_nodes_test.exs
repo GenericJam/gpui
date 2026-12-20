@@ -78,6 +78,53 @@ defmodule GPUI.Test.Native.TextNodesTest do
     end
   end
 
+  defmodule OverlayView do
+    use GPUI.View
+
+    alias GPUI.UI.Overlay
+
+    @impl GPUI.View
+    def render(assigns) do
+      ~GPUI"""
+      <div class="flex flex-col gap-2">
+        <Overlay.popover
+          id="account-popover"
+          label="Account"
+          open={assigns.popover_open}
+          phx-change="popover_changed"
+        >
+          <:trigger>Account</:trigger>
+          <:content>
+            <text>Account</text>
+          </:content>
+        </Overlay.popover>
+        <Overlay.dropdown_menu
+          id="file-menu"
+          label="File"
+          open={false}
+          phx-change="menu_changed"
+          phx-select="menu_selected"
+        >
+          <:trigger>File</:trigger>
+          <:item value="new">New file</:item>
+        </Overlay.dropdown_menu>
+        <Overlay.dialog
+          id="settings-dialog"
+          title="Settings"
+          open={false}
+          width={300}
+          phx-change="dialog_changed"
+        >
+          <:trigger>Settings</:trigger>
+          <:content>
+            <text>Settings content</text>
+          </:content>
+        </Overlay.dialog>
+      </div>
+      """
+    end
+  end
+
   test "each text run is a text node with its text", %{ui: ui} do
     render(ui, FormView, error: nil, status: "Saved")
 
@@ -142,6 +189,27 @@ defmodule GPUI.Test.Native.TextNodesTest do
     after_ = text_ids(ui)
     assert Enum.map(after_, &elem(&1, 1)) == Enum.map(before, &elem(&1, 1))
     assert Enum.count(after_, fn {name, _id} -> name == "Remove" end) == 12
+  end
+
+  test "overlay triggers suppress duplicate bare text and restore context for content", %{ui: ui} do
+    render(ui, OverlayView, popover_open: false)
+
+    assert aria_snapshot(ui) == """
+           - button "Account"
+           - button "File"
+           - button "Settings"
+           """
+
+    # Opening the popover keeps the trigger without a duplicate text node while
+    # restoring `said` so content text matching the trigger's label is still exposed.
+    render(ui, OverlayView, popover_open: true)
+
+    assert aria_snapshot(ui) == """
+           - button "Account" [expanded]
+           - button "File"
+           - button "Settings"
+           - text: Account
+           """
   end
 
   defp raw_nodes(ui), do: GPUI.Test.NativeSession.accessibility(ui)
