@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
@@ -402,10 +403,43 @@ impl RenderOnce for Input {
 
         div()
             .id(("input", self.state.entity_id()))
-            .role(accessibility_role)
+            // GPUI-ELIXIR PATCH: `UI.input` passes `Role::GenericContainer` so its outer
+            // wrapper owns the textbox node; `div().role(GenericContainer)` panics in debug
+            // builds and is filtered out by `a11y_role()` anyway.
+            .when(accessibility_role != Role::GenericContainer, |this| {
+                this.role(accessibility_role)
+            })
             .when_some(a11y_text, |this, text_runs| {
+                let run_ids = Rc::new(RefCell::new(Vec::new()));
+                let run_ids_for_children = run_ids.clone();
+                let state_for_selection = self.state.clone();
+                let state_for_value = self.state.clone();
                 this.a11y_synthetic_children(move |builder| {
-                    text_runs.write_to(builder);
+                    *run_ids_for_children.borrow_mut() = text_runs.write_to(builder);
+                })
+                .on_a11y_action(
+                    gpui::accesskit::Action::SetTextSelection,
+                    move |data, _window, cx| {
+                        if let Some(gpui::accesskit::ActionData::SetTextSelection(selection)) = data
+                        {
+                            let run_ids = run_ids.borrow();
+                            state_for_selection.update(cx, |state, cx| {
+                                state.set_a11y_text_selection(selection, &run_ids, cx);
+                            });
+                        }
+                    },
+                )
+                .when(!disabled, |this| {
+                    this.on_a11y_action(
+                        gpui::accesskit::Action::SetValue,
+                        move |data, window, cx| {
+                            if let Some(gpui::accesskit::ActionData::Value(value)) = data {
+                                state_for_value.update(cx, |state, cx| {
+                                    state.set_a11y_value(value.to_string(), window, cx);
+                                });
+                            }
+                        },
+                    )
                 })
             })
             .flex()

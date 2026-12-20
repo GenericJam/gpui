@@ -1240,6 +1240,53 @@ impl InputState {
         Some(super::build_text_runs(&text, Some((anchor, focus))))
     }
 
+    // GPUI-ELIXIR PATCH: handle AccessKit Action::SetTextSelection (#108).
+    /// Update the caret or selection from an AccessKit [`gpui::accesskit::TextSelection`]
+    /// referencing `run_ids`, preserving selection direction and clamping invalid indices.
+    pub fn set_a11y_text_selection(
+        &mut self,
+        selection: &gpui::accesskit::TextSelection,
+        run_ids: &[gpui::accesskit::NodeId],
+        cx: &mut Context<Self>,
+    ) {
+        if self.masked {
+            return;
+        }
+        let text = self.text.to_string();
+        let Some((anchor, focus)) =
+            super::text_selection_to_byte_offsets(&text, run_ids, selection)
+        else {
+            return;
+        };
+        self.move_to(anchor, None, cx);
+        self.selection_reversed = false;
+        self.selected_word_range = None;
+        if focus != anchor {
+            self.select_to(focus, cx);
+            self.scroll_to(focus, None, cx);
+        }
+    }
+
+    // GPUI-ELIXIR PATCH: handle AccessKit Action::SetValue through normal change flow (#108).
+    /// Replace the input's text from an AccessKit `Action::SetValue` request, propagating
+    /// edits through validation, undo history, and `InputEvent::Change`.
+    /// Does nothing when the input is disabled or masked.
+    pub fn set_a11y_value(
+        &mut self,
+        value: impl Into<SharedString>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.disabled || self.masked {
+            return;
+        }
+        let value: SharedString = value.into();
+        if self.ime_marked_range.is_none() && self.text.to_string() == value.as_ref() {
+            return;
+        }
+        self.replace_all(value, window, cx);
+    }
+
     /// Return the (0-based) [`Position`] of the cursor.
     pub fn cursor_position(&self) -> Position {
         let offset = self.cursor();

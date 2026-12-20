@@ -28,7 +28,10 @@ mod selection;
 mod state;
 
 pub(crate) use clear_button::*;
-pub use a11y::{A11yTextRun, InputA11yText, build_text_runs, is_exposed_text_input_role};
+pub use a11y::{
+    A11yTextRun, InputA11yText, build_text_runs, is_exposed_text_input_role,
+    position_to_byte_offset, text_selection_to_byte_offsets,
+};
 pub use content_type::*;
 pub use cursor::*;
 pub use decorations::*;

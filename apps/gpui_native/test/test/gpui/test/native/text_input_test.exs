@@ -110,10 +110,14 @@ defmodule GPUI.Test.Native.TextInputTest do
     render(ui, AccessibleFieldsView, name: "Ada", notes: "line 1\nline 2", secret: "hunter2")
     settle(ui)
 
+    focus(ui, "name")
+    settle(ui)
+
     assert %{
              role: "textbox",
              name: "Display name",
              value: "Ada",
+             focused: true,
              children: [%{role: "text", name: "Ada"}]
            } = accessible(ui, "name")
 

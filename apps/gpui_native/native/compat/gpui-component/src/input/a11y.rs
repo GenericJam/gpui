@@ -26,9 +26,9 @@ pub struct InputA11yText {
 
 impl InputA11yText {
     /// Emits each run as a synthetic `Role::TextRun` child with a node id derived
-    /// stably from the parent input's node id, and sets `text_selection` on the
-    /// parent node.
-    pub fn write_to(self, builder: &mut A11ySubtreeBuilder) {
+    /// stably from the parent input's node id, sets `text_selection` on the
+    /// parent node, and returns the emitted run node ids in paragraph order.
+    pub fn write_to(self, builder: &mut A11ySubtreeBuilder) -> Vec<accesskit::NodeId> {
         let mut run_ids = Vec::with_capacity(self.runs.len());
         for (index, run_data) in self.runs.into_iter().enumerate() {
             let run_id = builder.synthetic_node_id(("text-run", index));
@@ -57,6 +57,7 @@ impl InputA11yText {
                     });
             }
         }
+        run_ids
     }
 }
 
@@ -89,6 +90,54 @@ pub fn is_exposed_text_input_role(role: Role) -> bool {
 /// trailing newline) and maps an optional `(anchor_byte, focus_byte)` selection
 /// into `(run_index, character_index)` positions.
 pub fn build_text_runs(text: &str, selection: Option<(usize, usize)>) -> InputA11yText {
+    let (runs, line_starts) = split_text_runs(text);
+
+    let selection = selection.map(|(anchor, focus)| {
+        (
+            byte_offset_to_position(&runs, &line_starts, anchor),
+            byte_offset_to_position(&runs, &line_starts, focus),
+        )
+    });
+
+    InputA11yText { runs, selection }
+}
+
+/// Converts a `(run_index, character_index)` AccessKit text position back into a
+/// UTF-8 byte offset in `text`, clamping out-of-range run or character indices so
+/// the offset always lands on a valid character boundary (never splitting CRLF).
+pub fn position_to_byte_offset(text: &str, run_index: usize, character_index: usize) -> usize {
+    let (runs, line_starts) = split_text_runs(text);
+    position_to_byte_offset_in_runs(&runs, &line_starts, run_index, character_index)
+}
+
+/// Converts an AccessKit [`accesskit::TextSelection`] whose positions reference
+/// `run_ids` into `(anchor_byte, focus_byte)` offsets in `text`, preserving
+/// selection direction. Returns `None` if either endpoint's node id is unknown.
+pub fn text_selection_to_byte_offsets(
+    text: &str,
+    run_ids: &[accesskit::NodeId],
+    selection: &accesskit::TextSelection,
+) -> Option<(usize, usize)> {
+    let anchor_run = run_ids.iter().position(|&id| id == selection.anchor.node)?;
+    let focus_run = run_ids.iter().position(|&id| id == selection.focus.node)?;
+    let (runs, line_starts) = split_text_runs(text);
+    Some((
+        position_to_byte_offset_in_runs(
+            &runs,
+            &line_starts,
+            anchor_run,
+            selection.anchor.character_index,
+        ),
+        position_to_byte_offset_in_runs(
+            &runs,
+            &line_starts,
+            focus_run,
+            selection.focus.character_index,
+        ),
+    ))
+}
+
+fn split_text_runs(text: &str) -> (Vec<A11yTextRun>, Vec<(usize, usize)>) {
     let mut runs = Vec::new();
     let mut line_starts = Vec::new();
     let mut start = 0usize;
@@ -104,14 +153,26 @@ pub fn build_text_runs(text: &str, selection: Option<(usize, usize)>) -> InputA1
     line_starts.push((start, text.len()));
     runs.push(build_run(&text[start..]));
 
-    let selection = selection.map(|(anchor, focus)| {
-        (
-            byte_offset_to_position(&runs, &line_starts, anchor),
-            byte_offset_to_position(&runs, &line_starts, focus),
-        )
-    });
+    (runs, line_starts)
+}
 
-    InputA11yText { runs, selection }
+fn position_to_byte_offset_in_runs(
+    runs: &[A11yTextRun],
+    line_starts: &[(usize, usize)],
+    run_index: usize,
+    character_index: usize,
+) -> usize {
+    if let (Some(run), Some(&(start, _end))) = (runs.get(run_index), line_starts.get(run_index)) {
+        let consumed: usize = run
+            .character_lengths
+            .iter()
+            .take(character_index)
+            .map(|&len| usize::from(len))
+            .sum();
+        start + consumed
+    } else {
+        line_starts.last().map_or(0, |&(_, end)| end)
+    }
 }
 
 fn build_run(line: &str) -> A11yTextRun {

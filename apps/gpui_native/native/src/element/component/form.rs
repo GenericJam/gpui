@@ -435,9 +435,38 @@ pub(crate) fn render_input_component(
         && gpui_component::input::is_exposed_text_input_role(accessibility.role)
     {
         if let Some(text_runs) = input.state.read(context.cx).a11y_text_runs() {
-            accessible_element = accessible_element.a11y_synthetic_children(move |builder| {
-                text_runs.write_to(builder);
-            });
+            let run_ids = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+            let run_ids_for_children = run_ids.clone();
+            let state_for_selection = input.state.clone();
+            accessible_element = accessible_element
+                .a11y_synthetic_children(move |builder| {
+                    *run_ids_for_children.borrow_mut() = text_runs.write_to(builder);
+                })
+                .on_a11y_action(
+                    gpui::accesskit::Action::SetTextSelection,
+                    move |data, _window, cx| {
+                        if let Some(gpui::accesskit::ActionData::SetTextSelection(selection)) = data
+                        {
+                            let run_ids = run_ids.borrow();
+                            state_for_selection.update(cx, |state, cx| {
+                                state.set_a11y_text_selection(selection, &run_ids, cx);
+                            });
+                        }
+                    },
+                );
+            if !node.disabled {
+                let state_for_value = input.state.clone();
+                accessible_element = accessible_element.on_a11y_action(
+                    gpui::accesskit::Action::SetValue,
+                    move |data, window, cx| {
+                        if let Some(gpui::accesskit::ActionData::Value(value)) = data {
+                            state_for_value.update(cx, |state, cx| {
+                                state.set_a11y_value(value.to_string(), window, cx);
+                            });
+                        }
+                    },
+                );
+            }
         }
     }
     if let Some(placeholder) = accessibility.placeholder {
@@ -1111,6 +1140,488 @@ mod tests {
         assert!(!is_exposed_text_input_role(
             crate::gpui::Role::GenericContainer
         ));
+    }
+
+    #[test]
+    fn input_a11y_position_to_byte_offset_handles_multibyte_multiline_crlf_reversed_and_clamped() {
+        use gpui::accesskit::{NodeId, TextPosition, TextSelection};
+        use gpui_component::input::{
+            build_text_runs, position_to_byte_offset, text_selection_to_byte_offsets,
+        };
+
+        // Empty text: any out-of-range position clamps to 0.
+        assert_eq!(position_to_byte_offset("", 0, 0), 0);
+        assert_eq!(position_to_byte_offset("", 0, 5), 0);
+        assert_eq!(position_to_byte_offset("", 3, 2), 0);
+
+        // Multi-byte UTF-8: h(1) é(2) l(1) l(1) o(1) ' '(1) 😀(4) = 11 bytes.
+        let multibyte = "héllo 😀";
+        assert_eq!(position_to_byte_offset(multibyte, 0, 0), 0);
+        assert_eq!(position_to_byte_offset(multibyte, 0, 1), 1);
+        assert_eq!(position_to_byte_offset(multibyte, 0, 2), 3);
+        assert_eq!(position_to_byte_offset(multibyte, 0, 6), 7);
+        assert_eq!(position_to_byte_offset(multibyte, 0, 7), 11);
+        assert_eq!(position_to_byte_offset(multibyte, 0, 99), 11);
+
+        // Round-trip every character boundary.
+        let expected_offsets = [0, 1, 3, 4, 5, 6, 7, 11];
+        for &offset in &expected_offsets {
+            let built = build_text_runs(multibyte, Some((offset, offset)));
+            let ((r, c), _) = built.selection.unwrap();
+            assert_eq!(position_to_byte_offset(multibyte, r, c), offset);
+        }
+
+        // Multi-line LF with trailing newline.
+        let multiline = "a\né\n";
+        assert_eq!(position_to_byte_offset(multiline, 0, 0), 0);
+        assert_eq!(position_to_byte_offset(multiline, 0, 1), 1);
+        assert_eq!(position_to_byte_offset(multiline, 0, 2), 2);
+        assert_eq!(position_to_byte_offset(multiline, 0, 50), 2);
+        assert_eq!(position_to_byte_offset(multiline, 1, 0), 2);
+        assert_eq!(position_to_byte_offset(multiline, 1, 1), 4);
+        assert_eq!(position_to_byte_offset(multiline, 1, 2), 5);
+        assert_eq!(position_to_byte_offset(multiline, 2, 0), 5);
+        assert_eq!(position_to_byte_offset(multiline, 2, 10), 5);
+        assert_eq!(position_to_byte_offset(multiline, 9, 0), 5);
+
+        // CRLF counts as a single 2-byte character; never splits '\r' and '\n'.
+        let crlf = "ab\r\nc";
+        assert_eq!(position_to_byte_offset(crlf, 0, 0), 0);
+        assert_eq!(position_to_byte_offset(crlf, 0, 1), 1);
+        assert_eq!(position_to_byte_offset(crlf, 0, 2), 2);
+        assert_eq!(position_to_byte_offset(crlf, 0, 3), 4);
+        assert_eq!(position_to_byte_offset(crlf, 0, 99), 4);
+        assert_eq!(position_to_byte_offset(crlf, 1, 0), 4);
+        assert_eq!(position_to_byte_offset(crlf, 1, 1), 5);
+        assert_eq!(position_to_byte_offset(crlf, 1, 9), 5);
+
+        // Reversed selection and unknown node id handling.
+        let ids = [NodeId(10), NodeId(20)];
+        let reversed = TextSelection {
+            anchor: TextPosition {
+                node: NodeId(20),
+                character_index: 1,
+            },
+            focus: TextPosition {
+                node: NodeId(10),
+                character_index: 1,
+            },
+        };
+        assert_eq!(
+            text_selection_to_byte_offsets(crlf, &ids, &reversed),
+            Some((5, 1))
+        );
+
+        let clamped = TextSelection {
+            anchor: TextPosition {
+                node: NodeId(20),
+                character_index: 99,
+            },
+            focus: TextPosition {
+                node: NodeId(10),
+                character_index: 99,
+            },
+        };
+        assert_eq!(
+            text_selection_to_byte_offsets(crlf, &ids, &clamped),
+            Some((5, 4))
+        );
+
+        let unknown = TextSelection {
+            anchor: TextPosition {
+                node: NodeId(999),
+                character_index: 0,
+            },
+            focus: TextPosition {
+                node: NodeId(10),
+                character_index: 0,
+            },
+        };
+        assert_eq!(text_selection_to_byte_offsets(crlf, &ids, &unknown), None);
+    }
+
+    #[gpui::test]
+    fn standalone_input_handles_a11y_set_selection_and_set_value(cx: &mut gpui::TestAppContext) {
+        use gpui::{
+            accesskit::{Action, ActionData, ActionRequest, Role, TextPosition, TextSelection},
+            AppContext as _, Entity, Focusable as _, IntoElement, Render, Window,
+        };
+        use gpui_component::input::{Input, InputEvent, InputState};
+        use std::cell::RefCell;
+        use std::rc::Rc;
+
+        struct StandaloneInputView {
+            state: Entity<InputState>,
+            disabled: bool,
+        }
+
+        impl Render for StandaloneInputView {
+            fn render(
+                &mut self,
+                _window: &mut Window,
+                _cx: &mut gpui::Context<Self>,
+            ) -> impl IntoElement {
+                Input::new(&self.state).disabled(self.disabled)
+            }
+        }
+
+        cx.update(gpui_component::init);
+        let changes = Rc::new(RefCell::new(Vec::<String>::new()));
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            let state = cx.new(|cx| {
+                let mut state = InputState::new(window, cx).multi_line(true);
+                state.set_value("a\né\n", window, cx);
+                state
+            });
+            let changes_cb = changes.clone();
+            cx.subscribe(&state, move |_, state, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    changes_cb
+                        .borrow_mut()
+                        .push(state.read(cx).value().to_string());
+                }
+            })
+            .detach();
+            let inner = cx.new(|_| StandaloneInputView {
+                state,
+                disabled: false,
+            });
+            gpui_component::Root::new(inner, window, cx)
+        });
+
+        assert!(cx.simulate_a11y_activation());
+        cx.run_until_parked();
+
+        let inner = view.read_with(cx, |root, cx| {
+            root.view()
+                .clone()
+                .downcast::<StandaloneInputView>()
+                .unwrap()
+                .read_with(cx, |v, _| v.state.clone())
+        });
+        let inner_view = view.read_with(cx, |root, _| {
+            root.view()
+                .clone()
+                .downcast::<StandaloneInputView>()
+                .unwrap()
+        });
+        let state = inner;
+        cx.update(|window, cx| {
+            window.focus(&state.focus_handle(cx), cx);
+        });
+        cx.run_until_parked();
+
+        let update = cx.a11y_tree().expect("a11y tree update");
+        let focused_node = update
+            .nodes
+            .iter()
+            .find(|(id, _)| *id == update.focus)
+            .map(|(_, node)| node)
+            .expect("focused node in tree");
+        assert_eq!(focused_node.role(), Role::MultilineTextInput);
+        let run_ids = focused_node.children().to_vec();
+        assert_eq!(run_ids.len(), 3);
+        assert!(focused_node.supports_action(Action::SetTextSelection));
+        assert!(focused_node.supports_action(Action::SetValue));
+
+        // Reversed selection from end of line 2 (run 2 char 0 = byte 5) to '\n' on line 0 (run 0 char 1 = byte 1).
+        assert!(cx.simulate_a11y_action(ActionRequest {
+            action: Action::SetTextSelection,
+            target_tree: update.tree_id,
+            target_node: update.focus,
+            data: Some(ActionData::SetTextSelection(TextSelection {
+                anchor: TextPosition {
+                    node: run_ids[2],
+                    character_index: 0,
+                },
+                focus: TextPosition {
+                    node: run_ids[0],
+                    character_index: 1,
+                },
+            })),
+        }));
+        let (range, cursor, sel) = state.read_with(cx, |state, _| {
+            (
+                state.selected_range(),
+                state.cursor(),
+                state.a11y_text_runs().unwrap().selection,
+            )
+        });
+        assert_eq!(range, 1..5);
+        assert_eq!(cursor, 1);
+        assert_eq!(sel, Some(((2, 0), (0, 1))));
+
+        // Tree update reflects the updated reversed selection.
+        let after_sel = cx.a11y_tree().expect("updated tree");
+        let node = after_sel
+            .nodes
+            .iter()
+            .find(|(id, _)| *id == update.focus)
+            .map(|(_, node)| node)
+            .unwrap();
+        let tree_sel = node.text_selection().expect("text_selection on textbox");
+        assert_eq!(tree_sel.anchor.node, run_ids[2]);
+        assert_eq!(tree_sel.anchor.character_index, 0);
+        assert_eq!(tree_sel.focus.node, run_ids[0]);
+        assert_eq!(tree_sel.focus.character_index, 1);
+
+        // Unknown run node id is ignored safely without changing selection.
+        assert!(cx.simulate_a11y_action(ActionRequest {
+            action: Action::SetTextSelection,
+            target_tree: update.tree_id,
+            target_node: update.focus,
+            data: Some(ActionData::SetTextSelection(TextSelection {
+                anchor: TextPosition {
+                    node: gpui::accesskit::NodeId(999_999),
+                    character_index: 0,
+                },
+                focus: TextPosition {
+                    node: run_ids[0],
+                    character_index: 0,
+                },
+            })),
+        }));
+        assert_eq!(state.read_with(cx, |s, _| s.selected_range()), 1..5);
+
+        // SetValue updates the text and emits InputEvent::Change.
+        assert!(cx.simulate_a11y_action(ActionRequest {
+            action: Action::SetValue,
+            target_tree: update.tree_id,
+            target_node: update.focus,
+            data: Some(ActionData::Value("updated".into())),
+        }));
+        assert_eq!(state.read_with(cx, |s, _| s.value().to_string()), "updated");
+        assert_eq!(changes.borrow().as_slice(), &["updated".to_string()]);
+
+        // Disabled input does not advertise or apply SetValue.
+        inner_view.update(cx, |view, cx| {
+            view.disabled = true;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let disabled_tree = cx.a11y_tree().expect("disabled tree");
+        let disabled_node = disabled_tree
+            .nodes
+            .iter()
+            .find(|(id, _)| *id == update.focus)
+            .map(|(_, node)| node)
+            .unwrap();
+        assert!(!disabled_node.supports_action(Action::SetValue));
+        assert!(cx.simulate_a11y_action(ActionRequest {
+            action: Action::SetValue,
+            target_tree: disabled_tree.tree_id,
+            target_node: update.focus,
+            data: Some(ActionData::Value("blocked".into())),
+        }));
+        assert_eq!(state.read_with(cx, |s, _| s.value().to_string()), "updated");
+        assert_eq!(changes.borrow().as_slice(), &["updated".to_string()]);
+    }
+
+    #[gpui::test]
+    fn wrapped_input_keeps_focus_on_outer_textbox_and_handles_a11y_actions(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use gpui::{
+            accesskit::{Action, ActionData, ActionRequest, Role, TextPosition, TextSelection},
+            div, AppContext as _, Entity, Focusable as _, InteractiveElement as _, IntoElement,
+            ParentElement as _, Render, StatefulInteractiveElement as _, Window,
+        };
+        use gpui_component::input::{Input, InputEvent, InputState};
+        use std::cell::RefCell;
+        use std::rc::Rc;
+
+        struct WrappedInputView {
+            state: Entity<InputState>,
+        }
+
+        impl Render for WrappedInputView {
+            fn render(
+                &mut self,
+                window: &mut Window,
+                cx: &mut gpui::Context<Self>,
+            ) -> impl IntoElement {
+                let focus_handle = self.state.focus_handle(cx);
+                let mut wrapper = div()
+                    .id("input-accessibility-field")
+                    .role(Role::TextInput)
+                    .aria_label("Display name")
+                    .track_focus(&focus_handle.tab_stop(true));
+                if window.is_a11y_active() {
+                    if let Some(text_runs) = self.state.read(cx).a11y_text_runs() {
+                        let run_ids = Rc::new(RefCell::new(Vec::new()));
+                        let run_ids_for_children = run_ids.clone();
+                        let state_for_selection = self.state.clone();
+                        let state_for_value = self.state.clone();
+                        wrapper = wrapper
+                            .a11y_synthetic_children(move |builder| {
+                                *run_ids_for_children.borrow_mut() = text_runs.write_to(builder);
+                            })
+                            .on_a11y_action(Action::SetTextSelection, move |data, _window, cx| {
+                                if let Some(ActionData::SetTextSelection(selection)) = data {
+                                    let run_ids = run_ids.borrow();
+                                    state_for_selection.update(cx, |state, cx| {
+                                        state.set_a11y_text_selection(selection, &run_ids, cx);
+                                    });
+                                }
+                            })
+                            .on_a11y_action(Action::SetValue, move |data, window, cx| {
+                                if let Some(ActionData::Value(value)) = data {
+                                    state_for_value.update(cx, |state, cx| {
+                                        state.set_a11y_value(value.to_string(), window, cx);
+                                    });
+                                }
+                            });
+                    }
+                }
+                wrapper.child(Input::new(&self.state).role(Role::GenericContainer))
+            }
+        }
+
+        cx.update(gpui_component::init);
+        let changes = Rc::new(RefCell::new(Vec::<String>::new()));
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            let state = cx.new(|cx| {
+                let mut state = InputState::new(window, cx);
+                state.set_value("héllo", window, cx);
+                state
+            });
+            let changes_cb = changes.clone();
+            cx.subscribe(&state, move |_, state, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    changes_cb
+                        .borrow_mut()
+                        .push(state.read(cx).value().to_string());
+                }
+            })
+            .detach();
+            let inner = cx.new(|_| WrappedInputView { state });
+            gpui_component::Root::new(inner, window, cx)
+        });
+
+        assert!(cx.simulate_a11y_activation());
+        cx.run_until_parked();
+
+        let state = view.read_with(cx, |root, cx| {
+            root.view()
+                .clone()
+                .downcast::<WrappedInputView>()
+                .unwrap()
+                .read_with(cx, |v, _| v.state.clone())
+        });
+        cx.update(|window, cx| {
+            window.focus(&state.focus_handle(cx), cx);
+        });
+        cx.run_until_parked();
+
+        // Focus MUST remain on the outer textbox node carrying the TextRun children,
+        // NOT move to the inner GenericContainer Input.
+        let update = cx.a11y_tree().expect("a11y tree update");
+        let focused_node = update
+            .nodes
+            .iter()
+            .find(|(id, _)| *id == update.focus)
+            .map(|(_, node)| node)
+            .expect("focused node in tree");
+        assert_eq!(focused_node.role(), Role::TextInput);
+        assert_eq!(focused_node.label(), Some("Display name"));
+        let run_ids: Vec<_> = focused_node
+            .children()
+            .iter()
+            .copied()
+            .filter(|id| {
+                update
+                    .nodes
+                    .iter()
+                    .find(|(nid, _)| nid == id)
+                    .is_some_and(|(_, n)| n.role() == Role::TextRun)
+            })
+            .collect();
+        assert_eq!(run_ids.len(), 1);
+        assert!(focused_node.text_selection().is_some());
+
+        // Forward selection: char 1 ('é', byte 1) to char 4 ('l', byte 5).
+        assert!(cx.simulate_a11y_action(ActionRequest {
+            action: Action::SetTextSelection,
+            target_tree: update.tree_id,
+            target_node: update.focus,
+            data: Some(ActionData::SetTextSelection(TextSelection {
+                anchor: TextPosition {
+                    node: run_ids[0],
+                    character_index: 1,
+                },
+                focus: TextPosition {
+                    node: run_ids[0],
+                    character_index: 4,
+                },
+            })),
+        }));
+        assert_eq!(state.read_with(cx, |s, _| s.selected_range()), 1..5);
+        assert_eq!(state.read_with(cx, |s, _| s.cursor()), 5);
+
+        // SetValue propagates through InputEvent::Change.
+        assert!(cx.simulate_a11y_action(ActionRequest {
+            action: Action::SetValue,
+            target_tree: update.tree_id,
+            target_node: update.focus,
+            data: Some(ActionData::Value("Grace".into())),
+        }));
+        assert_eq!(state.read_with(cx, |s, _| s.value().to_string()), "Grace");
+        assert_eq!(changes.borrow().as_slice(), &["Grace".to_string()]);
+    }
+
+    #[gpui::test]
+    fn shared_focus_handle_keeps_outer_a11y_node_focused(cx: &mut gpui::TestAppContext) {
+        use gpui::{
+            accesskit::Role, div, FocusHandle, InteractiveElement as _, IntoElement,
+            ParentElement as _, Render, StatefulInteractiveElement as _, Window,
+        };
+
+        struct NestedFocusView {
+            focus_handle: FocusHandle,
+        }
+
+        impl Render for NestedFocusView {
+            fn render(
+                &mut self,
+                _window: &mut Window,
+                _cx: &mut gpui::Context<Self>,
+            ) -> impl IntoElement {
+                div()
+                    .id("outer-textbox")
+                    .role(Role::TextInput)
+                    .aria_label("Outer")
+                    .track_focus(&self.focus_handle.clone().tab_stop(true))
+                    .child(
+                        div()
+                            .id("inner-group")
+                            .role(Role::Group)
+                            .aria_label("Inner")
+                            .track_focus(&self.focus_handle.clone()),
+                    )
+            }
+        }
+
+        let (view, cx) = cx.add_window_view(|_window, cx| NestedFocusView {
+            focus_handle: cx.focus_handle(),
+        });
+        assert!(cx.simulate_a11y_activation());
+        cx.run_until_parked();
+
+        let focus_handle = view.read_with(cx, |v, _| v.focus_handle.clone());
+        cx.update(|window, cx| {
+            window.focus(&focus_handle, cx);
+        });
+        cx.run_until_parked();
+
+        let update = cx.a11y_tree().expect("a11y tree update");
+        let focused_node = update
+            .nodes
+            .iter()
+            .find(|(id, _)| *id == update.focus)
+            .map(|(_, node)| node)
+            .expect("focused node in tree");
+        assert_eq!(focused_node.role(), Role::TextInput);
+        assert_eq!(focused_node.label(), Some("Outer"));
     }
 
     #[test]

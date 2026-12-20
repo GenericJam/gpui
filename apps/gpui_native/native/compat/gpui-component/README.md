@@ -62,9 +62,19 @@ Changes from upstream (each marked `// GPUI-ELIXIR PATCH:`):
   positions, widths and word starts omitted) and `TextSelection` for non-password text
   inputs while `window.is_a11y_active()`. Masked inputs and `Role::PasswordInput`
   return none. `accesskit_atspi_common` 0.18.1 only registers AT-SPI `Text` on nodes
-  that support text ranges (#108). `gpui_nif`'s `src/element/component/form.rs` reuses
-  `InputState::a11y_text_runs` on its outer accessible wrapper (where `Input` itself has
-  `Role::GenericContainer`). Unit-tested in `gpui_nif` (`src/element/component/form.rs`).
+  that support text ranges (#108). `InputA11yText::write_to` returns the emitted run
+  node ids; `position_to_byte_offset` and `text_selection_to_byte_offsets` map run and
+  character positions back to clamped UTF-8 byte offsets without splitting CRLF.
+  `InputState::set_a11y_text_selection` updates the selection while preserving
+  direction (ignored if masked or if an endpoint node id is unknown).
+  `InputState::set_a11y_value` propagates `Action::SetValue` through `replace_all`
+  (validation, undo history, and `InputEvent::Change`, ignored when disabled or
+  masked). `Input::render` registers `Action::SetTextSelection` (and `Action::SetValue`
+  when enabled) alongside the synthetic text runs, skips `.role(Role::GenericContainer)`
+  (which panics in gpui debug builds and is filtered out by `a11y_role()` anyway), and
+  `gpui_nif`'s `src/element/component/form.rs` does the same on its outer accessible
+  wrapper (where `Input` itself has `Role::GenericContainer`). Unit-tested in
+  `gpui_nif` (`src/element/component/form.rs`).
 - `src/sidebar/mod.rs`: `Sidebar::list_state` takes the state of the list the groups are
   drawn in from the caller, so `gpui_nif` can scroll a group into view and record the
   sidebar's scroll position for the inspector; `Sidebar::underlay` draws an element first
