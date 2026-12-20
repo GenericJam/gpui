@@ -1994,7 +1994,13 @@ defmodule GPUI.Inspector do
   defp describe_target(element, _target), do: Model.describe(element)
 
   defp no_action(verdict),
-    do: %{handled: 0, assigns_changed: [], redrawn: false, verdict: "no action: #{verdict}"}
+    do: %{
+      handled: 0,
+      assigns_changed: [],
+      redrawn: false,
+      stub_calls: [],
+      verdict: "no action: #{verdict}"
+    }
 
   @doc """
   Chooses `option` (its value or its label) in the select or combobox `target`, as a
@@ -2512,6 +2518,62 @@ defmodule GPUI.Inspector do
       else: Map.take(native_ui!(runtime, :describe), [:opened])
   end
 
+  ## Stubs
+
+  @doc """
+  Controls registered dependency fakes (`GPUI.Stub`) in the running application:
+
+    * `stub(runtime, :phone_link, with: %{"phones" => ["Pixel"]})` turns fake `:phone_link`
+      on with the given scenario or value;
+    * `stub(runtime, :phone_link, emit: "page_received", args: %{...})` makes the active
+      fake send an event into its registered sink;
+    * `stub(runtime, :phone_link, reset: true)` switches `:phone_link` off and clears its
+      call log;
+    * `stub(runtime, reset: true)` resets every registered stub.
+  """
+  @spec stub(GenServer.server(), keyword()) :: map()
+  def stub(_runtime, opts) when is_list(opts) do
+    if Keyword.get(opts, :reset) == true and Keyword.keys(opts) == [:reset] do
+      GPUI.Stub.reset_all()
+    else
+      raise ArgumentError,
+            "stub/2 accepts only [reset: true] to reset all stubs; pass a stub name with stub/3"
+    end
+  end
+
+  @spec stub(GenServer.server(), GPUI.Stub.name(), keyword()) :: map()
+  def stub(_runtime, name, opts) when is_list(opts) do
+    has_with? = Keyword.has_key?(opts, :with)
+    has_emit? = Keyword.has_key?(opts, :emit)
+    reset? = Keyword.get(opts, :reset) == true
+
+    case {has_with?, has_emit?, reset?} do
+      {true, false, false} ->
+        GPUI.Stub.enable(name, Keyword.fetch!(opts, :with))
+
+      {false, true, false} ->
+        GPUI.Stub.emit(name, Keyword.fetch!(opts, :emit), Keyword.get(opts, :args) || %{})
+
+      {false, false, true} ->
+        GPUI.Stub.reset(name)
+
+      _other ->
+        raise ArgumentError,
+              "stub/3 takes exactly one of :with, :emit (with optional :args), or reset: true; " <>
+                "got #{inspect(opts)}"
+    end
+  end
+
+  @doc """
+  Reads registered dependency stubs (`GPUI.Stub`): `%{stubs: [%{name:, doc:, scenarios:,
+  active:, with:, calls:}]}`. Options: `name:` to read one stub, `clear: true` to clear
+  recorded calls after reading them.
+  """
+  @spec stubs(GenServer.server(), keyword()) :: %{stubs: [GPUI.Stub.info()]}
+  def stubs(_runtime, opts \\ []) do
+    %{stubs: GPUI.Stub.list(Keyword.take(opts, [:name, :clear]))}
+  end
+
   defp native_ui!(runtime, request) do
     case Runtime.native_ui(runtime, request) do
       {:ok, result} ->
@@ -2939,6 +3001,9 @@ defmodule GPUI.Inspector do
       memory grew since mark `since` (see `perf/2`) stays within these limits, checked
       once (`GPUI.Inspector.Perf.expect/3`; `target` is ignored, `:window` checks one
       window).
+    * `stub: %{name: name, called: fun, times: n}` - registered stub `name` received call
+      `fun` `times` times (omit `times` for at least once), retrying until `:timeout` ms
+      pass (`target` is ignored).
 
   Returns `%{pass: true, assertion:, observed: value}` (with a `note` when `text:` held on
   a part of the text only); raises with the last observed value when it never held.
@@ -2951,6 +3016,9 @@ defmodule GPUI.Inspector do
       Map.has_key?(assertion, :perf) ->
         Perf.expect(runtime, assertion.perf, opts)
 
+      Map.has_key?(assertion, :stub) ->
+        expect_stub(assertion.stub, opts)
+
       Map.has_key?(assertion, :screenshot) ->
         Screenshot.expect(runtime, target, assertion, opts)
 
@@ -2959,6 +3027,51 @@ defmodule GPUI.Inspector do
 
       true ->
         expect_state(runtime, target, assertion, opts)
+    end
+  end
+
+  defp expect_stub(spec, opts) when is_map(spec) or is_list(spec) do
+    options = Map.new(spec, fn {k, v} -> {to_string(k), v} end)
+    name = options["name"] || raise ArgumentError, "expect stub requires name"
+    called = options["called"] || raise ArgumentError, "expect stub requires called"
+    times = options["times"]
+
+    unless is_nil(times) or (is_integer(times) and times >= 0) do
+      raise ArgumentError,
+            "expect stub times must be a non-negative integer, got: #{inspect(times)}"
+    end
+
+    timeout = Keyword.get(opts, :timeout, @timeout)
+    deadline = System.monotonic_time(:millisecond) + timeout
+    called_str = to_string(called)
+    poll_stub_expect(name, called_str, times, spec, timeout, deadline)
+  end
+
+  defp expect_stub(other, _opts),
+    do:
+      raise(ArgumentError, "expect stub takes a map with name and called, got: #{inspect(other)}")
+
+  defp poll_stub_expect(name, called_str, times, expected, timeout, deadline) do
+    all_calls = GPUI.Stub.calls(name)
+    matching = Enum.filter(all_calls, &(Atom.to_string(&1.fun) == called_str))
+    count = length(matching)
+    holds? = if is_nil(times), do: count >= 1, else: count == times
+
+    cond do
+      holds? ->
+        passed(:stub, expected, %{name: name, called: called_str, count: count, calls: matching})
+
+      System.monotonic_time(:millisecond) >= deadline ->
+        wanted = if is_nil(times), do: "at least 1 time", else: "#{times} time(s)"
+
+        raise ArgumentError,
+              "expect stub #{inspect(name)} called #{inspect(called_str)} #{wanted} failed " <>
+                "after #{timeout}ms; observed #{count} call(s) " <>
+                "(recorded: #{inspect(Enum.map(all_calls, & &1.fun))})"
+
+      true ->
+        Process.sleep(20)
+        poll_stub_expect(name, called_str, times, expected, timeout, deadline)
     end
   end
 
@@ -3089,7 +3202,7 @@ defmodule GPUI.Inspector do
   defp text_note(_kind, _expected, _observed, _exact), do: nil
 
   @assertions ~w(text value visible hidden enabled disabled checked focused selected expanded
-                 interaction count assigns tab_order a11y announced perf)a
+                 interaction count assigns tab_order a11y announced perf stub)a
   @screenshot_options ~w(screenshot max_diff_pixels max_diff_pixel_ratio threshold mask
                          animations caret update dir)a
 
@@ -3851,7 +3964,7 @@ defmodule GPUI.Inspector do
         _unavailable -> nil
       end
 
-    {assigns, frame, clipboard? && clipboard_text(runtime)}
+    {assigns, frame, clipboard? && clipboard_text(runtime), GPUI.Stub.call_mark()}
   end
 
   # The clipboard's text as `{:text, text}`; nil on a display without clipboard control.
@@ -3863,8 +3976,8 @@ defmodule GPUI.Inspector do
   end
 
   defp effect(
-         {assigns_before, frame_before, clipboard_before},
-         {assigns_after, frame_after, clipboard_after},
+         {assigns_before, frame_before, clipboard_before, stub_mark},
+         {assigns_after, frame_after, clipboard_after, stub_mark_after},
          events
        ) do
     changed =
@@ -3874,11 +3987,13 @@ defmodule GPUI.Inspector do
 
     redrawn = frame_before != nil and frame_after != frame_before
     copied = clipboard_before not in [nil, false] and clipboard_after != clipboard_before
+    stub_calls = GPUI.Stub.calls_since(stub_mark, stub_mark_after)
 
     %{
       handled: length(events),
       assigns_changed: Enum.sort(changed),
       redrawn: redrawn,
+      stub_calls: stub_calls,
       verdict:
         cond do
           changed != [] -> "changed state"

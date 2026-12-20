@@ -92,6 +92,10 @@ defmodule Mix.Tasks.Gpui.Inspect do
       mix gpui.inspect file_chooser [PATH...] [--cancel | --clear]  # queue an answer,
                                                  # drop unused ones, or list them
       mix gpui.inspect opened [--clear]          # URLs and paths it opened or revealed
+      mix gpui.inspect stubs [NAME] [--clear]    # registered dependency stubs and calls
+      mix gpui.inspect stub NAME with VALUE      # enable a fake (scenario name or JSON)
+      mix gpui.inspect stub NAME emit EVENT [JSON]  # make an active fake emit to its sink
+      mix gpui.inspect stub [NAME] reset         # switch one or all fakes off
 
   Asserting, waiting and the application:
 
@@ -115,6 +119,8 @@ defmodule Mix.Tasks.Gpui.Inspect do
       mix gpui.inspect expect perf '{"max_frame_ms": 50, "memory_growth_mb": 20}'
                                                  # frame times and memory growth since a
                                                  # perf mark ("since": NAME) within limits
+      mix gpui.inspect expect stub NAME CALLED [TIMES]
+                                                 # stub received CALLED (optionally TIMES times)
       mix gpui.inspect clock [pause | resume | finish | advance MS] [--caret initial]
                                                  # animation time; none: its state
       mix gpui.inspect perf [SINCE] [--mark NAME] [--slow-ms MS] [--gc]
@@ -272,7 +278,11 @@ defmodule Mix.Tasks.Gpui.Inspect do
     touch: :boolean,
     by: :string,
     display: :integer,
-    exit: :boolean
+    exit: :boolean,
+    with: :string,
+    emit: :string,
+    args: :string,
+    reset: :boolean
   ]
 
   @impl Mix.Task
@@ -415,6 +425,22 @@ defmodule Mix.Tasks.Gpui.Inspect do
 
   defp command_args("opened", [], opts), do: %{clear: opts[:clear] == true}
 
+  defp command_args("stubs", [], opts), do: %{clear: opts[:clear] == true}
+  defp command_args("stubs", [name], opts), do: %{name: name, clear: opts[:clear] == true}
+
+  defp command_args("stub", ["reset"], _opts), do: %{reset: true}
+  defp command_args("stub", [], opts), do: stub_flag_args(nil, opts)
+  defp command_args("stub", [name], opts), do: stub_flag_args(name, opts)
+  defp command_args("stub", [name, "reset"], _opts), do: %{name: name, reset: true}
+
+  defp command_args("stub", [name, "with", value], _opts),
+    do: %{name: name, with: json_value(value)}
+
+  defp command_args("stub", [name, "emit", event], _opts), do: %{name: name, emit: event}
+
+  defp command_args("stub", [name, "emit", event, args_json], _opts),
+    do: %{name: name, emit: event, args: json_object!(args_json, "stub emit args")}
+
   defp command_args(cmd, [], _opts) when cmd in ~w(ui_scale text_scale display_scale), do: %{}
 
   defp command_args(cmd, ["system"], _opts) when cmd in ~w(ui_scale text_scale display_scale),
@@ -462,6 +488,19 @@ defmodule Mix.Tasks.Gpui.Inspect do
     case json_value(limits) do
       %{} = limits -> %{perf: limits}
       _other -> Mix.raise("expect perf takes a JSON object of limits, got: #{limits}")
+    end
+  end
+
+  defp command_args("expect", ["stub", spec], _opts),
+    do: %{stub: json_object!(spec, "expect stub")}
+
+  defp command_args("expect", ["stub", name, called], _opts),
+    do: %{stub: %{name: name, called: called}}
+
+  defp command_args("expect", ["stub", name, called, times], _opts) do
+    case Integer.parse(times) do
+      {n, ""} when n >= 0 -> %{stub: %{name: name, called: called, times: n}}
+      _ -> Mix.raise("expect stub times must be a non-negative integer, got: #{times}")
     end
   end
 
@@ -596,6 +635,33 @@ defmodule Mix.Tasks.Gpui.Inspect do
     case JSON.decode(text) do
       {:ok, value} -> value
       {:error, _} -> text
+    end
+  end
+
+  defp json_object!(text, what) do
+    case JSON.decode(text) do
+      {:ok, %{} = map} -> map
+      _ -> Mix.raise("#{what} must be a JSON object, got: #{text}")
+    end
+  end
+
+  defp stub_flag_args(name, opts) do
+    cond do
+      opts[:reset] ->
+        if(name, do: %{name: name, reset: true}, else: %{reset: true})
+
+      name && opts[:with] != nil ->
+        %{name: name, with: json_value(opts[:with])}
+
+      name && opts[:emit] != nil ->
+        args = if opts[:args], do: json_object!(opts[:args], "stub --args")
+        %{name: name, emit: opts[:emit], args: args}
+
+      true ->
+        Mix.raise(
+          "stub requires NAME with VALUE, NAME emit EVENT [JSON], NAME reset, or reset " <>
+            "(mix help gpui.inspect)"
+        )
     end
   end
 

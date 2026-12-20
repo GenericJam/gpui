@@ -128,6 +128,14 @@ what came after. A
 headless app opens none of them on the screen (see below), so this is how to check
 that a link or an "Open in…" button would have worked.
 
+### Dependency stubs
+
+To fake an app's outside dependencies (device links, HTTP APIs, ports) in a flow without
+ad-hoc `eval`, register fakes with `GPUI.Stub` and drive them with `stub`, `stubs`, and
+`expect stub` (or boot with `GPUI_STUBS='{"name": ...}'`). Every action's `effect`
+reports `stub_calls`, and `Flow.run` resets all stubs before and after each flow. See
+[Stubbing outside dependencies](stubs.html).
+
 ### File drops
 
 `drop_files TARGET PATH...` drags files into the window from outside the app, as
