@@ -44,6 +44,10 @@
 
 ### Fixed
 
+- The accessibility desktop fixtures pin the light component theme to match their
+  white surfaces (#111); the contrast regression covers a preceding dark-themed
+  runtime and a hovered enabled button instead of depending on test order or pointer
+  position.
 - Disabled `UI.input` wrappers now mark their exposed AccessKit node disabled (#119).
   Text-run children and selection support are preserved; masked and empty fields are
   covered too, and the state clears when the input is re-enabled.
