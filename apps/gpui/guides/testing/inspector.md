@@ -1075,19 +1075,20 @@ Reading turns the app's accessibility on, as a screen reader does. A window that
 drew with it off is drawn again first, and accessibility stays on afterwards.
 
 Sample: in the controlled-form example (`apps/gpui/examples/getting_started/04_controlled_form.exs`),
-standalone text (the heading, the field's visible label, the status line) has no
-accessibility node. GPUI's plain `<text>` has no id or role, so it never becomes an
-AccessKit node. The text box keeps "Display name" as its name.
+each piece of standalone text (the heading, the field's visible label, the status line)
+is a UI Automation Text element named by its text, as `aria_snapshot` lists it. Before
+#102, GPUI's plain `<text>` had no AccessKit node, and `os_a11y` reported these three
+as `missing`. The text box keeps "Display name" as its name.
 
 ```text
 snapshot:
+- text: Profile
+- text: Display name (required)
 - textbox "Display name" #display-name: Ada Lovelace
 - button "Desktop notifications" #notifications [checked]
 - button "Save" #save
-differences:
-- missing: text "Profile": UI Automation doesn't expose it
-- missing: text "Display name (required)": UI Automation doesn't expose it
-- missing: text "Saved": UI Automation doesn't expose it
+- text: Saved
+differences: []
 ```
 
 ## Tracing

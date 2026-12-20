@@ -15,10 +15,6 @@ defmodule GPUI.Native.OSA11yMacOSE2ETest do
 
   @example "apps/gpui/examples/getting_started/04_controlled_form.exs"
 
-  # The form's text runs (its heading, the field's label and the status line) have no
-  # accessibility node: GPUI exposes elements with an id and a role.
-  @unexposed ["Profile", "Display name (required)", "Saved"]
-
   for headless <- [false, true] do
     @tag headless: headless
     test "AX has the form's controls with their roles, names, ids and states (headless: #{headless})",
@@ -49,11 +45,13 @@ defmodule GPUI.Native.OSA11yMacOSE2ETest do
       assert %{"role" => "button", "name" => "Save", "native" => %{"ax_role" => "AXButton"}} =
                find!(nodes, "save")
 
-      # Against aria_snapshot: the controls agree; the text runs aren't exposed.
+      # Against aria_snapshot: the controls agree, and so do the form's text runs (its
+      # heading, the field's label and the status line): each is AXStaticText named by its
+      # text (#102: AccessKit labels whose value is the text).
       report = request!(wire, "os_a11y")
       assert %{"platform" => "macos", "api" => "ax"} = report
-      assert Enum.sort(missing(report)) == Enum.sort(@unexposed)
-      assert report["counts"] == %{"missing" => length(@unexposed)}
+      assert report["differences"] == []
+      assert report["counts"] == %{}
 
       assert report["focus"]["compared"] == not headless
 
@@ -80,13 +78,6 @@ defmodule GPUI.Native.OSA11yMacOSE2ETest do
     %{"nodes" => nodes} = request!(wire, "os_a11y", %{"format" => "tree"})
     nodes
   end
-
-  defp missing(report),
-    do:
-      for(
-        %{"kind" => "missing", "element" => %{"name" => name}} <- report["differences"],
-        do: name
-      )
 
   defp find!(nodes, id) do
     case Enum.find(flatten(nodes), &(&1["id"] == id)) do

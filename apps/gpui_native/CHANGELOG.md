@@ -48,6 +48,17 @@
   with marked text within that text, as macOS and Windows input methods mean it; it
   landed elsewhere in the document, possibly inside a character (gpui-component patch).
   (#56)
+- Plain text reaches screen readers (#102). With a screen reader connected, each text
+  run (`<text>`, or text inside an element) is an AccessKit label whose value is its
+  text, whitespace collapsed: UI Automation exposes it as Text, AT-SPI as a label and
+  macOS as static text. Headings, status lines, field labels and validation messages
+  had no node at all, though the inspector's `aria_snapshot` listed them. Text the
+  name of the node around it already says (a `<button>`, heading or status named by
+  its text, a `UI.button` or `UI.checkbox` by its label) gets no node, so it isn't read
+  twice, and `aria_snapshot` leaves out the same text. Items of `UI.virtual_list`,
+  `UI.tree` and `UI.virtual_collection` are named by their text, as the inspector
+  names them. A text node's id comes from its place in the template, so it stays the
+  same across re-renders. Without a screen reader connected nothing changes.
 
 ## 0.2.0-carascan.1 - 2026-12-19
 

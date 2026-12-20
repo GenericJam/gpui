@@ -302,6 +302,10 @@ pub(crate) fn render_dialog(
         let key_effective_open = effective_open;
         let mouse_focus = trigger_focus.clone();
         let accessibility = super::overlay_trigger_accessibility(node.title.clone(), open);
+        context.enter(trigger_at);
+        let trigger_children = context.render_inside_control(&accessibility.label, |context| {
+            render_dialog_trigger(trigger, context)
+        });
         element = element.child(
             gpui::div()
                 .id("trigger")
@@ -334,10 +338,7 @@ pub(crate) fn render_dialog(
                     );
                     cx.stop_propagation();
                 })
-                .child({
-                    context.enter(trigger_at);
-                    render_dialog_trigger(trigger, context)
-                }),
+                .child(trigger_children),
         );
     }
 

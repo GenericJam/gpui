@@ -816,6 +816,7 @@ impl gpui::Render for ElixirRoot {
                 cx,
                 radio_group: None,
                 scroll_reveal: None,
+                said: None,
             })
         });
         self.input_entities

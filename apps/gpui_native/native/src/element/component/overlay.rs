@@ -130,6 +130,10 @@ pub(crate) fn render(
     let trigger_effective_open = effective_open.clone();
     let mouse_focus = trigger_focus.clone();
     let accessibility = overlay_trigger_accessibility(node.label, open);
+    context.enter(trigger_at);
+    let trigger_children = context.render_inside_control(&accessibility.label, |context| {
+        render_trigger(trigger, context)
+    });
     let trigger_element = gpui::div()
         .id(format!("{}-trigger", node.id))
         .role(Role::Button)
@@ -153,10 +157,7 @@ pub(crate) fn render(
             );
             cx.stop_propagation();
         })
-        .child({
-            context.enter(trigger_at);
-            render_trigger(trigger, context)
-        });
+        .child(trigger_children);
 
     context.enter(content_at);
     let content_element = gpui::div()

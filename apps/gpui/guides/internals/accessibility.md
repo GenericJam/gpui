@@ -56,6 +56,17 @@ components:
 - popover, dropdown, and dialog triggers: label and expanded state;
 - tree, virtual list, code viewer, and data table: collection roles, selected or
   expanded state, active descendants, set positions, and table coordinates.
+- text: while a screen reader is connected, each displayed text run (`<text>`, or
+  text inside an element) is a label whose value is its text, whitespace collapsed:
+  AccessKit's static text, which UI Automation exposes as Text, AT-SPI as a label
+  and macOS as static text. A run whose text the name of the node around it
+  already says gets no node, so it isn't read twice: a `<button>`, heading or
+  status named by its text, a `UI.button` or `UI.checkbox` by its label, and the
+  items of virtual lists, trees and virtual collections, which are named by their
+  text. The inspector's `aria_snapshot` leaves out the same runs. A run has no
+  `#id`: its node's id comes from its place in the template, so it stays the same
+  across re-renders while the elements before it do. A heading is a container
+  with `accessibility_role="heading"`; there is no heading level attribute.
 
 These mappings are component policy. Applications should not need to recreate
 native roles for ordinary semantic controls.
@@ -293,11 +304,13 @@ that the validation rules above ask for.
   `WindowCommand::AwaitFrameAfter` (even when `is_a11y_active()` is already true on
   entry, in case the previous frame was the sync-only frame) before reading AT-SPI.
 
-A first finding: standalone text (headings, status lines, validation messages written as
-plain `<text>`) has no accessibility node. A text run (`StyledText`) has no id or role,
-so GPUI never makes an AccessKit node of it. A control still carries its own name, as a
-text box keeps its label. `os_a11y` reads the control view; it doesn't read the text a
-TextPattern would give.
+The first finding of `os_a11y` was that standalone text (headings, status lines,
+validation messages written as plain `<text>`) had no accessibility node: a text run
+(`StyledText`) has no id or role, so GPUI never made an AccessKit node of it. Text runs
+are now labels named by their text (the "text" bullet under "What gpui_ex already
+maps", #102), which UI Automation exposes as Text elements in its control view. A
+control still carries its own name, as a text box keeps its label. `os_a11y` reads the
+control view; it doesn't read the text a TextPattern would give.
 
 On macOS `accesskit_macos` 0.26 also exposes neither expanded state nor `AXARIALive`
 (VoiceOver hears live regions as announcements instead), names a heading's role
