@@ -125,6 +125,8 @@
 
 ### Fixed
 
+- macOS desktop tests verify that the intended window is active and unobscured before
+  sending OS input, and use logical window geometry during opening animations. (#118)
 - Package documentation includes the OS accessibility comparison APIs and builds
   without hidden-module link warnings. (#116)
 - `UI.input` exposes its disabled state on the outer AccessKit textbox (#119), including

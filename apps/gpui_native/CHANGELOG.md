@@ -44,6 +44,8 @@
 
 ### Fixed
 
+- macOS desktop tests recover focus from covering applications before sending real OS
+  input and use stable logical content bounds while a window animates open. (#118)
 - Disabled `UI.input` wrappers now mark their exposed AccessKit node disabled (#119).
   Text-run children and selection support are preserved; masked and empty fields are
   covered too, and the state clears when the input is re-enabled.
