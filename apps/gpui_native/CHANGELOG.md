@@ -44,6 +44,8 @@
 
 ### Fixed
 
+- macOS desktop tests recover focus from covering applications before sending real OS
+  input and use stable logical content bounds while a window animates open. (#118)
 - The accessibility desktop fixtures pin the light component theme to match their
   white surfaces (#111); the contrast regression covers a preceding dark-themed
   runtime and a hovered enabled button instead of depending on test order or pointer

@@ -125,6 +125,8 @@
 
 ### Fixed
 
+- macOS desktop tests verify that the intended window is active and unobscured before
+  sending OS input, and use logical window geometry during opening animations. (#118)
 - The accessibility desktop fixtures explicitly select the light component theme for
   their white surfaces (#111). The contrast regression starts after a dark-themed
   runtime and hovers the enabled button, covering the shared-theme and pointer-state

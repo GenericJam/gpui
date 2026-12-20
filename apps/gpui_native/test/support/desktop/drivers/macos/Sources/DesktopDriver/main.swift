@@ -11,13 +11,48 @@ struct DriverError: Error, CustomStringConvertible {
 struct WindowInfo {
     let id: CGWindowID
     let ownerPID: pid_t
+    let ownerName: String
     let bounds: CGRect
     let title: String
+}
+
+struct ActivationState {
+    let ready: Bool
+    let appActive: Bool
+    let axFrontmost: Bool
+    let axWindowFound: Bool
+    let focusedMatches: Bool
+    let isMain: Bool
+    let frame: CGRect
+    let content: CGRect
+    let covering: [WindowInfo]
 }
 
 func fail(_ message: String) -> Never {
     FileHandle.standardError.write(Data((message + "\n").utf8))
     exit(1)
+}
+
+func parseWindowInfo(_ value: [String: Any]) -> WindowInfo? {
+    guard
+        let number = value[kCGWindowNumber as String] as? NSNumber,
+        let ownerPID = value[kCGWindowOwnerPID as String] as? NSNumber,
+        let boundsValue = value[kCGWindowBounds as String] as? [String: Any],
+        let bounds = CGRect(dictionaryRepresentation: boundsValue as CFDictionary),
+        let layer = value[kCGWindowLayer as String] as? NSNumber,
+        layer.intValue == 0
+    else { return nil }
+
+    let alpha = (value[kCGWindowAlpha as String] as? NSNumber)?.doubleValue ?? 1.0
+    guard alpha > 0, bounds.width > 0, bounds.height > 0 else { return nil }
+
+    return WindowInfo(
+        id: CGWindowID(number.uint32Value),
+        ownerPID: pid_t(ownerPID.int32Value),
+        ownerName: value[kCGWindowOwnerName as String] as? String ?? "",
+        bounds: bounds,
+        title: value[kCGWindowName as String] as? String ?? ""
+    )
 }
 
 func windows() throws -> [WindowInfo] {
@@ -28,23 +63,18 @@ func windows() throws -> [WindowInfo] {
         throw DriverError(description: "unable to enumerate windows")
     }
 
-    return values.compactMap { value in
-        guard
-            let number = value[kCGWindowNumber as String] as? NSNumber,
-            let ownerPID = value[kCGWindowOwnerPID as String] as? NSNumber,
-            let boundsValue = value[kCGWindowBounds as String] as? [String: Any],
-            let bounds = CGRect(dictionaryRepresentation: boundsValue as CFDictionary),
-            let layer = value[kCGWindowLayer as String] as? NSNumber,
-            layer.intValue == 0
-        else { return nil }
+    return values.compactMap(parseWindowInfo)
+}
 
-        return WindowInfo(
-            id: CGWindowID(number.uint32Value),
-            ownerPID: pid_t(ownerPID.int32Value),
-            bounds: bounds,
-            title: value[kCGWindowName as String] as? String ?? ""
-        )
+func coveringWindows(above windowID: CGWindowID, intersecting frame: CGRect) -> [WindowInfo] {
+    guard let values = CGWindowListCopyWindowInfo(
+        [.optionOnScreenAboveWindow, .excludeDesktopElements],
+        windowID
+    ) as? [[String: Any]] else {
+        return []
     }
+
+    return values.compactMap(parseWindowInfo).filter { $0.bounds.intersects(frame) }
 }
 
 /// Prints whether process `pid` has a window titled `title` (`on_screen`, `off_screen` or
@@ -71,22 +101,23 @@ func window(id: String) throws -> WindowInfo {
     return match
 }
 
-func activate(_ info: WindowInfo) {
-    NSRunningApplication(processIdentifier: info.ownerPID)?.activate(options: [.activateAllWindows])
-    let app = AXUIElementCreateApplication(info.ownerPID)
-    var windowsValue: CFTypeRef?
-    if AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &windowsValue) == .success,
-       let axWindows = windowsValue as? [AXUIElement] {
-        for axWindow in axWindows {
-            var titleValue: CFTypeRef?
-            AXUIElementCopyAttributeValue(axWindow, kAXTitleAttribute as CFString, &titleValue)
-            if (titleValue as? String) == info.title {
-                AXUIElementPerformAction(axWindow, kAXRaiseAction as CFString)
-                break
-            }
-        }
+func axAttribute(_ element: AXUIElement, _ attribute: String) -> CFTypeRef? {
+    var value: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(element, attribute as CFString, &value) == .success else {
+        return nil
     }
-    Thread.sleep(forTimeInterval: 0.08)
+    return value
+}
+
+func axString(_ element: AXUIElement, _ attribute: String) -> String? {
+    axAttribute(element, attribute) as? String
+}
+
+func axBool(_ element: AXUIElement, _ attribute: String) -> Bool? {
+    guard let value = axAttribute(element, attribute) else { return nil }
+    if let flag = value as? Bool { return flag }
+    if let number = value as? NSNumber { return number.boolValue }
+    return nil
 }
 
 func axPoint(_ value: CFTypeRef?) -> CGPoint? {
@@ -101,42 +132,200 @@ func axSize(_ value: CFTypeRef?) -> CGSize? {
     return AXValueGetValue(value as! AXValue, .cgSize, &size) ? size : nil
 }
 
-func accessibilityWindow(_ info: WindowInfo) -> AXUIElement? {
-    let app = AXUIElementCreateApplication(info.ownerPID)
-    var windowsValue: CFTypeRef?
-    guard AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &windowsValue) == .success,
-          let axWindows = windowsValue as? [AXUIElement]
+func axFrame(_ element: AXUIElement) -> CGRect? {
+    guard let origin = axPoint(axAttribute(element, kAXPositionAttribute as String)),
+          let size = axSize(axAttribute(element, kAXSizeAttribute as String)),
+          size.width > 0, size.height > 0
     else { return nil }
+    return CGRect(origin: origin, size: size)
+}
 
-    return axWindows.first { axWindow in
-        var titleValue: CFTypeRef?
-        AXUIElementCopyAttributeValue(axWindow, kAXTitleAttribute as CFString, &titleValue)
-        return (titleValue as? String) == info.title
+func frameDistance(_ lhs: CGRect, _ rhs: CGRect) -> Double {
+    Double(
+        abs(lhs.minX - rhs.minX) + abs(lhs.minY - rhs.minY)
+            + abs(lhs.width - rhs.width) + abs(lhs.height - rhs.height)
+    )
+}
+
+func framesMatchWithinAnimationTolerance(_ lhs: CGRect, _ rhs: CGRect) -> Bool {
+    abs(lhs.minX - rhs.minX) <= 12
+        && abs(lhs.minY - rhs.minY) <= 12
+        && abs(lhs.width - rhs.width) <= 12
+        && abs(lhs.height - rhs.height) <= 12
+}
+
+/// Non-minimized Accessibility windows for `ownerPID` matching `title`, preserving
+/// AppKit's front-to-back order. Returns `nil` when `kAXWindowsAttribute` is unavailable.
+func liveAXWindows(ownerPID: pid_t, title: String) -> [AXUIElement]? {
+    let app = AXUIElementCreateApplication(ownerPID)
+    guard let axWindows = axAttribute(app, kAXWindowsAttribute as String) as? [AXUIElement] else {
+        return nil
     }
+    return axWindows.filter {
+        axString($0, kAXTitleAttribute as String) == title
+            && axBool($0, kAXMinimizedAttribute as String) != true
+    }
+}
+
+func accessibilityWindow(_ info: WindowInfo) -> AXUIElement? {
+    guard let liveAX = liveAXWindows(ownerPID: info.ownerPID, title: info.title), !liveAX.isEmpty else {
+        return nil
+    }
+    guard liveAX.count > 1 else { return liveAX[0] }
+
+    let samePIDCG = ((try? windows()) ?? []).filter {
+        $0.ownerPID == info.ownerPID && $0.title == info.title
+    }
+    let cgRank = samePIDCG.firstIndex(where: { $0.id == info.id })
+
+    // Both on-screen CGWindowList and non-minimized kAXWindowsAttribute are ordered
+    // front-to-back; when the frames match at the same z-order rank, prefer exact rank
+    // so identical-title, identical-frame siblings map 1-to-1 instead of aliasing.
+    if let cgRank, liveAX.indices.contains(cgRank) {
+        let candidate = liveAX[cgRank]
+        if let frame = axFrame(candidate) {
+            if framesMatchWithinAnimationTolerance(frame, info.bounds) {
+                return candidate
+            }
+        } else {
+            return candidate
+        }
+    }
+
+    let targetRank = cgRank ?? 0
+    return liveAX.enumerated().min { left, right in
+        let leftDist = axFrame(left.element).map { frameDistance($0, info.bounds) } ?? .infinity
+        let rightDist = axFrame(right.element).map { frameDistance($0, info.bounds) } ?? .infinity
+        if abs(leftDist - rightDist) > 12 {
+            return leftDist < rightDist
+        }
+        return abs(left.offset - targetRank) < abs(right.offset - targetRank)
+    }?.element
+}
+
+/// Logical window frame: prefers Accessibility position/size over CGWindowBounds because
+/// macOS animates CGWindowBounds with a spring zoom for ~200ms after a window opens while
+/// AX already reports the true logical frame.
+func windowFrame(_ info: WindowInfo) -> CGRect {
+    if let axWindow = accessibilityWindow(info), let frame = axFrame(axWindow) {
+        return frame
+    }
+    return info.bounds
 }
 
 func contentBounds(_ info: WindowInfo) -> CGRect {
     guard let axWindow = accessibilityWindow(info) else { return info.bounds }
-    var childrenValue: CFTypeRef?
-    guard AXUIElementCopyAttributeValue(axWindow, kAXChildrenAttribute as CFString, &childrenValue) == .success,
-          let children = childrenValue as? [AXUIElement]
-    else { return info.bounds }
+    let frame = axFrame(axWindow) ?? info.bounds
+    guard let children = axAttribute(axWindow, kAXChildrenAttribute as String) as? [AXUIElement] else {
+        return frame
+    }
 
     for child in children {
-        var roleValue: CFTypeRef?
-        var positionValue: CFTypeRef?
-        var sizeValue: CFTypeRef?
-        AXUIElementCopyAttributeValue(child, kAXRoleAttribute as CFString, &roleValue)
-        AXUIElementCopyAttributeValue(child, kAXPositionAttribute as CFString, &positionValue)
-        AXUIElementCopyAttributeValue(child, kAXSizeAttribute as CFString, &sizeValue)
-        guard (roleValue as? String) == kAXGroupRole as String,
-              let origin = axPoint(positionValue),
-              let size = axSize(sizeValue),
-              abs(size.width - info.bounds.width) < 1
+        guard axString(child, kAXRoleAttribute as String) == kAXGroupRole as String,
+              let origin = axPoint(axAttribute(child, kAXPositionAttribute as String)),
+              let size = axSize(axAttribute(child, kAXSizeAttribute as String)),
+              size.height > 0,
+              abs(size.width - frame.width) < 1,
+              abs(origin.x - frame.minX) < 1,
+              origin.y >= frame.minY - 1,
+              size.height <= frame.height + 1
         else { continue }
         return CGRect(origin: origin, size: size)
     }
-    return info.bounds
+    return frame
+}
+
+func activationState(_ info: WindowInfo) -> ActivationState {
+    let app = AXUIElementCreateApplication(info.ownerPID)
+    let appActive = NSRunningApplication(processIdentifier: info.ownerPID)?.isActive == true
+    let axFrontmost = axBool(app, kAXFrontmostAttribute as String) == true
+    let axWindow = accessibilityWindow(info)
+    let frame = axWindow.flatMap(axFrame) ?? info.bounds
+    let content = contentBounds(info)
+    let focusedWindow = axAttribute(app, kAXFocusedWindowAttribute as String)
+    let focusedMatches: Bool
+    if let axWindow, let focusedWindow {
+        focusedMatches = CFEqual(focusedWindow, axWindow)
+    } else {
+        focusedMatches = false
+    }
+    let isMain = axWindow.flatMap { axBool($0, kAXMainAttribute as String) } ?? false
+    let covering = coveringWindows(above: info.id, intersecting: frame)
+    let windowReady = axWindow != nil && (focusedMatches || (focusedWindow == nil && isMain))
+    let ready = appActive && axFrontmost && windowReady && covering.isEmpty
+
+    return ActivationState(
+        ready: ready,
+        appActive: appActive,
+        axFrontmost: axFrontmost,
+        axWindowFound: axWindow != nil,
+        focusedMatches: focusedMatches,
+        isMain: isMain,
+        frame: frame,
+        content: content,
+        covering: covering
+    )
+}
+
+func requestActivation(_ info: WindowInfo) {
+    let app = AXUIElementCreateApplication(info.ownerPID)
+    // Since macOS 14, NSRunningApplication.activate is cooperative and ignored when invoked
+    // from an unactivated helper CLI while another app is frontmost; Accessibility's
+    // kAXFrontmostAttribute + kAXMainAttribute + kAXRaiseAction reliably bring the target
+    // app and window forward across processes.
+    _ = AXUIElementSetAttributeValue(app, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
+    _ = NSRunningApplication(processIdentifier: info.ownerPID)?.activate(options: [.activateAllWindows])
+    if let axWindow = accessibilityWindow(info) {
+        _ = AXUIElementSetAttributeValue(axWindow, kAXMainAttribute as CFString, kCFBooleanTrue)
+        _ = AXUIElementPerformAction(axWindow, kAXRaiseAction as CFString)
+    }
+}
+
+func formatRect(_ rect: CGRect) -> String {
+    "(\(rect.minX), \(rect.minY), \(rect.width), \(rect.height))"
+}
+
+func activate(_ info: WindowInfo) throws -> WindowInfo {
+    let initial = activationState(info)
+    if initial.ready {
+        return info
+    }
+
+    let deadline = Date().addingTimeInterval(2.0)
+    var lastRequest = Date.distantPast
+    var current = info
+    var state = initial
+
+    while Date() < deadline {
+        if Date().timeIntervalSince(lastRequest) >= 0.15 {
+            requestActivation(current)
+            lastRequest = Date()
+        }
+        Thread.sleep(forTimeInterval: 0.015)
+        if let refreshed = try? window(id: String(info.id)) {
+            current = refreshed
+        }
+        state = activationState(current)
+        if state.ready {
+            // Brief settle for WindowServer input routing after a focus/z-order transition.
+            Thread.sleep(forTimeInterval: 0.02)
+            return (try? window(id: String(info.id))) ?? current
+        }
+    }
+
+    let front = NSWorkspace.shared.frontmostApplication
+    let frontDesc = "\(front?.localizedName ?? "nil")(pid=\(front?.processIdentifier ?? -1))"
+    let coveringDesc = state.covering.map {
+        "id=\($0.id) pid=\($0.ownerPID) owner=\($0.ownerName) title=\"\($0.title)\" bounds=\(formatRect($0.bounds))"
+    }.joined(separator: "; ")
+
+    throw DriverError(
+        description: "window activation timed out: id=\(current.id) pid=\(current.ownerPID) title=\"\(current.title)\" "
+            + "app_active=\(state.appActive) ax_frontmost=\(state.axFrontmost) frontmost=\(frontDesc) "
+            + "ax_window_found=\(state.axWindowFound) focused_matches=\(state.focusedMatches) is_main=\(state.isMain) "
+            + "cg_bounds=\(formatRect(current.bounds)) ax_frame=\(formatRect(state.frame)) "
+            + "content_bounds=\(formatRect(state.content)) covering=[\(coveringDesc)]"
+    )
 }
 
 func screenPoint(_ info: WindowInfo, x: String, y: String) throws -> CGPoint {
@@ -147,27 +336,40 @@ func screenPoint(_ info: WindowInfo, x: String, y: String) throws -> CGPoint {
     return CGPoint(x: content.minX + x, y: content.minY + y)
 }
 
+func cleanEventSource() throws -> CGEventSource {
+    // Use .privateState instead of .hidSystemState so host modifier keys (e.g. Shift,
+    // Command, Caps Lock) or stale HID button state cannot leak into synthetic events.
+    guard let source = CGEventSource(stateID: .privateState) else {
+        throw DriverError(description: "unable to create event source")
+    }
+    return source
+}
+
 func postMouse(_ type: CGEventType, point: CGPoint, button: CGMouseButton = .left) throws {
-    guard let source = CGEventSource(stateID: .hidSystemState),
-          let event = CGEvent(mouseEventSource: source, mouseType: type, mouseCursorPosition: point, mouseButton: button) else {
+    let source = try cleanEventSource()
+    guard let event = CGEvent(
+        mouseEventSource: source,
+        mouseType: type,
+        mouseCursorPosition: point,
+        mouseButton: button
+    ) else {
         throw DriverError(description: "unable to create mouse event")
     }
+    event.flags = []
     event.post(tap: .cghidEventTap)
 }
 
 func move(windowID: String, x: String, y: String) throws {
-    let info = try window(id: windowID)
-    activate(info)
+    let info = try activate(try window(id: windowID))
     try postMouse(.mouseMoved, point: screenPoint(info, x: x, y: y))
 }
 
 func scroll(windowID: String, x: String, y: String, deltaX: String, deltaY: String) throws {
-    let info = try window(id: windowID)
-    activate(info)
+    let info = try activate(try window(id: windowID))
     let point = try screenPoint(info, x: x, y: y)
+    let source = try cleanEventSource()
     guard let deltaX = Int32(deltaX), let deltaY = Int32(deltaY),
           abs(Int64(deltaX)) <= 100_000, abs(Int64(deltaY)) <= 100_000,
-          let source = CGEventSource(stateID: .hidSystemState),
           let event = CGEvent(
               scrollWheelEvent2Source: source,
               units: .pixel,
@@ -178,14 +380,17 @@ func scroll(windowID: String, x: String, y: String, deltaX: String, deltaY: Stri
           )
     else { throw DriverError(description: "invalid scroll delta") }
     try postMouse(.mouseMoved, point: point)
+    // Pace pointer move before scroll wheel (matching click): WindowServer resolves the
+    // cursor location asynchronously before routing the wheel event.
+    Thread.sleep(forTimeInterval: 0.03)
     event.location = point
+    event.flags = []
     event.post(tap: .cghidEventTap)
     Thread.sleep(forTimeInterval: 0.08)
 }
 
 func click(windowID: String, x: String, y: String) throws {
-    let info = try window(id: windowID)
-    activate(info)
+    let info = try activate(try window(id: windowID))
     let point = try screenPoint(info, x: x, y: y)
     try postMouse(.mouseMoved, point: point)
     Thread.sleep(forTimeInterval: 0.03)
@@ -204,8 +409,7 @@ let keyCodes: [String: CGKeyCode] = [
 ]
 
 func key(windowID: String, description: String) throws {
-    let info = try window(id: windowID)
-    activate(info)
+    _ = try activate(try window(id: windowID))
     let parts = description.lowercased().split(separator: "+").map(String.init)
     guard let name = parts.last, let code = keyCodes[name] else {
         throw DriverError(description: "unsupported key: \(description)")
@@ -221,9 +425,9 @@ func key(windowID: String, description: String) throws {
         default: throw DriverError(description: "unsupported modifier: \(modifier)")
         }
     }
+    let source = try cleanEventSource()
     for down in [true, false] {
-        guard let source = CGEventSource(stateID: .hidSystemState),
-              let event = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: down) else {
+        guard let event = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: down) else {
             throw DriverError(description: "unable to create keyboard event")
         }
         event.flags = flags
@@ -235,14 +439,15 @@ func key(windowID: String, description: String) throws {
 }
 
 func typeText(windowID: String, text: String) throws {
-    let info = try window(id: windowID)
-    activate(info)
+    _ = try activate(try window(id: windowID))
+    let source = try cleanEventSource()
     for character in text {
         let units = Array(String(character).utf16)
-        guard let source = CGEventSource(stateID: .hidSystemState),
-              let down = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: true),
+        guard let down = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: true),
               let up = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: false)
         else { throw DriverError(description: "unable to create text event") }
+        down.flags = []
+        up.flags = []
         down.keyboardSetUnicodeString(stringLength: units.count, unicodeString: units)
         up.keyboardSetUnicodeString(stringLength: units.count, unicodeString: units)
         down.post(tap: .cghidEventTap)
@@ -252,27 +457,15 @@ func typeText(windowID: String, text: String) throws {
 }
 
 func close(windowID: String) throws {
-    let info = try window(id: windowID)
-    activate(info)
-    let app = AXUIElementCreateApplication(info.ownerPID)
-    var windowsValue: CFTypeRef?
-    guard AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &windowsValue) == .success,
-          let axWindows = windowsValue as? [AXUIElement]
-    else { throw DriverError(description: "unable to query accessibility windows") }
-
-    for axWindow in axWindows {
-        var titleValue: CFTypeRef?
-        AXUIElementCopyAttributeValue(axWindow, kAXTitleAttribute as CFString, &titleValue)
-        guard (titleValue as? String) == info.title else { continue }
-        var closeValue: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(axWindow, kAXCloseButtonAttribute as CFString, &closeValue) == .success,
-              let closeButton = closeValue
-        else { throw DriverError(description: "window has no accessibility close button") }
-        let result = AXUIElementPerformAction(closeButton as! AXUIElement, kAXPressAction as CFString)
-        guard result == .success else { throw DriverError(description: "close action failed: \(result.rawValue)") }
-        return
+    let info = try activate(try window(id: windowID))
+    guard let axWindow = accessibilityWindow(info) else {
+        throw DriverError(description: "accessibility window not found")
     }
-    throw DriverError(description: "accessibility window not found")
+    guard let closeButton = axAttribute(axWindow, kAXCloseButtonAttribute as String) else {
+        throw DriverError(description: "window has no accessibility close button")
+    }
+    let result = AXUIElementPerformAction(closeButton as! AXUIElement, kAXPressAction as CFString)
+    guard result == .success else { throw DriverError(description: "close action failed: \(result.rawValue)") }
 }
 
 func repeatClick(windowID: String, x: String, y: String, count: String) throws {
@@ -283,16 +476,19 @@ func repeatClick(windowID: String, x: String, y: String, count: String) throws {
 }
 
 func drag(windowID: String, fromX: String, fromY: String, toX: String, toY: String) throws {
-    let info = try window(id: windowID)
-    activate(info)
+    let info = try activate(try window(id: windowID))
     let start = try screenPoint(info, x: fromX, y: fromY)
     let finish = try screenPoint(info, x: toX, y: toY)
     try postMouse(.mouseMoved, point: start)
+    Thread.sleep(forTimeInterval: 0.03)
     try postMouse(.leftMouseDown, point: start)
     Thread.sleep(forTimeInterval: 0.05)
     try postMouse(.leftMouseDragged, point: finish)
     Thread.sleep(forTimeInterval: 0.05)
     try postMouse(.leftMouseUp, point: finish)
+    // Pace mouseUp before returning so NSWindow.performWindowDrag exits its modal loop
+    // before any follow-up click or window-info query.
+    Thread.sleep(forTimeInterval: 0.05)
 }
 
 func resize(windowID: String, width: String, height: String) throws {
@@ -325,14 +521,15 @@ func containingScreen(_ bounds: CGRect) -> NSScreen? {
 
 func windowInfo(windowID: String) throws {
     let info = try window(id: windowID)
+    let frame = windowFrame(info)
     let content = contentBounds(info)
-    guard let screen = containingScreen(info.bounds),
+    guard let screen = containingScreen(frame),
           let displayID = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID
     else { throw DriverError(description: "target display not found") }
     let display = quartzFrame(screen)
     var values: [String] = []
     values.append(String(info.id))
-    for value in [info.bounds.minX, info.bounds.minY, info.bounds.width, info.bounds.height] {
+    for value in [frame.minX, frame.minY, frame.width, frame.height] {
         values.append(String(Double(value)))
     }
     for value in [content.minX, content.minY, content.width, content.height] {
@@ -346,17 +543,45 @@ func windowInfo(windowID: String) throws {
     print(values.joined(separator: "\t"))
 }
 
+func isLiveWindowCandidate(_ candidate: WindowInfo, among sameTitleMatches: [WindowInfo]) -> Bool {
+    if let app = NSRunningApplication(processIdentifier: candidate.ownerPID), app.isTerminated {
+        return false
+    }
+    guard let liveAX = liveAXWindows(ownerPID: candidate.ownerPID, title: candidate.title) else {
+        return true
+    }
+    guard !liveAX.isEmpty else { return false }
+
+    let samePID = sameTitleMatches.filter { $0.ownerPID == candidate.ownerPID }
+    guard samePID.count > liveAX.count else { return true }
+    guard let rank = samePID.firstIndex(where: { $0.id == candidate.id }), rank < liveAX.count else {
+        return false
+    }
+    return liveAX.contains { axWin in
+        guard let frame = axFrame(axWin) else { return true }
+        return framesMatchWithinAnimationTolerance(frame, candidate.bounds)
+    }
+}
+
+func findWindow(title: String) throws -> WindowInfo? {
+    // Preserve CGWindowListCopyWindowInfo front-to-back z-order; only skip records
+    // demonstrably stale or minimized for their owning process.
+    let matches = try windows().filter { $0.title == title }
+    return matches.first { isLiveWindowCandidate($0, among: matches) }
+}
+
 func capture(windowID: String, path: String) async throws {
     let info = try window(id: windowID)
+    let frame = windowFrame(info)
     let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
     guard let window = content.windows.first(where: { $0.windowID == info.id }) else {
         throw DriverError(description: "capture window not found")
     }
-    let display = containingScreen(info.bounds)
+    let display = containingScreen(frame)
     let scale = display?.backingScaleFactor ?? 1
     let configuration = SCStreamConfiguration()
-    configuration.width = Int(info.bounds.width * scale)
-    configuration.height = Int(info.bounds.height * scale)
+    configuration.width = Int(frame.width * scale)
+    configuration.height = Int(frame.height * scale)
     configuration.showsCursor = false
     let filter = SCContentFilter(desktopIndependentWindow: window)
     let image = try await SCScreenshotManager.captureImage(
@@ -383,7 +608,7 @@ func main() async throws {
         let title = args[1]
         let deadline = Date().addingTimeInterval(10)
         repeat {
-            if let match = try windows().first(where: { $0.title == title }) {
+            if let match = try findWindow(title: title) {
                 print(match.id)
                 return
             }
