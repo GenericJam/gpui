@@ -38,7 +38,10 @@
   inspector's `coverage` command (`mix gpui.inspect coverage start|stop [NAME]`, the
   `coverage` MCP tool) starts, reports and stops named collections; every trace writes
   `coverage.json`; `mix gpui.smoke` writes `ARTIFACTS/coverage.json` for the whole run
-  and `mix gpui.monkey` prints the summary line (both take `--cover`).
+  (an instance restarted after a crash included) and `mix gpui.monkey` prints the
+  summary line (both take `--cover`). Covered modules stay cover-compiled until the app
+  stops, so ending a collection never kills the app's processes, and collections with
+  `cover` run side by side (#96).
 - Add `mix gpui.gen.flow_test FLOW.json` (in `gpui_dev`) and
   `GPUI.Inspector.Flow.Codegen.to_exunit/2`: a recorded flow becomes an ExUnit test that
   starts the app as a supervised runtime and drives the same steps through

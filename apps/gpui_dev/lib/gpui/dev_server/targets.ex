@@ -100,10 +100,43 @@ defmodule GPUI.DevServer.Targets do
     endpoint
   end
 
+  @doc """
+  The target as it runs now: a launched app restarted since (by another process, a
+  parallel job's) with its new endpoint; one that isn't running, or an attached one, as
+  it is.
+  """
+  @spec current(map()) :: map()
+  def current(%{launched: true, handle: handle} = target) do
+    with {:ok, %{status: :running, endpoint_file: file}} <- Launcher.info(handle),
+         {:ok, endpoint} <- Client.endpoint(file: file) do
+      %{target | endpoint: endpoint}
+    else
+      _stopped -> target
+    end
+  end
+
+  def current(attached), do: attached
+
   @doc "Whether a launched app still runs (an attached one is assumed to)."
   @spec running?(map()) :: boolean()
   def running?(%{launched: false}), do: true
   def running?(%{handle: handle}), do: match?({:ok, %{status: :running}}, Launcher.info(handle))
+
+  @doc """
+  Whether a launched app has stopped, given up to `ms` milliseconds for the launcher to
+  see it exit: one that can't be reached may be on its way out. An attached app is
+  assumed to run.
+  """
+  @spec exited_within?(map(), non_neg_integer()) :: boolean()
+  def exited_within?(%{launched: false}, _ms), do: false
+
+  def exited_within?(target, ms) do
+    cond do
+      not running?(target) -> true
+      ms <= 0 -> false
+      true -> then(Process.sleep(100), fn :ok -> exited_within?(target, ms - 100) end)
+    end
+  end
 
   @doc """
   What there is to say about a launched app that stopped: how it exited, the crash details

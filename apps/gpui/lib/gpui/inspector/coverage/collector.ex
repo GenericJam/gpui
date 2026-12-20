@@ -6,19 +6,31 @@ defmodule GPUI.Inspector.Coverage.Collector do
   #
   # A collection without an owner ends with its runtime; one with an owner (a trace)
   # outlives it, marked `ended`, until the owner stops it or exits.
+  #
+  # Erlang's `:cover` (`Cover`) is used from this process alone: modules are
+  # cover-compiled, and counts read, one request at a time.
 
   use GenServer
 
   alias GPUI.Inspector.Coverage
+  alias GPUI.Inspector.Coverage.Cover
 
   @call_timeout 30_000
+  # Cover-compiling an application's modules can take a while.
+  @start_timeout 300_000
 
-  @doc "Starts collection `name` on `runtime`; returns the one it replaced, if any."
+  @doc """
+  Starts collection `name` on `runtime`, replacing one of that name; `meta.cover` the
+  modules to cover, or nil. Returns what `Cover.start/1` covered (nil without cover).
+  """
   @spec start(pid(), String.t(), pid() | nil, map()) :: {:ok, map() | nil} | {:error, String.t()}
   def start(runtime, name, owner, meta),
-    do: GenServer.call(ensure_started(), {:start, runtime, name, owner, meta}, @call_timeout)
+    do: GenServer.call(ensure_started(), {:start, runtime, name, owner, meta}, @start_timeout)
 
-  @doc "Collection `name` of `runtime`, if any."
+  @doc """
+  Collection `name` of `runtime`, if any, with `cover_analysis`: its `Cover.analyse/1`
+  (nil without cover). The same for `drop/2`.
+  """
   @spec get(pid(), String.t()) :: map() | nil
   def get(runtime, name), do: call({:get, runtime, name})
 
@@ -45,32 +57,31 @@ defmodule GPUI.Inspector.Coverage.Collector do
 
   @impl GenServer
   def handle_call({:start, runtime, name, owner, meta}, _from, state) do
-    case GPUI.Runtime.subscribe_snapshot(runtime) do
-      {:ok, snapshot, revision} ->
-        entry = Map.get_lazy(state.runtimes, runtime, fn -> new_entry(runtime) end)
-        {replaced, collections} = Map.pop(entry.collections, name)
-        state = forget_owner(state, replaced)
-        ref = owner && Process.monitor(owner)
-        state = if ref, do: put_in(state.owners[ref], {runtime, name}), else: state
+    # Covered first: the counts it starts from are those when the windows are read.
+    with {:ok, cover} <- start_cover(meta.cover),
+         {:ok, snapshot, revision} <- subscribe(runtime) do
+      entry = Map.get_lazy(state.runtimes, runtime, fn -> new_entry(runtime) end)
+      {replaced, collections} = Map.pop(entry.collections, name)
+      state = forget_owner(state, replaced)
+      ref = owner && Process.monitor(owner)
+      state = if ref, do: put_in(state.owners[ref], {runtime, name}), else: state
 
-        acc =
-          name
-          |> Coverage.new(snapshot, meta)
-          |> Map.merge(%{revision: revision, owner_ref: ref})
+      acc =
+        name
+        |> Coverage.new(snapshot, %{meta | cover: cover})
+        |> Map.merge(%{revision: revision, owner_ref: ref})
 
-        entry = %{entry | collections: Map.put(collections, name, acc)}
-        {:reply, {:ok, replaced}, put_in(state.runtimes[runtime], entry)}
-
-      {:error, reason} ->
-        {:reply, {:error, "can't read the app's windows: #{inspect(reason)}"}, state}
+      entry = %{entry | collections: Map.put(collections, name, acc)}
+      {:reply, {:ok, cover}, put_in(state.runtimes[runtime], entry)}
+    else
+      {:error, _message} = error -> {:reply, error, state}
     end
-  catch
-    :exit, reason -> {:reply, {:error, "the runtime didn't answer: #{inspect(reason)}"}, state}
   end
 
   def handle_call({:get, runtime, name}, _from, state) do
     state = catch_up(state, runtime)
-    {:reply, get_in(state.runtimes, [runtime, :collections, name]), state}
+    acc = get_in(state.runtimes, [runtime, :collections, name])
+    {:reply, acc && analysed(acc), state}
   end
 
   def handle_call({:drop, runtime, name}, _from, state) do
@@ -78,9 +89,24 @@ defmodule GPUI.Inspector.Coverage.Collector do
 
     case get_in(state.runtimes, [runtime, :collections, name]) do
       nil -> {:reply, nil, state}
-      acc -> {:reply, acc, state |> forget_owner(acc) |> remove(runtime, name)}
+      acc -> {:reply, analysed(acc), state |> forget_owner(acc) |> remove(runtime, name)}
     end
   end
+
+  defp start_cover(nil), do: {:ok, nil}
+  defp start_cover(modules), do: Cover.start(modules)
+
+  defp subscribe(runtime) do
+    case GPUI.Runtime.subscribe_snapshot(runtime) do
+      {:ok, snapshot, revision} -> {:ok, snapshot, revision}
+      {:error, reason} -> {:error, "can't read the app's windows: #{inspect(reason)}"}
+    end
+  catch
+    :exit, reason -> {:error, "the runtime didn't answer: #{inspect(reason)}"}
+  end
+
+  defp analysed(%{meta: %{cover: cover}} = acc),
+    do: Map.put(acc, :cover_analysis, cover && Cover.analyse(cover))
 
   @impl GenServer
   def handle_info({:gpui, runtime, %GPUI.Runtime.Update{} = update}, state) do
@@ -108,8 +134,6 @@ defmodule GPUI.Inspector.Coverage.Collector do
     case Map.pop(state.owners, ref) do
       {{runtime, name}, owners} ->
         state = %{state | owners: owners}
-        acc = get_in(state.runtimes, [runtime, :collections, name])
-        Coverage.stop_cover(acc)
         {:noreply, remove(state, runtime, name)}
 
       {nil, _owners} ->
@@ -163,17 +187,15 @@ defmodule GPUI.Inspector.Coverage.Collector do
 
   defp forget_owner(state, _acc), do: state
 
-  # Owned collections stay, ended; the others go (their cover modules with them).
+  # Owned collections stay, ended; the others go.
   defp runtime_down(state, runtime) do
     case state.runtimes do
       %{^runtime => entry} ->
-        {owned, ownerless} =
-          entry.collections |> Map.to_list() |> Enum.split_with(fn {_, acc} -> acc.owner_ref end)
-
-        Enum.each(ownerless, fn {_name, acc} -> Coverage.stop_cover(acc) end)
-
         owned =
-          Map.new(owned, fn {name, acc} -> {name, %{acc | ended: "the runtime stopped"}} end)
+          for {name, %{owner_ref: ref} = acc} <- entry.collections,
+              ref != nil,
+              into: %{},
+              do: {name, %{acc | ended: "the runtime stopped"}}
 
         if owned == %{},
           do: %{state | runtimes: Map.delete(state.runtimes, runtime)},

@@ -18,7 +18,10 @@
 - `mix gpui.smoke` writes `ARTIFACTS/coverage.json` (what the flows exercised on every
   instance, merged: handlers never reached, elements never acted on, views never
   rendered) and prints its summary line; `mix gpui.monkey` prints its trace's. Both take
-  `--cover` for Erlang `:cover` line coverage of the app's modules. (#61)
+  `--cover` for Erlang `:cover` line coverage of the app's modules. (#61) An instance
+  `mix gpui.smoke` restarts after it died collects again from its restart, and its
+  report is merged; a run that collects nothing removes a previous run's
+  `coverage.json`. (#96)
 - Tools for the window's state, `minimize`, `restore`, `maximize`, `unmaximize`,
   `fullscreen`, `move_window`, `displays` and `display_scale` (#57), and for gestures,
   `swipe`, `long_press` and `touch` (#58).

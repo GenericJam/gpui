@@ -1381,18 +1381,30 @@ acted on together. Bindings the layout fires itself (`phx-bounds-change`,
 `phx-viewport-change`, `phx-geometry-change`, `phx-range-geometry-change`, `phx-range`,
 `phx-hit-test`) are listed with `observer: true` and never count as untouched.
 
+While collecting, a view keeps at most 1000 distinct elements and as many bound event
+names seen in what it rendered (an element without an `id` whose text changes counts as
+a new one each time); `capped: true` says some were left out. Bindings found in the
+view's templates are added on top when the report is built, and a merged report holds
+the union of its instances'.
+
 `coverage start --cover` (`{"start": true, "cover": true}`) also runs the app's compiled
-modules under Erlang's `:cover` until the collection stops: `cover.modules` gives each
-module's executable `lines`, how many ran, the `uncovered_lines` and the
-`functions_never_called`, `cover.total` the sum. The instrumented modules run slower,
-only one collection at a time can use `:cover`, and modules defined in a script have no
-compiled file to cover. Collections are named (`start: NAME`, then `since: NAME` or
-`stop: NAME`), so one can count a whole session and another one step of it.
+modules under Erlang's `:cover`: `cover.modules` gives each module's executable `lines`,
+how many ran since the start, the `uncovered_lines` and the `functions_never_called`,
+`cover.total` the sum. The modules are cover-compiled the first time a collection asks
+and run instrumented, slower, until the app stops: unloading them would kill the
+processes running in them, so stopping a collection leaves them as they are. Collections
+with `--cover` run side by side, each counting from its own start, and a `:cover`
+already running (`mix test --cover`) is used with its counts left alone. Modules defined
+in a script have no compiled file to cover. Collections are named (`start: NAME`, then
+`since: NAME` or `stop: NAME`; starting a name again starts it over), so one can count a
+whole session and another one step of it.
 
 Every trace writes its own `coverage.json` when it stops (`trace_start --cover` adds
 `:cover`), so `mix gpui.monkey`'s trace has one and prints its summary line.
 `mix gpui.smoke` collects over the whole run, merges what every instance (`--jobs`)
 saw into `ARTIFACTS/coverage.json` and prints the line after the flows (`--cover` too).
+An instance that dies loses what it collected; the one started in its place collects
+from then on. A run that collects nothing leaves no `coverage.json`.
 From Elixir: `GPUI.Inspector.Coverage.start(runtime)`, `report(runtime)`,
 `stop(runtime)`.
 

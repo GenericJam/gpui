@@ -23,7 +23,10 @@ defmodule GPUI.Inspector.Coverage do
       by a tree that changed between renders);
 
   and `never_rendered`: the application's view modules (`use GPUI.View`) that were never
-  a window's root. `summary` counts them and `summary_line` says it in one line.
+  a window's root. `summary` counts them and `summary_line` says it in one line. A view
+  keeps at most 1000 distinct elements and as many bound event names (an element
+  without an `id` whose text changes is a new one each time); `capped: true` says it
+  left some out.
 
   A view binds the events of the trees its windows rendered and those its templates
   name: an event bound only in a branch that never rendered is never handled too.
@@ -34,12 +37,17 @@ defmodule GPUI.Inspector.Coverage do
   `phx-range`, `phx-hit-test`) are listed with `observer: true` and never count as
   untouched.
 
-  With `cover: true` the application's compiled modules are also cover-compiled with
-  Erlang's `:cover` for the collection's life: `cover.modules` gives each module's
-  executable lines, how many ran, the line numbers that never did and the functions
-  never called. It is for development runs: the modules run instrumented (slower) until
-  the collection stops, one collection at a time can use it, and modules without a
-  compiled file (defined in a script) can't be covered.
+  With `cover: true` the application's compiled modules are also covered with Erlang's
+  `:cover`: `cover.modules` gives each module's executable lines, how many ran since the
+  collection started, the line numbers that never did and the functions never called.
+  It is for development runs. A module is cover-compiled the first time a collection
+  asks and runs instrumented (slower) until the VM stops: unloading it would kill the
+  processes running or waiting in it, so neither stopping a collection nor anything else
+  here stops `:cover`. Collections with cover run side by side, each counting from its
+  own start, and a `:cover` already running (`mix test --cover`) is used with its counts
+  left as they are. Modules without a compiled file (defined in a script), and modules
+  whose previous version some process may still run (old code, after a reload), aren't
+  covered.
 
   Reports are JSON-ready maps with string keys; `merge/1` combines several (parallel
   instances of one app).
@@ -52,6 +60,7 @@ defmodule GPUI.Inspector.Coverage do
   @libraries [:gpui, :gpui_components, :gpui_dev, :gpui_native]
   @text_limit 80
   @line_items 6
+  @view_limit 1_000
 
   @typedoc "A collection's running state (`new/3`, `observe/3`)."
   @type t :: map()
@@ -66,7 +75,7 @@ defmodule GPUI.Inspector.Coverage do
   name. What the windows show now counts as rendered. Options:
 
     * `:name` — the collection's name;
-    * `:cover` — also cover-compile the application's modules with `:cover`;
+    * `:cover` — also cover the application's modules with `:cover`;
     * `:owner` — a process: the collection ends when it exits, and outlives the
       runtime until then (a trace's); without one it ends with the runtime;
     * `:views` — the view modules the app has, for `never_rendered` (default: found
@@ -81,28 +90,15 @@ defmodule GPUI.Inspector.Coverage do
     pid = GenServer.whereis(runtime) || raise ArgumentError, "no runtime #{inspect(runtime)}"
     application = application(pid)
 
-    cover =
-      if opts[:cover] do
-        case Cover.start(cover_modules(application)) do
-          {:ok, cover} -> cover
-          {:error, message} -> raise ArgumentError, message
-        end
-      end
-
     meta = %{
       application: application,
       views: opts[:views] && Enum.map(opts[:views], &module_name/1),
-      cover: cover
+      cover: if(opts[:cover], do: cover_modules(application))
     }
 
     case Collector.start(pid, name, opts[:owner], meta) do
-      {:ok, replaced} ->
-        stop_cover(replaced)
-        %{name: name, cover: cover_started(cover)}
-
-      {:error, message} ->
-        if cover, do: Cover.stop(cover)
-        raise ArgumentError, message
+      {:ok, cover} -> %{name: name, cover: cover_started(cover)}
+      {:error, message} -> raise ArgumentError, message
     end
   end
 
@@ -123,26 +119,25 @@ defmodule GPUI.Inspector.Coverage do
 
   @doc """
   Ends collection `name` (default `"default"`) and returns its report (`path:` also writes
-  it there), its `:cover` modules loaded as compiled again. Raises `ArgumentError` when
-  there is no such collection.
+  it there). Its `:cover` modules stay cover-compiled (see the module doc). Raises
+  `ArgumentError` when there is no such collection.
   """
   @spec stop(GenServer.server(), String.t(), keyword()) :: report()
   def stop(runtime, name \\ "default", opts \\ []) do
     name = name!(name)
-    acc = runtime |> pid!() |> Collector.drop(name) |> collection!(name)
 
-    try do
-      finish_report(acc, opts)
-    after
-      stop_cover(acc)
-    end
+    runtime
+    |> pid!()
+    |> Collector.drop(name)
+    |> collection!(name)
+    |> finish_report(opts)
   end
 
   defp finish_report(acc, opts) do
     report =
       build(acc,
         views: acc.meta.views || view_modules(acc.meta.application),
-        cover: acc.meta.cover && Cover.analyse(acc.meta.cover)
+        cover: acc.cover_analysis
       )
 
     if path = opts[:path], do: write!(path, report)
@@ -155,11 +150,6 @@ defmodule GPUI.Inspector.Coverage do
     File.mkdir_p!(Path.dirname(path))
     File.write!(path, [JSON.encode!(report), "\n"])
   end
-
-  @doc false
-  # The collection a process owns ends with it (`Collector`), its cover modules too.
-  def stop_cover(%{meta: %{cover: cover}}) when cover != nil, do: Cover.stop(cover)
-  def stop_cover(_none), do: :ok
 
   defp cover_started(%{modules: [], skipped: skipped}),
     do: %{
@@ -393,17 +383,36 @@ defmodule GPUI.Inspector.Coverage do
 
   defp rendered(window, acc) do
     update_view(acc, window.module, fn view ->
+      {elements, capped} =
+        Enum.reduce(window.elements, {view.elements, view.capped}, fn element, kept ->
+          keep(kept, element_key(element), &Map.put_new(&1, &2, element))
+        end)
+
+      {bound, capped} =
+        Enum.reduce(window.bound, {view.bound, capped}, fn {event, attr}, kept ->
+          keep(
+            kept,
+            event,
+            &Map.update(&1, &2, MapSet.new([attr]), fn s -> MapSet.put(s, attr) end)
+          )
+        end)
+
       %{
         view
         | windows: Map.put(view.windows, window.id, window.title),
-          elements:
-            Enum.reduce(window.elements, view.elements, &Map.put_new(&2, element_key(&1), &1)),
-          bound:
-            Enum.reduce(window.bound, view.bound, fn {event, attr}, bound ->
-              Map.update(bound, event, MapSet.new([attr]), &MapSet.put(&1, attr))
-            end)
+          elements: elements,
+          bound: bound,
+          capped: capped
       }
     end)
+  end
+
+  # `put` puts `key` in `map` when it is there already or the view's limit leaves room;
+  # else the view is `capped`.
+  defp keep({map, capped}, key, put) do
+    if is_map_key(map, key) or map_size(map) < @view_limit,
+      do: {put.(map, key), capped},
+      else: {map, true}
   end
 
   defp handle(acc, module, event, handled) do
@@ -430,7 +439,13 @@ defmodule GPUI.Inspector.Coverage do
 
   defp update_view(acc, module, fun) do
     view =
-      Map.get(acc.views, module, %{windows: %{}, elements: %{}, bound: %{}, handled: %{}})
+      Map.get(acc.views, module, %{
+        windows: %{},
+        elements: %{},
+        bound: %{},
+        handled: %{},
+        capped: false
+      })
 
     %{acc | views: Map.put(acc.views, module, fun.(view))}
   end
@@ -473,7 +488,8 @@ defmodule GPUI.Inspector.Coverage do
                 "errors" => handled.errors
               }
             end,
-          "elements" => Map.values(view.elements)
+          "elements" => Map.values(view.elements),
+          "capped" => view.capped
         }
       end
 
@@ -551,6 +567,7 @@ defmodule GPUI.Inspector.Coverage do
     %{
       "module" => module,
       "windows" => views |> Enum.flat_map(& &1["windows"]) |> Enum.uniq(),
+      "capped" => Enum.any?(views, & &1["capped"]),
       "events" => events,
       "elements" =>
         views

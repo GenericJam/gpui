@@ -1,39 +1,41 @@
 defmodule GPUI.Inspector.Coverage.Cover do
   @moduledoc false
-  # Erlang's `:cover` for a coverage collection's `cover: true`: the application's
-  # compiled modules run cover-compiled until the collection stops, when they are loaded
-  # from their files again. `:cover` is one per VM, so one collection at a time.
+  # Erlang's `:cover` for a coverage collection's `cover: true`, called from the
+  # collector's process alone (`Collector`), which serializes it.
+  #
+  # Loading a module's code again purges the version before it, killing every process
+  # still running or waiting in it; stopping `:cover` loads the original modules and
+  # purges both. So a module is cover-compiled once and stays so until the VM stops:
+  # `:cover` is never stopped (whoever started it), a module cover-compiled already is
+  # used as it is, and one with old code a process may still run is left out. Counters
+  # are never reset either (a `:cover` already running, `mix test --cover`'s, counts for
+  # its own report): a collection keeps the counts at its start and reports what ran
+  # since, so collections with cover run side by side.
 
   @compile {:no_warn_undefined, :cover}
 
   @doc """
-  Cover-compiles `modules` (those with a compiled file). Returns what `stop/1` and
-  `analyse/1` take, or why it can't.
+  Covers `modules` (those loaded from, or found as, a compiled file): cover-compiles
+  those that aren't yet and reads the counts of those that are. Returns what
+  `analyse/1` takes, or why it can't.
   """
   @spec start([module()]) :: {:ok, map()} | {:error, String.t()}
   def start(modules) do
-    cond do
-      not available?() ->
-        {:error, "Erlang's :cover isn't available here (the OTP tools application)"}
+    if available?() do
+      {coverable, skipped} = Enum.split_with(modules, &coverable?/1)
+      {covered, fresh} = Enum.split_with(coverable, &(:code.which(&1) == :cover_compiled))
+      compiled = compile(fresh)
 
-      running?() and :cover.modules() != [] ->
-        {:error,
-         "Erlang's :cover is already covering modules (another coverage collection with " <>
-           "cover, or mix test --cover); stop it first"}
-
-      true ->
-        {compilable, skipped} = Enum.split_with(modules, &compiled_file?/1)
-        {:ok, _pid} = ensure_started()
-
-        compiled =
-          for {:ok, module} <- List.wrap(:cover.compile_beam(compilable)), do: module
-
-        {:ok,
-         %{modules: compiled, skipped: Enum.map(skipped ++ (compilable -- compiled), &inspect/1)}}
+      {:ok,
+       %{
+         modules: Enum.sort(covered ++ compiled),
+         skipped: Enum.map(skipped ++ (fresh -- compiled), &inspect/1),
+         baseline: Map.new(covered, &{&1, counts(&1)})
+       }}
+    else
+      {:error, "Erlang's :cover isn't available here (the OTP tools application)"}
     end
   end
-
-  defp running?, do: is_pid(Process.whereis(:cover_server))
 
   # `:cover` is in OTP's tools application, which Mix leaves out of an app's code path
   # unless the app lists it: found in the Erlang installation then.
@@ -49,42 +51,72 @@ defmodule GPUI.Inspector.Coverage.Cover do
       end
   end
 
-  defp ensure_started do
-    case :cover.start() do
-      {:ok, pid} -> {:ok, pid}
-      {:error, {:already_started, pid}} -> {:ok, pid}
+  # Cover-compiled already, or a compiled file (not code compiled in memory, from a
+  # script) of a module without old code: loading the cover-compiled one would purge it.
+  defp coverable?(module) do
+    case :code.which(module) do
+      :cover_compiled -> true
+      [_ | _] -> not :erlang.check_old_code(module)
+      _none -> false
     end
   end
 
-  # A module loaded from a file (not one compiled in memory, from a script).
-  defp compiled_file?(module), do: match?([_ | _], :code.which(module))
+  defp compile([]), do: []
 
-  @doc "Each covered module's lines, those that ran and the functions never called."
+  defp compile(modules) do
+    case :cover.start() do
+      {:ok, _pid} -> :ok
+      {:error, {:already_started, _pid}} -> :ok
+    end
+
+    for {:ok, module} <- List.wrap(:cover.compile_beam(modules)), do: module
+  end
+
+  # A covered module's call counts by line and by function, or nil when `:cover` can't
+  # read them (it was stopped since).
+  defp counts(module) do
+    with {:ok, lines} <- :cover.analyse(module, :calls, :line),
+         {:ok, calls} <- :cover.analyse(module, :calls, :function) do
+      %{
+        lines:
+          Enum.reduce(lines, %{}, fn
+            {{_module, line}, n}, acc when line > 0 -> Map.update(acc, line, n, &(&1 + n))
+            _line_zero, acc -> acc
+          end),
+        functions: Map.new(calls, fn {{_module, name, arity}, n} -> {{name, arity}, n} end)
+      }
+    else
+      _error -> nil
+    end
+  end
+
+  @doc "Each covered module's lines, those that ran since `start/1` and the functions never called."
   @spec analyse(map()) :: [map()]
-  def analyse(%{modules: modules}) do
-    for module <- modules do
-      {:ok, lines} = :cover.analyse(module, :coverage, :line)
-      {:ok, calls} = :cover.analyse(module, :calls, :function)
-
-      lines = for {{_module, line}, counts} <- lines, line > 0, do: {line, counts}
+  def analyse(%{modules: modules, baseline: baseline}) do
+    for module <- modules, %{lines: lines, functions: functions} <- [counts(module)] do
+      before = baseline[module] || %{lines: %{}, functions: %{}}
 
       uncovered =
-        lines
-        |> Enum.group_by(&elem(&1, 0), fn {_line, {covered, _not}} -> covered end)
-        |> Enum.filter(fn {_line, covered} -> Enum.all?(covered, &(&1 == 0)) end)
-        |> Enum.map(&elem(&1, 0))
-        |> Enum.sort()
+        for {line, n} <- Enum.sort(lines), not ran?(n, Map.get(before.lines, line, 0)), do: line
 
       never =
-        for {{_module, name, arity}, 0} <- calls,
+        for {{name, arity} = function, n} <- functions,
+            not ran?(n, Map.get(before.functions, function, 0)),
             name = Atom.to_string(name),
             not String.starts_with?(name, ["__", "-"]) and name != "module_info",
             do: "#{name}/#{arity}"
 
-      total = lines |> Enum.map(&elem(&1, 0)) |> Enum.uniq() |> length()
-      module_report(inspect(module), total, uncovered, Enum.sort(never))
+      module_report(inspect(module), map_size(lines), uncovered, Enum.sort(never))
     end
   end
+
+  # Whether code counted `before` at the start and `now` at the end ran in between. A
+  # :cover someone else owns may reset its counters meanwhile (`:cover.reset/1`); a count
+  # lower than at the start then counts the runs since that reset, so only a positive one
+  # is evidence. A reset followed by exactly `before` runs reads as none.
+  defp ran?(now, before) when now > before, do: true
+  defp ran?(now, before) when now < before, do: now > 0
+  defp ran?(_now, _before), do: false
 
   @doc "One module's entry: `lines` executable, `covered`, `percent` and what never ran."
   @spec module_report(String.t(), non_neg_integer(), [pos_integer()], [String.t()]) :: map()
@@ -116,15 +148,4 @@ defmodule GPUI.Inspector.Coverage.Cover do
 
   defp percent(_covered, 0), do: nil
   defp percent(covered, lines), do: Float.round(covered * 100 / lines, 1)
-
-  @doc """
-  Stops covering: `:cover` stops (unloading the cover-compiled modules) and the modules
-  are loaded from their files again.
-  """
-  @spec stop(map()) :: :ok
-  def stop(%{modules: modules}) do
-    if running?(), do: :cover.stop()
-    Enum.each(modules, &:code.ensure_loaded/1)
-    :ok
-  end
 end

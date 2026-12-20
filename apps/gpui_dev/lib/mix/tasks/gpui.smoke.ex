@@ -63,7 +63,9 @@ defmodule Mix.Tasks.Gpui.Smoke do
   (`GPUI.Inspector.Coverage`) and written to `ARTIFACTS/coverage.json`: per view, the
   `phx-*` events its rendered templates bound and those handled, the elements with
   handlers never acted on and the app's views never rendered (`--cover` adds the lines
-  that ran). Its summary line is printed after the flows.
+  that ran). Its summary line is printed after the flows. An instance that dies loses
+  what it collected; the instance started in its place collects from then on. A run
+  that collects nothing leaves no `coverage.json` (a previous run's is removed).
 
   ## Exit status
 
@@ -114,13 +116,14 @@ defmodule Mix.Tasks.Gpui.Smoke do
 
     try do
       targets = targets!(opts, artifacts)
-      coverage = GPUI.DevServer.Coverage.start(targets, opts[:cover] == true)
+      coverage = Path.join(artifacts, "coverage.json")
+      failed = GPUI.DevServer.Coverage.start(targets, opts[:cover] == true, coverage)
 
       results =
         try do
           run_flows(flows, targets, opts, artifacts)
         after
-          coverage(coverage, targets, artifacts)
+          info(GPUI.DevServer.Coverage.finish(targets, failed, coverage))
           Enum.each(targets, &Targets.stop/1)
         end
 
@@ -224,23 +227,33 @@ defmodule Mix.Tasks.Gpui.Smoke do
     end
   end
 
-  # A launched app that died during a flow is started again for the next one.
-  defp revive(%{launched: true} = target) do
-    if Targets.running?(target) do
-      target
-    else
-      tag = job_tag(target)
-      lines = ["#{tag}the app stopped:" | Targets.exit_report(target.handle)]
-      emit(Enum.join(lines ++ ["#{tag}restarting it"], "\n  "))
-
-      case Targets.restart(target) do
-        {:ok, target} -> target
-        {:error, _failed} -> target
-      end
-    end
+  # A launched app that died during a flow is started again for the next one, collecting
+  # the run's coverage again. One that didn't answer may be exiting: the launcher is
+  # given a moment to see it.
+  defp revive(%{launched: true} = target, result, ctx) do
+    if Targets.exited_within?(target, if(result.report, do: 0, else: 3_000)),
+      do: restart(target, ctx),
+      else: target
   end
 
-  defp revive(target), do: target
+  defp revive(target, _result, _ctx), do: target
+
+  defp restart(target, ctx) do
+    tag = job_tag(target)
+    lines = ["#{tag}the app stopped:" | Targets.exit_report(target.handle)]
+    emit(Enum.join(lines ++ ["#{tag}restarting it"], "\n  "))
+
+    case Targets.restart(target) do
+      {:ok, restarted} ->
+        with {:error, message} <- GPUI.DevServer.Coverage.start_on(restarted, ctx.cover),
+             do: emit("#{tag}coverage not collected after restarting: #{message}")
+
+        restarted
+
+      {:error, _failed} ->
+        target
+    end
+  end
 
   ## Flows
 
@@ -276,21 +289,15 @@ defmodule Mix.Tasks.Gpui.Smoke do
     )
   end
 
-  defp coverage({[], [error | _]}, _targets, _artifacts),
-    do: info("Coverage: not collected (#{error})")
-
-  defp coverage({started, _failed}, targets, artifacts) do
-    path = Path.join(artifacts, "coverage.json")
-    if line = GPUI.DevServer.Coverage.finish(started, length(targets), path), do: info(line)
-  end
-
-  defp context(flows, opts, artifacts),
-    do: %{
+  defp context(flows, opts, artifacts) do
+    %{
       opts: opts,
       artifacts: artifacts,
       retries: Keyword.get(opts, :retries, 0),
-      shared: Smoke.shared_names(flows)
+      shared: Smoke.shared_names(flows),
+      cover: opts[:cover] == true
     }
+  end
 
   defp not_run(flow), do: %{name: flow.name, file: flow.file, status: :not_run}
 
@@ -321,10 +328,10 @@ defmodule Mix.Tasks.Gpui.Smoke do
         {result, target}
 
       attempt <= ctx.retries ->
-        run_flow(flow, revive(target), ctx, attempt + 1)
+        run_flow(flow, revive(target, result, ctx), ctx, attempt + 1)
 
       true ->
-        {result, revive(target)}
+        {result, revive(target, result, ctx)}
     end
   end
 

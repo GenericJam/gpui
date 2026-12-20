@@ -1196,9 +1196,10 @@ defmodule GPUI.Inspector.Server do
           "never_acted (elements with handlers none of whose events ran, with a target), " <>
           "handled_unbound; never_rendered (the app's view modules never a window's root); " <>
           "summary and summary_line. cover: true on start also runs the app's compiled " <>
-          "modules under Erlang's :cover (slower; one collection at a time): cover.modules " <>
-          "lists lines run, uncovered_lines and functions_never_called. Traces write one " <>
-          "to <dir>/coverage.json; mix gpui.smoke and mix gpui.monkey print its summary line.",
+          "modules under Erlang's :cover (slower, until the app stops): cover.modules " <>
+          "lists lines run since the start, uncovered_lines and functions_never_called. " <>
+          "Traces write one to <dir>/coverage.json; mix gpui.smoke and mix gpui.monkey " <>
+          "print its summary line.",
       args: %{
         "start" => %{
           "type" => ["string", "boolean"],
