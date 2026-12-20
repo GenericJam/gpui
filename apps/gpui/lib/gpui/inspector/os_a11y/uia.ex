@@ -98,7 +98,7 @@ defmodule GPUI.Inspector.OSA11y.UIA do
       |> Enum.with_index(1)
       |> Enum.group_by(fn {element, _index} -> element.parent end)
 
-    %{
+    %GPUI.Inspector.OSA11y.Tree{
       platform: "windows",
       api: "uia",
       api_name: "UI Automation",

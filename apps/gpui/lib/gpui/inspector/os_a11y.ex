@@ -75,21 +75,8 @@ defmodule GPUI.Inspector.OSA11y do
           optional(:children) => [tree_node()]
         }
 
-  @typedoc """
-  What a platform reader returns: the `platform` (`"windows"`, `"linux"`, `"macos"`), its
-  `api` (`"uia"`, `"atspi"`, `"ax"`) and `api_name` for messages, the window's `name`,
-  the `nodes` under the window, whether `focus` is reported in the window (`true`, or
-  the reason it isn't) and the `equivalent_roles`.
-  """
-  @type tree :: %{
-          platform: String.t(),
-          api: String.t(),
-          api_name: String.t(),
-          name: String.t() | nil,
-          nodes: [tree_node()],
-          focus: true | String.t(),
-          equivalent_roles: %{String.t() => [String.t()]}
-        }
+  @typedoc "What a platform reader returns (`GPUI.Inspector.OSA11y.Tree`)."
+  @type tree :: GPUI.Inspector.OSA11y.Tree.t()
 
   @typedoc "One difference (see the module documentation)."
   @type difference :: %{

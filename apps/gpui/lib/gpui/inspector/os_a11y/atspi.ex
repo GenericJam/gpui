@@ -143,7 +143,7 @@ defmodule GPUI.Inspector.OSA11y.ATSPI do
       |> Enum.with_index(1)
       |> Enum.group_by(fn {object, _index} -> object.parent end)
 
-    %{
+    %GPUI.Inspector.OSA11y.Tree{
       platform: "linux",
       api: "atspi",
       api_name: "AT-SPI",

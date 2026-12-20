@@ -1441,7 +1441,8 @@ struct ManagedWindow {
     /// How the UI scale last made the window larger, and its placement still to be made.
     scaling: crate::ui_scale::Scaling,
     /// The title it opened with: the name of its window in the platform's accessibility
-    /// tree (`crate::os_accessibility`).
+    /// tree (`crate::os_accessibility`). macOS reads the window's own tree instead.
+    #[cfg(not(target_os = "macos"))]
     title: String,
 }
 
@@ -1618,6 +1619,7 @@ fn handle_window_command(
                         min_size,
                         allowance: Allowance::new(content_chrome),
                         scaling: Default::default(),
+                        #[cfg(not(target_os = "macos"))]
                         title,
                     },
                 );
