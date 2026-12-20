@@ -430,44 +430,55 @@ pub(crate) fn render_input_component(
     if let Some(value) = accessibility_value {
         accessible_element = accessible_element.aria_value(value);
     }
-    if context.window.is_a11y_active()
+    let text_runs = if context.window.is_a11y_active()
         && !node.masked
         && gpui_component::input::is_exposed_text_input_role(accessibility.role)
     {
-        if let Some(text_runs) = input.state.read(context.cx).a11y_text_runs() {
-            let run_ids = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
-            let run_ids_for_children = run_ids.clone();
-            let state_for_selection = input.state.clone();
-            accessible_element = accessible_element
-                .a11y_synthetic_children(move |builder| {
-                    *run_ids_for_children.borrow_mut() = text_runs.write_to(builder);
-                })
-                .on_a11y_action(
-                    gpui::accesskit::Action::SetTextSelection,
-                    move |data, _window, cx| {
-                        if let Some(gpui::accesskit::ActionData::SetTextSelection(selection)) = data
-                        {
-                            let run_ids = run_ids.borrow();
-                            state_for_selection.update(cx, |state, cx| {
-                                state.set_a11y_text_selection(selection, &run_ids, cx);
-                            });
-                        }
-                    },
-                );
-            if !node.disabled {
-                let state_for_value = input.state.clone();
-                accessible_element = accessible_element.on_a11y_action(
-                    gpui::accesskit::Action::SetValue,
-                    move |data, window, cx| {
-                        if let Some(gpui::accesskit::ActionData::Value(value)) = data {
-                            state_for_value.update(cx, |state, cx| {
-                                state.set_a11y_value(value.to_string(), window, cx);
-                            });
-                        }
-                    },
-                );
-            }
+        input.state.read(context.cx).a11y_text_runs()
+    } else {
+        None
+    };
+    if let Some(text_runs) = text_runs {
+        let run_ids = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let run_ids_for_children = run_ids.clone();
+        let state_for_selection = input.state.clone();
+        let disabled = node.disabled;
+        accessible_element = accessible_element
+            .a11y_synthetic_children(move |builder| {
+                if disabled {
+                    builder.parent_node().set_disabled();
+                }
+                *run_ids_for_children.borrow_mut() = text_runs.write_to(builder);
+            })
+            .on_a11y_action(
+                gpui::accesskit::Action::SetTextSelection,
+                move |data, _window, cx| {
+                    if let Some(gpui::accesskit::ActionData::SetTextSelection(selection)) = data {
+                        let run_ids = run_ids.borrow();
+                        state_for_selection.update(cx, |state, cx| {
+                            state.set_a11y_text_selection(selection, &run_ids, cx);
+                        });
+                    }
+                },
+            );
+        if !node.disabled {
+            let state_for_value = input.state.clone();
+            accessible_element = accessible_element.on_a11y_action(
+                gpui::accesskit::Action::SetValue,
+                move |data, window, cx| {
+                    if let Some(gpui::accesskit::ActionData::Value(value)) = data {
+                        state_for_value.update(cx, |state, cx| {
+                            state.set_a11y_value(value.to_string(), window, cx);
+                        });
+                    }
+                },
+            );
         }
+    } else if node.disabled {
+        // Masked or not-yet-shaped text has no TextRun writer to mark the outer node.
+        accessible_element = accessible_element.a11y_synthetic_children(|builder| {
+            builder.parent_node().set_disabled();
+        });
     }
     if let Some(placeholder) = accessibility.placeholder {
         accessible_element = accessible_element.aria_placeholder(placeholder);

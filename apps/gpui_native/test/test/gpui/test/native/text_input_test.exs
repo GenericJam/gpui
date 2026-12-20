@@ -89,17 +89,20 @@ defmodule GPUI.Test.Native.TextInputTest do
 
     @impl GPUI.View
     def render(assigns) do
+      assigns = Map.put_new(assigns, :disabled, false)
+
       ~GPUI"""
       <div class="flex flex-col gap-2 p-4">
-        <GPUI.UI.input id="name" label="Display name" value={assigns.name} phx-change="name" />
+        <GPUI.UI.input id="name" label="Display name" value={assigns.name} disabled={assigns.disabled} phx-change="name" />
         <GPUI.UI.input
           id="notes"
           label="Notes"
           value={assigns.notes}
           multiline={true}
+          disabled={assigns.disabled}
           phx-change="notes"
         />
-        <GPUI.UI.input id="secret" label="Password" value={assigns.secret} masked={true} phx-change="secret" />
+        <GPUI.UI.input id="secret" label="Password" value={assigns.secret} disabled={assigns.disabled} masked={true} phx-change="secret" />
       </div>
       """
     end
@@ -129,6 +132,29 @@ defmodule GPUI.Test.Native.TextInputTest do
     refute Map.has_key?(secret, :value)
     # The only child is the mask-toggle button: no TextRun or secret text is exposed.
     assert [%{role: "button"}] = secret.children
+  end
+
+  test "disabled fields expose the state and clear it when enabled again", %{ui: ui} do
+    for value <- ["", "Ada"],
+        disabled <- [true, false] do
+      render(ui, AccessibleFieldsView,
+        name: value,
+        notes: value,
+        secret: value,
+        disabled: disabled
+      )
+
+      settle(ui)
+
+      for id <- ["name", "notes", "secret"] do
+        assert Map.get(accessible(ui, id), :enabled, true) == not disabled,
+               "#{id} with value #{inspect(value)} and disabled=#{disabled}"
+      end
+
+      assert Map.get(accessible(ui, "name"), :value, "") == value
+      assert Map.get(accessible(ui, "notes"), :value, "") == value
+      refute Map.has_key?(accessible(ui, "secret"), :value)
+    end
   end
 
   test "typing into a UI.input while accessibility is active preserves character order and caret",
