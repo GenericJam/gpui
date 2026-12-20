@@ -224,7 +224,8 @@ defmodule GPUI.Display.Native do
   @doc """
   A window as the platform's accessibility API shows it to screen readers
   (`c:GPUI.Display.os_accessibility/2`, `GPUI.Inspector.os_a11y/2`): UI Automation's
-  control view on Windows. Reading it turns the window's accessibility on, as a screen
+  control view on Windows, the NSAccessibility tree (read in-process, no Accessibility
+  permission needed) on macOS. Reading it turns the window's accessibility on, as a screen
   reader does; a window whose last frame was drawn with it off is drawn again first.
   """
   @impl GPUI.Display

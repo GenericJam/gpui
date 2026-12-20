@@ -8,8 +8,9 @@ defmodule GPUI.Inspector.OSA11y do
 
   ## The platform-neutral tree
 
-  A platform reader (UI Automation on Windows, `GPUI.Inspector.OSA11y.UIA`; AT-SPI and
-  AXUIElement can follow) turns what its API exposes into nodes of the shape
+  A platform reader (UI Automation on Windows, `GPUI.Inspector.OSA11y.UIA`;
+  NSAccessibility on macOS, `GPUI.Inspector.OSA11y.AX`; AT-SPI can follow) turns what its
+  API exposes into nodes of the shape
   `aria_snapshot/2`'s `format: :tree` gives, so `GPUI.Inspector.A11y.outline/1` prints
   them and `diff/3` compares them:
 
@@ -109,13 +110,14 @@ defmodule GPUI.Inspector.OSA11y do
   """
   @spec read(map()) :: tree()
   def read(%{api: "uia"} = read), do: __MODULE__.UIA.tree(read)
+  def read(%{api: "ax"} = read), do: __MODULE__.AX.tree(read)
 
   @doc """
-  Whether the operating system this runs on has a reader: Windows (UI Automation) so
-  far.
+  Whether the operating system this runs on has a reader: Windows (UI Automation) and
+  macOS (NSAccessibility) so far.
   """
   @spec reader?() :: boolean()
-  def reader?, do: match?({:win32, _}, :os.type())
+  def reader?, do: match?({:win32, _}, :os.type()) or match?({:unix, :darwin}, :os.type())
 
   @doc "The kinds of difference, in the order `diff/3` reports them."
   @spec kinds() :: [String.t()]
