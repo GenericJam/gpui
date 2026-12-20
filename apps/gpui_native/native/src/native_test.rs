@@ -254,12 +254,18 @@ fn initialize(
     }
 }
 
-/// The window's accessibility tree as a list in tree order (each node after its parent).
+/// The window's accessibility tree as a list in tree order (each node after its parent),
+/// filtered with AccessKit's `common_filter` so internal `Role::TextRun` nodes and hidden
+/// or generic-container nodes match what platform adapters expose to screen readers.
 #[cfg(feature = "native-test")]
 fn accessibility_nodes(update: gpui::accesskit::TreeUpdate) -> Vec<TestA11yNode> {
     let tree = accesskit_consumer::Tree::new(update, true);
     let mut nodes = Vec::new();
-    for child in tree.state().root().children() {
+    for child in tree
+        .state()
+        .root()
+        .filtered_children(accesskit_consumer::common_filter)
+    {
         push_accessibility_node(child, None, &mut nodes);
     }
     nodes
@@ -273,15 +279,12 @@ fn push_accessibility_node(
 ) {
     use gpui::accesskit::{Live, Role, Toggled};
 
-    if node.is_hidden() {
-        return;
-    }
     let role = node.role();
     let mut name = node.label();
     let mut value = node.value();
     // A run of text (a label made of its text) reads as that text.
     let role_name = match role {
-        Role::Label | Role::TextRun if name.is_none() => {
+        Role::Label if name.is_none() => {
             name = value.take();
             "text".to_string()
         }
@@ -292,7 +295,6 @@ fn push_accessibility_node(
         Role::RadioButton => "radio".to_string(),
         Role::TabList => "tablist".to_string(),
         Role::TabPanel => "tabpanel".to_string(),
-        Role::TextRun => "text".to_string(),
         Role::TextInput | Role::MultilineTextInput => "textbox".to_string(),
         Role::TreeItem => "treeitem".to_string(),
         other => format!("{other:?}").to_lowercase(),
@@ -325,7 +327,7 @@ fn push_accessibility_node(
         },
         node_id: node.locate().0 .0,
     });
-    for child in node.children() {
+    for child in node.filtered_children(accesskit_consumer::common_filter) {
         push_accessibility_node(child, Some(index), nodes);
     }
 }

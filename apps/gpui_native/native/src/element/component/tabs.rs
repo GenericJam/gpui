@@ -6,7 +6,10 @@ use super::apply_component_styles;
 #[cfg(not(feature = "components"))]
 use super::render_component_fallback;
 
+// Keep out of the recursive `ElementNode::render` frame: inlining blew it past the
+// nesting-limit margin on Linux release builds (`TreeLimitsTest`).
 #[cfg(feature = "components")]
+#[inline(never)]
 pub(crate) fn render(
     node: TabsComponentNode,
     context: &mut ElementRenderContext<'_, '_>,

@@ -309,7 +309,7 @@ validation messages written as plain `<text>`) had no accessibility node: a text
 (`StyledText`) has no id or role, so GPUI never made an AccessKit node of it. Text runs
 are now labels named by their text (the "text" bullet under "What gpui_ex already
 maps", #102), which UI Automation exposes as Text elements in its control view, AT-SPI
-as labels and AX as static text.
+as labels and AX as static text. A
 control still carries its own name, as a text box keeps its label. `os_a11y` reads the
 control view; it doesn't read the text a TextPattern would give.
 

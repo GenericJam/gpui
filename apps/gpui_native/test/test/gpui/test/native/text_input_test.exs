@@ -105,7 +105,7 @@ defmodule GPUI.Test.Native.TextInputTest do
     end
   end
 
-  test "text inputs expose TextRun children in the AccessKit tree while masked inputs do not",
+  test "text inputs expose their value without internal TextRun children while masked inputs omit it",
        %{ui: ui} do
     render(ui, AccessibleFieldsView, name: "Ada", notes: "line 1\nline 2", secret: "hunter2")
     settle(ui)
@@ -113,21 +113,15 @@ defmodule GPUI.Test.Native.TextInputTest do
     focus(ui, "name")
     settle(ui)
 
-    assert %{
-             role: "textbox",
-             name: "Display name",
-             value: "Ada",
-             focused: true,
-             children: [%{role: "text", name: "Ada"}]
-           } = accessible(ui, "name")
+    name = accessible(ui, "name")
+    assert %{role: "textbox", name: "Display name", value: "Ada", focused: true} = name
+    # AccessKit's common_filter strips internal Role::TextRun children from what
+    # assistive technology receives (the Rust tests in form.rs assert the runs exist).
+    refute Map.has_key?(name, :children)
 
-    assert %{
-             role: "textbox",
-             name: "Notes",
-             multiline: true,
-             value: "line 1\nline 2",
-             children: [%{role: "text", name: "line 1\n"}, %{role: "text", name: "line 2"}]
-           } = accessible(ui, "notes")
+    notes = accessible(ui, "notes")
+    assert %{role: "textbox", name: "Notes", multiline: true, value: "line 1\nline 2"} = notes
+    refute Map.has_key?(notes, :children)
 
     secret = accessible(ui, "secret")
     assert secret.role == "passwordinput"
@@ -135,5 +129,28 @@ defmodule GPUI.Test.Native.TextInputTest do
     refute Map.has_key?(secret, :value)
     # The only child is the mask-toggle button: no TextRun or secret text is exposed.
     assert [%{role: "button"}] = secret.children
+  end
+
+  test "typing into a UI.input while accessibility is active preserves character order and caret",
+       %{ui: ui} do
+    render(ui, AccessibleFieldsView, name: "", notes: "", secret: "")
+    # Activate accessibility so TextRun children and TextSelection are built every frame.
+    assert aria_snapshot(ui) =~ ~s(- textbox "Display name" #name)
+
+    focus(ui, "name")
+    settle(ui)
+
+    for ch <- String.graphemes("Invoice 7") do
+      type(ui, ch)
+      settle(ui)
+    end
+
+    assert %{role: "textbox", value: "Invoice 7", focused: true} = accessible(ui, "name")
+
+    # Typing one more character proves the caret stayed at the end.
+    type(ui, "!")
+    settle(ui)
+
+    assert %{role: "textbox", value: "Invoice 7!", focused: true} = accessible(ui, "name")
   end
 end

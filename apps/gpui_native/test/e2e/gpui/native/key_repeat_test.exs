@@ -132,12 +132,16 @@ defmodule GPUI.Native.KeyRepeatE2ETest do
     Desktop.focus!(desktop, first)
 
     Desktop.keys!(desktop, down: "Right")
-    assert_receive {:command, "next_page", nil}, 3_000
-    Desktop.focus!(desktop, second)
-    Desktop.focus!(desktop, first)
-    # Past the X server's repeat delay (660 ms by default), repeats in the first window.
-    Process.sleep(1_500)
-    Desktop.keys!(desktop, up: "Right")
+
+    try do
+      assert_receive {:command, "next_page", nil}, 3_000
+      Desktop.focus!(desktop, second)
+      Desktop.focus!(desktop, first)
+      # Past the X server's repeat delay (660 ms by default), repeats in the first window.
+      Process.sleep(1_500)
+    after
+      Desktop.keys!(desktop, up: "Right")
+    end
 
     assert_receive {:command, "next_page", %{repeat: true}}, 3_000
     refute_receive {:command, "next_page", nil}, 500
@@ -153,9 +157,13 @@ defmodule GPUI.Native.KeyRepeatE2ETest do
     Desktop.focus!(desktop, first)
 
     Desktop.keys!(desktop, down: "Escape")
-    assert_receive {:command, "close", nil}, 3_000
-    assert {:ok, _snapshot} = GPUI.Runtime.close_window(runtime, "first")
-    Desktop.keys!(desktop, up: "Escape")
+
+    try do
+      assert_receive {:command, "close", nil}, 3_000
+      assert {:ok, _snapshot} = GPUI.Runtime.close_window(runtime, "first")
+    after
+      Desktop.keys!(desktop, up: "Escape")
+    end
 
     Desktop.focus!(desktop, second)
     Desktop.keys!(desktop, down: "Escape", up: "Escape")

@@ -193,11 +193,8 @@ defmodule GPUI.Test.Native.SelectTest do
     type(ui, "Bos")
     settle(ui)
 
-    assert %{
-             role: "textbox",
-             value: "Bos",
-             focused: true,
-             children: [%{role: "text", name: "Bos"}]
-           } = accessible(ui, :focused)
+    focused = accessible(ui, :focused)
+    assert %{role: "textbox", value: "Bos", focused: true} = focused
+    refute Map.has_key?(focused, :children)
   end
 end

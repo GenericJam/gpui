@@ -64,8 +64,12 @@ defmodule GPUI.TestSupport.Desktop.Linux do
   def hold_key!(window_id, key, ms) do
     focus!(window_id)
     command!(["keydown", linux_key(key)])
-    Process.sleep(ms)
-    command!(["keyup", linux_key(key)])
+
+    try do
+      Process.sleep(ms)
+    after
+      command!(["keyup", linux_key(key)])
+    end
   end
 
   # Through XTest to the focused window, in one request batch (the driver): the X server

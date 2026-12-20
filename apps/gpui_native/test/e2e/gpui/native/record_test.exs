@@ -243,12 +243,16 @@ defmodule GPUI.Native.RecordE2ETest do
 
     # Past the X server's repeat delay (660 ms by default) before and after the click.
     Desktop.keys!(desktop, down: "Left")
-    assert_receive {^title, "previous_page", nil}, 3_000
-    Process.sleep(1_000)
-    Desktop.click!(desktop, window, at: center(runtime, "pad"))
-    assert_receive {^title, "tapped", _value}, 3_000
-    Process.sleep(1_000)
-    Desktop.keys!(desktop, up: "Left")
+
+    try do
+      assert_receive {^title, "previous_page", nil}, 3_000
+      Process.sleep(1_000)
+      Desktop.click!(desktop, window, at: center(runtime, "pad"))
+      assert_receive {^title, "tapped", _value}, 3_000
+      Process.sleep(1_000)
+    after
+      Desktop.keys!(desktop, up: "Left")
+    end
 
     assert %{steps: steps} = Inspector.record_stop(recorder)
 
