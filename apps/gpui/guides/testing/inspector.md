@@ -1038,6 +1038,22 @@ type, localized control type, ARIA role, class and framework; AT-SPI: `atspi_rol
 `localized_role`) and a `rect` in window points. The window's frame or title bar is left
 out.
 
+The comparison preserves `aria_snapshot`'s public value contract: selects still have
+their application values there, but `os_a11y` resolves the selected option's label for
+comparison with what the OS exposes. Unlisted text in an editable combobox is compared
+literally. A wrong selected label still produces a value difference.
+
+Off-screen live regions are included in the comparison's expected tree, even with a
+zero-sized rectangle, because screen readers can receive their announcements. Regions
+hidden by `visibility: hidden` or not rendered remain excluded; ordinary off-screen
+controls remain excluded too. Missing live regions and incorrect live text still
+produce differences.
+
+`<scroll>` creates an accessible scroll container with the author's id, when supplied.
+The pinned macOS adapter does not expose `ScrollView`, so GPUI uses an accessible group
+there. Anonymous grouping containers are flattened on both sides; identified or named
+scroll containers must still be present.
+
 Each entry in `differences` has:
 
 - a `kind`:

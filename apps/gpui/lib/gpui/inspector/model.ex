@@ -110,42 +110,80 @@ defmodule GPUI.Inspector.Model do
   The accessibility nodes under tree position `root`: visible elements with a role (with
   their name, state and children) and text runs; elements without a role give way to
   their children. Text a named element already says is left out of it.
+
+  `include_live_regions: true` also retains geometrically off-screen live regions for
+  OS accessibility comparison. CSS-hidden and unrendered regions remain excluded.
   """
-  def aria(model, root) do
+  def aria(model, root, opts \\ []) do
     children =
       model.nodes
       |> Enum.group_by(fn {_index, node} -> List.first(node.ancestors) end, &elem(&1, 0))
       |> Map.new(fn {parent, indices} -> {parent, Enum.sort(indices)} end)
 
     by_index = Map.new(model.elements, &{&1.index, &1})
-    aria_nodes(root, children, by_index, model.nodes)
+
+    live_states =
+      if opts[:include_live_regions],
+        do: Map.new(model.elements, &{&1.index, &1.interaction})
+
+    aria_nodes(root, children, by_index, model.nodes, live_states)
   end
 
-  defp aria_nodes(index, children, by_index, nodes) do
+  defp aria_nodes(index, children, by_index, nodes, live_states) do
     inner = fn ->
-      Enum.flat_map(children[index] || [], &aria_nodes(&1, children, by_index, nodes))
+      Enum.flat_map(
+        children[index] || [],
+        &aria_nodes(&1, children, by_index, nodes, live_states)
+      )
     end
 
     case by_index[index] do
       # Not laid out: a text node that isn't drawn says nothing; a wrapper may hold some.
-      nil -> if match?(%{type: :text}, nodes[index]), do: [], else: inner.()
-      %{visible: false} -> []
-      %{role: "text"} = element -> text_node(element)
-      %{role: nil} -> inner.()
-      %{type: :ui_dialog} = element -> dialog_nodes(element, index, children, by_index, nodes)
-      element -> [aria_node(element, unsaid(inner.(), element.name || ""))]
+      nil ->
+        if match?(%{type: :text}, nodes[index]), do: [], else: inner.()
+
+      %{visible: false} = element ->
+        offscreen_aria(element, inner, nodes, live_states)
+
+      %{role: "text"} = element ->
+        text_node(element)
+
+      %{role: nil} ->
+        inner.()
+
+      %{type: :ui_dialog} = element ->
+        dialog_nodes(element, children, by_index, nodes, live_states)
+
+      element ->
+        [aria_node(element, unsaid(inner.(), element.name || ""))]
+    end
+  end
+
+  defp offscreen_aria(_element, _inner, _nodes, nil), do: []
+
+  defp offscreen_aria(element, inner, nodes, held) do
+    cond do
+      Enum.any?([element.index | element.ancestors], &invisible?(&1, nodes, held)) ->
+        []
+
+      element[:role] != nil and element[:live] in [:polite, :assertive, "polite", "assertive"] ->
+        [aria_node(element, unsaid(inner.(), element.name || ""))]
+
+      true ->
+        # An off-screen wrapper can contain an independently exposed live region.
+        inner.()
     end
   end
 
   # An open dialog: its content and its close button are inside it, its trigger stays
   # where it is in the page, and it is modal (the rest of the window takes no input while
   # it is open).
-  defp dialog_nodes(dialog, index, children, by_index, nodes) do
+  defp dialog_nodes(dialog, children, by_index, nodes, live_states) do
     {triggers, inside} =
-      Enum.split_with(children[index] || [], &(nodes[&1].type == :ui_dialog_trigger))
+      Enum.split_with(children[dialog.index] || [], &(nodes[&1].type == :ui_dialog_trigger))
 
     under = fn indices ->
-      Enum.flat_map(indices, &aria_nodes(&1, children, by_index, nodes))
+      Enum.flat_map(indices, &aria_nodes(&1, children, by_index, nodes, live_states))
     end
 
     node = dialog |> aria_node(unsaid(under.(inside), dialog.name || "")) |> Map.put(:modal, true)

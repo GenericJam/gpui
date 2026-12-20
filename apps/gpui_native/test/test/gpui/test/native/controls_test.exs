@@ -130,6 +130,10 @@ defmodule GPUI.Test.Native.ControlsTest do
     render(ui, MotionButtonView, motion_request: 1)
     advance(ui, 250)
     focus(ui, "motion-button")
+
+    assert [%{id: "motion-button", role: "button", name: "Animated action", focused: true}] =
+             aria_snapshot(ui, format: :tree)
+
     press(ui, :enter)
 
     assert_receive {:gpui, ^ui, {:event, %{type: :click, event: "activate"}}}

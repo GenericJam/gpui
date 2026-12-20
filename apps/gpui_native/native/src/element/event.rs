@@ -83,7 +83,7 @@ pub(crate) fn apply_click_event(
         None => element,
     };
 
-    if let Some(event) = event {
+    let element = if let Some(event) = event {
         let enabled = !accessibility.disabled;
         // Clickable list items (selectable cards) are activatable too: they become tab
         // stops, take focus on click (so a focused text field lets go of the keyboard)
@@ -92,7 +92,6 @@ pub(crate) fn apply_click_event(
             && accessibility.role.as_ref().is_some_and(|role| {
                 role.is_activatable() || matches!(role, AccessibilityRole::ListItem)
             });
-        let element = super::apply_accessibility_semantics(element, accessibility.clone());
         let element = if activatable {
             let keyboard_runtime = runtime.clone();
             let keyboard_event = event.clone();
@@ -122,7 +121,7 @@ pub(crate) fn apply_click_event(
                 .as_ref()
                 .is_some_and(|role| matches!(role, AccessibilityRole::ListItem));
 
-        let element = if enabled {
+        if enabled {
             element
                 .on_click(move |click, window, cx| {
                     // As phx-click in LiveView, only the innermost clickable element under
@@ -149,17 +148,11 @@ pub(crate) fn apply_click_event(
                 })
         } else {
             element
-        };
-
-        let actions = if enabled {
-            vec![AccessibleAction::Click]
-        } else {
-            vec![]
-        };
-        super::apply_container_motion(element, motion, accessibility, actions)
+        }
     } else {
-        super::apply_container_motion(element, motion, accessibility, vec![])
-    }
+        element
+    };
+    super::apply_container_motion(element, motion, accessibility)
 }
 
 #[cfg(feature = "real-gpui")]

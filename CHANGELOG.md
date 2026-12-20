@@ -127,6 +127,12 @@
 
 - macOS desktop tests verify that the intended window is active and unobscured before
   sending OS input, and use logical window geometry during opening animations. (#118)
+- `os_a11y` compares selected option labels rather than application keys and includes
+  off-screen live regions without admitting CSS-hidden or unrendered content (#120).
+  `<scroll>` exposes a native accessibility container and its author id, including when
+  animated; macOS uses a group because its pinned adapter omits the scroll-view role.
+  The ordinary `aria_snapshot` value and visibility contracts are unchanged.
+
 - The accessibility desktop fixtures explicitly select the light component theme for
   their white surfaces (#111). The contrast regression starts after a dark-themed
   runtime and hovers the enabled button, covering the shared-theme and pointer-state

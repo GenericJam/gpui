@@ -668,6 +668,10 @@ defmodule GPUI.Inspector do
   n}, compared: %{inspector:, os:, paired:}, focus: %{compared:, reason:}}`, `snapshot`
   the platform's tree in `aria_snapshot/2`'s outline; `format: :tree` gives its `nodes`
   instead, each with the platform's own role (`native`) and its `rect`.
+
+  The expected tree includes off-screen live regions (not CSS-hidden regions) and
+  compares a select's displayed label rather than its backing value. The ordinary
+  `aria_snapshot/2` remains a visible outline with application-valued choices.
   """
   @spec os_a11y(GenServer.server(), keyword()) :: map()
   def os_a11y(runtime, opts \\ []) do
@@ -688,7 +692,8 @@ defmodule GPUI.Inspector do
           raise ArgumentError, "os_a11y: #{inspect(reason)}"
       end
 
-    %{nodes: nodes} = aria_snapshot(runtime, window: window_id, format: :tree)
+    model = model(runtime, window_id)
+    nodes = Model.aria(model, 0, include_live_regions: true)
     OSA11y.report(os, nodes, opts)
   end
 
