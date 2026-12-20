@@ -50,6 +50,7 @@ defmodule GPUI.MixProject do
   defp deps do
     [
       {:file_system, "~> 1.0", optional: true},
+      {:req, "~> 0.5", optional: true},
       {:phoenix_live_view, "~> 1.2.8"},
       {:safe_rpc, "~> 0.1.14"},
       {:ex_doc, "~> 0.40.3", only: :dev, runtime: false}
@@ -85,6 +86,7 @@ defmodule GPUI.MixProject do
         "guides/testing/native-tests.md",
         "guides/testing/desktop-e2e.md",
         "guides/testing/inspector.md",
+        "guides/testing/stubs.md",
         "guides/testing/coverage-ownership.md",
         "guides/deployment/native-builds.md",
         "guides/internals/platform-support.md",
@@ -162,7 +164,7 @@ defmodule GPUI.MixProject do
           GPUI.Remote.Server,
           GPUI.Remote.Client
         ],
-        Testing: [GPUI.Test, GPUI.Test.UI, GPUI.Test.Display],
+        Testing: [GPUI.Test, GPUI.Test.UI, GPUI.Test.Display, GPUI.Stub, GPUI.Stub.ReentryError, GPUI.Stub.Req],
         Inspection: [
           GPUI.Inspector,
           GPUI.Inspector.Locator,
@@ -250,6 +252,9 @@ defmodule GPUI.MixProject do
       GPUI.Test,
       GPUI.Test.UI,
       GPUI.Test.Display,
+      GPUI.Stub,
+      GPUI.Stub.ReentryError,
+      GPUI.Stub.Req,
       GPUI.Inspector,
       GPUI.Inspector.Locator,
       GPUI.Inspector.Server,

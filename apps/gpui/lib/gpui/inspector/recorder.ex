@@ -88,6 +88,7 @@ defmodule GPUI.Inspector.Recorder do
          window: opts[:window],
          stable_targets: Keyword.get(opts, :stable_targets, false) == true,
          recording: Recording.new(),
+         stub_mark: GPUI.Stub.action_mark(),
          models: %{},
          history: %{},
          written: nil,
@@ -121,7 +122,7 @@ defmodule GPUI.Inspector.Recorder do
             {:error, _} -> []
           end
 
-        state |> observe(inputs) |> take_answers() |> settle_typing()
+        state |> observe(inputs) |> take_answers() |> take_stub_actions() |> settle_typing()
       else
         state
       end
@@ -135,8 +136,11 @@ defmodule GPUI.Inspector.Recorder do
   def handle_info(:poll, %{alive: true} = state) do
     state =
       case Runtime.observe_input(state.runtime, :drain) do
-        {:ok, inputs} -> state |> observe(inputs) |> take_answers() |> refresh_models()
-        {:error, _gone} -> state
+        {:ok, inputs} ->
+          state |> observe(inputs) |> take_answers() |> take_stub_actions() |> refresh_models()
+
+        {:error, _gone} ->
+          state
       end
 
     schedule()
@@ -218,6 +222,23 @@ defmodule GPUI.Inspector.Recorder do
 
       _none ->
         state
+    end
+  end
+
+  defp take_stub_actions(state) do
+    case GPUI.Stub.actions_since(state.stub_mark) do
+      {[], mark} ->
+        %{state | stub_mark: mark}
+
+      {actions, mark} ->
+        state = settle_typing(state)
+
+        recording =
+          Enum.reduce(actions, state.recording, fn args, recording ->
+            Recording.add(recording, %{kind: :stub, args: args})
+          end)
+
+        %{state | recording: recording, stub_mark: mark}
     end
   end
 

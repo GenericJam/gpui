@@ -153,6 +153,14 @@ mix ci
 - Use `eval` to put test data in place through the app's own functions (`--timeout MS`
   stops code that hasn't returned by then). Point apps at scratch data and export folders
   through `launch`'s `env`: inputs change real data.
+- Fake an app's outside dependencies (device links, HTTP APIs, helper ports) with
+  `GPUI.Stub` (`apps/gpui/guides/testing/stubs.md`) instead of ad-hoc `eval`: `stub
+  {"name": ..., "with": ...}` activates a registered fake, `stub {"name": ..., "emit":
+  ..., "args": ...}` sends events into its sink, `stubs` reads status and calls (each
+  action's `effect.stub_calls` shows calls made during it), `expect {"stub": {"name",
+  "called", "times"}}` asserts calls, and `GPUI_STUBS` in `launch`'s `env` activates
+  fakes from boot. `stub` steps replay in flows, and `Flow.run` resets all stubs before
+  and after each flow. For Req HTTP clients, use `GPUI.Stub.Req` (optional `:req` dep).
 - For "is it slow / does it leak": `perf {"mark": "warm"}` after warming the app up,
   act, then `perf {"since": "warm"}` (each window's frames with avg/p95/max build-and-paint
   ms and slow frames; BEAM and resident memory growth). Pin it in a smoke flow with

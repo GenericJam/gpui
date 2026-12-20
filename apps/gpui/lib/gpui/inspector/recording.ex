@@ -335,6 +335,10 @@ defmodule GPUI.Inspector.Recording do
   def add(state, %{kind: :file_drop}), do: state
   def add(state, %{kind: :file_exit}), do: %{state | files: nil}
 
+  def add(state, %{kind: :stub, args: args}) when is_map(args) do
+    state |> flush() |> unwatch_select() |> push(step("stub", args))
+  end
+
   def add(state, %{kind: :answer, value: value} = answered) do
     state = flush(state)
     args = if is_list(value), do: %{"paths" => value}, else: %{"cancel" => true}

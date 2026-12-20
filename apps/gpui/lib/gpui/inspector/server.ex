@@ -30,6 +30,8 @@ defmodule GPUI.Inspector.Server do
     * the window and the OS-drawn UI: `resize`, `activate`, `close`, `minimize`,
       `restore`, `maximize`, `unmaximize`, `fullscreen`, `move_window`, `displays`,
       `menus`, `menu`, `file_chooser`, `opened`;
+    * dependency stubs (`GPUI.Stub`): `stub` (enable, emit, reset) and `stubs` (list
+      registered stubs and recorded calls);
     * asserting and waiting: `expect`, `settle`, `wait_for`;
     * accessibility: `tab_order`, `a11y_audit`, `announcements` (live regions are
       recorded from the endpoint's start, `GPUI.Inspector.Announcements`), `os_a11y`
@@ -428,7 +430,7 @@ defmodule GPUI.Inspector.Server do
     ]
   }
   @action_result "Returns the events the app handled and an effect: {handled, assigns_changed, " <>
-                   "redrawn, verdict}; a verdict of \"no effect: nothing handled\" means nothing answered."
+                   "redrawn, stub_calls, verdict}; a verdict of \"no effect: nothing handled\" means nothing answered."
   @window_state_result "Waits (timeout, default 5000 ms) until the window system reports the " <>
                          "change and returns the window's state {minimized, maximized, " <>
                          "fullscreen, display, scale, screen, size} and the events the app " <>
@@ -1152,6 +1154,47 @@ defmodule GPUI.Inspector.Server do
       args: %{"clear" => %{"type" => "boolean"}}
     },
     %{
+      name: "stub",
+      description:
+        "Control registered dependency fakes (GPUI.Stub): with turns fake `name` on with a " <>
+          "scenario name or JSON value; emit makes an active fake send an event (with optional " <>
+          "args) into its registered sink; reset: true switches fake `name` off (or every fake " <>
+          "when name is omitted) and clears its call log. Replayable in flows.",
+      args: %{
+        "name" => %{
+          "type" => "string",
+          "description" => "Registered stub name (omit with reset: true to reset all stubs)."
+        },
+        "with" => %{
+          "description" => "Scenario name or JSON value passed to the fake's init/1."
+        },
+        "emit" => %{
+          "type" => "string",
+          "description" => "Event name passed to the active fake's handle_emit/3."
+        },
+        "args" => %{
+          "type" => "object",
+          "description" => "JSON arguments for emit (default {})."
+        },
+        "reset" => %{
+          "type" => "boolean",
+          "description" => "Switch the stub (or all stubs) off and clear its call log."
+        }
+      }
+    },
+    %{
+      name: "stubs",
+      description:
+        "List registered dependency stubs (GPUI.Stub): each reports its name, doc, scenarios, " <>
+          "whether it is active, what it is set to (`with`), and its recorded calls (last 200, " <>
+          "each {fun, args, result, at_ms}). Pass name to read one stub; clear: true forgets " <>
+          "the returned stubs' recorded calls.",
+      args: %{
+        "name" => %{"type" => "string", "description" => "Limit to this registered stub."},
+        "clear" => %{"type" => "boolean", "description" => "Clear recorded calls after reading."}
+      }
+    },
+    %{
       name: "perf",
       description:
         "How fast each window drew and how much memory the app holds since a mark: per " <>
@@ -1418,6 +1461,19 @@ defmodule GPUI.Inspector.Server do
               "{max_frame_ms, p95_frame_ms, avg_frame_ms (each window's), slow_frames, " <>
               "min_frames, memory_growth_mb (resident memory), beam_growth_mb, since (mark, " <>
               "default \"default\"), slow_ms}. Memory limits need the mark, e.g. after a warm-up."
+        },
+        "stub" => %{
+          "type" => "object",
+          "description" =>
+            "A registered stub received a call, retrying until timeout: {name, called (function " <>
+              "name), times (exact count; omit for at least once)}.",
+          "properties" => %{
+            "name" => %{"type" => "string"},
+            "called" => %{"type" => "string"},
+            "times" => %{"type" => "integer", "minimum" => 0}
+          },
+          "required" => ["name", "called"],
+          "additionalProperties" => false
         },
         "exact" => %{"type" => "boolean"},
         "timeout" => @timeout,
@@ -1934,6 +1990,11 @@ defmodule GPUI.Inspector.Server do
   defp command(runtime, "opened", args, _opts),
     do: Inspector.opened(runtime, clear: args["clear"] == true)
 
+  defp command(runtime, "stub", args, _opts), do: stub_command(runtime, args)
+
+  defp command(runtime, "stubs", args, _opts),
+    do: Inspector.stubs(runtime, given(args, ~w(name clear)a))
+
   defp command(runtime, "ui_scale", args, _opts),
     do: Inspector.ui_scale(runtime, environment_scale(args["scale"]))
 
@@ -2084,6 +2145,25 @@ defmodule GPUI.Inspector.Server do
     case Map.fetch(args, key) do
       {:ok, value} when value != nil -> value
       _missing -> raise ArgumentError, "#{key} is required"
+    end
+  end
+
+  defp stub_command(runtime, args) do
+    case GPUI.Stub.parse_command(args) do
+      {:ok, :reset_all} ->
+        Inspector.stub(runtime, reset: true)
+
+      {:ok, {:reset, name}} ->
+        Inspector.stub(runtime, name, reset: true)
+
+      {:ok, {:with, name, value}} ->
+        Inspector.stub(runtime, name, with: value)
+
+      {:ok, {:emit, name, event, emit_args}} ->
+        Inspector.stub(runtime, name, emit: event, args: emit_args)
+
+      {:error, message} ->
+        raise ArgumentError, message
     end
   end
 
