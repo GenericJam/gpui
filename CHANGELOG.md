@@ -22,6 +22,14 @@
   the target shows, then drops there, as a person does; it reports the area's `scrolled`
   offset (#68). Before, scrolling the target into view first scrolled the source away
   and the drag reported `no drag started from grip-1 (no item_drag_start event)`.
+- Coverage says where each event never handled is bound (#86): `~GPUI` records every
+  `phx-*` attribute given a literal event name with its file and line when it compiles
+  (`GPUI.Template.bindings/1`), so a report's `never_handled` entries carry `file`,
+  `line` and `locations`, its summary line names `event (file:line)`, and an event bound
+  only in a branch that never rendered counts as bound (`rendered: false`). Names built
+  at runtime are still read from the rendered trees. A trace's `index.html` opens with a
+  Coverage section: per view, the bound events handled, those never handled with where
+  they're bound, the elements never acted on, and a link to `coverage.json`.
 - Coverage of a run: what a smoke run, a monkey run, a trace or an agent exploring by
   hand exercised and what it never touched (#61). Per window root view, the `phx-*`
   events its rendered templates bound against those its handlers ran, the elements with
@@ -69,6 +77,13 @@
 
 ### Changed
 
+- Breaking change for anything reading `coverage.json` (#86): a view's `never_handled`
+  entries are maps (`event`, `bindings`, `rendered`, `file`, `line`, `locations`) where
+  they were event-name strings. `file` is relative to the directory the module was
+  compiled in: in an umbrella, the app's directory (`lib/my_app/editor.ex`); for a
+  script, the directory `mix run` ran in (`apps/gpui/examples/...`). Reports written before
+  it still merge (`mix gpui.smoke` against an older app, mixed instances: their events
+  count as rendered, with no locations) and still show in a trace's `index.html`.
 - `mix gpui.release.check` runs `cargo audit` with no ignored advisories (#88): the two it
   ignored, RUSTSEC-2026-0194 and -0195 in `quick-xml`, are fixed in the locked 0.41.0.
 
