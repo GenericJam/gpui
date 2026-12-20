@@ -224,8 +224,10 @@ defmodule GPUI.Display.Native do
   @doc """
   A window as the platform's accessibility API shows it to screen readers
   (`c:GPUI.Display.os_accessibility/2`, `GPUI.Inspector.os_a11y/2`): UI Automation's
-  control view on Windows. Reading it turns the window's accessibility on, as a screen
-  reader does; a window whose last frame was drawn with it off is drawn again first.
+  control view on Windows, the AT-SPI tree over D-Bus on Linux. Reading it turns the
+  window's accessibility on, as a screen reader does; a window whose last frame was drawn
+  with it off is drawn again first. On Linux AccessKit exposes the app only while the
+  session's AT-SPI `ScreenReaderEnabled` is on; with it off the read fails and says so.
   """
   @impl GPUI.Display
   def os_accessibility(display, window_id) when is_integer(window_id) and window_id > 0,

@@ -1009,11 +1009,13 @@ and platform differences in the native accessibility tree.
 `aria_snapshot` and the checks above read the inspector's model, built from the layout.
 `os_a11y` reads what a screen reader actually gets: the window's tree as the operating
 system's accessibility API exposes it, from GPUI's AccessKit tree through the platform
-adapter. It then compares that tree with `aria_snapshot`. The reader is UI Automation on
-Windows; the AT-SPI (Linux) and AXUIElement (macOS) readers are still to come, and until
+adapter. It then compares that tree with `aria_snapshot`. The readers are UI Automation
+on Windows and AT-SPI on Linux; the AXUIElement (macOS) reader is still to come, and until
 then `os_a11y` there answers with an error saying so. Visible and headless windows are
-read alike. It reads UI Automation's control view, the elements screen readers move
-between; it doesn't read the text a TextPattern would give.
+read alike. On Windows it reads UI Automation's control view, the elements screen readers
+move between; it doesn't read the text a TextPattern would give. On Linux it reads AT-SPI
+over D-Bus from the accessibility bus's registry down to this process's window (matched by
+the D-Bus connection's pid, then window title).
 
 ```sh
 mix gpui.inspect os_a11y                  # the OS tree as an outline, and the differences
@@ -1021,9 +1023,12 @@ mix gpui.inspect os_a11y --format tree    # the OS nodes: native role, rect, sta
 ```
 
 The OS tree comes in `aria_snapshot`'s shape. Roles use the inspector's names for what
-the platform presents: UI Automation's `Edit` is `textbox`, its `Text` is `text`. Each
-node also carries `native` (the control type, localized control type, ARIA role, class
-and framework) and a `rect` in window points. The window's title bar is left out.
+the platform presents: UI Automation's `Edit` is `textbox` and its `Text` is `text`;
+AT-SPI's `entry` is `textbox`, `label` and `static` are `text`, and `toggle button` is
+`button` with a `checked` state. Each node also carries `native` (UI Automation: control
+type, localized control type, ARIA role, class and framework; AT-SPI: `atspi_role` and
+`localized_role`) and a `rect` in window points. The window's frame or title bar is left
+out.
 
 Each entry in `differences` has:
 
@@ -1036,14 +1041,21 @@ Each entry in `differences` has:
   - `focus`: the OS has keyboard focus on another node;
 - the `element`, what the `inspector` and the `os` have, and a `message`.
 
-Nodes pair by id first: the `#id` is UI Automation's AutomationId. The rest pair by role
-and name in reading order. Some roles have no UI Automation counterpart and are accepted
-as the role that stands in for them: a switch is a button with a toggle state, and a
-heading is text.
+Nodes pair by id first: the `#id` is UI Automation's AutomationId or AT-SPI's
+`AccessibleId`. The rest pair by role and name in reading order. Some roles have no
+platform counterpart and are accepted as the role that stands in for them: a switch is a
+button with a toggle state, and on UI Automation a heading is text.
 
-Keyboard focus is compared only while the window is the foreground one, because UI
-Automation reports focus there only. A headless window never is, so `focus` says why it
-wasn't compared.
+Keyboard focus is compared only while the window is the foreground/active one, because
+UI Automation and AT-SPI report focus there only. A headless window never is, so `focus`
+says why it wasn't compared.
+
+On Linux, AccessKit puts the app on the accessibility bus only while the session's
+`org.a11y.Status.ScreenReaderEnabled` is on (a desktop-wide setting that starts Orca on
+GNOME). The reader never flips that setting; with it off, or when the accessibility bus
+isn't running, `os_a11y` fails with a clear error. In an isolated session
+(`dbus-run-session`, `GSETTINGS_BACKEND=memory`) you can enable it without touching your
+desktop.
 
 Reading turns the app's accessibility on, as a screen reader does. A window that last
 drew with it off is drawn again first, and accessibility stays on afterwards.

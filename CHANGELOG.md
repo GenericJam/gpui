@@ -59,8 +59,14 @@
   focus (#62).
   - On Windows it reads UI Automation, through a UI Automation client in the NIF; visible
     and headless windows both work. The tree format and the comparison
-    (`GPUI.Inspector.OSA11y`) are platform-neutral, and the AT-SPI and AXUIElement
-    readers plug into `c:GPUI.Display.os_accessibility/2`.
+    (`GPUI.Inspector.OSA11y`) are platform-neutral, and the AXUIElement reader plugs into
+    `c:GPUI.Display.os_accessibility/2`.
+  - On Linux it reads AT-SPI over D-Bus (`src/os_accessibility_linux.rs`,
+    `GPUI.Inspector.OSA11y.ATSPI`), using `zbus` and `atspi-proxies` (the versions
+    `accesskit_unix` already brings in) and finding the app by its D-Bus connection's
+    pid. Visible and headless windows both work when the session's
+    `org.a11y.Status.ScreenReaderEnabled` is on; when it is off or the accessibility bus
+    isn't running, the read fails with an error explaining why (#62).
   - `mix gpui.test.e2e` now runs on Windows, with the Windows E2E tests.
 
 ### Changed

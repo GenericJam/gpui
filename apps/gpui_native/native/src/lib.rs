@@ -54,7 +54,11 @@ use inspect::{
 mod native_build;
 use native_build::native_build_impl;
 mod native_test;
-#[cfg(feature = "real-gpui")]
+#[cfg(all(feature = "real-gpui", not(target_os = "linux")))]
+mod os_accessibility;
+// Linux reads AT-SPI over D-Bus, an AT-SPI client of its own.
+#[cfg(all(feature = "real-gpui", target_os = "linux"))]
+#[path = "os_accessibility_linux.rs"]
 mod os_accessibility;
 #[cfg(feature = "real-gpui")]
 use os_accessibility::os_accessibility_impl;

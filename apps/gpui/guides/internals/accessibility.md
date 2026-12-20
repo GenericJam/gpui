@@ -260,12 +260,25 @@ that the validation rules above ask for.
   goes through UI Automation core, `WM_GETOBJECT` and the `accesskit_windows` provider,
   as Narrator and NVDA do. `GPUI.Inspector.OSA11y.UIA` maps control types and patterns
   to the neutral tree.
-- **Other readers.** An AT-SPI or AXUIElement reader returns the same neutral tree
-  through `c:GPUI.Display.os_accessibility/2`, with its own `api` and its
-  `equivalent_roles`. The comparison is shared.
+- **Linux.** An AT-SPI client inside the NIF (`src/os_accessibility_linux.rs`, using
+  `zbus` and `atspi-proxies` at the versions `accesskit_unix` already brings in) reads
+  the accessibility bus over D-Bus with bounded timeouts. It locates this process's
+  application on the registry by its D-Bus connection's unix pid (not by name), finds
+  the frame matching the window title, and walks its descendants into the neutral tree
+  through `GPUI.Inspector.OSA11y.ATSPI`. `accesskit_unix` exposes the app only while
+  `org.a11y.Status.ScreenReaderEnabled` is on; when it is off or the bus isn't running,
+  reading fails with an error explaining why. `accesskit_unix` 0.21 exposes neither
+  `expanded` nor live-region attributes on nodes. On Linux, `accesskit_atspi_common`
+  0.18.1 also registers `org.a11y.atspi.Text` only when a node supports text ranges
+  (`TextRun` children), so text inputs that only set `node.value` report `value: nil`
+  over AT-SPI.
+- **Other readers.** An AXUIElement reader returns the same neutral tree through
+  `c:GPUI.Display.os_accessibility/2`, with its own `api` and its `equivalent_roles`.
+  The comparison is shared.
 - **Activation.** AccessKit's adapter starts on the first request, and GPUI sends it the
   real tree on its next frame, so the harness redraws a window whose last frame was
-  drawn with accessibility off before it reads that window.
+  drawn with accessibility off before it reads that window (and waits one extra frame past
+  activation so the real tree has been sent).
 
 A first finding: standalone text (headings, status lines, validation messages written as
 plain `<text>`) has no accessibility node. A text run (`StyledText`) has no id or role,

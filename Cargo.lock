@@ -2551,6 +2551,7 @@ dependencies = [
  "accesskit_consumer 0.38.0",
  "anyhow",
  "ashpd",
+ "atspi-proxies",
  "futures",
  "gpui",
  "gpui-component",
@@ -2568,6 +2569,7 @@ dependencies = [
  "unicode-segmentation",
  "windows 0.61.3",
  "x11rb",
+ "zbus",
  "zune-jpeg 0.5.15",
 ]
 

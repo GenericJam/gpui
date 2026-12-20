@@ -8,8 +8,9 @@ defmodule GPUI.Inspector.OSA11y do
 
   ## The platform-neutral tree
 
-  A platform reader (UI Automation on Windows, `GPUI.Inspector.OSA11y.UIA`; AT-SPI and
-  AXUIElement can follow) turns what its API exposes into nodes of the shape
+  A platform reader (UI Automation on Windows, `GPUI.Inspector.OSA11y.UIA`; AT-SPI on
+  Linux, `GPUI.Inspector.OSA11y.ATSPI`; AXUIElement can follow) turns what its API
+  exposes into nodes of the shape
   `aria_snapshot/2`'s `format: :tree` gives, so `GPUI.Inspector.A11y.outline/1` prints
   them and `diff/3` compares them:
 
@@ -22,7 +23,8 @@ defmodule GPUI.Inspector.OSA11y do
       `focused`, `enabled: false`, `live` (`"polite"` or `"assertive"`);
     * `offscreen: true` for an element the platform reports outside the visible area;
     * `native` - the platform's own description (UI Automation: `control_type`,
-      `localized_control_type`, `aria_role`, `class_name`, `framework_id`);
+      `localized_control_type`, `aria_role`, `class_name`, `framework_id`; AT-SPI:
+      `atspi_role`, `localized_role`);
     * `rect` - `[x, y, width, height]` in window points;
     * `children`.
 
@@ -45,7 +47,8 @@ defmodule GPUI.Inspector.OSA11y do
       `expanded`, `enabled`) or `live` - a paired node differs;
     * `order` - a paired node is read at another place;
     * `focus` - the platform has keyboard focus on another node, compared only while it
-      reports focus in the window (on Windows, while the window is the foreground one).
+      reports focus in the window (on Windows, while the window is the foreground one; on
+      Linux, while its frame is active).
 
   It also has the `element` (`role`, `name`, `id`; the inspector's, or the platform's for
   `extra`), what the `inspector` has, what the `os` has and a `message`.
@@ -105,17 +108,19 @@ defmodule GPUI.Inspector.OSA11y do
 
   @doc """
   The neutral tree of what a display read (`c:GPUI.Display.os_accessibility/2`), by the
-  reader of its `api`: `"uia"` (`GPUI.Inspector.OSA11y.UIA`).
+  reader of its `api`: `"uia"` (`GPUI.Inspector.OSA11y.UIA`) or `"atspi"`
+  (`GPUI.Inspector.OSA11y.ATSPI`).
   """
   @spec read(map()) :: tree()
   def read(%{api: "uia"} = read), do: __MODULE__.UIA.tree(read)
+  def read(%{api: "atspi"} = read), do: __MODULE__.ATSPI.tree(read)
 
   @doc """
-  Whether the operating system this runs on has a reader: Windows (UI Automation) so
-  far.
+  Whether the operating system this runs on has a reader: Windows (UI Automation) and
+  Linux (AT-SPI) so far.
   """
   @spec reader?() :: boolean()
-  def reader?, do: match?({:win32, _}, :os.type())
+  def reader?, do: match?({:win32, _}, :os.type()) or match?({:unix, :linux}, :os.type())
 
   @doc "The kinds of difference, in the order `diff/3` reports them."
   @spec kinds() :: [String.t()]

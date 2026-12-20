@@ -1429,6 +1429,9 @@ struct ManagedWindow {
     allowance: Allowance,
     /// How the UI scale last made the window larger, and its placement still to be made.
     scaling: crate::ui_scale::Scaling,
+    /// The title it opened with: the name of its window in the platform's accessibility
+    /// tree (`crate::os_accessibility`).
+    title: String,
 }
 
 #[cfg(feature = "real-gpui")]
@@ -1573,7 +1576,7 @@ fn handle_window_command(
                 .and_then(|icon| icon.window_options_icon());
             let result = open_gpui_window(
                 WindowOpenConfig {
-                    title,
+                    title: title.clone(),
                     window_id,
                     width: width * scale,
                     height: height * scale,
@@ -1604,6 +1607,7 @@ fn handle_window_command(
                         min_size,
                         allowance: Allowance::new(content_chrome),
                         scaling: Default::default(),
+                        title,
                     },
                 );
             });
@@ -1872,7 +1876,7 @@ fn handle_window_command(
                             if redraw {
                                 native_window.refresh();
                             }
-                            crate::os_accessibility::target(native_window)
+                            crate::os_accessibility::target(native_window, &window.title)
                         })
                         .map_err(|error| error.to_string());
                     if redraw {

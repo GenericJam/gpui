@@ -646,19 +646,22 @@ defmodule GPUI.Inspector do
 
   @doc """
   The window as the operating system's accessibility API gives it to screen readers,
-  compared with `aria_snapshot/2` (`GPUI.Inspector.OSA11y`). UI Automation on Windows;
-  other platforms raise until their reader lands.
+  compared with `aria_snapshot/2` (`GPUI.Inspector.OSA11y`). UI Automation on Windows,
+  AT-SPI on Linux; other platforms raise until their reader lands.
 
   `aria_snapshot/2` reads roles, names and states from the layout. This reads what
-  Narrator or NVDA get, from GPUI's AccessKit tree through the platform, and lists where
-  the two disagree: nodes one side doesn't have, roles, names, descriptions, values,
-  states and live settings that differ, nodes read at another place, and keyboard focus
-  on another node (compared only while the window is the foreground one; a headless
-  window never is). It reads names and roles as the platform exposes them, not as a
-  screen reader phrases them.
+  Narrator, NVDA or Orca get, from GPUI's AccessKit tree through the platform, and lists
+  where the two disagree: nodes one side doesn't have, roles, names, descriptions,
+  values, states and live settings that differ, nodes read at another place, and
+  keyboard focus on another node (compared only while the window is the foreground one;
+  a headless window never is). It reads names and roles as the platform exposes them,
+  not as a screen reader phrases them.
 
   Reading turns the app's accessibility on, as a screen reader does: a window that last
-  drew with it off is drawn again first, and it stays on.
+  drew with it off is drawn again first, and it stays on. On Linux, AccessKit exposes the
+  app only while the session's AT-SPI `ScreenReaderEnabled` is on, a setting of the whole
+  desktop that a screen reader turns on; with it off, this raises and says how to turn it
+  on in a session of its own.
 
   Returns `%{platform:, api:, window:, snapshot:, differences: [...], counts: %{kind =>
   n}, compared: %{inspector:, os:, paired:}, focus: %{compared:, reason:}}`, `snapshot`
