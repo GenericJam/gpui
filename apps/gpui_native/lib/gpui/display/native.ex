@@ -937,7 +937,8 @@ defmodule GPUI.Display.Native do
 
   defp initialize_icon(%GPUI.Application.Identity{icon: icon}, application) do
     with {:ok, files} <- GPUI.Application.Icon.files(icon, application),
-         {:ok, _value} <- GPUI.Native.Backend.set_app_icon(files) do
+         {:ok, small_path} <- small_icon_file(icon, application),
+         {:ok, _value} <- GPUI.Native.Backend.set_app_icon(files, small_path) do
       :ok
     else
       :none ->
@@ -946,6 +947,14 @@ defmodule GPUI.Display.Native do
       {:error, reason} ->
         Logger.warning("GPUI: the application icon was not applied: #{inspect(reason)}")
         :ok
+    end
+  end
+
+  defp small_icon_file(icon, application) do
+    case GPUI.Application.Icon.small_file(icon, application) do
+      {:ok, path} -> {:ok, path}
+      :none -> {:ok, nil}
+      {:error, reason} -> {:error, reason}
     end
   end
 

@@ -21,7 +21,8 @@ defmodule Mix.Tasks.Gpui.Doctor do
        downloaded precompiled release's), whether the one this build loads is older than
        the native sources (source builds), and whether it loads.
     4. **Project** — the application module (`use GPUI.Application`), its identity and its
-       icon, `priv/branding/icon.png`, checked as `mix gpui.icon` checks it.
+       icon, `priv/branding/icon.png` (and optional `priv/branding/icon-small.png` when
+       present), checked as `mix gpui.icon` checks them.
 
   Each check prints ✓ (fine), ⚠ (works, with a limit or a risk) or ✗ (fails); ⚠ and ✗
   are followed by the fix. Exits non-zero if any check fails, so it can be used in
@@ -39,6 +40,7 @@ defmodule Mix.Tasks.Gpui.Doctor do
   @compile {:no_warn_undefined, GPUI.Native.Target}
 
   @icon "priv/branding/icon.png"
+  @small_icon "priv/branding/icon-small.png"
   @developer_mode_key "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\AppModelUnlock"
   # Two commands rather than `&&`, which Windows PowerShell 5.1 rejects.
   @recheckout "git rm --cached -r . -q\ngit reset --hard"
@@ -69,8 +71,10 @@ defmodule Mix.Tasks.Gpui.Doctor do
   # `:native_host` (the configured host), `:app` (`nil` in an umbrella),
   # `:application_modules`
   # (`GPUI.Application.modules/1`: the app's `GPUI.Application` modules or
-  # `:not_compiled`), `:icon_files` (`GPUI.Application.Icon.files/2`), `:decode_icon`
-  # (`GPUI.Native.Backend.check_app_icon/1`) and `:check_icon` (`mix gpui.icon`'s check).
+  # `:not_compiled`), `:icon_files` (`GPUI.Application.Icon.files/2`), `:small_icon_file`
+  # (`GPUI.Application.Icon.small_file/2`), `:decode_icon`
+  # (`GPUI.Native.Backend.check_app_icon/1`), `:check_icon` (`mix gpui.icon`'s check) and
+  # `:check_small_icon` (`mix gpui.icon`'s small-icon check).
   @spec sections(keyword()) :: [{String.t(), [check()]}]
   def sections(opts \\ []) do
     probes = probes(opts)
@@ -149,8 +153,10 @@ defmodule Mix.Tasks.Gpui.Doctor do
     |> Map.put_new_lazy(:app, fn -> Mix.Project.config()[:app] end)
     |> Map.put_new(:application_modules, &GPUI.Application.modules/1)
     |> Map.put_new(:icon_files, &GPUI.Application.Icon.files/2)
+    |> Map.put_new(:small_icon_file, &GPUI.Application.Icon.small_file/2)
     |> Map.put_new(:decode_icon, &GPUI.Native.Backend.check_app_icon/1)
     |> Map.put_new(:check_icon, &Mix.Tasks.Gpui.Icon.check/1)
+    |> Map.put_new(:check_small_icon, &Mix.Tasks.Gpui.Icon.check_small/1)
   end
 
   # How this build gets its NIF: built from source, downloaded as a precompiled release
@@ -779,18 +785,35 @@ defmodule Mix.Tasks.Gpui.Doctor do
   defp icon_check(nil, _module, probes), do: default_icon_check(probes)
 
   defp icon_check(icon, module, probes) do
-    case probes.icon_files.(icon, module) do
-      {:ok, [path]} ->
-        if icon_file?(path, icon.source),
-          do: icon_result(icon.source, probes.check_icon.(path)),
-          else: icon_set_check(icon.source, [path], probes)
+    master =
+      case probes.icon_files.(icon, module) do
+        {:ok, [path]} ->
+          if icon_file?(path, icon.source),
+            do: icon_result(icon.source, probes.check_icon.(path)),
+            else: icon_set_check(icon.source, [path], probes)
 
-      {:ok, paths} ->
-        icon_set_check(icon.source, paths, probes)
+        {:ok, paths} ->
+          icon_set_check(icon.source, paths, probes)
+
+        {:error, reason} ->
+          {:fail, "icon", "#{icon.source}: #{inspect(reason)}",
+           "Point the identity's icon at a PNG, or leave it out to use #{@icon}"}
+      end
+
+    case probes.small_icon_file.(icon, module) do
+      :none ->
+        master
+
+      {:ok, path} ->
+        source = icon.small_source || @small_icon
+        merge_small_icon(master, source, probes.check_small_icon.(path))
 
       {:error, reason} ->
-        {:fail, "icon", "#{icon.source}: #{inspect(reason)}",
-         "Point the identity's icon at a PNG, or leave it out to use #{@icon}"}
+        merge_small_error(
+          master,
+          "#{icon.small_source}: #{inspect(reason)}",
+          "Point the identity's small_source at a PNG, or leave it out to use #{@small_icon}"
+        )
     end
   end
 
@@ -846,13 +869,54 @@ defmodule Mix.Tasks.Gpui.Doctor do
   defp default_icon_check(probes) do
     path = Path.join(probes.root, @icon)
 
-    if File.regular?(path) do
-      icon_result(@icon, probes.check_icon.(Path.relative_to_cwd(path)))
+    master =
+      if File.regular?(path) do
+        icon_result(@icon, probes.check_icon.(Path.relative_to_cwd(path)))
+      else
+        {:warn, "icon", "no #{@icon} — the windows keep the default icon",
+         "mix gpui.icon --source PATH   (a square PNG, 1024×1024 recommended)"}
+      end
+
+    small_path = Path.join(probes.root, @small_icon)
+
+    if File.regular?(small_path) do
+      merge_small_icon(
+        master,
+        @small_icon,
+        probes.check_small_icon.(Path.relative_to_cwd(small_path))
+      )
     else
-      {:warn, "icon", "no #{@icon} — the windows keep the default icon",
-       "mix gpui.icon --source PATH   (a square PNG, 1024×1024 recommended)"}
+      master
     end
   end
+
+  defp merge_small_icon({:fail, _label, _detail, _fix} = master, _source, _result), do: master
+
+  defp merge_small_icon({level, "icon", detail, fix}, source, {:ok, {width, height}, nil}),
+    do: {level, "icon", "#{detail}, small #{source} (#{width}×#{height})", fix}
+
+  defp merge_small_icon({_level, "icon", detail, fix}, _source, {:ok, _size, warning}),
+    do: {:warn, "icon", "#{detail}; #{warning}", fix || small_icon_fix()}
+
+  defp merge_small_icon(
+         {_level, "icon", detail, fix},
+         source,
+         {:error, :native_backend_unavailable}
+       ),
+       do:
+         {:warn, "icon",
+          "#{detail}; small #{source} not checked: GPUI's native library isn't available",
+          fix || "mix compile"}
+
+  defp merge_small_icon(master, _source, {:error, message}),
+    do: merge_small_error(master, message, small_icon_fix())
+
+  defp small_icon_fix, do: "mix gpui.icon --small-source PATH   (a square PNG, at least 32×32)"
+
+  defp merge_small_error({:fail, _label, _detail, _master_fix} = master, _message, _fix),
+    do: master
+
+  defp merge_small_error(_master, message, fix), do: {:fail, "icon", message, fix}
 
   defp icon_result(source, {:ok, {width, height}, nil}),
     do: {:ok, "icon", "#{source} (#{width}×#{height})", nil}

@@ -1,55 +1,70 @@
 defmodule Mix.Tasks.Gpui.Icon do
   @shortdoc "Installs or checks the application icon (priv/branding/icon.png)"
   @moduledoc """
-  Installs the application's master icon at `priv/branding/icon.png`, where GPUI finds
-  it at runtime (`GPUI.Application.Icon`), and makes the platform icons packaged builds
-  need from it. Modelled on mob's `mix mob.icon`: one master image (mob's
-  `icon_source.png`) from which every size a platform needs is made.
+  Installs the application's master icon at `priv/branding/icon.png` (and optional small
+  icon at `priv/branding/icon-small.png`), where GPUI finds them at runtime
+  (`GPUI.Application.Icon`), and makes the platform icons packaged builds need from
+  them. Modelled on mob's `mix mob.icon`: one master image (mob's `icon_source.png`)
+  from which every size a platform needs is made, plus an optional small icon used for
+  sizes of 32 px and below.
 
   Must be run from the project root (the directory containing `mix.exs`).
 
       mix gpui.icon --source PATH               # check an image and install it
-      mix gpui.icon                             # check the installed icon
+      mix gpui.icon --small-source PATH         # check and install the small icon
+      mix gpui.icon                             # check the installed icon(s)
       mix gpui.icon --source PATH --platforms   # also write the packaging icons
       mix gpui.icon --platforms --out DIR --name com.example.my-app
 
-  The image is decoded by GPUI's native library (`gpui_native`) exactly as the running
+  Each image is decoded by GPUI's native library (`gpui_native`) exactly as the running
   app decodes its icon, so an image this task accepts is one the app can show, and a
-  damaged one never replaces a working icon. It must be a square PNG at least 256×256
-  pixels; 1024×1024 is recommended, and a smaller one is installed with a warning. GPUI
-  scales it at runtime to each window icon size, so the app itself needs no resized
-  copies.
+  damaged one never replaces a working icon. The master must be a square PNG at least
+  256×256 pixels; 1024×1024 is recommended, and a smaller one is installed with a
+  warning. The optional small icon (`priv/branding/icon-small.png`) must be a square PNG
+  at least 32×32 pixels; when present, every icon size of 32 px and below is scaled from
+  it, both at runtime and when packaging. GPUI scales them at runtime to each window
+  icon size, so the app itself needs no resized copies.
 
   ## Packaging icons
 
   With `--platforms` (as mob's `--adaptive` adds Android's adaptive icons) the installed
-  master is also made into the icons a packaged build carries, in
-  `priv/branding/generated/` or the `--out` directory:
+  master (and small icon when present) is also made into the icons a packaged build
+  carries, in `priv/branding/generated/` or the `--out` directory:
 
     - `icon.ico` — Windows: 16, 24, 32, 48, 64 and 256 px (32-bit bitmaps below 256, a
-      PNG at 256), for the executable's icon resource (`rcedit --set-icon`).
+      PNG at 256; 16, 24 and 32 from the small icon when present), for the executable's
+      icon resource (`rcedit --set-icon`).
     - `icon.icns` — macOS: PNG entries `icp4`, `icp5`, `icp6`, `ic07`–`ic10` (16–1024 px)
-      and their Retina variants `ic11`–`ic14`, for the bundle's `Contents/Resources`
-      (`CFBundleIconFile`).
-    - `hicolor/<N>x<N>/apps/<id>.png` — Linux: 16, 32, 48, 64, 128, 256 and 512 px, to
-      install under `share/icons/hicolor/`.
+      and their Retina variants `ic11`–`ic14` (`icp4`, `icp5` and `ic11` from the small
+      icon when present; `icp6` and `ic12` are 64 px and come from the master), for the
+      bundle's `Contents/Resources` (`CFBundleIconFile`).
+    - `hicolor/<N>x<N>/apps/<id>.png` — Linux: 16, 32, 48, 64, 128, 256 and 512 px (16
+      and 32 from the small icon when present), to install under `share/icons/hicolor/`.
 
   `<id>` is the application's identity id (`GPUI.Application.Identity`), which the
   desktop entry and the Wayland app id use too; `--name` sets it when the project has no
   single identity (at most 251 characters, so `<id>.png` fits a file name). They are
-  made natively, scaled from the master as the running app scales it, and only once the
-  master and the name have been accepted: a refused image or name writes nothing. Files
-  are overwritten, never removed: after the name changes, delete the old
-  `hicolor/*/apps/<old id>.png` yourself.
+  made natively, scaled as the running app scales them, and only once the images and the
+  name have been accepted: a refused image or name writes nothing. Files are overwritten,
+  never removed: after the name changes, delete the old `hicolor/*/apps/<old id>.png`
+  yourself.
   """
 
   use Mix.Task
 
-  @switches [source: :string, platforms: :boolean, out: :string, name: :string]
+  @switches [
+    source: :string,
+    small_source: :string,
+    platforms: :boolean,
+    out: :string,
+    name: :string
+  ]
   @target "priv/branding/icon.png"
+  @small_target "priv/branding/icon-small.png"
   @generated "priv/branding/generated"
   @minimum 256
   @recommended 1024
+  @small_minimum 32
 
   @impl Mix.Task
   def run(argv) do
@@ -67,41 +82,88 @@ defmodule Mix.Tasks.Gpui.Icon do
     Mix.Task.run("compile")
 
     # Known before anything is written, so a project without one changes nothing.
-    name = if opts[:platforms], do: package_name!(opts[:name])
+    platforms? = Keyword.get(opts, :platforms, false)
+    name = if platforms?, do: package_name!(opts[:name])
+    source = opts[:source]
+    small_source = opts[:small_source]
 
-    install!(opts[:source])
+    need_master? = platforms? or (is_nil(source) and is_nil(small_source))
+    check_existing_small? = platforms? or is_nil(source)
 
-    if name, do: package!(Keyword.get(opts, :out, @generated), name)
+    master_plan = plan_master(source, need_master?)
+    small_plan = plan_small(small_source, check_existing_small?)
+
+    apply_plan(master_plan, "Icon")
+    apply_plan(small_plan, "Small icon")
+
+    if name do
+      small_path = if File.exists?(@small_target), do: Path.expand(@small_target)
+      package!(Keyword.get(opts, :out, @generated), name, small_path)
+    end
   end
 
-  defp install!(nil) do
+  defp plan_master(nil, false), do: :skip
+
+  defp plan_master(nil, true) do
     unless File.exists?(@target) do
       Mix.raise("No icon at #{@target}. Install one with: mix gpui.icon --source PATH")
     end
 
     Mix.shell().info("Checking icon #{@target}...")
-    {width, height} = check!(@target)
-    Mix.shell().info("Icon OK: #{@target} (#{width}×#{height})")
+    {width, height} = check!(@target, &check/1)
+    {:checked, @target, {width, height}}
   end
 
-  defp install!(source) do
+  defp plan_master(source, _need_master?) do
     unless File.exists?(source) do
       Mix.raise("Source file not found: #{source}")
     end
 
     Mix.shell().info("Installing icon from #{source}...")
-    {width, height} = check!(source)
-    File.mkdir_p!(Path.dirname(@target))
-
-    unless Path.expand(source) == Path.expand(@target) do
-      File.cp!(source, @target)
-    end
-
-    Mix.shell().info("Icon written to #{@target} (#{width}×#{height})")
+    {width, height} = check!(source, &check/1)
+    {:install, source, @target, {width, height}, File.read!(source)}
   end
 
-  defp check!(path) do
-    case check(path) do
+  defp plan_small(nil, false), do: :skip
+
+  defp plan_small(nil, true) do
+    if File.exists?(@small_target) do
+      Mix.shell().info("Checking small icon #{@small_target}...")
+      {width, height} = check!(@small_target, &check_small/1)
+      {:checked, @small_target, {width, height}}
+    else
+      :skip
+    end
+  end
+
+  defp plan_small(source, _check_existing?) do
+    unless File.exists?(source) do
+      Mix.raise("Source file not found: #{source}")
+    end
+
+    Mix.shell().info("Installing small icon from #{source}...")
+    {width, height} = check!(source, &check_small/1)
+    {:install, source, @small_target, {width, height}, File.read!(source)}
+  end
+
+  defp apply_plan(:skip, _label), do: :ok
+
+  defp apply_plan({:checked, target, {width, height}}, label) do
+    Mix.shell().info("#{label} OK: #{target} (#{width}×#{height})")
+  end
+
+  defp apply_plan({:install, source, target, {width, height}, bytes}, label) do
+    File.mkdir_p!(Path.dirname(target))
+
+    unless Path.expand(source) == Path.expand(target) do
+      File.write!(target, bytes)
+    end
+
+    Mix.shell().info("#{label} written to #{target} (#{width}×#{height})")
+  end
+
+  defp check!(path, checker) do
+    case checker.(path) do
       {:ok, size, nil} ->
         size
 
@@ -127,26 +189,36 @@ defmodule Mix.Tasks.Gpui.Icon do
   @spec check(Path.t()) ::
           {:ok, {pos_integer(), pos_integer()}, String.t() | nil}
           | {:error, :native_backend_unavailable | String.t()}
-  def check(path) do
+  def check(path), do: check_image(path, @minimum, @recommended, "an icon")
+
+  @doc false
+  # The small icon image at `path` as the running app would decode it: its size and
+  # `nil`, or why it can't be the small icon (a square PNG, at least 32×32).
+  # `mix gpui.doctor` reports the installed small icon with it.
+  @spec check_small(Path.t()) ::
+          {:ok, {pos_integer(), pos_integer()}, String.t() | nil}
+          | {:error, :native_backend_unavailable | String.t()}
+  def check_small(path), do: check_image(path, @small_minimum, nil, "a small icon")
+
+  defp check_image(path, minimum, recommended, label) do
     case GPUI.Native.Backend.check_app_icon(Path.expand(path)) do
-      {:ok, {width, height}} -> check_size(path, width, height)
+      {:ok, {width, height}} -> check_size(path, width, height, minimum, recommended, label)
       {:error, :native_backend_unavailable} -> {:error, :native_backend_unavailable}
       {:error, reason} -> {:error, "#{path} isn't a PNG GPUI can show: #{reason}"}
     end
   end
 
-  defp check_size(path, width, height) do
+  defp check_size(path, width, height, minimum, recommended, label) do
     cond do
       width != height ->
         {:error, "#{path} must be square; it is #{width}×#{height}"}
 
-      width < @minimum ->
-        {:error,
-         "#{path} is #{width}×#{height}; an icon must be at least #{@minimum}×#{@minimum}"}
+      width < minimum ->
+        {:error, "#{path} is #{width}×#{height}; #{label} must be at least #{minimum}×#{minimum}"}
 
-      width < @recommended ->
+      is_integer(recommended) and width < recommended ->
         {:ok, {width, height},
-         "#{path} is #{width}×#{height}; #{@recommended}×#{@recommended} is recommended so large icons stay sharp."}
+         "#{path} is #{width}×#{height}; #{recommended}×#{recommended} is recommended so large icons stay sharp."}
 
       true ->
         {:ok, {width, height}, nil}
@@ -221,10 +293,11 @@ defmodule Mix.Tasks.Gpui.Icon do
     end
   end
 
-  # Makes every packaging icon from the installed master before writing any.
-  defp package!(out, name) do
+  # Makes every packaging icon from the installed master (and optional small icon)
+  # before writing any.
+  defp package!(out, name, small_path) do
     icons =
-      case GPUI.Native.Backend.package_app_icon(Path.expand(@target)) do
+      case GPUI.Native.Backend.package_app_icon(Path.expand(@target), small_path) do
         {:ok, icons} ->
           icons
 
@@ -253,6 +326,10 @@ defmodule Mix.Tasks.Gpui.Icon do
     Mix.shell().info("  Windows: #{ico} (#{sizes(icons.ico_sizes)})")
     Mix.shell().info("  macOS:   #{icns} (#{sizes(icns_sizes)})")
     Mix.shell().info("  Linux:   #{hicolor} (#{sizes(Enum.map(icons.hicolor, &elem(&1, 0)))})")
+
+    if small_path do
+      Mix.shell().info("  Small:   #{@small_target} (sizes ≤ 32 px)")
+    end
   end
 
   defp sizes(sizes), do: "#{Enum.join(sizes, ", ")} px"

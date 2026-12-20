@@ -4,6 +4,14 @@
 
 ### Added
 
+- Optional small application icon support (`priv/branding/icon-small.png`) (#76):
+  `AppIcon::decode`, `package`, `set_app_icon`, and `package_app_icon` accept an
+  optional small icon path used for every size of 32 px and below (runtime rendering
+  including Windows `ICON_SMALL`/`ICON_BIG` at each DPI, Windows `.ico` 16/24/32,
+  macOS `.icns` `icp4`/`icp5`/`ic11`, and Linux hicolor 16/32); sizes above 32 px and
+  builds without a small icon use the master artwork unchanged.
+  `GPUI.Display.Native` resolves and passes `GPUI.Application.Icon.small_file/2`.
+
 - Injected input includes an input method's composition (`GPUI.Inspector.compose/4`):
   `compose_mark` (text and its selection, UTF-16), `compose_commit`, `compose_keep` and
   `compose_cancel` make the edits the platform's input method makes in the focused

@@ -55,6 +55,24 @@ defmodule Mix.Tasks.Gpui.DoctorTest do
     def mount(_args), do: {:ok, []}
   end
 
+  defmodule WithSmallIcon do
+    use GPUI.Application
+
+    def identity,
+      do:
+        GPUI.Application.Identity.new!(
+          id: "com.example.small",
+          name: "Small",
+          icon:
+            GPUI.Application.Icon.new!(
+              source: "priv/branding/icon.png",
+              small_source: "priv/branding/small.png"
+            )
+        )
+
+    def mount(_args), do: {:ok, []}
+  end
+
   # A gpui checkout with gpui_native's crate, one built NIF and a toolchain pin, and an
   # application whose only module uses GPUI.Application, with an icon; every probe
   # answers as a healthy Linux machine would.
@@ -554,6 +572,75 @@ defmodule Mix.Tasks.Gpui.DoctorTest do
         probes = Keyword.put(probes, :check_icon, fn _path -> result end)
         assert {^level, "icon", _detail, _fix} = check(probes, "Project", "icon")
       end
+    end
+
+    test "checks the optional small icon when present and stays silent when absent",
+         %{probes: probes, root: root} do
+      probes =
+        Keyword.put(probes, :check_small_icon, fn path ->
+          send(self(), {:small_icon, path})
+          {:ok, {64, 64}, nil}
+        end)
+
+      # Absent: exact same ok check, no warning, probe not called.
+      assert {:ok, "icon", "priv/branding/icon.png (1024×1024)", nil} =
+               check(probes, "Project", "icon")
+
+      refute_received {:small_icon, _path}
+
+      # Present and valid: mentioned in the icon check.
+      small = Path.join(root, "priv/branding/icon-small.png")
+      File.write!(small, "")
+
+      assert {:ok, "icon",
+              "priv/branding/icon.png (1024×1024), small priv/branding/icon-small.png (64×64)",
+              nil} = check(probes, "Project", "icon")
+
+      assert_received {:small_icon, path}
+      assert Path.expand(path) == Path.expand(small)
+
+      # Present and invalid: fails.
+      bad =
+        Keyword.put(probes, :check_small_icon, fn _path ->
+          {:error, "icon-small.png is 16×16; a small icon must be at least 32×32"}
+        end)
+
+      assert {:fail, "icon", "icon-small.png is 16×16; a small icon must be at least 32×32",
+              "mix gpui.icon --small-source PATH" <> _} = check(bad, "Project", "icon")
+
+      # Present with unavailable native backend: warns.
+      no_nif =
+        Keyword.put(probes, :check_small_icon, fn _path ->
+          {:error, :native_backend_unavailable}
+        end)
+
+      assert {:warn, "icon", detail, "mix compile"} = check(no_nif, "Project", "icon")
+      assert detail =~ "small priv/branding/icon-small.png not checked"
+    end
+
+    test "checks an explicit small_source on the identity's icon", %{probes: probes} do
+      explicit =
+        Keyword.merge(probes,
+          application_modules: fn _app -> {:ok, [WithSmallIcon]} end,
+          icon_files: fn _icon, WithSmallIcon -> {:ok, ["/srv/app/priv/branding/icon.png"]} end,
+          small_icon_file: fn _icon, WithSmallIcon ->
+            {:ok, "/srv/app/priv/branding/small.png"}
+          end,
+          check_small_icon: fn "/srv/app/priv/branding/small.png" -> {:ok, {32, 32}, nil} end
+        )
+
+      assert {:ok, "icon",
+              "priv/branding/icon.png (1024×1024), small priv/branding/small.png (32×32)", nil} =
+               check(explicit, "Project", "icon")
+
+      missing =
+        Keyword.put(explicit, :small_icon_file, fn _icon, WithSmallIcon ->
+          {:error, {:icon_not_found, "/srv/app/priv/branding/small.png"}}
+        end)
+
+      assert {:fail, "icon", detail, fix} = check(missing, "Project", "icon")
+      assert detail =~ "priv/branding/small.png"
+      assert fix =~ "small_source"
     end
 
     test "an icon set needs every image to decode and a master-sized largest one",

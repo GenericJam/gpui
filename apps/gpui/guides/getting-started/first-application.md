@@ -131,28 +131,33 @@ end
 ```
 
 `priv/branding/` is where an application keeps its branding assets. Its icon is one
-master image, `priv/branding/icon.png`: a square PNG, 1024×1024 recommended. This
-follows mob, whose apps keep a 1024×1024 `icon_source.png` and run `mix mob.icon
---source PATH`; here the task is `mix gpui.icon`, run from the project root:
+master image, `priv/branding/icon.png`: a square PNG, 1024×1024 recommended. An
+optional `priv/branding/icon-small.png` next to it (a square PNG, at least 32×32) is
+used for every icon size of 32 px and below, both at runtime and when packaging;
+sizes above 32 px use the master. This follows mob, whose apps keep a 1024×1024
+`icon_source.png` and run `mix mob.icon --source PATH`; here the task is `mix gpui.icon`,
+run from the project root:
 
 ```sh
-mix gpui.icon --source artwork/icon-1024.png   # check it and install it
-mix gpui.icon                                  # check the installed icon
+mix gpui.icon --source artwork/icon-1024.png        # check and install the master
+mix gpui.icon --small-source artwork/icon-small.png # check and install the small icon
+mix gpui.icon                                       # check the installed icon(s)
 ```
 
-It decodes the image with GPUI's native library (`gpui_native`) as the running app will,
-refuses one it can't decode, isn't square or is smaller than 256×256, and warns below
-1024×1024. Nothing else is needed: with an identity, GPUI finds the icon in
-the application's `priv` (in development builds and releases alike) and scales it to
-what each platform asks for while the app runs. On Windows each window gets it as its
-big and small icon at the window's DPI (title bar, taskbar, Alt+Tab), instead of the
-icon of the executable running the VM (`erl.exe` in development); X11 windows get it as
-their window icon; on macOS it becomes the Dock icon. Wayland reads the icon from the
-desktop entry named by the identity's id.
+It decodes each image with GPUI's native library (`gpui_native`) as the running app
+will, refuses one it can't decode, isn't square or is smaller than 256×256 (32×32 for
+the small icon), and warns below 1024×1024 for the master. Nothing else is needed:
+with an identity, GPUI finds the icon (and optional small icon) in the application's
+`priv` (in development builds and releases alike) and scales it to what each platform
+asks for while the app runs. On Windows each window gets it as its big and small icon
+at the window's DPI (title bar, taskbar, Alt+Tab), instead of the icon of the
+executable running the VM (`erl.exe` in development); X11 windows get it as their
+window icon; on macOS it becomes the Dock icon. Wayland reads the icon from the desktop
+entry named by the identity's id.
 
 To use another file, or a directory of the same artwork at several sizes (each use
-takes the size that fits it best), set `icon:` with a path relative to the
-application's directory:
+takes the size that fits it best), set `icon:` with paths relative to the
+application's directory (and optionally `small_source:` for sizes of 32 px and below):
 
 ```elixir
 GPUI.Application.Identity.new!(
@@ -169,25 +174,30 @@ default stays.
 
 Packaged builds carry the icon in each platform's own form: an icon resource in the
 Windows executable, an `.icns` in the macOS app bundle, theme icons for the Linux
-desktop entry. `--platforms` makes them from the master, as mob's `mix mob.icon` makes
-every platform's sizes from `icon_source.png`:
+desktop entry. `--platforms` makes them from the master (and from
+`priv/branding/icon-small.png` for sizes of 32 px and below when present), as mob's
+`mix mob.icon` makes every platform's sizes from `icon_source.png`:
 
 ```sh
-mix gpui.icon --platforms                       # from the installed icon
-mix gpui.icon --source artwork/icon-1024.png --platforms
+mix gpui.icon --platforms                       # from the installed icon(s)
+mix gpui.icon --source artwork/icon-1024.png --small-source artwork/icon-small.png --platforms
 mix gpui.icon --platforms --out dist/icons --name com.example.my-app
 ```
 
 It writes `priv/branding/generated/` (or the `--out` directory):
 
-- `icon.ico`: 16, 24, 32, 48, 64 and 256 px;
-- `icon.icns`: PNG entries from 16 to 1024 px, Retina variants included;
-- `hicolor/<N>x<N>/apps/<id>.png`: 16, 32, 48, 64, 128, 256 and 512 px, named after the
-  identity's id (`--name` names them in a project without one).
+- `icon.ico`: 16, 24, 32, 48, 64 and 256 px (16, 24 and 32 from the small icon when
+  present);
+- `icon.icns`: PNG entries from 16 to 1024 px, Retina variants included (`icp4`, `icp5`
+  and `ic11` at 16 and 32 px from the small icon when present; `icp6` and `ic12` at
+  64 px and larger from the master);
+- `hicolor/<N>x<N>/apps/<id>.png`: 16, 32, 48, 64, 128, 256 and 512 px (16 and 32 from
+  the small icon when present), named after the identity's id (`--name` names them in a
+  project without one).
 
-The images are scaled from the master by the native library, as the running app scales
-it, and nothing is written when the master is refused. Run it again after changing the
-icon and commit the results with it; see
+The images are scaled by the native library, as the running app scales them, and
+nothing is written when an image is refused. Run it again after changing either icon
+and commit the results with it; see
 [Native builds and deployment](../deployment/native-builds.md#application-icons) for
 how release tooling uses them.
 

@@ -66,12 +66,16 @@ pub(crate) fn set_app_identity_impl<'a>(
     Ok((atoms::ok(), atoms::ok()).encode(env))
 }
 
-/// Decodes the application icon's PNG files here, off the GPUI thread, and installs it
-/// there (`crate::app_icon`). A file that can't be read or decoded fails the call and
-/// leaves the platform's icon.
+/// Decodes the application icon's PNG files (and optional small icon for sizes of 32 px
+/// and below) here, off the GPUI thread, and installs it there (`crate::app_icon`). A
+/// file that can't be read or decoded fails the call and leaves the platform's icon.
 #[cfg(feature = "real-gpui")]
-pub(crate) fn set_app_icon_impl<'a>(env: Env<'a>, paths: Vec<String>) -> NifResult<Term<'a>> {
-    let icon = match crate::app_icon::AppIcon::decode(&paths) {
+pub(crate) fn set_app_icon_impl<'a>(
+    env: Env<'a>,
+    paths: Vec<String>,
+    small_path: Option<String>,
+) -> NifResult<Term<'a>> {
+    let icon = match crate::app_icon::AppIcon::decode(&paths, small_path.as_deref()) {
         Ok(icon) => icon,
         Err(reason) => return encode_command_result(env, Err::<(), _>(reason)),
     };
@@ -95,7 +99,11 @@ pub(crate) fn set_app_icon_impl<'a>(env: Env<'a>, paths: Vec<String>) -> NifResu
 }
 
 #[cfg(not(feature = "real-gpui"))]
-pub(crate) fn set_app_icon_impl<'a>(env: Env<'a>, _paths: Vec<String>) -> NifResult<Term<'a>> {
+pub(crate) fn set_app_icon_impl<'a>(
+    env: Env<'a>,
+    _paths: Vec<String>,
+    _small_path: Option<String>,
+) -> NifResult<Term<'a>> {
     Ok((atoms::ok(), atoms::ok()).encode(env))
 }
 
@@ -116,10 +124,15 @@ pub(crate) fn check_app_icon_impl<'a>(env: Env<'a>, _path: String) -> NifResult<
 }
 
 /// The packaging icons `mix gpui.icon --platforms` writes, made from the master icon at
-/// `path`: the Windows `.ico` and its sizes, the macOS `.icns` and its entries' types and
-/// sizes, and the Linux hicolor PNGs by size. Or the decoder's error.
+/// `path` and optional small icon at `small_path` (for sizes of 32 px and below): the
+/// Windows `.ico` and its sizes, the macOS `.icns` and its entries' types and sizes, and
+/// the Linux hicolor PNGs by size. Or the decoder's error.
 #[cfg(feature = "real-gpui")]
-pub(crate) fn package_app_icon_impl<'a>(env: Env<'a>, path: String) -> NifResult<Term<'a>> {
+pub(crate) fn package_app_icon_impl<'a>(
+    env: Env<'a>,
+    path: String,
+    small_path: Option<String>,
+) -> NifResult<Term<'a>> {
     #[derive(rustler::NifMap)]
     #[rustler(encode)]
     struct PackagedIcons<'a> {
@@ -130,7 +143,7 @@ pub(crate) fn package_app_icon_impl<'a>(env: Env<'a>, path: String) -> NifResult
         hicolor: Vec<(u32, Binary<'a>)>,
     }
 
-    let icons = match crate::app_icon::package(&path) {
+    let icons = match crate::app_icon::package(&path, small_path.as_deref()) {
         Ok(icons) => icons,
         Err(reason) => return encode_command_result(env, Err::<(), _>(reason)),
     };
@@ -155,7 +168,11 @@ pub(crate) fn package_app_icon_impl<'a>(env: Env<'a>, path: String) -> NifResult
 }
 
 #[cfg(not(feature = "real-gpui"))]
-pub(crate) fn package_app_icon_impl<'a>(env: Env<'a>, _path: String) -> NifResult<Term<'a>> {
+pub(crate) fn package_app_icon_impl<'a>(
+    env: Env<'a>,
+    _path: String,
+    _small_path: Option<String>,
+) -> NifResult<Term<'a>> {
     Ok((
         atoms::error(),
         "this GPUI native library has no renderer, so it makes no icons",

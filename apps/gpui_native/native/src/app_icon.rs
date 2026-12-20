@@ -23,30 +23,38 @@ use std::sync::Arc;
 #[cfg(target_os = "linux")]
 const X11_ICON_SIZE: u32 = 128;
 
-/// Decoded icon artwork, one image per size the asset set provides, smallest first.
+/// Sizes at or below this threshold (in pixels) use the optional small icon
+/// (`priv/branding/icon-small.png`) when one is provided.
+pub(crate) const SMALL_ICON_MAX_SIZE: u32 = 32;
+
+/// Decoded icon artwork, one image per size the asset set provides, smallest first,
+/// plus an optional small icon used for sizes of [`SMALL_ICON_MAX_SIZE`] px and below.
 pub(crate) struct AppIcon {
     images: Vec<RgbaImage>,
+    small: Option<RgbaImage>,
     /// The largest source PNG as read, for the Dock (AppKit scales it itself).
     #[cfg(target_os = "macos")]
     largest_png: Vec<u8>,
 }
 
 impl AppIcon {
-    /// Reads and decodes PNG files. Fails naming the first file that is missing or isn't
-    /// a PNG it can decode.
-    pub(crate) fn decode(paths: &[String]) -> Result<Self, String> {
+    /// Reads and decodes PNG files, plus an optional small icon PNG for sizes of
+    /// [`SMALL_ICON_MAX_SIZE`] px and below. Fails naming the first file that is
+    /// missing or isn't a PNG it can decode.
+    pub(crate) fn decode(paths: &[String], small_path: Option<&str>) -> Result<Self, String> {
         if paths.is_empty() {
             return Err("no icon files".to_string());
         }
         let mut decoded = paths
             .iter()
-            .map(|path| {
-                let bytes = std::fs::read(path).map_err(|error| format!("{path}: {error}"))?;
-                let image = decode_png(&bytes).map_err(|error| format!("{path}: {error}"))?;
-                Ok((image, bytes))
-            })
+            .map(|path| read_png(path))
             .collect::<Result<Vec<_>, String>>()?;
         decoded.sort_by_key(|(image, _bytes)| edge(image));
+
+        let small = match small_path {
+            Some(path) => Some(read_png(path)?.0),
+            None => None,
+        };
 
         #[cfg(target_os = "macos")]
         let largest_png = decoded
@@ -56,16 +64,38 @@ impl AppIcon {
 
         Ok(Self {
             images: decoded.into_iter().map(|(image, _bytes)| image).collect(),
+            small,
             #[cfg(target_os = "macos")]
             largest_png,
         })
     }
 
-    /// The artwork as a `size`×`size` image, scaled from the image that fits best.
+    /// The artwork as a `size`×`size` image, scaled from the small icon for sizes of
+    /// [`SMALL_ICON_MAX_SIZE`] px and below when one is provided, or from the image
+    /// that fits best otherwise.
     #[cfg_attr(target_os = "macos", allow(dead_code))]
     pub(crate) fn rendered(&self, size: u32) -> RgbaImage {
-        square(best_fit(&self.images, size), size)
+        square(source_for(&self.images, self.small.as_ref(), size), size)
     }
+}
+
+fn read_png(path: &str) -> Result<(RgbaImage, Vec<u8>), String> {
+    let bytes = std::fs::read(path).map_err(|error| format!("{path}: {error}"))?;
+    let image = decode_png(&bytes).map_err(|error| format!("{path}: {error}"))?;
+    Ok((image, bytes))
+}
+
+fn source_for<'a>(
+    images: &'a [RgbaImage],
+    small: Option<&'a RgbaImage>,
+    size: u32,
+) -> &'a RgbaImage {
+    if size <= SMALL_ICON_MAX_SIZE {
+        if let Some(small) = small {
+            return small;
+        }
+    }
+    best_fit(images, size)
 }
 
 /// Decodes one icon PNG. `mix gpui.icon` checks an image with this too
@@ -121,12 +151,17 @@ pub(crate) struct PackageIcons {
     pub(crate) hicolor: Vec<(u32, Vec<u8>)>,
 }
 
-/// The packaging icons made from the master icon PNG at `path`, decoded as the app decodes
-/// it and scaled as the app scales it ([`square`]). Everything is made before anything is
-/// returned, so a master that can't be decoded yields only the error.
-pub(crate) fn package(path: &str) -> Result<PackageIcons, String> {
-    let bytes = std::fs::read(path).map_err(|error| error.to_string())?;
-    let master = decode_png(&bytes)?;
+/// The packaging icons made from the master icon PNG at `path`, optionally using the
+/// small icon PNG at `small_path` for sizes of [`SMALL_ICON_MAX_SIZE`] px and below.
+/// Decoded as the app decodes them and scaled as the app scales them ([`square`]).
+/// Everything is made before anything is returned, so a file that can't be decoded
+/// yields only the error.
+pub(crate) fn package(path: &str, small_path: Option<&str>) -> Result<PackageIcons, String> {
+    let master = read_png(path)?.0;
+    let small = match small_path {
+        Some(path) => Some(read_png(path)?.0),
+        None => None,
+    };
     let sizes = ICO_SIZES
         .iter()
         .chain(ICNS_ENTRIES.iter().map(|(_kind, size)| size))
@@ -135,7 +170,13 @@ pub(crate) fn package(path: &str) -> Result<PackageIcons, String> {
         .collect::<std::collections::BTreeSet<_>>();
     let rendered = sizes
         .into_iter()
-        .map(|size| (size, square(&master, size)))
+        .map(|size| {
+            let source = match &small {
+                Some(small) if size <= SMALL_ICON_MAX_SIZE => small,
+                _ => &master,
+            };
+            (size, square(source, size))
+        })
         .collect::<std::collections::BTreeMap<_, _>>();
     // The `.icns` and hicolor sizes and the large `.ico` one are PNGs, each encoded once.
     let mut pngs = rendered
@@ -322,6 +363,8 @@ pub(crate) struct InstalledIcon {
     icon: AppIcon,
     #[cfg(target_os = "linux")]
     x11: Arc<RgbaImage>,
+    #[cfg(target_os = "linux")]
+    x11_data: Vec<u32>,
     /// The big and small icon for each DPI a window has had. They live as long as this
     /// value, so a window never shows an icon that was destroyed.
     #[cfg(target_os = "windows")]
@@ -330,9 +373,15 @@ pub(crate) struct InstalledIcon {
 
 impl InstalledIcon {
     pub(crate) fn new(icon: AppIcon) -> Self {
+        #[cfg(target_os = "linux")]
+        let x11 = Arc::new(icon.rendered(X11_ICON_SIZE));
+        #[cfg(target_os = "linux")]
+        let x11_data = net_wm_icon(&x11, icon.small.as_ref());
         Self {
             #[cfg(target_os = "linux")]
-            x11: Arc::new(icon.rendered(X11_ICON_SIZE)),
+            x11,
+            #[cfg(target_os = "linux")]
+            x11_data,
             icon,
             #[cfg(target_os = "windows")]
             per_dpi: PerDpi::default(),
@@ -364,12 +413,12 @@ impl InstalledIcon {
                 .iter()
                 .map(|NativeWindow::X11(window)| *window)
                 .collect::<Vec<_>>();
-            x11_icon::set(&windows, &net_wm_icon(&self.x11))?;
+            x11_icon::set(&windows, &self.x11_data)?;
         }
         #[cfg(target_os = "macos")]
         {
             let _ = open;
-            set_dock_icon(&self.icon.largest_png)?;
+            set_dock_icon(&self.icon)?;
         }
         #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
         let _ = open;
@@ -407,7 +456,14 @@ impl InstalledIcon {
                 }
             }
         }
-        #[cfg(not(target_os = "windows"))]
+        #[cfg(target_os = "linux")]
+        if self.icon.small.is_some() {
+            let NativeWindow::X11(window) = window;
+            if let Err(error) = x11_icon::set(&[window], &self.x11_data) {
+                eprintln!("gpui: the application icon was not applied: {error}");
+            }
+        }
+        #[cfg(not(any(target_os = "windows", target_os = "linux")))]
         let _ = window;
     }
 }
@@ -479,9 +535,13 @@ pub(crate) fn on_window(shared: &SharedIcon, window: &crate::gpui::Window) -> Wi
     #[cfg(target_os = "linux")]
     {
         match (installed, NativeWindow::of(window)) {
-            (Some(_installed), Some(NativeWindow::X11(_window))) => WindowIcon {
+            (Some(installed), Some(NativeWindow::X11(_window))) => WindowIcon {
                 set: true,
-                sizes: vec![X11_ICON_SIZE],
+                sizes: if installed.icon.small.is_some() {
+                    vec![X11_ICON_SIZE, 16, 32]
+                } else {
+                    vec![X11_ICON_SIZE]
+                },
             },
             _ => WindowIcon::default(),
         }
@@ -490,10 +550,23 @@ pub(crate) fn on_window(shared: &SharedIcon, window: &crate::gpui::Window) -> Wi
     {
         let _ = window;
         installed
-            .and_then(|installed| installed.icon.images.last())
-            .map(|image| WindowIcon {
+            .map(|installed| WindowIcon {
                 set: true,
-                sizes: vec![edge(image)],
+                sizes: if installed.icon.small.is_some() {
+                    ICNS_ENTRIES
+                        .iter()
+                        .map(|(_, size)| *size)
+                        .collect::<std::collections::BTreeSet<_>>()
+                        .into_iter()
+                        .collect()
+                } else {
+                    installed
+                        .icon
+                        .images
+                        .last()
+                        .map(|image| vec![edge(image)])
+                        .unwrap_or_default()
+                },
             })
             .unwrap_or_default()
     }
@@ -543,17 +616,33 @@ impl<T> PerDpi<T> {
     }
 }
 
-/// `image` as an X11 `_NET_WM_ICON` value: width, height, then each pixel as ARGB.
+/// X11's `_NET_WM_ICON` property: one or more width, height, ARGB image sequences.
+/// A window manager can pick the small artwork rather than downscaling the master.
 #[cfg(any(target_os = "linux", test))]
-fn net_wm_icon(image: &RgbaImage) -> Vec<u32> {
-    let mut data = Vec::with_capacity(2 + image.pixels().len());
+fn net_wm_icon(image: &RgbaImage, small: Option<&RgbaImage>) -> Vec<u32> {
+    let extra = if small.is_some() {
+        4 + 16 * 16 + 32 * 32
+    } else {
+        0
+    };
+    let mut data = Vec::with_capacity(2 + image.pixels().len() + extra);
+    append_net_wm_icon(&mut data, image);
+    if let Some(small) = small {
+        for size in [16, 32] {
+            append_net_wm_icon(&mut data, &square(small, size));
+        }
+    }
+    data
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn append_net_wm_icon(data: &mut Vec<u32>, image: &RgbaImage) {
     data.push(image.width());
     data.push(image.height());
     data.extend(image.pixels().map(|pixel| {
         let [red, green, blue, alpha] = pixel.0;
         u32::from_le_bytes([blue, green, red, alpha])
     }));
-    data
 }
 
 /// Sets `_NET_WM_ICON` on open X11 windows (GPUI only sets it when a window opens),
@@ -657,13 +746,36 @@ fn unpremultiply(image: &mut RgbaImage) {
     }
 }
 
+/// AppKit reads the representation matching the Dock's physical pixel size from ICNS.
+/// Encode each pixel size once, including the shared 32px normal/Retina artwork.
+#[cfg(any(target_os = "macos", test))]
+fn dock_icon_data(icon: &AppIcon) -> Result<Vec<u8>, String> {
+    let sizes = ICNS_ENTRIES
+        .iter()
+        .map(|(_, size)| *size)
+        .collect::<std::collections::BTreeSet<_>>();
+    let pngs = sizes
+        .into_iter()
+        .map(|size| Ok((size, encode_png(&icon.rendered(size))?)))
+        .collect::<Result<std::collections::BTreeMap<_, _>, String>>()?;
+    Ok(icns(
+        &ICNS_ENTRIES.map(|(kind, size)| (kind, pngs[&size].as_slice())),
+    ))
+}
+
 #[cfg(target_os = "macos")]
-fn set_dock_icon(png: &[u8]) -> Result<(), String> {
+fn set_dock_icon(icon: &AppIcon) -> Result<(), String> {
     use objc::{class, msg_send, runtime::Object, sel, sel_impl};
+    let representations = if icon.small.is_some() {
+        Some(dock_icon_data(icon)?)
+    } else {
+        None
+    };
+    let bytes = representations.as_deref().unwrap_or(&icon.largest_png);
 
     unsafe {
         let data: *mut Object =
-            msg_send![class!(NSData), dataWithBytes: png.as_ptr() length: png.len()];
+            msg_send![class!(NSData), dataWithBytes: bytes.as_ptr() length: bytes.len()];
         let image: *mut Object = msg_send![class!(NSImage), alloc];
         let image: *mut Object = msg_send![image, initWithData: data];
         if image.is_null() {
@@ -896,6 +1008,7 @@ mod windows_icon {
         fn a_pair_has_the_icon_sizes_of_its_dpi() {
             let icon = AppIcon {
                 images: vec![RgbaImage::from_pixel(1024, 1024, Rgba([0, 128, 255, 255]))],
+                small: None,
             };
             for dpi in [96, 144, 192] {
                 let pair = IconPair::new(&icon, dpi).expect("pair");
@@ -973,7 +1086,55 @@ mod tests {
                 Rgba([0xff, 0x00, 0x80, 0xff])
             }
         });
-        assert_eq!(net_wm_icon(&image), vec![2, 1, 0x4411_2233, 0xffff_0080]);
+        assert_eq!(
+            net_wm_icon(&image, None),
+            vec![2, 1, 0x4411_2233, 0xffff_0080]
+        );
+    }
+
+    #[test]
+    fn x11_has_separate_small_representations() {
+        let red = Rgba([220, 20, 20, 255]);
+        let blue = Rgba([20, 40, 220, 255]);
+        let master = RgbaImage::from_pixel(128, 128, red);
+        let small = RgbaImage::from_pixel(32, 32, blue);
+        let data = net_wm_icon(&master, Some(&small));
+        let mut at = 0;
+        for (size, color) in [(128, red), (16, blue), (32, blue)] {
+            assert_eq!(&data[at..at + 2], &[size, size]);
+            at += 2;
+            let [r, g, b, a] = color.0;
+            let argb = u32::from_le_bytes([b, g, r, a]);
+            assert!(data[at..at + (size * size) as usize]
+                .iter()
+                .all(|p| *p == argb));
+            at += (size * size) as usize;
+        }
+        assert_eq!(at, data.len());
+    }
+
+    #[test]
+    fn dock_representations_use_physical_pixel_size() {
+        let red = Rgba([220, 20, 20, 255]);
+        let blue = Rgba([20, 40, 220, 255]);
+        let icon = AppIcon {
+            images: vec![RgbaImage::from_pixel(256, 256, red)],
+            small: Some(RgbaImage::from_pixel(32, 32, blue)),
+            #[cfg(target_os = "macos")]
+            largest_png: Vec::new(),
+        };
+        let data = dock_icon_data(&icon).expect("Dock ICNS");
+        let mut at = 8;
+        for (kind, size) in ICNS_ENTRIES {
+            assert_eq!(&data[at..at + 4], kind.as_bytes());
+            let length = be32(&data, at + 4) as usize;
+            let image = decode_png(&data[at + 8..at + length]).unwrap();
+            assert_eq!(image.dimensions(), (size, size));
+            let expected = if size <= 32 { blue } else { red };
+            assert_eq!(image.get_pixel(size / 2, size / 2), &expected, "{kind}");
+            at += length;
+        }
+        assert_eq!(at, data.len());
     }
 
     #[test]
@@ -986,6 +1147,7 @@ mod tests {
     fn rendering_scales_to_the_requested_square() {
         let icon = AppIcon {
             images: set(&[32, 256]),
+            small: None,
             #[cfg(target_os = "macos")]
             largest_png: Vec::new(),
         };
@@ -993,6 +1155,28 @@ mod tests {
         assert_eq!(rendered.dimensions(), (48, 48));
         assert_eq!(rendered.get_pixel(24, 24), &Rgba([200, 40, 90, 255]));
         assert_eq!(icon.rendered(32).dimensions(), (32, 32));
+    }
+
+    #[test]
+    fn small_icon_is_used_for_sizes_at_or_below_32() {
+        let red = Rgba([220, 20, 20, 255]);
+        let blue = Rgba([20, 40, 220, 255]);
+        let icon = AppIcon {
+            images: vec![RgbaImage::from_pixel(256, 256, red)],
+            small: Some(RgbaImage::from_pixel(64, 64, blue)),
+            #[cfg(target_os = "macos")]
+            largest_png: Vec::new(),
+        };
+        for size in [16, 20, 24, 32] {
+            let rendered = icon.rendered(size);
+            assert_eq!(rendered.dimensions(), (size, size));
+            assert_eq!(rendered.get_pixel(size / 2, size / 2), &blue, "{size}");
+        }
+        for size in [33, 40, 48, 64, 128, 256] {
+            let rendered = icon.rendered(size);
+            assert_eq!(rendered.dimensions(), (size, size));
+            assert_eq!(rendered.get_pixel(size / 2, size / 2), &red, "{size}");
+        }
     }
 
     #[test]
@@ -1027,20 +1211,37 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("gpui-app-icon-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let png = dir.join("icon.png");
+        let small = dir.join("icon-small.png");
         let text = dir.join("not.png");
         solid(16, 16).save(&png).unwrap();
+        solid(32, 32).save(&small).unwrap();
         std::fs::write(&text, b"not a png").unwrap();
         let path = |path: &std::path::Path| path.to_string_lossy().into_owned();
 
-        let icon = AppIcon::decode(&[path(&png)]).expect("decodes");
+        let icon = AppIcon::decode(&[path(&png)], None).expect("decodes");
         assert_eq!(icon.images.len(), 1);
+        assert!(icon.small.is_none());
 
-        let error = AppIcon::decode(&[path(&png), path(&text)]).err().unwrap();
+        let with_small =
+            AppIcon::decode(&[path(&png)], Some(&path(&small))).expect("decodes with small");
+        assert!(with_small.small.is_some());
+
+        let error = AppIcon::decode(&[path(&png), path(&text)], None)
+            .err()
+            .unwrap();
+        assert!(error.starts_with(&path(&text)), "{error}");
+        let error = AppIcon::decode(&[path(&png)], Some(&path(&text)))
+            .err()
+            .unwrap();
         assert!(error.starts_with(&path(&text)), "{error}");
         let missing = dir.join("missing.png");
-        let error = AppIcon::decode(&[path(&missing)]).err().unwrap();
+        let error = AppIcon::decode(&[path(&missing)], None).err().unwrap();
         assert!(error.starts_with(&path(&missing)), "{error}");
-        assert!(AppIcon::decode(&[]).is_err());
+        let error = AppIcon::decode(&[path(&png)], Some(&path(&missing)))
+            .err()
+            .unwrap();
+        assert!(error.starts_with(&path(&missing)), "{error}");
+        assert!(AppIcon::decode(&[], None).is_err());
 
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -1173,7 +1374,7 @@ mod tests {
             std::fs::create_dir_all(&dir).unwrap();
             let master = dir.join("icon.png");
             quartered(256).save(&master).unwrap();
-            let icons = package(&master.to_string_lossy()).expect("packages");
+            let icons = package(&master.to_string_lossy(), None).expect("packages");
             std::fs::remove_dir_all(&dir).unwrap();
             icons
         });
@@ -1280,13 +1481,94 @@ mod tests {
     }
 
     #[test]
+    fn packaging_uses_small_icon_for_sizes_at_or_below_32() {
+        let dir = std::env::temp_dir().join(format!("gpui-package-small-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let red = Rgba([220, 20, 20, 255]);
+        let blue = Rgba([20, 40, 220, 255]);
+        let master = dir.join("icon.png");
+        let small = dir.join("icon-small.png");
+        RgbaImage::from_pixel(256, 256, red).save(&master).unwrap();
+        RgbaImage::from_pixel(64, 64, blue).save(&small).unwrap();
+
+        let icons = package(&master.to_string_lossy(), Some(&small.to_string_lossy()))
+            .expect("packages with small");
+
+        // `.ico`: 16, 24, 32 from small (blue); 48, 64, 256 from master (red).
+        for (index, &size) in ICO_SIZES.iter().enumerate() {
+            let entry = &icons.ico[6 + 16 * index..6 + 16 * (index + 1)];
+            let (length, offset) = (le32(entry, 8) as usize, le32(entry, 12) as usize);
+            let data = &icons.ico[offset..offset + length];
+            let expected = if size <= SMALL_ICON_MAX_SIZE {
+                blue
+            } else {
+                red
+            };
+            if size == 256 {
+                let image = decode_png(data).unwrap();
+                assert_eq!(image.get_pixel(128, 128), &expected, "ico {size}");
+            } else {
+                // First pixel after BITMAPINFOHEADER is BGRA bottom-left.
+                assert_eq!(
+                    [data[42], data[41], data[40], data[43]],
+                    expected.0,
+                    "ico {size}"
+                );
+            }
+        }
+
+        // `.icns`: icp4 (16), icp5 (32), ic11 (32) from small (blue); rest from master (red).
+        let mut at = 8;
+        for (kind, size) in ICNS_ENTRIES {
+            let length = be32(&icons.icns, at + 4) as usize;
+            let image = decode_png(&icons.icns[at + 8..at + length]).unwrap();
+            let expected = if size <= SMALL_ICON_MAX_SIZE {
+                blue
+            } else {
+                red
+            };
+            assert_eq!(
+                image.get_pixel(size / 2, size / 2),
+                &expected,
+                "icns {kind} ({size})"
+            );
+            at += length;
+        }
+
+        // `hicolor`: 16, 32 from small (blue); 48..512 from master (red).
+        for (size, png) in &icons.hicolor {
+            let image = decode_png(png).unwrap();
+            let expected = if *size <= SMALL_ICON_MAX_SIZE {
+                blue
+            } else {
+                red
+            };
+            assert_eq!(
+                image.get_pixel(size / 2, size / 2),
+                &expected,
+                "hicolor {size}"
+            );
+        }
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn packaging_refuses_a_master_it_cannot_decode() {
         let dir = std::env::temp_dir().join(format!("gpui-package-refused-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
+        let valid = dir.join("valid.png");
         let text = dir.join("icon.png");
+        solid(64, 64).save(&valid).unwrap();
         std::fs::write(&text, b"not a png").unwrap();
-        assert!(package(&text.to_string_lossy()).is_err());
-        assert!(package(&dir.join("missing.png").to_string_lossy()).is_err());
+        assert!(package(&text.to_string_lossy(), None).is_err());
+        assert!(package(&dir.join("missing.png").to_string_lossy(), None).is_err());
+        assert!(package(&valid.to_string_lossy(), Some(&text.to_string_lossy())).is_err());
+        assert!(package(
+            &valid.to_string_lossy(),
+            Some(&dir.join("missing.png").to_string_lossy())
+        )
+        .is_err());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
