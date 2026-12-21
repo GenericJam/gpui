@@ -34,6 +34,8 @@ jobs:
     env:
       MIX_ENV: test
       GPUI_SKIP_NATIVE: "1"
+      # Upstream's POSIX compiler wrapper cannot execute on Windows.
+      RUSTC_WRAPPER: ""
       FOCUSED_TESTS: ${{ matrix.tests }}
     defaults:
       run:
