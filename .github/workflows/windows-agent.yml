@@ -1,0 +1,54 @@
+name: Independent Elixir fix verification
+
+on:
+  workflow_dispatch:
+    inputs:
+      reload_ref:
+        description: Immutable Windows reload fix commit
+        required: true
+      nif_ref:
+        description: Immutable source NIF installation fix commit
+        required: true
+      nif_tests:
+        description: Space-separated filesystem regression test paths
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  focused:
+    name: ${{ matrix.kind }}
+    runs-on: windows-2022
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - kind: Windows reload
+            ref: ${{ inputs.reload_ref }}
+            tests: apps/gpui/test/gpui/dev/long_names_test.exs apps/gpui_native/test/integration/gpui/dev_reload_test.exs
+          - kind: Source NIF installation
+            ref: ${{ inputs.nif_ref }}
+            tests: ${{ inputs.nif_tests }}
+    env:
+      MIX_ENV: test
+      GPUI_SKIP_NATIVE: "1"
+      FOCUSED_TESTS: ${{ matrix.tests }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.ref }}
+      - uses: elixir-vibe/actions/setup-elixir@v1
+        with:
+          otp-version: "29.0.2"
+          elixir-version: "1.20.2"
+          cache-prefix: upstream-independent-windows-v1
+          restore-plt-cache: "false"
+      - name: Focused regression tests
+        run: |
+          read -r -a focused_tests <<< "$FOCUSED_TESTS"
+          mix test "${focused_tests[@]}"
