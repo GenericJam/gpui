@@ -150,17 +150,16 @@ defmodule GPUI.Inspector.Trace do
     window = args["window"]
     mark = Log.mark()
     time = DateTime.utc_now()
-    # Before the step: an action may remove the element its generated id names, or move
-    # focus away from a masked input.
+    # Before the step: an action may remove the element its generated id names.
     steady = steady_targets(step.runtime, cmd, args)
-    recorded_args = recorded_args(step.runtime, cmd, args, context)
     {before, step} = if captured?, do: shoot(step, window, "before"), else: {nil, step}
     perf_before = perf_snapshot(step.runtime)
     started = System.monotonic_time(:microsecond)
 
     # A failed screenshot expectation leaves its images in the step's own folder.
     results = Path.join(step.dir, shot_folder(step.index))
-    run_context = Keyword.delete(context, :recorded_args)
+    secret_values = Keyword.get(context, :secret_values, [])
+    run_context = Keyword.drop(context, [:recorded_args, :secret_values])
 
     {outcome, stacktrace} =
       try do
@@ -172,6 +171,7 @@ defmodule GPUI.Inspector.Trace do
     duration_ms = div(System.monotonic_time(:microsecond) - started, 1_000)
     perf = perf_since(step.runtime, perf_before)
     {after_shot, step} = if captured?, do: shoot(step, window, "after"), else: {nil, step}
+    recorded_args = recorded_args(step.runtime, cmd, args, context, outcome)
 
     record =
       %{
@@ -190,6 +190,7 @@ defmodule GPUI.Inspector.Trace do
       |> Map.merge(
         capture_fields(captured?, step, window, {before, after_shot}, compared(step, results))
       )
+      |> scrub_secret_values(secret_values)
 
     try do
       GenServer.call(trace, {:record, step.ref, record, step.capture})
@@ -205,38 +206,116 @@ defmodule GPUI.Inspector.Trace do
     end
   end
 
-  # Redacts arguments for steps targeting a masked or unknown input, and any `"secrets"`
-  # maps at any depth, before anything is written to trace.jsonl, index.html or flow.json.
-  defp recorded_args(runtime, cmd, args, context) do
+  # Decides argument redaction AFTER the step ran, from what the action actually resolved
+  # (or a post-step lookup for `expect` and failed steps), and redacts any `"secrets"` maps
+  # at any depth. Never writes `"[masked]"` as replayable text or expected value: redacted
+  # steps become `"secret"` placeholders so replay refuses them unless supplied.
+  defp recorded_args(runtime, cmd, args, context, outcome) do
     base =
       case Keyword.fetch(context, :recorded_args) do
         {:ok, recorded} ->
           recorded
 
         :error ->
-          redact_masked_args(cmd, Inspector.target_masking(runtime, cmd, args), args)
+          redact_after_step(runtime, cmd, args, outcome)
       end
 
     Flow.redact_secrets(base)
   end
 
-  defp redact_masked_args(cmd, {:masked, key}, %{"text" => _text} = args)
-       when cmd in ~w(fill type compose),
+  defp redact_after_step(runtime, cmd, args, {:ok, %{masked: true} = result})
+       when cmd in ~w(fill type compose press) do
+    key = masked_secret_key(runtime, cmd, args, result)
+    placeholder_args(cmd, args, key)
+  end
+
+  defp redact_after_step(_runtime, cmd, args, {:ok, _result})
+       when cmd in ~w(fill type compose press),
+       do: args
+
+  defp redact_after_step(runtime, "expect", %{"value" => value} = args, _outcome)
+       when not is_nil(value) do
+    case Inspector.target_masking(runtime, "expect", args) do
+      :plain -> args
+      {:masked, key} -> placeholder_args("expect", args, key)
+      :unknown -> placeholder_args("expect", args, fallback_secret_key(args))
+    end
+  end
+
+  defp redact_after_step(runtime, cmd, args, {_kind, _reason})
+       when cmd in ~w(fill type compose press) do
+    case Inspector.target_masking(runtime, cmd, args) do
+      :plain -> args
+      {:masked, key} -> placeholder_args(cmd, args, key)
+      :unknown -> placeholder_args(cmd, args, fallback_secret_key(args))
+    end
+  end
+
+  defp redact_after_step(_runtime, _cmd, args, _outcome), do: args
+
+  defp masked_secret_key(runtime, cmd, args, result) do
+    case Inspector.target_masking(runtime, cmd, args) do
+      {:masked, key} -> key
+      _other -> result_secret_key(result) || fallback_secret_key(args)
+    end
+  end
+
+  defp result_secret_key(%{target: described}) when is_binary(described) do
+    case Regex.run(~r/#([^\s]+)\z/, described) do
+      [_, id] -> id
+      _none -> nil
+    end
+  end
+
+  defp result_secret_key(_result), do: nil
+
+  defp fallback_secret_key(args) do
+    target = args["target"] || args["into"]
+
+    cond do
+      is_binary(target) and String.trim_leading(target, "#") != "" ->
+        String.trim_leading(target, "#")
+
+      is_map(target) and is_binary(target["test_id"]) and target["test_id"] != "" ->
+        String.trim_leading(target["test_id"], "#")
+
+      is_map(target) and is_binary(target["name"]) and target["name"] != "" ->
+        target["name"]
+
+      true ->
+        "secret"
+    end
+  end
+
+  defp placeholder_args("press", %{"key" => _key} = args, key) do
+    if Inspector.text_producing_key?(args["key"], args["modifiers"] || []),
+      do: args |> Map.delete("key") |> Map.delete("modifiers") |> Map.put("secret", key),
+      else: args
+  end
+
+  defp placeholder_args("expect", %{"value" => value} = args, key) when not is_nil(value),
+    do: args |> Map.delete("value") |> Map.put("secret", key)
+
+  defp placeholder_args(cmd, %{"text" => text} = args, key)
+       when cmd in ~w(fill type compose) and is_binary(text),
        do: args |> Map.delete("text") |> Map.put("secret", key)
 
-  defp redact_masked_args(cmd, :unknown, %{"text" => _text} = args)
-       when cmd in ~w(fill type compose),
-       do: Map.put(args, "text", "[masked]")
+  defp placeholder_args(_cmd, args, _key), do: args
 
-  defp redact_masked_args("expect", {:masked, _key}, %{"value" => value} = args)
-       when not is_nil(value),
-       do: Map.put(args, "value", "[masked]")
+  defp scrub_secret_values(term, []), do: term
 
-  defp redact_masked_args("expect", :unknown, %{"value" => value} = args)
-       when not is_nil(value),
-       do: Map.put(args, "value", "[masked]")
+  defp scrub_secret_values(value, secrets) when is_binary(value) do
+    Enum.reduce(secrets, value, &String.replace(&2, &1, "[masked]"))
+  end
 
-  defp redact_masked_args(_cmd, _masking, args), do: args
+  defp scrub_secret_values(map, secrets) when is_map(map) do
+    Map.new(map, fn {k, v} -> {k, scrub_secret_values(v, secrets)} end)
+  end
+
+  defp scrub_secret_values(list, secrets) when is_list(list),
+    do: Enum.map(list, &scrub_secret_values(&1, secrets))
+
+  defp scrub_secret_values(value, _secrets), do: value
 
   # For each of a replayable step's targets naming an element by a generated-looking id:
   # what names that element without it now, or nil. A `count` assertion counts every

@@ -328,7 +328,17 @@ defmodule GPUI.Inspector.Flow do
     before = if health?, do: health(runtime)
 
     trace = start_trace(runtime, name, opts)
-    context = if opts[:update_screenshots], do: [update_screenshots: true], else: []
+    secret_values = secrets |> Map.values() |> Enum.filter(&(is_binary(&1) and &1 != ""))
+
+    context =
+      []
+      |> then(
+        &if(opts[:update_screenshots], do: Keyword.put(&1, :update_screenshots, true), else: &1)
+      )
+      |> then(
+        &if(secret_values != [], do: Keyword.put(&1, :secret_values, secret_values), else: &1)
+      )
+
     limit = opts[:step_timeout]
     _ = GPUI.Stub.reset_all()
 
@@ -384,9 +394,12 @@ defmodule GPUI.Inspector.Flow do
     |> Enum.with_index(1)
     |> Enum.reduce_while({0, nil}, fn {%{cmd: cmd, args: args}, index}, {executed, nil} ->
       {exec_args, step_context} =
-        case resolve_secret(args, secrets) do
-          {:secret, resolved} -> {resolved, Keyword.put(context, :recorded_args, args)}
-          :plain -> {args, context}
+        case resolve_secret(cmd, args, secrets) do
+          {:secret, resolved} ->
+            {resolved, context |> Keyword.put(:recorded_args, args) |> Keyword.put(:masked, true)}
+
+          :plain ->
+            {args, context}
         end
 
       try do
@@ -483,7 +496,7 @@ defmodule GPUI.Inspector.Flow do
     steps
     |> Enum.with_index(1)
     |> Enum.each(fn {%{cmd: cmd, args: args}, index} ->
-      if is_binary(args["secret"]) and not Map.has_key?(args, "text") do
+      if secret_placeholder?(cmd, args) do
         key = args["secret"]
 
         unless is_binary(Map.get(secrets, key)) do
@@ -495,12 +508,33 @@ defmodule GPUI.Inspector.Flow do
     end)
   end
 
-  defp resolve_secret(%{"secret" => key} = args, secrets)
-       when is_binary(key) and not is_map_key(args, "text") do
-    {:secret, args |> Map.delete("secret") |> Map.put("text", Map.fetch!(secrets, key))}
-  end
+  defp secret_placeholder?("press", %{"secret" => key} = args)
+       when is_binary(key) and not is_map_key(args, "key"),
+       do: true
 
-  defp resolve_secret(_args, _secrets), do: :plain
+  defp secret_placeholder?("expect", %{"secret" => key} = args)
+       when is_binary(key) and not is_map_key(args, "value"),
+       do: true
+
+  defp secret_placeholder?(_cmd, %{"secret" => key} = args)
+       when is_binary(key) and not is_map_key(args, "text"),
+       do: true
+
+  defp secret_placeholder?(_cmd, _args), do: false
+
+  defp resolve_secret("press", %{"secret" => key} = args, secrets)
+       when is_binary(key) and not is_map_key(args, "key"),
+       do: {:secret, args |> Map.delete("secret") |> Map.put("key", Map.fetch!(secrets, key))}
+
+  defp resolve_secret("expect", %{"secret" => key} = args, secrets)
+       when is_binary(key) and not is_map_key(args, "value"),
+       do: {:secret, args |> Map.delete("secret") |> Map.put("value", Map.fetch!(secrets, key))}
+
+  defp resolve_secret(_cmd, %{"secret" => key} = args, secrets)
+       when is_binary(key) and not is_map_key(args, "text"),
+       do: {:secret, args |> Map.delete("secret") |> Map.put("text", Map.fetch!(secrets, key))}
+
+  defp resolve_secret(_cmd, _args, _secrets), do: :plain
 
   @step_margin_ms 5_000
 

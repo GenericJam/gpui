@@ -732,21 +732,29 @@ defmodule GPUI.Inspector do
   end
 
   defp press_click(runtime, target, opts) do
+    {result, _element} = click_element(runtime, target, opts)
+    result
+  end
+
+  defp click_element(runtime, target, opts) do
     window_id = window_id(runtime, opts)
     {element, point, model} = locate!(runtime, window_id, target, @pointer_checks, opts)
     press = press_opts(opts)
     clicks = max(Keyword.get(opts, :click_count, 1), 1)
 
-    runtime
-    |> act(window_id, aimed(element, point, model), fn ->
-      input!(runtime, window_id, :move, point)
+    result =
+      runtime
+      |> act(window_id, aimed(element, point, model), fn ->
+        input!(runtime, window_id, :move, point)
 
-      for count <- 1..clicks do
-        input!(runtime, window_id, :down, point, [clicks: count] ++ press)
-        input!(runtime, window_id, :up, point, [clicks: count] ++ press)
-      end
-    end)
-    |> opened_select(element)
+        for count <- 1..clicks do
+          input!(runtime, window_id, :down, point, [clicks: count] ++ press)
+          input!(runtime, window_id, :up, point, [clicks: count] ++ press)
+        end
+      end)
+      |> opened_select(element)
+
+    {result, element}
   end
 
   # Opening a select changes nothing in the app: say how to choose in it.
@@ -1552,9 +1560,31 @@ defmodule GPUI.Inspector do
   def press(runtime, keystroke, opts \\ []) when is_binary(keystroke) do
     held = held_key!(opts)
     window_id = window_id(runtime, opts)
-    if target = opts[:target], do: focus(runtime, target, Keyword.put(opts, :window, window_id))
+    secret_step? = Keyword.get(opts, :masked, false) == true
+    timeout = Keyword.get(opts, :timeout, @timeout)
     keystroke = keystroke(Keyword.get(opts, :modifiers, []), keystroke)
+    text_key? = text_producing_key?(keystroke)
 
+    focused_element =
+      if target = opts[:target] do
+        {_result, element} = focus_element(runtime, target, Keyword.put(opts, :window, window_id))
+        element
+      end
+
+    masking =
+      cond do
+        not text_key? ->
+          :plain
+
+        focused_element != nil ->
+          element_masking_value(focused_element, opts[:target])
+
+        true ->
+          focus_masking(runtime, window_id, timeout)
+      end
+
+    masked? = secret_step? or (text_key? and masking != :plain)
+    secret_field = if text_key? or secret_step?, do: :key
     clipboard? = keystroke =~ ~r/(^|-)(ctrl|cmd|super|secondary|platform)-/
 
     result =
@@ -1563,7 +1593,9 @@ defmodule GPUI.Inspector do
         window_id,
         %{key: keystroke},
         fn -> press_key(runtime, window_id, keystroke, held) end,
-        clipboard: clipboard?
+        clipboard: clipboard?,
+        masked: masked?,
+        secret_field: secret_field
       )
 
     if keystroke |> String.split("-") |> List.last() == "tab",
@@ -1681,23 +1713,32 @@ defmodule GPUI.Inspector do
   @spec type(GenServer.server(), String.t(), keyword()) :: map()
   def type(runtime, text, opts \\ []) when is_binary(text) do
     window_id = window_id(runtime, opts)
+    secret_step? = Keyword.get(opts, :masked, false) == true
+    timeout = Keyword.get(opts, :timeout, @timeout)
 
-    if target = opts[:into] do
-      click(runtime, target, Keyword.put(opts, :window, window_id))
-    end
+    masking =
+      case opts[:into] do
+        nil ->
+          focus_masking(runtime, window_id, timeout)
 
-    masking = target_masking(runtime, "type", %{"window" => window_id, "into" => opts[:into]})
-    masked? = masking != :plain
-    reported = if masked?, do: "[masked]", else: text
+        target ->
+          {_clicked, element} =
+            click_element(runtime, target, Keyword.put(opts, :window, window_id))
+
+          element_masking_value(element, target)
+      end
+
+    masked? = secret_step? or masking != :plain
 
     act(
       runtime,
       window_id,
-      %{typed: reported},
+      %{typed: text},
       fn ->
         type_characters(runtime, window_id, text)
       end,
-      masked: masked?
+      masked: masked?,
+      secret_field: :typed
     )
   end
 
@@ -1721,14 +1762,14 @@ defmodule GPUI.Inspector do
     window_id = window_id(runtime, opts)
     checks = [:visible, :enabled, :editable]
     {element, point, model} = locate!(runtime, window_id, target, checks, opts)
-    masked? = element[:masked] == true
-    reported = if masked?, do: "[masked]", else: text
+    secret_step? = Keyword.get(opts, :masked, false) == true
+    masked? = element[:masked] == true or secret_step?
 
     result =
       act(
         runtime,
         window_id,
-        Map.put(aimed(element, point, model), :filled, reported),
+        Map.put(aimed(element, point, model), :filled, text),
         fn ->
           focus_for_typing(runtime, window_id, element, point)
           input!(runtime, window_id, :key, {0, 0}, key: "secondary-a")
@@ -1738,10 +1779,11 @@ defmodule GPUI.Inspector do
             do: input!(runtime, window_id, :key, {0, 0}, key: "backspace"),
             else: type_characters(runtime, window_id, text)
         end,
-        masked: masked?
+        masked: masked?,
+        secret_field: :filled
       )
 
-    case {masked?, element.value} do
+    case {element[:masked] == true, element.value} do
       {true, _value} ->
         result
 
@@ -1750,7 +1792,7 @@ defmodule GPUI.Inspector do
 
       {false, _reports_its_value} ->
         value = await_value!(runtime, window_id, element, text, "fill", opts)
-        Map.put(result, :value, value)
+        if masked? or result[:masked] == true, do: result, else: Map.put(result, :value, value)
     end
   end
 
@@ -1809,20 +1851,16 @@ defmodule GPUI.Inspector do
   @spec compose(GenServer.server(), target(), String.t() | nil, keyword()) :: map()
   def compose(runtime, target, text, opts \\ []) do
     window_id = window_id(runtime, opts)
-
-    pre_masking =
-      target_masking(runtime, "compose", %{"window" => window_id, "target" => target})
-
-    edits = composition!(text, opts, pre_masking != :plain)
+    secret_step? = Keyword.get(opts, :masked, false) == true
     {element, point, model} = locate!(runtime, window_id, target, [:visible, :enabled], opts)
-    masked? = element[:masked] == true
-    reported = if masked? and is_binary(text), do: "[masked]", else: text
+    masked? = element[:masked] == true or secret_step?
+    edits = composition!(text, opts, masked?)
 
     result =
       act(
         runtime,
         window_id,
-        Map.put(aimed(element, point, model), :composed, reported),
+        Map.put(aimed(element, point, model), :composed, text),
         fn ->
           focus_for_typing(runtime, window_id, element, point)
           # The input method reaches the input focused when the window last drew.
@@ -1833,10 +1871,12 @@ defmodule GPUI.Inspector do
             settle_frame(runtime, window_id, 30)
           end
         end,
-        masked: masked?
+        masked: masked?,
+        secret_field: :composed
       )
 
-    case {masked?, element.value && same(model(runtime, window_id), element)} do
+    case {masked? or result[:masked] == true,
+          element.value && same(model(runtime, window_id), element)} do
       {false, %{value: value}} -> Map.put(result, :value, value)
       _no_value -> result
     end
@@ -1964,9 +2004,15 @@ defmodule GPUI.Inspector do
         value
 
       {:timeout, observed} ->
-        raise ArgumentError,
-              "#{action} #{Model.describe(element)}: it shows #{inspect(observed)}, not " <>
-                "#{inspect(wanted)} (the application rewrote or refused the input?)"
+        if Keyword.get(opts, :masked, false) == true do
+          raise ArgumentError,
+                "#{action} #{Model.describe(element)}: value did not match [masked] " <>
+                  "(the application rewrote or refused the input?)"
+        else
+          raise ArgumentError,
+                "#{action} #{Model.describe(element)}: it shows #{inspect(observed)}, not " <>
+                  "#{inspect(wanted)} (the application rewrote or refused the input?)"
+        end
     end
   end
 
@@ -2175,21 +2221,29 @@ defmodule GPUI.Inspector do
   """
   @spec focus(GenServer.server(), target(), keyword()) :: map()
   def focus(runtime, target, opts \\ []) do
+    {result, _element} = focus_element(runtime, target, opts)
+    result
+  end
+
+  defp focus_element(runtime, target, opts) do
     window_id = window_id(runtime, opts)
     {element, point, model} = locate!(runtime, window_id, target, [], opts)
 
     unless element && element.id,
       do: raise(ArgumentError, "#{describe_target(element, target)} has no id to focus it by")
 
-    act(runtime, window_id, aimed(element, point, model), fn ->
-      case focus_by_id(runtime, window_id, element.id) do
-        :ok ->
-          :ok
+    result =
+      act(runtime, window_id, aimed(element, point, model), fn ->
+        case focus_by_id(runtime, window_id, element.id) do
+          :ok ->
+            :ok
 
-        {:error, _not_focusable} ->
-          raise ArgumentError, "#{Model.describe(element)} can't take keyboard focus"
-      end
-    end)
+          {:error, _not_focusable} ->
+            raise ArgumentError, "#{Model.describe(element)} can't take keyboard focus"
+        end
+      end)
+
+    {result, element}
   end
 
   @doc "Takes keyboard focus away from whatever has it in the window."
@@ -3217,6 +3271,7 @@ defmodule GPUI.Inspector do
   defp expect_state(runtime, target, assertion, opts) do
     window_id = window_id(runtime, opts)
     exact = assertion[:exact] == true or opts[:exact] == true
+    secret_step? = Keyword.get(opts, :masked, false) == true
     {kind, expected, observe, holds?} = expectation(runtime, target, assertion, exact)
 
     value_masking =
@@ -3237,14 +3292,18 @@ defmodule GPUI.Inspector do
 
     case poll(runtime, window_id, opts, observe, holds?) do
       {:ok, observed} ->
-        passed(kind, expected, observed)
-        |> with_note(text_note(kind, expected, observed, exact))
+        if kind == :value and secret_step? do
+          passed(kind, "[masked]", "[masked]")
+        else
+          passed(kind, expected, observed)
+          |> with_note(text_note(kind, expected, observed, exact))
+        end
 
       {:timeout, observed} ->
         subject = if kind == :assigns, do: "assigns", else: Locator.describe(target)
 
         final_masking =
-          if value_masking == :unknown do
+          if kind == :value and expected != nil and value_masking == :unknown do
             target_masking(runtime, "expect", %{
               "target" => target,
               "window" => window_id,
@@ -3259,14 +3318,17 @@ defmodule GPUI.Inspector do
                 "expect #{subject} value failed: masked inputs do not expose their value"
         end
 
-        shown_expected =
-          if kind == :value and expected != nil and final_masking != :plain,
-            do: "[masked]",
-            else: inspect(expected)
+        hide_expected? =
+          kind == :value and expected != nil and (secret_step? or final_masking != :plain)
+
+        shown_expected = if hide_expected?, do: "[masked]", else: inspect(expected)
+
+        shown_observed =
+          if kind == :value and secret_step?, do: "[masked]", else: inspect(observed)
 
         raise ArgumentError,
               "expect #{subject} #{kind} #{shown_expected} failed after " <>
-                "#{Keyword.get(opts, :timeout, @timeout)}ms; observed #{inspect(observed)}"
+                "#{Keyword.get(opts, :timeout, @timeout)}ms; observed #{shown_observed}"
     end
   end
 
@@ -3515,56 +3577,138 @@ defmodule GPUI.Inspector do
     runtime |> Runtime.events() |> Enum.take(-limit) |> Enum.map(&redact_event/1)
   end
 
-  defp redact_event(%{masked: true, value: _value} = event),
+  defp redact_event(event, force? \\ false)
+
+  defp redact_event(%{value: _value} = event, true),
     do: event |> Map.delete(:masked) |> Map.put(:value, "[masked]")
 
-  defp redact_event(%{masked: true} = event), do: Map.delete(event, :masked)
-  defp redact_event(event), do: event
+  defp redact_event(%{masked: true, value: _value} = event, _force?),
+    do: event |> Map.delete(:masked) |> Map.put(:value, "[masked]")
+
+  defp redact_event(%{masked: true} = event, _force?), do: Map.delete(event, :masked)
+  defp redact_event(event, _force?), do: event
+
+  @non_text_keys ~w(tab enter return escape esc up down left right home end pageup pagedown
+                    backspace delete)
+  @keystroke_modifiers ~w(ctrl control alt option shift cmd command super secondary platform primary fn)
+
+  @doc false
+  # Whether `keystroke` (with optional `modifiers`) produces text rather than being a
+  # navigation, submit, F key or non-Alt Ctrl/Cmd shortcut.
+  @spec text_producing_key?(term(), [String.t()]) :: boolean()
+  def text_producing_key?(keystroke, modifiers \\ [])
+
+  def text_producing_key?(keystroke, modifiers) when is_binary(keystroke) do
+    full =
+      if is_list(modifiers) and modifiers != [],
+        do: keystroke(modifiers, keystroke),
+        else: keystroke
+
+    {mods, key} = split_keystroke(full)
+    alt? = "alt" in mods
+
+    shortcut? =
+      Enum.any?(mods, &(&1 in ~w(ctrl control cmd command super secondary platform primary)))
+
+    key != "" and (alt? or (not shortcut? and key not in @non_text_keys and not f_key?(key)))
+  end
+
+  def text_producing_key?(_other, _modifiers), do: false
+
+  defp split_keystroke(keystroke), do: do_split_keystroke(String.downcase(keystroke), [])
+
+  defp do_split_keystroke(rest, mods) do
+    case Enum.find(@keystroke_modifiers, &String.starts_with?(rest, &1 <> "-")) do
+      nil ->
+        {Enum.reverse(mods), rest}
+
+      mod ->
+        norm = if mod == "option", do: "alt", else: mod
+        suffix = String.replace_prefix(rest, mod <> "-", "")
+
+        if suffix == "",
+          do: {Enum.reverse(mods), rest},
+          else: do_split_keystroke(suffix, [norm | mods])
+    end
+  end
+
+  defp f_key?("f" <> rest), do: match?({n, ""} when n in 1..24, Integer.parse(rest))
+  defp f_key?(_key), do: false
 
   @doc false
   # Classifies whether `cmd` with `args` targets a masked input. Fails closed: returns
-  # `:plain` only when the target is positively resolved to a non-masked element,
-  # `{:masked, secret_key}` when resolved to a masked element, and `:unknown` when the
-  # layout is unavailable, the target is unresolved or ambiguous, or anything fails.
-  @spec target_masking(GenServer.server(), String.t(), map()) ::
+  # `:plain` only when the target is positively resolved to a non-masked element (or no
+  # element in the window has focus for focus-based commands), `{:masked, secret_key}`
+  # when resolved to a masked element, and `:unknown` when the layout is unavailable, the
+  # target is unresolved or ambiguous, or anything fails.
+  @spec target_masking(GenServer.server(), String.t(), map(), keyword()) ::
           :plain | {:masked, String.t()} | :unknown
-  def target_masking(runtime, cmd, args) when cmd in ~w(fill compose expect) do
+  def target_masking(runtime, cmd, args, opts \\ [])
+
+  def target_masking(runtime, "expect", args, opts) do
+    timeout = Keyword.get(opts, :timeout, 200)
+
+    case {args["target"], Map.has_key?(args, "value")} do
+      {nil, false} -> :plain
+      {nil, true} -> :unknown
+      {target, _has_value} -> element_masking(runtime, args["window"], target, timeout)
+    end
+  end
+
+  def target_masking(runtime, cmd, args, opts) when cmd in ~w(fill compose) do
+    timeout = Keyword.get(opts, :timeout, 200)
+
     case args["target"] do
-      nil ->
-        if cmd == "expect" and not Map.has_key?(args, "value"), do: :plain, else: :unknown
-
-      target ->
-        element_masking(runtime, args["window"], target)
+      nil -> :unknown
+      target -> element_masking(runtime, args["window"], target, timeout)
     end
   end
 
-  def target_masking(runtime, "type", args) do
+  def target_masking(runtime, "type", args, opts) do
+    timeout = Keyword.get(opts, :timeout, 200)
+
     case args["into"] do
-      nil -> focus_masking(runtime, args["window"])
-      target -> element_masking(runtime, args["window"], target)
+      nil -> focus_masking(runtime, args["window"], timeout)
+      target -> element_masking(runtime, args["window"], target, timeout)
     end
   end
 
-  def target_masking(_runtime, _cmd, _args), do: :plain
+  def target_masking(runtime, "press", args, opts) do
+    if text_producing_key?(args["key"], args["modifiers"] || []) do
+      timeout = Keyword.get(opts, :timeout, 200)
 
-  defp element_masking(runtime, window_opt, target) do
-    with {:ok, model} <- safe_model(runtime, window_opt),
+      case args["target"] do
+        nil -> focus_masking(runtime, args["window"], timeout)
+        target -> element_masking(runtime, args["window"], target, timeout)
+      end
+    else
+      :plain
+    end
+  end
+
+  def target_masking(_runtime, _cmd, _args, _opts), do: :plain
+
+  defp element_masking_value(%{masked: true} = element, target),
+    do: {:masked, secret_key(element, target)}
+
+  defp element_masking_value(_element, _target), do: :plain
+
+  defp element_masking(runtime, window_opt, target, timeout) do
+    with {:ok, model} <- safe_model(runtime, window_opt, timeout),
          {:ok, element} <- Locator.one(model, target) do
-      if element[:masked] == true,
-        do: {:masked, secret_key(element, target)},
-        else: :plain
+      element_masking_value(element, target)
     else
       _error -> :unknown
     end
   end
 
-  defp focus_masking(runtime, window_opt) do
-    case safe_model(runtime, window_opt) do
+  defp focus_masking(runtime, window_opt, timeout) do
+    case safe_model(runtime, window_opt, timeout) do
       {:ok, model} ->
         case focused_element(model) do
           %{masked: true} = element -> {:masked, secret_key(element, nil)}
           %{} -> :plain
-          nil -> :unknown
+          nil -> if model.focus, do: :unknown, else: :plain
         end
 
       :error ->
@@ -3572,11 +3716,11 @@ defmodule GPUI.Inspector do
     end
   end
 
-  defp safe_model(runtime, window_opt) do
+  defp safe_model(runtime, window_opt, timeout) do
     opts = if window_opt, do: [window: window_opt], else: []
     window_id = window_id(runtime, opts)
 
-    case Drawn.read(runtime, window_id, Drawn.budget(200)) do
+    case Drawn.read(runtime, window_id, Drawn.budget(timeout)) do
       {:ok, %{layout: %{} = layout, tree: tree}} -> {:ok, Model.build(layout, tree)}
       _other -> :error
     end
@@ -4097,20 +4241,48 @@ defmodule GPUI.Inspector do
     collector = start_collector(runtime)
     clipboard? = Keyword.get(opts, :clipboard, false)
     masked? = Keyword.get(opts, :masked, false)
+    secret_field = Keyword.get(opts, :secret_field)
 
     try do
       before = effect_probe(runtime, window_id, clipboard?)
       returned = fun.()
       settle_frame(runtime, window_id, @settle_ms)
-      events = stop_collector(collector) |> Enum.map(&redact_event/1)
+      raw_events = stop_collector(collector)
+      masked_event? = Enum.any?(raw_events, &(&1[:masked] == true))
+      redact_action? = masked? or (secret_field != nil and masked_event?)
+      events = Enum.map(raw_events, &redact_event(&1, redact_action?))
       result = if is_map(returned), do: Map.merge(result, returned), else: result
+
+      result =
+        if redact_action? do
+          result
+          |> redact_secret_field(secret_field)
+          |> Map.put(:masked, true)
+        else
+          result
+        end
 
       Map.merge(result, %{
         events: events,
-        effect: effect(before, effect_probe(runtime, window_id, clipboard?), events, masked?)
+        effect:
+          effect(
+            before,
+            effect_probe(runtime, window_id, clipboard?),
+            events,
+            redact_action? or masked_event?
+          )
       })
     after
       stop_collector(collector)
+    end
+  end
+
+  defp redact_secret_field(result, nil), do: result
+
+  defp redact_secret_field(result, field) do
+    case Map.fetch(result, field) do
+      {:ok, value} when is_binary(value) -> Map.put(result, field, "[masked]")
+      _other -> result
     end
   end
 

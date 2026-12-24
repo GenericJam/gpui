@@ -283,30 +283,44 @@ defmodule GPUI.Session do
        {:callback_failed, module, callback, normalize_exception(kind, reason), __STACKTRACE__}}
   end
 
-  # A failure while handling a masked input's event can hold the typed text, or part of it,
-  # anywhere in its reason and arguments: only what failed and where is kept.
+  # A failure while handling (or rendering after) a masked input's event can hold the typed
+  # text, or part of it, anywhere in its reason and arguments: only what failed and where
+  # is kept.
   defp without_details({:callback_failed, module, callback, reason, stacktrace}) do
     error =
       RuntimeError.exception(
         "#{failure_name(reason)} while handling a masked input's event; its details are left out"
       )
 
-    stacktrace =
-      Enum.map(stacktrace, fn
-        {module, function, args, location} when is_list(args) ->
-          {module, function, length(args), location}
+    {:callback_failed, module, callback, error, scrub_stacktrace(stacktrace)}
+  end
 
-        frame ->
-          frame
-      end)
+  defp without_details({:render_failed, reason, stacktrace}) do
+    error =
+      RuntimeError.exception(
+        "#{failure_name(reason)} while rendering after a masked input's event; its details are left out"
+      )
 
-    {:callback_failed, module, callback, error, stacktrace}
+    {:render_failed, error, scrub_stacktrace(stacktrace)}
   end
 
   defp without_details({:invalid_callback_return, module, callback, _value}),
     do: {:invalid_callback_return, module, callback, "[masked]"}
 
   defp without_details(reason), do: reason
+
+  defp scrub_stacktrace(stacktrace) do
+    Enum.map(stacktrace, fn
+      {module, function, args, location} when is_list(args) ->
+        {module, function, length(args), location}
+
+      {fun, args, location} when is_list(args) ->
+        {fun, length(args), location}
+
+      frame ->
+        frame
+    end)
+  end
 
   defp failure_name({:exit, _reason}), do: "exit"
   defp failure_name({:throw, _value}), do: "throw"
@@ -319,14 +333,22 @@ defmodule GPUI.Session do
     case transition_error(handled) do
       nil ->
         case safe_snapshot(next_state) do
-          {:ok, snapshot} -> {:reply, {:ok, handled, snapshot}, next_state}
-          {:error, reason} -> {:reply, {:error, reason}, state}
+          {:ok, snapshot} ->
+            {:reply, {:ok, handled, snapshot}, next_state}
+
+          {:error, reason} ->
+            reason = if masked_event?(handled), do: without_details(reason), else: reason
+            {:reply, {:error, reason}, state}
         end
 
       reason ->
         {:reply, {:error, reason}, state}
     end
   end
+
+  defp masked_event?(events) when is_list(events), do: Enum.any?(events, &masked_event?/1)
+  defp masked_event?(%{masked: true}), do: true
+  defp masked_event?(_event), do: false
 
   defp transition_error(events) when is_list(events),
     do: Enum.find_value(events, &transition_error/1)

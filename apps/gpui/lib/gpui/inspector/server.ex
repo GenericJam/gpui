@@ -1874,6 +1874,10 @@ defmodule GPUI.Inspector.Server do
     do: Inspector.select_option(runtime, fetch!(args, "target"), fetch!(args, "option"), opts)
 
   defp command(runtime, "press", args, opts) do
+    if is_binary(args["secret"]) and not Map.has_key?(args, "key") do
+      missing_secret!("press", args["secret"])
+    end
+
     target = if args["target"], do: [target: args["target"]], else: []
 
     # `release: false` is an option too: keep false, drop only what wasn't given.
@@ -2062,6 +2066,10 @@ defmodule GPUI.Inspector.Server do
   end
 
   defp command(runtime, "expect", args, opts) do
+    if is_binary(args["secret"]) and not Map.has_key?(args, "value") do
+      missing_secret!("expect", args["secret"])
+    end
+
     assertion = Map.drop(args, ~w(target window timeout force modifiers button click_count))
     Inspector.expect(runtime, args["target"], assertion, opts)
   end

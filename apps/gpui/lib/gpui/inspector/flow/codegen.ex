@@ -225,6 +225,13 @@ defmodule GPUI.Inspector.Flow.Codegen do
         opts(args)
       )
 
+  defp call("press", %{"secret" => secret} = args)
+       when is_binary(secret) and not is_map_key(args, "key") do
+    target = if t = args["target"], do: [target: target(t)], else: []
+    held = for key <- ~w(hold repeat held release), args[key] != nil, do: option(key, args[key])
+    inspector(:press, [secret_env(secret)], target ++ held ++ opts(args))
+  end
+
   defp call("press", args) do
     target = if t = args["target"], do: [target: target(t)], else: []
 

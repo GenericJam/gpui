@@ -2112,6 +2112,7 @@ defmodule GPUI.InspectorTest do
       @impl GPUI.Display
       def inspect_layout(_display, window_id) do
         focused = :persistent_term.get({__MODULE__, :focused}, "password")
+        window_focus = :persistent_term.get({__MODULE__, :window_focus}, focused != nil)
         runtime = :persistent_term.get({__MODULE__, :runtime})
         username = Inspector.assigns(runtime).username
 
@@ -2122,6 +2123,7 @@ defmodule GPUI.InspectorTest do
            newly_enabled: false,
            width: 400.0,
            height: 300.0,
+           focus: window_focus,
            elements: [
              %{
                id: nil,
@@ -2190,7 +2192,7 @@ defmodule GPUI.InspectorTest do
                   value: current <> char
                 })
 
-              _password ->
+              "password" ->
                 current = if selected, do: "", else: Inspector.assigns(runtime).password
 
                 GPUI.Runtime.dispatch_event(runtime, %{
@@ -2200,6 +2202,9 @@ defmodule GPUI.InspectorTest do
                   value: current <> char,
                   masked: true
                 })
+
+              _unfocused ->
+                :ok
             end
 
           _other ->
@@ -2268,8 +2273,9 @@ defmodule GPUI.InspectorTest do
         do: {:ok, [window("StubAuth", do: root(StubbedMaskedView, username: "", password: ""))]}
     end
 
-    test "target_masking/3 classifies plain, masked and unknown targets and fails closed" do
+    test "target_masking/3 classifies plain, masked, press and unknown targets and fails closed" do
       :persistent_term.put({TwoInputDisplay, :focused}, "password")
+      :persistent_term.put({TwoInputDisplay, :window_focus}, true)
       :persistent_term.put({TwoInputDisplay, :selected}, false)
       runtime = start_runtime!(StubbedMaskedApp, display: TwoInputDisplay)
       :persistent_term.put({TwoInputDisplay, :runtime}, runtime)
@@ -2278,6 +2284,23 @@ defmodule GPUI.InspectorTest do
 
       assert Inspector.target_masking(runtime, "fill", %{"target" => "password"}) ==
                {:masked, "password"}
+
+      # Text-producing press on masked focus is masked; navigation/submit/shortcuts stay plain.
+      assert Inspector.target_masking(runtime, "press", %{"key" => "a"}) == {:masked, "password"}
+
+      assert Inspector.target_masking(runtime, "press", %{"key" => "alt-g"}) ==
+               {:masked, "password"}
+
+      assert Inspector.target_masking(runtime, "press", %{"key" => "enter"}) == :plain
+      assert Inspector.target_masking(runtime, "press", %{"key" => "primary-s"}) == :plain
+
+      press_masked = Inspector.press(runtime, "a")
+      assert press_masked.key == "[masked]"
+      assert press_masked.masked == true
+
+      press_enter = Inspector.press(runtime, "enter")
+      assert press_enter.key == "enter"
+      refute Map.has_key?(press_enter, :masked)
 
       # Unresolved target and ambiguous target both return :unknown.
       assert Inspector.target_masking(runtime, "fill", %{"target" => "missing-input"}) == :unknown
@@ -2294,12 +2317,21 @@ defmodule GPUI.InspectorTest do
       refute Exception.message(err) =~ "do-not-leak"
       assert Exception.message(err) =~ "[masked]"
 
-      # `type` with no focused element fails closed and redacts the typed text in its result.
+      # Nothing focused in the window (`focus: false`) is plain; `type` keeps its text.
       :persistent_term.put({TwoInputDisplay, :focused}, nil)
+      :persistent_term.put({TwoInputDisplay, :window_focus}, false)
+      assert Inspector.target_masking(runtime, "type", %{}) == :plain
+      plain_unfocused = Inspector.type(runtime, "unfocused-plain")
+      assert plain_unfocused.typed == "unfocused-plain"
+      refute Map.has_key?(plain_unfocused, :masked)
+
+      # Something unrecorded has focus (`focus: true`, no focused element) fails closed.
+      :persistent_term.put({TwoInputDisplay, :window_focus}, true)
       assert Inspector.target_masking(runtime, "type", %{}) == :unknown
-      type_result = Inspector.type(runtime, "unfocused-secret")
+      type_result = Inspector.type(runtime, "unrecorded-focus-secret")
       assert type_result.typed == "[masked]"
-      refute inspect(type_result) =~ "unfocused-secret"
+      assert type_result.masked == true
+      refute inspect(type_result) =~ "unrecorded-focus-secret"
     end
 
     test "callback failures sanitize stacktraces for masked events only" do
@@ -2337,6 +2369,13 @@ defmodule GPUI.InspectorTest do
         # Holds part of the text only, and a term that is no proper list.
         def handle_event("pw_part", %{value: value}, _assigns),
           do: throw([String.slice(value, 0, 6) | :improper])
+
+        # Fails inside an anonymous fun ({fun, args, loc} stacktrace frame).
+        def handle_event("pw_fun", %{value: value}, assigns) do
+          check = fn "expected-only" -> :ok end
+          check.(value)
+          {:noreply, assigns}
+        end
       end
 
       defmodule CrashingMaskedApp do
@@ -2376,6 +2415,15 @@ defmodule GPUI.InspectorTest do
               value: "hunter2",
               masked: true
             })
+
+          {:ok, _handled, _snapshot} =
+            GPUI.Runtime.dispatch_event(runtime, %{
+              type: :change,
+              window_id: 1,
+              event: "pw_fun",
+              value: "fun-frame-secret",
+              masked: true
+            })
         end)
 
       # Still says what failed and where.
@@ -2385,8 +2433,10 @@ defmodule GPUI.InspectorTest do
       refute masked_log =~ "hunter"
       refute masked_log =~ "masked-clause-secret"
       refute masked_log =~ "masked-match-secret"
+      refute masked_log =~ "fun-frame-secret"
       refute inspect(Inspector.events(runtime)) =~ "masked-clause-secret"
       refute inspect(Inspector.events(runtime)) =~ "masked-match-secret"
+      refute inspect(Inspector.events(runtime)) =~ "fun-frame-secret"
 
       # Ordinary (non-masked) callback failures still keep their argument values.
       plain_log =
@@ -2403,6 +2453,93 @@ defmodule GPUI.InspectorTest do
       assert plain_log =~ "visible-plain-arg"
     end
 
+    test "render failures after a masked event scrub assigns and details from logs" do
+      defmodule CrashingRenderView do
+        use GPUI.View
+
+        @impl GPUI.View
+        def render(%{pw: ""} = assigns) do
+          %GPUI.Element{
+            type: :div,
+            attrs: [],
+            children: [
+              %GPUI.Element{
+                type: :ui_input,
+                attrs: [id: "pw", value: assigns.pw, masked: true, "phx-change": "pw_changed"]
+              }
+            ]
+          }
+        end
+
+        def render(%{pw: "render-crash-boom"} = _assigns),
+          do: raise("unexpected render value: render-crash-boom")
+
+        @impl GPUI.View
+        def handle_event("pw_changed", %{value: value}, assigns),
+          do: {:noreply, %{assigns | pw: value}}
+      end
+
+      defmodule CrashingRenderApp do
+        use GPUI.Application
+
+        @impl GPUI.Application
+        def mount(_args), do: {:ok, [window("RenderCrash", do: root(CrashingRenderView, pw: ""))]}
+      end
+
+      runtime = start_runtime!(CrashingRenderApp, display: GPUI.Test.Display)
+
+      # Both a FunctionClauseError in render/1 (assigns in top stacktrace frame) and a
+      # raised error carrying the password must be scrubbed after a masked event.
+      masked_log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          {:ok, _} =
+            GPUI.Runtime.inject_event(runtime, %{
+              type: :change,
+              window_id: 1,
+              event: "pw_changed",
+              value: "masked-render-clause-pw",
+              masked: true
+            })
+
+          assert {:error, {:render_failed, %RuntimeError{}, _stack}} =
+                   GPUI.Runtime.drain_events(runtime)
+
+          {:ok, _} =
+            GPUI.Runtime.inject_event(runtime, %{
+              type: :change,
+              window_id: 1,
+              event: "pw_changed",
+              value: "render-crash-boom",
+              masked: true
+            })
+
+          assert {:error, {:render_failed, %RuntimeError{}, _stack}} =
+                   GPUI.Runtime.drain_events(runtime)
+        end)
+
+      assert masked_log =~ "FunctionClauseError"
+      assert masked_log =~ "RuntimeError"
+      refute masked_log =~ "masked-render-clause-pw"
+      refute masked_log =~ "render-crash-boom"
+
+      # A render failure after an ordinary (non-masked) event still keeps its details.
+      plain_log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          {:ok, _} =
+            GPUI.Runtime.inject_event(runtime, %{
+              type: :change,
+              window_id: 1,
+              event: "pw_changed",
+              value: "plain-render-clause-val"
+            })
+
+          assert {:error, {:render_failed, _reason, _stack}} =
+                   GPUI.Runtime.drain_events(runtime)
+        end)
+
+      assert plain_log =~ "plain-render-clause-val"
+    end
+
     test "actions on masked targets blank stub_calls args while plain targets keep them" do
       if GPUI.Stub.running?() do
         GPUI.Stub.register(AuthStubFake)
@@ -2413,6 +2550,7 @@ defmodule GPUI.InspectorTest do
 
       GPUI.Stub.enable(:masked_auth_test, "ok")
       :persistent_term.put({TwoInputDisplay, :focused}, "password")
+      :persistent_term.put({TwoInputDisplay, :window_focus}, true)
       :persistent_term.put({TwoInputDisplay, :selected}, false)
       runtime = start_runtime!(StubbedMaskedApp, display: TwoInputDisplay)
       :persistent_term.put({TwoInputDisplay, :runtime}, runtime)
