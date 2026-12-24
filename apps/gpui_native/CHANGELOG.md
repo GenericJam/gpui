@@ -44,6 +44,8 @@
 
 ### Fixed
 
+- Replacing or dropping a raster resource redraws its windows, so a window cannot
+  present an older scene that uses the freed texture, which could crash the app. (#125)
 - macOS desktop tests recover focus from covering applications before sending real OS
   input and use stable logical content bounds while a window animates open. (#118)
 - `<scroll>` emits an AccessKit scroll container and preserves its author id, including
