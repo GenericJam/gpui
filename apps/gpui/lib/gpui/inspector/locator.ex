@@ -373,8 +373,12 @@ defmodule GPUI.Inspector.Locator do
   (`k3J9xQ2mZ8`). `row-12`, `page_2` and `saveButton` don't.
   """
   @spec generated_id?(term()) :: boolean()
-  def generated_id?(id) when is_binary(id),
-    do: id |> String.trim_leading("#") |> String.split(@id_separators) |> Enum.any?(&random?/1)
+  def generated_id?(id) when is_binary(id) do
+    trimmed = String.trim_leading(id, "#")
+
+    String.starts_with?(trimmed, "gpui-elixir-input-") or
+      trimmed |> String.split(@id_separators) |> Enum.any?(&random?/1)
+  end
 
   def generated_id?(_other), do: false
 

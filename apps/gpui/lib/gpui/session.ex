@@ -283,6 +283,35 @@ defmodule GPUI.Session do
        {:callback_failed, module, callback, normalize_exception(kind, reason), __STACKTRACE__}}
   end
 
+  # A failure while handling a masked input's event can hold the typed text, or part of it,
+  # anywhere in its reason and arguments: only what failed and where is kept.
+  defp without_details({:callback_failed, module, callback, reason, stacktrace}) do
+    error =
+      RuntimeError.exception(
+        "#{failure_name(reason)} while handling a masked input's event; its details are left out"
+      )
+
+    stacktrace =
+      Enum.map(stacktrace, fn
+        {module, function, args, location} when is_list(args) ->
+          {module, function, length(args), location}
+
+        frame ->
+          frame
+      end)
+
+    {:callback_failed, module, callback, error, stacktrace}
+  end
+
+  defp without_details({:invalid_callback_return, module, callback, _value}),
+    do: {:invalid_callback_return, module, callback, "[masked]"}
+
+  defp without_details(reason), do: reason
+
+  defp failure_name({:exit, _reason}), do: "exit"
+  defp failure_name({:throw, _value}), do: "throw"
+  defp failure_name(reason), do: inspect(Exception.normalize(:error, reason).__struct__)
+
   defp normalize_exception(:error, reason), do: reason
   defp normalize_exception(kind, reason), do: {kind, reason}
 
@@ -392,14 +421,17 @@ defmodule GPUI.Session do
     case Enum.find(state.windows, &(&1.id == window_id)) do
       %WindowSpec{root: {module, assigns}} = window ->
         assigns = Map.new(assigns)
+        params = Map.delete(native_event, :masked)
 
         with {:ok, result} <-
-               safe_callback(module, :handle_event, [event, native_event, assigns], nil),
+               safe_callback(module, :handle_event, [event, params, assigns], nil),
              {:ok, next_state} <-
                apply_view_result(result, native_event, state, window, module, :handle_event) do
           {native_event, next_state}
         else
-          {:error, reason} -> {Map.put(native_event, :error, reason), state}
+          {:error, reason} ->
+            reason = if native_event[:masked], do: without_details(reason), else: reason
+            {Map.put(native_event, :error, reason), state}
         end
 
       nil ->

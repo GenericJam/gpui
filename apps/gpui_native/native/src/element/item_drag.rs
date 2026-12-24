@@ -145,6 +145,7 @@ fn push_item_event(
             window_id,
             event,
             value: Some(EventValue::Strings(value)),
+            masked: false,
         },
     );
 }
@@ -378,6 +379,7 @@ mod tests {
                 window_id: 4,
                 event,
                 value: Some(EventValue::Strings(value)),
+                masked: false,
             }] if event == "page_drag_ended" && value == &vec!["page-2".to_string()]
         ));
     }

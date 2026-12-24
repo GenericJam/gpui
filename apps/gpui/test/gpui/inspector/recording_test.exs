@@ -1052,4 +1052,198 @@ defmodule GPUI.Inspector.RecordingTest do
              "steps" => [%{"cmd" => "fill", "args" => %{"target" => "email", "text" => "x"}}]
            }
   end
+
+  describe "masked inputs" do
+    @password %{target: "password", editable: true, value: nil, masked: true, secret: "password"}
+
+    test "typing, editing and pasting into a masked input records a secret placeholder step" do
+      # Native record.rs clears key/text for masked typing, and even if raw characters
+      # reach Recording directly, none are kept in the resulting steps.
+      native_redacted = [
+        %{kind: :key, key: "", text: nil, modifiers: [], masked: true, focused: @password},
+        %{kind: :key_up, key: "", modifiers: []},
+        %{kind: :key, key: "", text: nil, modifiers: [], masked: true, focused: @password},
+        %{kind: :key_up, key: "", modifiers: []},
+        key("enter", nil, @password)
+      ]
+
+      assert record(native_redacted) == [
+               %{"cmd" => "fill", "args" => %{"target" => "password", "secret" => "password"}},
+               %{"cmd" => "press", "args" => %{"key" => "enter"}}
+             ]
+
+      raw_typed =
+        keys("hunter2", @password) ++
+          [key("backspace", nil, @password), key("v", nil, @password, ["cmd"])] ++
+          [%{kind: :compose, key: "commit", text: "秘密", masked: true, focused: @password}] ++
+          [key("tab", nil, @password)]
+
+      steps = record(raw_typed)
+
+      assert steps == [
+               %{"cmd" => "fill", "args" => %{"target" => "password", "secret" => "password"}},
+               %{"cmd" => "press", "args" => %{"key" => "tab"}}
+             ]
+
+      refute inspect(steps) =~ "hunter2"
+      refute inspect(steps) =~ "秘密"
+    end
+
+    test "a masked typing run is not watched for live values" do
+      state =
+        Recording.add(recording(), %{
+          kind: :key,
+          key: "",
+          text: nil,
+          modifiers: [],
+          masked: true,
+          focused: @password
+        })
+
+      assert Recording.typing?(state)
+      assert Recording.watching(state) == []
+    end
+
+    test "Recorder.resolve strips text and field_value when the focused input is masked" do
+      model = %{
+        nodes: %{},
+        viewport: {0.0, 0.0, 400.0, 300.0},
+        elements: [
+          %{
+            index: 1,
+            order: 1,
+            id: "api-token",
+            role: "textbox",
+            name: "API token",
+            label: "API token",
+            text: nil,
+            tag: "ui_input",
+            type: :ui_input,
+            value: nil,
+            masked: true,
+            editable: true,
+            focused: true,
+            features: ["focus"],
+            x: 10.0,
+            y: 10.0,
+            width: 200.0,
+            height: 30.0,
+            clip: {0.0, 0.0, 400.0, 300.0}
+          }
+        ]
+      }
+
+      input = %{
+        kind: "key",
+        window_id: 1,
+        x: 0.0,
+        y: 0.0,
+        modifiers: [],
+        key: "",
+        text: "s",
+        value: "hunter2",
+        masked: true
+      }
+
+      resolved = Recorder.resolve(model, input, 1)
+      assert resolved.masked == true
+      assert resolved.text == nil
+      assert resolved.field_value == nil
+
+      assert resolved.focused == %{
+               target: "api-token",
+               editable: true,
+               masked: true,
+               secret: "api-token",
+               value: nil
+             }
+    end
+
+    test "Option/AltGr, dead keys and Shift combos in a masked field never record key steps" do
+      observations = [
+        # Option+g (macOS), AltGr+e (Ctrl+Alt), dead keys, Shift+char, Cmd+Alt+k
+        key("g", "©", @password, ["alt"]),
+        %{kind: :key_up, key: "g", modifiers: ["alt"]},
+        key("e", "€", @password, ["ctrl", "alt"]),
+        %{kind: :key_up, key: "e", modifiers: ["ctrl", "alt"]},
+        key("dead_acute", nil, @password, []),
+        %{kind: :key_up, key: "dead_acute", modifiers: []},
+        key("dead_tilde", nil, @password, ["alt"]),
+        %{kind: :key_up, key: "dead_tilde", modifiers: ["alt"]},
+        key("a", nil, @password, ["shift"]),
+        %{kind: :key_up, key: "a", modifiers: ["shift"]},
+        key("k", nil, @password, ["cmd", "alt"]),
+        %{kind: :key_up, key: "k", modifiers: ["cmd", "alt"]},
+        # Allowed passthrough keys still record as presses (without Alt):
+        key("tab", nil, @password, ["shift"]),
+        %{kind: :key_up, key: "tab", modifiers: ["shift"]},
+        key("f5", nil, @password, []),
+        %{kind: :key_up, key: "f5", modifiers: []},
+        key("s", nil, @password, ["cmd"]),
+        %{kind: :key_up, key: "s", modifiers: ["cmd"]}
+      ]
+
+      steps = record(observations)
+
+      assert steps == [
+               %{"cmd" => "fill", "args" => %{"target" => "password", "secret" => "password"}},
+               %{"cmd" => "press", "args" => %{"key" => "shift-tab"}},
+               %{"cmd" => "press", "args" => %{"key" => "f5"}},
+               %{"cmd" => "press", "args" => %{"key" => "primary-s"}}
+             ]
+
+      refute inspect(steps) =~ "alt"
+      refute inspect(steps) =~ "dead_"
+      refute inspect(steps) =~ "©"
+      refute inspect(steps) =~ "€"
+    end
+
+    test "Locator.generated_id?/1 treats synthetic gpui-elixir-input ids as generated" do
+      alias GPUI.Inspector.Locator
+
+      assert Locator.generated_id?("gpui-elixir-input-1-root-3")
+      assert Locator.generated_id?("#gpui-elixir-input-1-root-3")
+
+      model = %{
+        nodes: %{},
+        viewport: {0.0, 0.0, 400.0, 300.0},
+        elements: [
+          %{
+            index: 1,
+            order: 1,
+            id: "gpui-elixir-input-1-root-3",
+            role: "textbox",
+            name: "Search",
+            label: "Search",
+            text: nil,
+            tag: "text_input",
+            type: :text_input,
+            value: "",
+            masked: false,
+            editable: true,
+            focused: true,
+            features: ["focus"],
+            x: 10.0,
+            y: 10.0,
+            width: 200.0,
+            height: 30.0,
+            clip: {0.0, 0.0, 400.0, 300.0}
+          }
+        ]
+      }
+
+      input = %{
+        kind: "down",
+        window_id: 1,
+        x: 20.0,
+        y: 20.0,
+        button: "left",
+        clicks: 1,
+        modifiers: []
+      }
+
+      resolved = Recorder.resolve(model, input, 1, stable: true)
+      assert resolved.target == %{"role" => "textbox", "name" => "Search", "exact" => true}
+    end
+  end
 end

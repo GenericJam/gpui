@@ -120,7 +120,7 @@ defmodule GPUI.Native.DialogInspectorE2ETest do
   setup %{desktop: desktop} = context do
     runtime = start_runtime!(desktop, app: context[:app] || RenameApp)
     Inspector.settle(runtime)
-    Inspector.click(runtime, "open")
+    Inspector.click(runtime, context[:opener] || "open")
     assert [_dialog] = Inspector.dialogs(runtime)
     %{runtime: runtime}
   end
@@ -179,5 +179,88 @@ defmodule GPUI.Native.DialogInspectorE2ETest do
 
     assert %{focused: ~s(button "Close" #rename-close)} = Inspector.press(runtime, "tab")
     assert [%{focused: true}] = Inspector.find(runtime, test_id: "rename-close")
+  end
+
+  defmodule NestedView do
+    use GPUI.View
+
+    alias GPUI.UI
+
+    @impl GPUI.View
+    def render(assigns) do
+      ~GPUI"""
+      <div class="flex flex-col w-full h-full gap-3 p-4 bg-white text-slate-900">
+        <UI.button id="open-outer" label="Open Outer" phx-click="open_outer" />
+        <UI.Overlay.dialog id="outer" open={assigns.outer} title="Outer" width={360} phx-change="outer_changed">
+          <:content>
+            <div class="flex flex-col gap-2">
+              <UI.button id="open-inner" label="Open Inner" phx-click="open_inner" />
+              <UI.Overlay.dialog id="inner" open={assigns.inner} title="Inner" width={260} phx-change="inner_changed">
+                <:content>
+                  <div class="flex flex-col gap-2">
+                    <text id="inner-text">Inside Inner</text>
+                    <UI.button id="inner-ok" label="Inner OK" phx-click="close_inner" />
+                  </div>
+                </:content>
+              </UI.Overlay.dialog>
+            </div>
+          </:content>
+        </UI.Overlay.dialog>
+      </div>
+      """
+    end
+
+    @impl GPUI.View
+    def handle_event("open_outer", _event, assigns), do: {:noreply, %{assigns | outer: true}}
+    def handle_event("open_inner", _event, assigns), do: {:noreply, %{assigns | inner: true}}
+    def handle_event("close_inner", _event, assigns), do: {:noreply, %{assigns | inner: false}}
+
+    def handle_event("outer_changed", %{value: open}, assigns),
+      do: {:noreply, %{assigns | outer: open, inner: open and assigns.inner}}
+
+    def handle_event("inner_changed", %{value: open}, assigns),
+      do: {:noreply, %{assigns | inner: open}}
+  end
+
+  defmodule NestedApp do
+    use GPUI.Application
+
+    @impl GPUI.Application
+    def mount(_args) do
+      {:ok,
+       [
+         window "GPUI Nested Dialog E2E #{System.unique_integer([:positive])}" do
+           size(520, 440)
+           root(NestedView, outer: false, inner: false)
+         end
+       ]}
+    end
+  end
+
+  @tag app: NestedApp, opener: "open-outer"
+  test "nested dialogs each keep their own layer, absolute tree positions and modal order",
+       %{runtime: runtime} do
+    assert [%{id: "outer"}] = Inspector.find(runtime, test_id: "outer")
+    assert [%{id: "open-inner"}] = Inspector.find(runtime, test_id: "open-inner")
+
+    Inspector.click(runtime, "open-inner")
+
+    assert [%{id: "inner", role: "dialog", name: "Inner"}] =
+             Inspector.find(runtime, test_id: "inner")
+
+    assert [%{id: "inner-ok"}] = Inspector.find(runtime, test_id: "inner-ok")
+    assert [%{text: "Inside Inner"}] = Inspector.find(runtime, test_id: "inner-text")
+
+    # Inner is the topmost modal dialog.
+    order = Inspector.tab_order(runtime)
+    assert %{modal: %{id: "inner"}} = order
+    assert Enum.map(order.stops, & &1.id) == ~w(inner-ok inner-close inner)
+
+    # Closing inner returns to outer without dropping outer's controls.
+    Inspector.click(runtime, "inner-close")
+    assert %{pass: true} = Inspector.expect(runtime, nil, assigns: [:inner], equals: false)
+    assert Inspector.find(runtime, test_id: "inner") == []
+    assert [%{id: "outer"}] = Inspector.find(runtime, test_id: "outer")
+    assert [%{id: "open-inner"}] = Inspector.find(runtime, test_id: "open-inner")
   end
 end

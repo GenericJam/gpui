@@ -274,6 +274,7 @@ pub(crate) fn render(
                                 window_id,
                                 event,
                                 value: Some(crate::EventValue::String(value)),
+                                masked: false,
                             },
                         );
                     }

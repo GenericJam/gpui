@@ -242,6 +242,7 @@ impl Controller {
                     window_id: self.window_id,
                     event,
                     value: Some(EventValue::Numbers(state.reported())),
+                    masked: false,
                 },
             );
             if let Ok(sequence) = sequence {

@@ -363,6 +363,7 @@ defmodule GPUI.Inspector.A11yTest do
         model(tree, [
           element(1, "div", {0, 0, 400, 300}, 0),
           element(2, "div", {10, 10, 80, 24}, 1, id: "behind", features: button),
+          element(3, "ui_dialog", {100, 100, 300, 150}, 2, id: "ask"),
           element(4, "div", {110, 110, 80, 24}, 3, id: "no", features: button),
           element(5, "div", {210, 110, 80, 24}, 4, id: "yes", features: button),
           element(6, "div", {310, 110, 80, 24}, 5, id: "skipped", features: button)
@@ -410,6 +411,7 @@ defmodule GPUI.Inspector.A11yTest do
           [
             element(1, "div", {0, 0, 400, 300}, 0, background: @white),
             element(2, "text", {10, 10, 100, 20}, 1, [id: "search", text: "Search"] ++ faint),
+            element(3, "ui_dialog", {100, 100, 200, 100}, 2, id: "rename"),
             element(4, "text", {110, 110, 100, 20}, 3, [id: "hint", text: "New name"] ++ faint)
           ]
         )

@@ -31,7 +31,11 @@ pub(crate) struct ElementRenderContext<'a, 'cx> {
     /// (`ControlledBinding::reconcile`). Only the components read it.
     #[cfg_attr(not(feature = "components"), allow(dead_code))]
     pub(crate) acknowledged_events: u64,
+    /// Monotonic counter for GPUI element IDs (and unnamed input keys); never reset by
+    /// tree position jumps so IDs and input keys stay independent of inspector layout.
     pub(crate) next_element_id: usize,
+    /// Pre-order position in the rendered tree (`InspectElement::index`).
+    pub(crate) tree_index: usize,
     pub(crate) id_namespace: String,
     pub(crate) active_input_ids: &'a mut HashSet<String>,
     pub(crate) input_entities: &'a mut HashMap<String, gpui::Entity<NativeTextInput>>,
@@ -59,6 +63,12 @@ impl ElementRenderContext<'_, '_> {
         element_id
     }
 
+    fn allocate_tree_index(&mut self) -> usize {
+        let tree_index = self.tree_index;
+        self.tree_index += 1;
+        tree_index
+    }
+
     /// A component's length attribute (a row height, a panel size, an offset) in window
     /// points at the display's UI scale, as style lengths are (`crate::ui_scale`).
     pub(crate) fn points(&self, value: f64) -> f32 {
@@ -74,6 +84,7 @@ impl ElementNode {
 
     pub(crate) fn render(self, context: &mut ElementRenderContext<'_, '_>) -> gpui::AnyElement {
         let element_id = context.allocate_element_id();
+        let tree_index = context.allocate_tree_index();
         let inspecting = context.runtime.inspector.enabled();
         let (runtime, window_id) = (context.runtime.clone(), context.window_id);
         let observe = move |meta| crate::inspect::element_observer(meta, runtime, window_id);
@@ -96,7 +107,7 @@ impl ElementNode {
                     use gpui::Styled;
 
                     let mut meta = crate::inspect::InspectMeta::leaf(
-                        element_id,
+                        tree_index,
                         "text",
                         None,
                         Some(full_text),
@@ -113,7 +124,7 @@ impl ElementNode {
             Self::Image(node) => {
                 let observer = inspecting.then(|| {
                     let meta = crate::inspect::InspectMeta::leaf(
-                        element_id,
+                        tree_index,
                         "img",
                         node.label.clone(),
                         None,
@@ -129,26 +140,26 @@ impl ElementNode {
                     observer,
                 )
             }
-            Self::Input(input) => render_input_primitive(element_id, input, context),
+            Self::Input(input) => render_input_primitive(element_id, tree_index, input, context),
             Self::AnchoredLayer(layer) => render_anchored_layer_primitive(layer, context),
             Self::TextSurface(surface) => {
                 render_text_surface_primitive(element_id, surface, context)
             }
-            Self::Div(node) => render_container_primitive(element_id, node, context),
+            Self::Div(node) => render_container_primitive(element_id, tree_index, node, context),
             component => {
                 // A component takes exactly the tree positions of its nodes, however many
                 // elements it draws (a sidebar's items are gpui-component's, a virtual
                 // list's render as they come into view): what follows it stands where the
                 // tree has it.
-                let end = element_id + component.tree_len();
-                let element = render_generated_component_node(component, element_id, context);
+                let end = tree_index + component.tree_len();
+                let element = render_generated_component_node(component, tree_index, context);
                 debug_assert!(
-                    context.next_element_id <= end,
+                    context.tree_index <= end,
                     "a component numbered {} elements past its {} tree positions",
-                    context.next_element_id - end,
-                    end - element_id,
+                    context.tree_index - end,
+                    end - tree_index,
                 );
-                context.next_element_id = end;
+                context.tree_index = end;
                 element
             }
         }
@@ -254,13 +265,13 @@ impl ElementRenderContext<'_, '_> {
     /// `ElementNode::render` (a popover's trigger, a sidebar's header).
     #[cfg(feature = "components")]
     pub(crate) fn enter(&mut self, index: usize) {
-        self.next_element_id = index + 1;
+        self.tree_index = index + 1;
     }
 
     /// Renders `node`, a child at tree position `index` of the component rendering it.
     #[cfg(feature = "components")]
     pub(crate) fn render_at(&mut self, index: usize, node: ElementNode) -> gpui::AnyElement {
-        self.next_element_id = index;
+        self.tree_index = index;
         node.render(self)
     }
 
@@ -927,6 +938,7 @@ pub(crate) fn render_text_surface_primitive(
 #[cfg(feature = "real-gpui")]
 pub(crate) fn render_input_primitive(
     element_id: usize,
+    tree_index: usize,
     input_node: InputNode,
     context: &mut ElementRenderContext<'_, '_>,
 ) -> gpui::AnyElement {
@@ -999,13 +1011,13 @@ pub(crate) fn render_input_primitive(
         handles.insert((window_id, public_id.clone()), focus_handle.clone());
     }
     if let Ok(mut fields) = runtime.text_fields.lock() {
-        fields.insert((window_id, public_id.clone()), input_id.clone());
+        fields.insert((window_id, public_id.clone()), (input_id.clone(), false));
     }
     let observer = runtime.inspector.enabled().then(|| {
         crate::inspect::element_observer(
             crate::inspect::InspectMeta {
                 id: Some(public_id.clone()),
-                index: element_id as u32,
+                index: tree_index as u32,
                 tag: "input".to_string(),
                 features: vec!["focus".to_string()],
                 role: Some("textbox".to_string()),
@@ -1457,6 +1469,7 @@ pub(crate) fn content_text(children: &[ElementNode]) -> String {
 #[cfg(feature = "real-gpui")]
 pub(crate) fn render_container_primitive(
     element_id: usize,
+    tree_index: usize,
     node: ContainerNode,
     context: &mut ElementRenderContext<'_, '_>,
 ) -> gpui::AnyElement {
@@ -1684,7 +1697,7 @@ pub(crate) fn render_container_primitive(
         .collect();
         let meta = crate::inspect::InspectMeta {
             id: stable_id.clone(),
-            index: element_id as u32,
+            index: tree_index as u32,
             tag: format!("{tag:?}").to_lowercase(),
             features,
             role: accessibility
@@ -1750,7 +1763,7 @@ pub(crate) fn render_container_primitive(
         if inspecting {
             if let Some(meta) = crate::inspect::component_meta(
                 &child,
-                context.next_element_id,
+                context.tree_index,
                 context.window_id,
                 &context.id_namespace,
             ) {
@@ -1855,7 +1868,7 @@ pub(crate) fn render_container_primitive(
             .clone()
             .unwrap_or_else(|| format!("{}-{element_id}", context.id_namespace));
         // Recorded past the window's tree positions, so it joins none of its nodes.
-        let inspect_index = inspecting.then(|| u32::MAX - element_id as u32);
+        let inspect_index = inspecting.then(|| u32::MAX - tree_index as u32);
         element = element.child(tooltip::tooltip_layer(
             key,
             title,

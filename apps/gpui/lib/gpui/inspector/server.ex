@@ -1717,6 +1717,12 @@ defmodule GPUI.Inspector.Server do
             "Milliseconds a step may take (no limit); a step with a longer timeout of its " <>
               "own gets that plus 5000. A step still running then is stopped and the flow " <>
               "fails at it."
+        },
+        "secrets" => %{
+          "type" => "object",
+          "description" =>
+            "Values for masked input placeholder steps, as {\"element-id\": \"value\"}. " <>
+              "Replaying a flow with a secret step without its value raises an error naming the field."
         }
       }
     }
@@ -1862,7 +1868,7 @@ defmodule GPUI.Inspector.Server do
        do: apply(Inspector, String.to_existing_atom(cmd), [runtime, fetch!(args, "target"), opts])
 
   defp command(runtime, "fill", args, opts),
-    do: Inspector.fill(runtime, fetch!(args, "target"), fetch!(args, "text"), opts)
+    do: Inspector.fill(runtime, fetch!(args, "target"), fetch_text!(args, "fill"), opts)
 
   defp command(runtime, "select_option", args, opts),
     do: Inspector.select_option(runtime, fetch!(args, "target"), fetch!(args, "option"), opts)
@@ -1882,17 +1888,21 @@ defmodule GPUI.Inspector.Server do
 
   defp command(runtime, "type", args, opts) do
     into = if args["into"], do: [into: args["into"]], else: []
-    Inspector.type(runtime, fetch!(args, "text"), into ++ opts)
+    Inspector.type(runtime, fetch_text!(args, "type"), into ++ opts)
   end
 
-  defp command(runtime, "compose", args, opts),
-    do:
-      Inspector.compose(
-        runtime,
-        fetch!(args, "target"),
-        args["text"],
-        given(args, ~w(commit cancel dead_keys selection)a) ++ opts
-      )
+  defp command(runtime, "compose", args, opts) do
+    if is_binary(args["secret"]) and not Map.has_key?(args, "text") do
+      missing_secret!("compose", args["secret"])
+    end
+
+    Inspector.compose(
+      runtime,
+      fetch!(args, "target"),
+      args["text"],
+      given(args, ~w(commit cancel dead_keys selection)a) ++ opts
+    )
+  end
 
   defp command(runtime, "blur", _args, opts), do: Inspector.blur(runtime, opts)
 
@@ -2107,7 +2117,8 @@ defmodule GPUI.Inspector.Server do
           trace: args["trace"],
           screenshots: args["screenshots"] != false,
           update_screenshots: args["update_screenshots"] == true,
-          step_timeout: args["step_timeout"]
+          step_timeout: args["step_timeout"],
+          secrets: args["secrets"] || %{}
         )
 
       {:error, message} ->
@@ -2147,6 +2158,20 @@ defmodule GPUI.Inspector.Server do
       {:ok, value} when value != nil -> value
       _missing -> raise ArgumentError, "#{key} is required"
     end
+  end
+
+  defp fetch_text!(args, cmd) do
+    cond do
+      is_binary(args["text"]) -> args["text"]
+      is_binary(args["secret"]) -> missing_secret!(cmd, args["secret"])
+      true -> fetch!(args, "text")
+    end
+  end
+
+  defp missing_secret!(cmd, key) do
+    raise ArgumentError,
+          "#{cmd} needs a secret for masked field #{inspect(key)}; " <>
+            "pass secrets: %{#{inspect(key)} => value} when replaying the flow"
   end
 
   defp stub_command(runtime, args) do

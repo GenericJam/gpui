@@ -39,9 +39,9 @@ pub(crate) struct RuntimeState {
     pub(crate) streams: Mutex<HashMap<String, Arc<crate::stream::Stream>>>,
     #[cfg(feature = "real-gpui")]
     pub(crate) input_values: Mutex<HashMap<String, String>>,
-    /// The `input_values` key of each text field's current text, by (window, element id).
+    /// Each text field's `input_values` key and whether it is masked, by (window, element id).
     #[cfg(feature = "real-gpui")]
-    pub(crate) text_fields: Mutex<HashMap<(u64, String), String>>,
+    pub(crate) text_fields: Mutex<HashMap<(u64, String), (String, bool)>>,
     #[cfg(feature = "real-gpui")]
     pub(crate) focus_requests: Mutex<HashMap<(u64, String), u64>>,
     #[cfg(feature = "real-gpui")]

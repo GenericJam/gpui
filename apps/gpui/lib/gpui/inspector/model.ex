@@ -52,10 +52,8 @@ defmodule GPUI.Inspector.Model do
   def build(layout, tree) do
     nodes = index_tree(tree)
     viewport = {0.0, 0.0, layout.width / 1, layout.height / 1}
-    dialog_base = dialog_content(nodes)
 
-    {laid_out, nodes} =
-      layout.elements |> Enum.map(&in_tree(&1, dialog_base)) |> place_parts(nodes)
+    {laid_out, nodes} = place_parts(layout.elements, nodes)
 
     elements =
       laid_out
@@ -63,12 +61,15 @@ defmodule GPUI.Inspector.Model do
       |> with_states(nodes)
       |> Enum.sort_by(& &1.order)
 
+    # Open dialogs in paint order (outermost first, topmost last), from what was laid out.
+    dialogs = for %{type: :ui_dialog, index: index} <- elements, do: index
+
     %{
       frame: layout.frame,
       viewport: viewport,
       elements: elements,
       nodes: nodes,
-      dialogs: open_dialogs(nodes),
+      dialogs: dialogs,
       # Whether anything in the window has keyboard focus, a recorded element or not.
       focus: Map.get(layout, :focus, Enum.any?(elements, & &1.focused))
     }
@@ -84,7 +85,7 @@ defmodule GPUI.Inspector.Model do
       :visible_rect,
       :type,
       :content,
-      :layer,
+      :masked,
       :color,
       :font_size,
       :font_weight,
@@ -469,35 +470,6 @@ defmodule GPUI.Inspector.Model do
   defp tree_node(type, attrs, ancestors, content),
     do: %{type: type, attrs: attrs, ancestors: ancestors, content: content}
 
-  defp open_dialogs(nodes) do
-    for {index, %{type: :ui_dialog, attrs: attrs}} <- nodes, attrs[:open] != false, do: index
-  end
-
-  # An open dialog's content is rendered as a root of its own (the dialog layer), numbered
-  # from its content node: the tree position of that node, for the open dialog drawn last.
-  defp dialog_content(nodes) do
-    dialogs = open_dialogs(nodes)
-
-    nodes
-    |> Enum.filter(fn {_index, node} ->
-      node.type == :ui_dialog_content and List.first(node.ancestors) in dialogs
-    end)
-    |> Enum.map(&elem(&1, 0))
-    |> Enum.max(fn -> nil end)
-  end
-
-  @dialog_layer 1
-
-  # Gives a dialog-layer element its position in the window's tree.
-  defp in_tree(%{layer: @dialog_layer, owner: owner} = element, base)
-       when is_integer(base) and is_integer(owner),
-       do: %{element | owner: owner + base}
-
-  defp in_tree(%{layer: @dialog_layer} = element, base) when is_integer(base),
-    do: %{element | index: element.index + base}
-
-  defp in_tree(element, _base), do: element
-
   # An open select's options are drawn outside the rendered tree, each recorded with its
   # select (`owner`): each becomes a node of its own inside the select, numbered past the
   # tree's positions, with the option's attributes (`disabled`, and `selected` for the
@@ -601,7 +573,8 @@ defmodule GPUI.Inspector.Model do
       selected: selected(attrs),
       expanded: flag(attrs[:accessibility_expanded]),
       live: attrs[:accessibility_live],
-      value: value(element, attrs),
+      masked: type == :ui_input and flag(attrs[:masked]) == true,
+      value: value(element, type, attrs),
       editable: editable(type, disabled, attrs),
       focused: focused(element, type),
       pan_zoom: pan_zoom(element[:pan_zoom])
@@ -704,7 +677,9 @@ defmodule GPUI.Inspector.Model do
 
   defp selected(attrs), do: flag(attrs[:selected]) || flag(attrs[:accessibility_selected])
 
-  defp value(element, attrs) do
+  defp value(_element, :ui_input, %{masked: true}), do: nil
+
+  defp value(element, _type, attrs) do
     cond do
       is_binary(element[:value]) -> element.value
       Map.has_key?(attrs, :value) -> attrs.value
@@ -768,7 +743,7 @@ defmodule GPUI.Inspector.Model do
       # An open popup menu is drawn over everything, an open dialog too.
       model.dialogs != [] and not in_dialog?(model, element) and
           element[:type] not in [:popup_menu, :popup_menu_item] ->
-        dialog = hd(model.dialogs)
+        dialog = List.last(model.dialogs)
 
         %{
           tag: "ui_dialog",
@@ -783,9 +758,11 @@ defmodule GPUI.Inspector.Model do
     end
   end
 
-  @doc "Whether `element` is in an open dialog."
-  def in_dialog?(model, element),
-    do: Enum.any?(model.dialogs, &(&1 in [element.index | element.ancestors]))
+  @doc "Whether `element` is in the topmost open dialog."
+  def in_dialog?(%{dialogs: []}, _element), do: false
+
+  def in_dialog?(%{dialogs: dialogs}, element),
+    do: List.last(dialogs) in [element.index | element.ancestors]
 
   @doc """
   The nearest scrollable area holding `element`: among its ancestors, or by geometry for

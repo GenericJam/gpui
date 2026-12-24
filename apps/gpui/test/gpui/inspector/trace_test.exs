@@ -914,4 +914,320 @@ defmodule GPUI.Inspector.TraceTest do
       assert error =~ "didn't finish within 300 ms"
     end
   end
+
+  describe "masked inputs in traces and flows" do
+    defmodule SecretDisplay do
+      @behaviour GPUI.Display
+
+      @impl GPUI.Display
+      defdelegate start_link(opts), to: GPUI.Test.Display
+      @impl GPUI.Display
+      defdelegate sync(display, snapshot), to: GPUI.Test.Display
+      @impl GPUI.Display
+      defdelegate drain_events(display), to: GPUI.Test.Display
+      @impl GPUI.Display
+      defdelegate inject_event(display, event), to: GPUI.Test.Display
+      @impl GPUI.Display
+      defdelegate presentation_capabilities(display), to: GPUI.Test.Display
+      @impl GPUI.Display
+      defdelegate await_frame(display, window_id, timeout), to: GPUI.Test.Display
+      @impl GPUI.Display
+      defdelegate frame_token(display, window_id), to: GPUI.Test.Display
+
+      @impl GPUI.Display
+      def inspect_layout(_display, window_id) do
+        {:ok,
+         %{
+           window_id: window_id,
+           frame: System.unique_integer([:positive, :monotonic]),
+           newly_enabled: false,
+           width: 400.0,
+           height: 200.0,
+           elements: [
+             %{
+               id: nil,
+               index: 1,
+               tag: "div",
+               x: 0.0,
+               y: 0.0,
+               width: 400.0,
+               height: 200.0,
+               order: 0,
+               features: []
+             },
+             %{
+               id: "password",
+               index: 2,
+               tag: "ui_input",
+               x: 10.0,
+               y: 10.0,
+               width: 200.0,
+               height: 30.0,
+               order: 1,
+               features: ["focus"],
+               focused: true
+             }
+           ]
+         }}
+      end
+
+      @impl GPUI.Display
+      def inject_input(_display, _window_id, input) do
+        runtime = :persistent_term.get({__MODULE__, :runtime})
+
+        case input do
+          %{kind: "key", key: "secondary-a"} ->
+            :persistent_term.put({__MODULE__, :selected}, true)
+
+          %{kind: "text", key: char} ->
+            selected = :persistent_term.get({__MODULE__, :selected}, false)
+            :persistent_term.put({__MODULE__, :selected}, false)
+            current = if selected, do: "", else: Inspector.assigns(runtime).password
+
+            GPUI.Runtime.dispatch_event(runtime, %{
+              type: :change,
+              window_id: 1,
+              event: "pw_changed",
+              value: current <> char,
+              masked: true
+            })
+
+          _other ->
+            :ok
+        end
+
+        :ok
+      end
+    end
+
+    defmodule SecretView do
+      use GPUI.View
+
+      @impl GPUI.View
+      def render(assigns) do
+        %GPUI.Element{
+          type: :div,
+          attrs: [],
+          children: [
+            %GPUI.Element{
+              type: :ui_input,
+              attrs: [
+                id: "password",
+                label: "Password",
+                value: assigns.password,
+                masked: true,
+                "phx-change": "pw_changed"
+              ]
+            }
+          ]
+        }
+      end
+
+      @impl GPUI.View
+      def handle_event("pw_changed", %{value: value}, assigns),
+        do: {:noreply, %{assigns | password: value}}
+    end
+
+    defmodule SecretApp do
+      use GPUI.Application
+
+      @impl GPUI.Application
+      def mount(_args), do: {:ok, [window("Login", do: root(SecretView, password: ""))]}
+    end
+
+    setup %{dir: dir} do
+      :persistent_term.put({SecretDisplay, :selected}, false)
+      runtime = start_runtime!(SecretApp, display: SecretDisplay)
+      :persistent_term.put({SecretDisplay, :runtime}, runtime)
+      %{secret_runtime: runtime, secret_dir: Path.join(dir, "secret")}
+    end
+
+    test "Trace.run redacts masked fill/type/expect in trace.jsonl, index.html and flow.json",
+         %{secret_runtime: runtime, secret_dir: dir} do
+      {:ok, trace} = Trace.start(runtime, path: dir, screenshots: false)
+
+      Trace.run(trace, "fill", %{"target" => "password", "text" => "hunter2"})
+      Trace.run(trace, "type", %{"text" => "!"})
+
+      assert_raise ArgumentError, fn ->
+        Trace.run(trace, "expect", %{
+          "target" => "password",
+          "value" => "hunter2!",
+          "timeout" => 50
+        })
+      end
+
+      %{flow: flow_path, index: index_path} = Trace.stop(trace)
+
+      assert Inspector.assigns(runtime).password == "hunter2!"
+
+      for file <- [Path.join(dir, "trace.jsonl"), index_path, flow_path] do
+        content = File.read!(file)
+        refute content =~ "hunter2", "#{file} leaked the masked value"
+      end
+
+      # Generated flow.json contains a secret placeholder step, never raw text.
+      assert {:ok, %{steps: steps}} = Flow.load(flow_path)
+
+      assert Enum.any?(steps, fn
+               %{cmd: "fill", args: %{"target" => "password", "secret" => "password"}} -> true
+               _ -> false
+             end)
+    end
+
+    test "replaying a secret placeholder raises without secrets and succeeds with secrets without leaking",
+         %{secret_runtime: runtime, secret_dir: dir} do
+      {:ok, flow} =
+        Flow.parse(
+          [
+            %{"cmd" => "fill", "args" => %{"target" => "password", "secret" => "password"}},
+            %{"cmd" => "expect", "args" => %{"target" => "password", "visible" => true}}
+          ],
+          "login"
+        )
+
+      # Replaying without supplying secrets must raise a clear error naming the field.
+      assert_raise ArgumentError, ~r/password/, fn ->
+        Flow.run(runtime, flow, health: false)
+      end
+
+      # Replaying with secrets delivers the real value to the app and keeps it out of traces.
+      replay_dir = Path.join(dir, "replay")
+
+      assert %{passed: true, executed: 2} =
+               Flow.run(runtime, flow,
+                 health: false,
+                 trace: replay_dir,
+                 screenshots: false,
+                 secrets: %{"password" => "s3cr3t-pass"}
+               )
+
+      assert Inspector.assigns(runtime).password == "s3cr3t-pass"
+
+      for file <- [
+            Path.join(replay_dir, "trace.jsonl"),
+            Path.join(replay_dir, "index.html"),
+            Path.join(replay_dir, "flow.json")
+          ] do
+        refute File.read!(file) =~ "s3cr3t-pass"
+      end
+
+      # If a secret placeholder step fails, report.failed.args keeps the placeholder, not the secret.
+      {:ok, failing_flow} =
+        Flow.parse(
+          [
+            %{
+              "cmd" => "fill",
+              "args" => %{"target" => "missing-pw", "secret" => "password", "timeout" => 50}
+            }
+          ],
+          "bad-login"
+        )
+
+      report =
+        Flow.run(runtime, failing_flow, health: false, secrets: %{"password" => "s3cr3t-pass"})
+
+      assert %{passed: false, failed: %{args: failed_args}} = report
+      assert failed_args["secret"] == "password"
+      refute Map.has_key?(failed_args, "text")
+      refute inspect(report) =~ "s3cr3t-pass"
+    end
+
+    test "Trace.run redacts secrets maps in run_flow and nested args at any depth",
+         %{secret_runtime: runtime, secret_dir: dir} do
+      nested_dir = Path.join(dir, "run-flow-trace")
+      {:ok, trace} = Trace.start(runtime, path: nested_dir, screenshots: false)
+
+      Trace.run(trace, "run_flow", %{
+        "name" => "login",
+        "health" => false,
+        "steps" => [
+          %{"cmd" => "fill", "args" => %{"target" => "password", "secret" => "password"}}
+        ],
+        "secrets" => %{"password" => "ultra-secret-value"}
+      })
+
+      # Even a failing command with nested secrets in a list/map must never write the secret.
+      assert %{passed: false} =
+               Trace.run(trace, "run_flow", %{
+                 "health" => false,
+                 "steps" => [
+                   %{
+                     "cmd" => "fill",
+                     "args" => %{"secrets" => %{"nested" => "nested-secret-value"}}
+                   }
+                 ]
+               })
+
+      %{flow: flow_path, index: index_path} = Trace.stop(trace)
+
+      for file <- [Path.join(nested_dir, "trace.jsonl"), index_path, flow_path] do
+        content = File.read!(file)
+        refute content =~ "ultra-secret-value", "#{file} leaked top-level run_flow secret"
+        refute content =~ "nested-secret-value", "#{file} leaked nested secret"
+      end
+    end
+
+    test "Trace.run fails closed when target masking is unknown (unresolved target)",
+         %{secret_runtime: runtime, secret_dir: dir} do
+      unknown_dir = Path.join(dir, "unknown-target")
+      {:ok, trace} = Trace.start(runtime, path: unknown_dir, screenshots: false)
+
+      assert_raise ArgumentError, fn ->
+        Trace.run(trace, "fill", %{
+          "target" => "does-not-exist",
+          "text" => "unknown-fill-secret",
+          "timeout" => 50
+        })
+      end
+
+      assert_raise ArgumentError, fn ->
+        Trace.run(trace, "expect", %{
+          "target" => "does-not-exist",
+          "value" => "unknown-expect-secret",
+          "timeout" => 50
+        })
+      end
+
+      %{flow: flow_path, index: index_path} = Trace.stop(trace)
+
+      for file <- [Path.join(unknown_dir, "trace.jsonl"), index_path, flow_path] do
+        content = File.read!(file)
+        refute content =~ "unknown-fill-secret", "#{file} leaked fill text on unknown target"
+        refute content =~ "unknown-expect-secret", "#{file} leaked expect value on unknown target"
+      end
+    end
+
+    test "secret CLI helpers read GPUI_SECRET_<FIELD>, accept FIELD=VALUE, and never echo secrets",
+         %{secret_runtime: runtime} do
+      assert Flow.secret_env_var("api-token") == "GPUI_SECRET_API_TOKEN"
+      assert Flow.parse_secret_option!("password=hunter2") == {"password", "hunter2"}
+
+      System.put_env("GPUI_SECRET_API_TOKEN", "from-env-token")
+      on_exit(fn -> System.delete_env("GPUI_SECRET_API_TOKEN") end)
+      assert Flow.parse_secret_option!("api-token") == {"api-token", "from-env-token"}
+
+      System.delete_env("GPUI_SECRET_MISSING_PW")
+
+      assert_raise ArgumentError, ~r/GPUI_SECRET_MISSING_PW/, fn ->
+        Flow.parse_secret_option!("missing_pw")
+      end
+
+      bad_err =
+        assert_raise ArgumentError, fn ->
+          Flow.parse_secret_option!("=do-not-echo-me")
+        end
+
+      refute Exception.message(bad_err) =~ "do-not-echo-me"
+
+      {:ok, flow} = Flow.parse([%{"cmd" => "settle", "args" => %{}}], "noop")
+
+      norm_err =
+        assert_raise ArgumentError, fn ->
+          Flow.run(runtime, flow, health: false, secrets: "do-not-echo-secret-arg")
+        end
+
+      refute Exception.message(norm_err) =~ "do-not-echo-secret-arg"
+    end
+  end
 end

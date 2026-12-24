@@ -182,6 +182,7 @@ pub(crate) fn render_checkbox_component(
                     window_id,
                     event: event.clone(),
                     value: Some(EventValue::Boolean(*checked)),
+                    masked: false,
                 },
             );
         });

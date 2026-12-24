@@ -1878,4 +1878,835 @@ defmodule GPUI.InspectorTest do
       assert GPUI.Inspector.Log.since(GPUI.Inspector.Log.mark(), :debug) == []
     end
   end
+
+  describe "masked inputs" do
+    defmodule MaskedDisplay do
+      @behaviour GPUI.Display
+
+      @impl GPUI.Display
+      defdelegate start_link(opts), to: GPUI.Test.Display
+      @impl GPUI.Display
+      defdelegate sync(display, snapshot), to: GPUI.Test.Display
+      @impl GPUI.Display
+      defdelegate drain_events(display), to: GPUI.Test.Display
+      @impl GPUI.Display
+      defdelegate inject_event(display, event), to: GPUI.Test.Display
+      @impl GPUI.Display
+      defdelegate presentation_capabilities(display), to: GPUI.Test.Display
+      @impl GPUI.Display
+      defdelegate await_frame(display, window_id, timeout), to: GPUI.Test.Display
+      @impl GPUI.Display
+      defdelegate frame_token(display, window_id), to: GPUI.Test.Display
+
+      @impl GPUI.Display
+      def inspect_layout(_display, window_id) do
+        focused = :persistent_term.get({__MODULE__, :focused}, "password")
+
+        {:ok,
+         %{
+           window_id: window_id,
+           frame: System.unique_integer([:positive, :monotonic]),
+           newly_enabled: false,
+           width: 400.0,
+           height: 300.0,
+           elements: [
+             %{
+               id: nil,
+               index: 1,
+               tag: "div",
+               x: 0.0,
+               y: 0.0,
+               width: 400.0,
+               height: 300.0,
+               order: 0,
+               features: []
+             },
+             %{
+               id: "password",
+               index: 2,
+               tag: "ui_input",
+               x: 10.0,
+               y: 10.0,
+               width: 200.0,
+               height: 30.0,
+               order: 1,
+               features: ["focus"],
+               focused: focused == "password",
+               # Even if a buggy layout ever sent a value, Model must drop it for masked inputs.
+               value: "leaked-from-layout"
+             }
+           ]
+         }}
+      end
+
+      @impl GPUI.Display
+      def inject_input(_display, _window_id, input) do
+        runtime = :persistent_term.get({__MODULE__, :runtime})
+
+        case input do
+          %{kind: "focus", key: id} ->
+            :persistent_term.put({__MODULE__, :focused}, id)
+
+          %{kind: "key", key: "secondary-a"} ->
+            :persistent_term.put({__MODULE__, :selected}, true)
+
+          %{kind: "text", key: char} ->
+            selected = :persistent_term.get({__MODULE__, :selected}, false)
+            :persistent_term.put({__MODULE__, :selected}, false)
+            current = if selected, do: "", else: Inspector.assigns(runtime).password
+            next = current <> char
+
+            GPUI.Runtime.dispatch_event(runtime, %{
+              type: :change,
+              window_id: 1,
+              event: "pw_changed",
+              value: next,
+              masked: true
+            })
+
+          %{kind: "compose_commit", key: text} ->
+            GPUI.Runtime.dispatch_event(runtime, %{
+              type: :change,
+              window_id: 1,
+              event: "pw_changed",
+              value: text,
+              masked: true
+            })
+
+          _other ->
+            :ok
+        end
+
+        :ok
+      end
+    end
+
+    defmodule MaskedView do
+      use GPUI.View
+
+      @impl GPUI.View
+      def render(assigns) do
+        %GPUI.Element{
+          type: :div,
+          attrs: [],
+          children: [
+            %GPUI.Element{
+              type: :ui_input,
+              attrs: [
+                id: "password",
+                label: "Password",
+                value: assigns.password,
+                masked: true,
+                "phx-change": "pw_changed"
+              ]
+            }
+          ]
+        }
+      end
+
+      @impl GPUI.View
+      def handle_event("pw_changed", params, assigns) do
+        send(assigns.test, {:handled_params, params})
+        {:noreply, %{assigns | password: params.value}}
+      end
+    end
+
+    defmodule MaskedApp do
+      use GPUI.Application
+
+      @impl GPUI.Application
+      def mount(args) do
+        {:ok, [window("Secret", do: root(MaskedView, args))]}
+      end
+    end
+
+    setup do
+      :persistent_term.put({MaskedDisplay, :focused}, "password")
+      :persistent_term.put({MaskedDisplay, :selected}, false)
+
+      runtime =
+        start_runtime!(MaskedApp,
+          display: MaskedDisplay,
+          args: [password: "hunter2", test: self()]
+        )
+
+      :persistent_term.put({MaskedDisplay, :runtime}, runtime)
+      %{secret_runtime: runtime}
+    end
+
+    test "masked values never appear in layout, find, tree, aria_snapshot, expect, events, fill, type or compose",
+         %{secret_runtime: runtime} do
+      # Reads must never reveal initial or layout secret values.
+      refute inspect(Inspector.layout(runtime)) =~ "hunter2"
+      refute inspect(Inspector.layout(runtime)) =~ "leaked-from-layout"
+      refute inspect(Inspector.find(runtime, "password")) =~ "hunter2"
+      refute inspect(Inspector.tree(runtime)) =~ "hunter2"
+      refute Inspector.aria_snapshot(runtime).snapshot =~ "hunter2"
+      refute inspect(Inspector.aria_snapshot(runtime, format: :tree)) =~ "hunter2"
+
+      # Asserting value on a masked input raises without echoing the expected secret.
+      error =
+        assert_raise ArgumentError, fn ->
+          Inspector.expect(runtime, "password", value: "hunter2", timeout: 50)
+        end
+
+      assert Exception.message(error) =~ "masked inputs do not expose their value"
+      refute Exception.message(error) =~ "hunter2"
+
+      # fill delivers real text to handle_event/3 without the internal :masked marker,
+      # keeps real value in Runtime.events/1, and redacts fill result and Inspector.events/2.
+      fill_result = Inspector.fill(runtime, "password", "top-secret")
+      assert fill_result.filled == "[masked]"
+      refute Map.has_key?(fill_result, :value)
+      refute inspect(fill_result) =~ "top-secret"
+
+      assert Enum.all?(
+               fill_result.events,
+               &(&1.value == "[masked]" and not Map.has_key?(&1, :masked))
+             )
+
+      # App handler received real text and NO internal :masked key.
+      assert_received {:handled_params, %{event: "pw_changed", value: "top-secret"} = params}
+      refute Map.has_key?(params, :masked)
+      assert Inspector.assigns(runtime).password == "top-secret"
+
+      # Runtime.events/1 retains real values; Inspector.events/2 redacts them.
+      assert Enum.any?(GPUI.Runtime.events(runtime), &(&1.value == "top-secret"))
+      inspector_events = Inspector.events(runtime)
+      refute inspect(inspector_events) =~ "top-secret"
+
+      assert Enum.all?(
+               inspector_events,
+               &(&1.value == "[masked]" and not Map.has_key?(&1, :masked))
+             )
+
+      # type and compose also redact their return values and events.
+      type_result = Inspector.type(runtime, "!")
+      assert type_result.typed == "[masked]"
+      refute inspect(type_result) =~ "top-secret!"
+
+      compose_result = Inspector.compose(runtime, "password", "秘密", commit: true)
+      assert compose_result.composed == "[masked]"
+      refute inspect(compose_result) =~ "秘密"
+      assert Inspector.assigns(runtime).password == "秘密"
+    end
+
+    defmodule TwoInputDisplay do
+      @behaviour GPUI.Display
+
+      @impl GPUI.Display
+      defdelegate start_link(opts), to: GPUI.Test.Display
+      @impl GPUI.Display
+      defdelegate sync(display, snapshot), to: GPUI.Test.Display
+      @impl GPUI.Display
+      defdelegate drain_events(display), to: GPUI.Test.Display
+      @impl GPUI.Display
+      defdelegate inject_event(display, event), to: GPUI.Test.Display
+      @impl GPUI.Display
+      defdelegate presentation_capabilities(display), to: GPUI.Test.Display
+      @impl GPUI.Display
+      defdelegate await_frame(display, window_id, timeout), to: GPUI.Test.Display
+      @impl GPUI.Display
+      defdelegate frame_token(display, window_id), to: GPUI.Test.Display
+
+      @impl GPUI.Display
+      def inspect_layout(_display, window_id) do
+        focused = :persistent_term.get({__MODULE__, :focused}, "password")
+        runtime = :persistent_term.get({__MODULE__, :runtime})
+        username = Inspector.assigns(runtime).username
+
+        {:ok,
+         %{
+           window_id: window_id,
+           frame: System.unique_integer([:positive, :monotonic]),
+           newly_enabled: false,
+           width: 400.0,
+           height: 300.0,
+           elements: [
+             %{
+               id: nil,
+               index: 1,
+               tag: "div",
+               x: 0.0,
+               y: 0.0,
+               width: 400.0,
+               height: 300.0,
+               order: 0,
+               features: []
+             },
+             %{
+               id: "username",
+               index: 2,
+               tag: "ui_input",
+               x: 10.0,
+               y: 10.0,
+               width: 200.0,
+               height: 30.0,
+               order: 1,
+               features: ["focus"],
+               focused: focused == "username",
+               value: username
+             },
+             %{
+               id: "password",
+               index: 3,
+               tag: "ui_input",
+               x: 10.0,
+               y: 50.0,
+               width: 200.0,
+               height: 30.0,
+               order: 2,
+               features: ["focus"],
+               focused: focused == "password"
+             }
+           ]
+         }}
+      end
+
+      @impl GPUI.Display
+      def inject_input(_display, _window_id, input) do
+        runtime = :persistent_term.get({__MODULE__, :runtime})
+        focused = :persistent_term.get({__MODULE__, :focused}, "password")
+
+        case input do
+          %{kind: "focus", key: id} ->
+            :persistent_term.put({__MODULE__, :focused}, id)
+
+          %{kind: "key", key: "secondary-a"} ->
+            :persistent_term.put({__MODULE__, :selected}, true)
+
+          %{kind: "text", key: char} ->
+            selected = :persistent_term.get({__MODULE__, :selected}, false)
+            :persistent_term.put({__MODULE__, :selected}, false)
+
+            case focused do
+              "username" ->
+                current = if selected, do: "", else: Inspector.assigns(runtime).username
+
+                GPUI.Runtime.dispatch_event(runtime, %{
+                  type: :change,
+                  window_id: 1,
+                  event: "user_changed",
+                  value: current <> char
+                })
+
+              _password ->
+                current = if selected, do: "", else: Inspector.assigns(runtime).password
+
+                GPUI.Runtime.dispatch_event(runtime, %{
+                  type: :change,
+                  window_id: 1,
+                  event: "pw_changed",
+                  value: current <> char,
+                  masked: true
+                })
+            end
+
+          _other ->
+            :ok
+        end
+
+        :ok
+      end
+    end
+
+    defmodule AuthStubFake do
+      use GPUI.Stub, name: :masked_auth_test, doc: "Test auth stub", scenarios: ["ok"]
+
+      @impl GPUI.Stub
+      def init("ok"), do: {:ok, %{}}
+
+      @impl GPUI.Stub
+      def handle_call(:check, _args, state), do: {:reply, :ok, state}
+    end
+
+    defmodule StubbedMaskedView do
+      use GPUI.View
+
+      require GPUI.Stub
+
+      @impl GPUI.View
+      def render(assigns) do
+        %GPUI.Element{
+          type: :div,
+          attrs: [],
+          children: [
+            %GPUI.Element{
+              type: :ui_input,
+              attrs: [id: "username", value: assigns.username, "phx-change": "user_changed"]
+            },
+            %GPUI.Element{
+              type: :ui_input,
+              attrs: [
+                id: "password",
+                value: assigns.password,
+                masked: true,
+                "phx-change": "pw_changed"
+              ]
+            }
+          ]
+        }
+      end
+
+      @impl GPUI.View
+      def handle_event("user_changed", %{value: value}, assigns) do
+        GPUI.Stub.call(:masked_auth_test, :check, [value], fn -> :ok end)
+        {:noreply, %{assigns | username: value}}
+      end
+
+      def handle_event("pw_changed", %{value: value}, assigns) do
+        GPUI.Stub.call(:masked_auth_test, :check, [value], fn -> :ok end)
+        {:noreply, %{assigns | password: value}}
+      end
+    end
+
+    defmodule StubbedMaskedApp do
+      use GPUI.Application
+
+      @impl GPUI.Application
+      def mount(_args),
+        do: {:ok, [window("StubAuth", do: root(StubbedMaskedView, username: "", password: ""))]}
+    end
+
+    test "target_masking/3 classifies plain, masked and unknown targets and fails closed" do
+      :persistent_term.put({TwoInputDisplay, :focused}, "password")
+      :persistent_term.put({TwoInputDisplay, :selected}, false)
+      runtime = start_runtime!(StubbedMaskedApp, display: TwoInputDisplay)
+      :persistent_term.put({TwoInputDisplay, :runtime}, runtime)
+
+      assert Inspector.target_masking(runtime, "fill", %{"target" => "username"}) == :plain
+
+      assert Inspector.target_masking(runtime, "fill", %{"target" => "password"}) ==
+               {:masked, "password"}
+
+      # Unresolved target and ambiguous target both return :unknown.
+      assert Inspector.target_masking(runtime, "fill", %{"target" => "missing-input"}) == :unknown
+
+      assert Inspector.target_masking(runtime, "fill", %{"target" => %{"role" => "textbox"}}) ==
+               :unknown
+
+      # `expect` with value on an unknown target redacts the expected value in its error.
+      err =
+        assert_raise ArgumentError, fn ->
+          Inspector.expect(runtime, "missing-input", [value: "do-not-leak"], timeout: 50)
+        end
+
+      refute Exception.message(err) =~ "do-not-leak"
+      assert Exception.message(err) =~ "[masked]"
+
+      # `type` with no focused element fails closed and redacts the typed text in its result.
+      :persistent_term.put({TwoInputDisplay, :focused}, nil)
+      assert Inspector.target_masking(runtime, "type", %{}) == :unknown
+      type_result = Inspector.type(runtime, "unfocused-secret")
+      assert type_result.typed == "[masked]"
+      refute inspect(type_result) =~ "unfocused-secret"
+    end
+
+    test "callback failures sanitize stacktraces for masked events only" do
+      defmodule CrashingMaskedView do
+        use GPUI.View
+
+        @impl GPUI.View
+        def render(assigns) do
+          %GPUI.Element{
+            type: :div,
+            attrs: [],
+            children: [
+              %GPUI.Element{
+                type: :ui_input,
+                attrs: [
+                  id: "pw",
+                  value: assigns.pw,
+                  masked: true,
+                  "phx-change": "pw_changed"
+                ]
+              }
+            ]
+          }
+        end
+
+        @impl GPUI.View
+        def handle_event("pw_changed", %{value: "only-expected"}, assigns),
+          do: {:noreply, %{assigns | pw: "only-expected"}}
+
+        def handle_event("pw_match", %{value: value}, assigns) do
+          "never-matches" = value
+          {:noreply, assigns}
+        end
+
+        # Holds part of the text only, and a term that is no proper list.
+        def handle_event("pw_part", %{value: value}, _assigns),
+          do: throw([String.slice(value, 0, 6) | :improper])
+      end
+
+      defmodule CrashingMaskedApp do
+        use GPUI.Application
+
+        @impl GPUI.Application
+        def mount(_args), do: {:ok, [window("Crash", do: root(CrashingMaskedView, pw: ""))]}
+      end
+
+      runtime = start_runtime!(CrashingMaskedApp, display: GPUI.Test.Display)
+
+      masked_log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          {:ok, _handled, _snapshot} =
+            GPUI.Runtime.dispatch_event(runtime, %{
+              type: :change,
+              window_id: 1,
+              event: "pw_changed",
+              value: "masked-clause-secret",
+              masked: true
+            })
+
+          {:ok, _handled, _snapshot} =
+            GPUI.Runtime.dispatch_event(runtime, %{
+              type: :change,
+              window_id: 1,
+              event: "pw_match",
+              value: "masked-match-secret",
+              masked: true
+            })
+
+          {:ok, _handled, _snapshot} =
+            GPUI.Runtime.dispatch_event(runtime, %{
+              type: :change,
+              window_id: 1,
+              event: "pw_part",
+              value: "hunter2",
+              masked: true
+            })
+        end)
+
+      # Still says what failed and where.
+      assert masked_log =~ "FunctionClauseError"
+      assert masked_log =~ "MatchError"
+      assert masked_log =~ "inspector_test.exs"
+      refute masked_log =~ "hunter"
+      refute masked_log =~ "masked-clause-secret"
+      refute masked_log =~ "masked-match-secret"
+      refute inspect(Inspector.events(runtime)) =~ "masked-clause-secret"
+      refute inspect(Inspector.events(runtime)) =~ "masked-match-secret"
+
+      # Ordinary (non-masked) callback failures still keep their argument values.
+      plain_log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          {:ok, _handled, _snapshot} =
+            GPUI.Runtime.dispatch_event(runtime, %{
+              type: :change,
+              window_id: 1,
+              event: "pw_changed",
+              value: "visible-plain-arg"
+            })
+        end)
+
+      assert plain_log =~ "visible-plain-arg"
+    end
+
+    test "actions on masked targets blank stub_calls args while plain targets keep them" do
+      if GPUI.Stub.running?() do
+        GPUI.Stub.register(AuthStubFake)
+        on_exit(fn -> GPUI.Stub.unregister(:masked_auth_test) end)
+      else
+        start_supervised!({GPUI.Stub, enabled: true, fakes: [AuthStubFake]})
+      end
+
+      GPUI.Stub.enable(:masked_auth_test, "ok")
+      :persistent_term.put({TwoInputDisplay, :focused}, "password")
+      :persistent_term.put({TwoInputDisplay, :selected}, false)
+      runtime = start_runtime!(StubbedMaskedApp, display: TwoInputDisplay)
+      :persistent_term.put({TwoInputDisplay, :runtime}, runtime)
+
+      masked_result = Inspector.fill(runtime, "password", "stub-secret")
+
+      assert [%{name: :masked_auth_test, fun: :check, args: "[masked]"} | _] =
+               masked_result.effect.stub_calls
+
+      refute inspect(masked_result) =~ "stub-secret"
+
+      plain_result = Inspector.fill(runtime, "username", "ada")
+
+      assert Enum.any?(plain_result.effect.stub_calls, fn call ->
+               call.name == :masked_auth_test and call.fun == :check and call.args == ["ada"]
+             end)
+    end
+  end
+
+  describe "nested dialogs and dialog identity" do
+    alias GPUI.Inspector.{A11y, Model}
+
+    defmodule DialogLayoutDisplay do
+      @behaviour GPUI.Display
+
+      @impl GPUI.Display
+      defdelegate start_link(opts), to: GPUI.Test.Display
+      @impl GPUI.Display
+      defdelegate sync(display, snapshot), to: GPUI.Test.Display
+      @impl GPUI.Display
+      defdelegate drain_events(display), to: GPUI.Test.Display
+      @impl GPUI.Display
+      defdelegate inject_event(display, event), to: GPUI.Test.Display
+      @impl GPUI.Display
+      defdelegate presentation_capabilities(display), to: GPUI.Test.Display
+      @impl GPUI.Display
+      defdelegate await_frame(display, window_id, timeout), to: GPUI.Test.Display
+      @impl GPUI.Display
+      defdelegate frame_token(display, window_id), to: GPUI.Test.Display
+
+      @impl GPUI.Display
+      def inspect_layout(_display, _window_id),
+        do: {:ok, :persistent_term.get({__MODULE__, :layout})}
+    end
+
+    defmodule DialogsView do
+      use GPUI.View
+
+      @impl GPUI.View
+      def render(_assigns) do
+        %GPUI.Element{
+          type: :div,
+          attrs: [],
+          children: [
+            # Closed trigger-only dialog (no `open: false` attr, not laid out).
+            %GPUI.Element{
+              type: :ui_dialog,
+              attrs: [id: "closed-trigger-dialog", title: "Closed"],
+              children: [
+                %GPUI.Element{
+                  type: :ui_dialog_trigger,
+                  attrs: [],
+                  children: [
+                    %GPUI.Element{
+                      type: :ui_button,
+                      attrs: [id: "open-closed", label: "Open Closed", "phx-click": "open"]
+                    }
+                  ]
+                },
+                %GPUI.Element{
+                  type: :ui_dialog_content,
+                  attrs: [],
+                  children: [
+                    %GPUI.Element{
+                      type: :ui_button,
+                      attrs: [id: "closed-ok", label: "Never shown", "phx-click": "ok"]
+                    }
+                  ]
+                }
+              ]
+            },
+            # Open trigger-opened dialog (laid out in model.dialogs).
+            %GPUI.Element{
+              type: :ui_dialog,
+              attrs: [id: "open-dialog", title: "Settings"],
+              children: [
+                %GPUI.Element{
+                  type: :ui_dialog_trigger,
+                  attrs: [],
+                  children: [
+                    %GPUI.Element{
+                      type: :ui_button,
+                      attrs: [id: "open-settings", label: "Open Settings", "phx-click": "open_s"]
+                    }
+                  ]
+                },
+                %GPUI.Element{
+                  type: :ui_dialog_content,
+                  attrs: [],
+                  children: [
+                    %GPUI.Element{
+                      type: :ui_button,
+                      attrs: [id: "save-settings", label: "Save", "phx-click": "save_s"]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      end
+    end
+
+    defmodule DialogsApp do
+      use GPUI.Application
+
+      @impl GPUI.Application
+      def mount(_args), do: {:ok, [window("Dialogs", do: root(DialogsView, %{}))]}
+    end
+
+    test "Inspector.dialogs/2 uses laid-out model.dialogs when layout is available" do
+      # Tree indices (0 is :viewport):
+      # 1: root div
+      # 2: closed-trigger-dialog, 3: trigger, 4: open-closed, 5: content, 6: closed-ok
+      # 7: open-dialog, 8: trigger, 9: open-settings, 10: content, 11: save-settings
+      :persistent_term.put({DialogLayoutDisplay, :layout}, %{
+        frame: 1,
+        width: 400.0,
+        height: 300.0,
+        elements: [
+          %{
+            id: "open-dialog",
+            index: 7,
+            tag: "ui_dialog",
+            x: 50.0,
+            y: 50.0,
+            width: 240.0,
+            height: 160.0,
+            order: 1,
+            features: []
+          },
+          %{
+            id: "save-settings",
+            index: 11,
+            tag: "ui_button",
+            x: 80.0,
+            y: 120.0,
+            width: 80.0,
+            height: 30.0,
+            order: 2,
+            features: ["click", "focus"]
+          }
+        ]
+      })
+
+      runtime = start_runtime!(DialogsApp, display: DialogLayoutDisplay)
+
+      assert [
+               %{
+                 id: "open-dialog",
+                 title: "Settings",
+                 buttons: [%{id: "save-settings", label: "Save"}]
+               }
+             ] = Inspector.dialogs(runtime)
+    end
+
+    test "open dialogs come from laid-out ui_dialog elements in paint order, not attrs[:open]" do
+      tree = %GPUI.Element{
+        type: :div,
+        attrs: %{},
+        children: [
+          %GPUI.Element{type: :button, attrs: %{id: "behind", label: "Behind"}},
+          %GPUI.Element{
+            type: :ui_dialog,
+            attrs: %{id: "outer", title: "Outer", open: true},
+            children: [
+              %GPUI.Element{
+                type: :ui_dialog_content,
+                attrs: %{},
+                children: [
+                  %GPUI.Element{type: :ui_button, attrs: %{id: "outer-ok", label: "Outer OK"}},
+                  %GPUI.Element{
+                    type: :ui_dialog,
+                    attrs: %{id: "inner", title: "Inner", open: true},
+                    children: [
+                      %GPUI.Element{
+                        type: :ui_dialog_content,
+                        attrs: %{},
+                        children: [
+                          %GPUI.Element{
+                            type: :ui_button,
+                            attrs: %{id: "inner-ok", label: "Inner OK"}
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+
+      # Pre-order positions:
+      # 0: root div, 1: behind, 2: outer dialog, 3: outer content, 4: outer-ok,
+      # 5: inner dialog, 6: inner content, 7: inner-ok
+      el = fn id, index, tag, order, extra ->
+        Map.merge(
+          %{
+            id: id,
+            index: index,
+            tag: tag,
+            x: 10.0,
+            y: 10.0,
+            width: 100.0,
+            height: 30.0,
+            order: order,
+            features: ["click", "focus"]
+          },
+          extra
+        )
+      end
+
+      # Neither dialog laid out yet (even though attrs[:open] is true): no open dialogs.
+      empty_layout = %{
+        frame: 1,
+        width: 400.0,
+        height: 300.0,
+        elements: [el.("behind", 1, "button", 0, %{})]
+      }
+
+      not_laid_out = Model.build(empty_layout, tree)
+      assert not_laid_out.dialogs == []
+      assert A11y.modal(not_laid_out) == nil
+
+      # Both outer and inner dialogs laid out in paint order, each with its close button
+      # (non-overlapping rects so `covering` checks the modal barrier, not a button on top).
+      nested_layout = %{
+        frame: 2,
+        width: 400.0,
+        height: 300.0,
+        elements: [
+          el.("behind", 1, "button", 0, %{x: 10.0, y: 10.0}),
+          el.("outer", 2, "ui_dialog", 1, %{
+            x: 50.0,
+            y: 50.0,
+            width: 300.0,
+            height: 200.0,
+            features: []
+          }),
+          el.("outer-ok", 4, "ui_button", 2, %{x: 60.0, y: 60.0}),
+          el.("outer-close", 0, "dialog_close", 3, %{
+            owner: 2,
+            x: 320.0,
+            y: 55.0,
+            width: 20.0,
+            height: 20.0
+          }),
+          el.("inner", 5, "ui_dialog", 4, %{
+            x: 100.0,
+            y: 100.0,
+            width: 200.0,
+            height: 120.0,
+            features: []
+          }),
+          el.("inner-ok", 7, "ui_button", 5, %{x: 120.0, y: 140.0}),
+          el.("inner-close", 0, "dialog_close", 6, %{
+            owner: 5,
+            x: 270.0,
+            y: 105.0,
+            width: 20.0,
+            height: 20.0
+          })
+        ]
+      }
+
+      nested = Model.build(nested_layout, tree)
+      assert nested.dialogs == [2, 5]
+      assert %{id: "inner", title: "Inner", start: %{id: "inner-ok"}} = A11y.modal(nested)
+
+      inner_ok = Enum.find(nested.elements, &(&1.id == "inner-ok"))
+      inner_close = Enum.find(nested.elements, &(&1.id == "inner-close"))
+      outer_ok = Enum.find(nested.elements, &(&1.id == "outer-ok"))
+      behind = Enum.find(nested.elements, &(&1.id == "behind"))
+
+      assert Model.in_dialog?(nested, inner_ok)
+      assert Model.in_dialog?(nested, inner_close)
+      refute Model.in_dialog?(nested, outer_ok)
+      refute Model.in_dialog?(nested, behind)
+
+      # Elements behind the inner dialog are covered by the inner dialog.
+      assert %{id: "inner", role: "dialog"} = Model.covering(nested, behind, {50.0, 20.0})
+      assert %{id: "inner", role: "dialog"} = Model.covering(nested, outer_ok, {80.0, 70.0})
+    end
+  end
 end

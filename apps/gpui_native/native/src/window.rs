@@ -231,6 +231,9 @@ pub(crate) struct WindowState {
     /// The window's tree generation `tree` is (a dialog's content: of the window's tree it
     /// is part of), written with `tree` under its lock: what a frame drawing it drew.
     tree_generation: std::sync::atomic::AtomicU64,
+    /// Absolute pre-order tree position of `tree`'s root (0 for a window root, or the
+    /// `:ui_dialog_content` node's position for a dialog root), written with `tree`.
+    tree_base: std::sync::atomic::AtomicUsize,
     commands: Vec<CommandBinding>,
     requested_generation: std::sync::atomic::AtomicU64,
     rendered_generation: std::sync::atomic::AtomicU64,
@@ -255,6 +258,7 @@ impl WindowState {
             tree: Mutex::new(tree),
             acknowledged_events: std::sync::atomic::AtomicU64::new(0),
             tree_generation: std::sync::atomic::AtomicU64::new(1),
+            tree_base: std::sync::atomic::AtomicUsize::new(0),
             commands,
             requested_generation: std::sync::atomic::AtomicU64::new(1),
             rendered_generation: std::sync::atomic::AtomicU64::new(0),
@@ -297,13 +301,15 @@ impl WindowState {
         Some(generation)
     }
 
-    /// Takes `tree`, part of the window's tree of `generation` (a dialog's content).
+    /// Takes `tree`, part of the window's tree of `generation` (a dialog's content), at
+    /// absolute tree position `tree_base`.
     #[cfg(feature = "components")]
     pub(crate) fn set_tree(
         &self,
         tree: ElementNode,
         acknowledged_events: u64,
         generation: u64,
+        tree_base: usize,
     ) -> bool {
         use std::sync::atomic::Ordering;
 
@@ -314,19 +320,23 @@ impl WindowState {
         self.acknowledged_events
             .store(acknowledged_events, Ordering::Release);
         self.tree_generation.store(generation, Ordering::Release);
+        self.tree_base.store(tree_base, Ordering::Release);
         true
     }
 
-    /// The latest tree, the sequence of the last event its view had handled and its
-    /// generation.
-    pub(crate) fn tree(&self) -> (ElementNode, u64, u64) {
+    /// The latest tree, the sequence of the last event its view had handled, its
+    /// generation and its absolute root position in the window's tree.
+    pub(crate) fn tree(&self) -> (ElementNode, u64, u64, usize) {
+        use std::sync::atomic::Ordering;
+
         match self.tree.lock() {
             Ok(tree) => (
                 tree.clone(),
                 self.acknowledged_events(),
                 self.tree_generation(),
+                self.tree_base.load(Ordering::Acquire),
             ),
-            Err(_) => (ElementNode::empty_root(), 0, 0),
+            Err(_) => (ElementNode::empty_root(), 0, 0, 0),
         }
     }
 
@@ -354,7 +364,10 @@ pub(crate) struct ElixirRoot {
     pub(crate) window_state: SharedWindow,
     pub(crate) runtime: SharedRuntime,
     pub(crate) window_id: u64,
+    inspect_layer: u64,
+    id_namespace: String,
     input_entities: HashMap<String, gpui::Entity<NativeTextInput>>,
+    tracked_input_ids: HashSet<String>,
     #[cfg(feature = "components")]
     pub(crate) components: crate::element::component_registry::ComponentRegistry,
     command_subscription: Option<gpui::Subscription>,
@@ -396,7 +409,10 @@ impl ElixirRoot {
             window_state,
             runtime,
             window_id,
+            inspect_layer: crate::inspect::CONTENT_LAYER,
+            id_namespace: "root".to_string(),
             input_entities: HashMap::new(),
+            tracked_input_ids: HashSet::new(),
             #[cfg(feature = "components")]
             components: crate::element::component_registry::ComponentRegistry::default(),
             command_subscription: None,
@@ -476,8 +492,12 @@ impl ElixirRoot {
         window_id: u64,
         focus: gpui::FocusHandle,
         key_handler: DialogKeyHandler,
+        inspect_layer: u64,
+        id_namespace: String,
     ) -> Self {
         let mut root = Self::new(window_state, runtime, window_id, false, false, false);
+        root.inspect_layer = inspect_layer;
+        root.id_namespace = id_namespace;
         root.render_dialog_layer = false;
         root.observe_commands = false;
         root.dialog_focus = Some(focus);
@@ -485,13 +505,37 @@ impl ElixirRoot {
         root
     }
 
-    /// The inspector layer this root records into: a dialog's content is its own.
-    fn inspect_layer(&self) -> u8 {
-        #[cfg(feature = "components")]
-        if self.dialog_focus.is_some() {
-            return crate::inspect::DIALOG_LAYER;
+    /// The inspector layer this root records into: `CONTENT_LAYER` (0) or its dialog layer.
+    fn inspect_layer(&self) -> u64 {
+        self.inspect_layer
+    }
+
+    fn is_dialog(&self) -> bool {
+        self.inspect_layer != crate::inspect::CONTENT_LAYER
+    }
+
+    fn retain_inputs(&mut self, active_input_ids: &HashSet<String>) {
+        let mut removed = Vec::new();
+        self.input_entities.retain(|input_id, _entity| {
+            let keep = active_input_ids.contains(input_id);
+            if !keep {
+                removed.push(input_id.clone());
+            }
+            keep
+        });
+        for input_id in &self.tracked_input_ids {
+            if !active_input_ids.contains(input_id) {
+                removed.push(input_id.clone());
+            }
         }
-        crate::inspect::CONTENT_LAYER
+        self.tracked_input_ids = active_input_ids.clone();
+        if !removed.is_empty() {
+            if let Ok(mut input_values) = self.runtime.input_values.lock() {
+                for input_id in removed {
+                    input_values.remove(&input_id);
+                }
+            }
+        }
     }
 
     fn observe_window_activation(
@@ -755,11 +799,12 @@ impl ElixirRoot {
 #[cfg(feature = "real-gpui")]
 impl Drop for ElixirRoot {
     fn drop(&mut self) {
+        self.retain_inputs(&HashSet::new());
         // A dialog's content root goes with the dialog: its layout is off screen.
-        if self.inspect_layer() == crate::inspect::DIALOG_LAYER {
+        if self.is_dialog() {
             self.runtime
                 .inspector
-                .forget_layer(self.window_id, crate::inspect::DIALOG_LAYER);
+                .forget_layer(self.window_id, self.inspect_layer);
         } else {
             self.runtime.frame_times.forget(self.window_id);
             crate::stream::window_closed(&self.runtime, self.window_id);
@@ -783,7 +828,7 @@ impl gpui::Render for ElixirRoot {
         self.observe_window_state(_window, cx);
         scale_rem_size(self.runtime.ui_scale(), _window, cx);
 
-        let (tree, acknowledged_events, generation) = self.window_state.tree();
+        let (tree, acknowledged_events, generation, tree_base) = self.window_state.tree();
         // Dialog-layer roots paint inside the main root's frame.
         #[cfg(feature = "components")]
         let owns_bounds_frame = self.render_dialog_layer;
@@ -798,7 +843,7 @@ impl gpui::Render for ElixirRoot {
         #[cfg(feature = "components")]
         self.components.begin_render();
         let layer = self.inspect_layer();
-        if layer != crate::inspect::DIALOG_LAYER {
+        if !self.is_dialog() {
             crate::stream::window_draw_started(&self.runtime, self.window_id, _window);
         }
         let element = crate::inspect::in_layer(layer, generation, || {
@@ -807,7 +852,8 @@ impl gpui::Render for ElixirRoot {
                 window_id: self.window_id,
                 acknowledged_events,
                 next_element_id: 0,
-                id_namespace: "root".to_string(),
+                tree_index: tree_base,
+                id_namespace: self.id_namespace.clone(),
                 active_input_ids: &mut active_input_ids,
                 input_entities: &mut self.input_entities,
                 #[cfg(feature = "components")]
@@ -819,17 +865,9 @@ impl gpui::Render for ElixirRoot {
                 said: None,
             })
         });
-        self.input_entities
-            .retain(|input_id, _entity| active_input_ids.contains(input_id));
+        self.retain_inputs(&active_input_ids);
         #[cfg(feature = "components")]
         self.components.finish_render(_window, cx);
-
-        let input_prefix = format!("gpui-elixir-input-{}-root-", self.window_id);
-        if let Ok(mut input_values) = self.runtime.input_values.lock() {
-            input_values.retain(|input_id, _value| {
-                !input_id.starts_with(&input_prefix) || active_input_ids.contains(input_id)
-            });
-        }
 
         #[cfg(feature = "components")]
         let element = match &self.menu_bar {
@@ -919,7 +957,7 @@ fn acknowledge_frame(
         generation,
     );
     let window_state = root.window_state.clone();
-    let content_root = root.inspect_layer() != crate::inspect::DIALOG_LAYER;
+    let content_root = !root.is_dialog();
     let release_focus = content_root && window_state.release_focus;
     let barrier = gpui::canvas(
         move |_bounds, window, cx| {
@@ -961,7 +999,7 @@ fn acknowledge_frame(
     // content below it) sizes against it. A dialog's content root fills what its dialog
     // gives it.
     let root_div = gpui::div().relative();
-    let root_div = if root.inspect_layer() == crate::inspect::DIALOG_LAYER {
+    let root_div = if root.is_dialog() {
         root_div.size_full()
     } else {
         let size = content_bounds(window).size;
@@ -2284,6 +2322,49 @@ fn replace_app_icon(
     Ok(())
 }
 
+/// Releases per-window runtime maps when a window closes (either programmatically or via
+/// platform close) so stale input values, focus handles and inspector layers do not leak.
+#[cfg(feature = "real-gpui")]
+fn forget_window_state(runtime: &SharedRuntime, window_id: u64) {
+    runtime.inspector.forget(window_id);
+    runtime.tooltips.forget(window_id);
+    runtime.announcements.forget(window_id);
+    if let Ok(mut bounds) = runtime.element_bounds.lock() {
+        bounds.forget_window(window_id);
+    }
+    let window_input_prefix = format!("gpui-elixir-input-{window_id}-");
+    if let Ok(mut input_values) = runtime.input_values.lock() {
+        input_values.retain(|key, _value| !key.starts_with(&window_input_prefix));
+    }
+    if let Ok(mut text_fields) = runtime.text_fields.lock() {
+        text_fields.retain(|(owner, _id), _field| *owner != window_id);
+    }
+    if let Ok(mut handles) = runtime.focus_handles.lock() {
+        handles.retain(|(owner, _id), _handle| *owner != window_id);
+    }
+    if let Ok(mut bindings) = runtime.focus_bindings.lock() {
+        bindings.retain(|(owner, _id), _binding| *owner != window_id);
+    }
+    if let Ok(mut observers) = runtime.focus_observers.lock() {
+        observers.retain(|(owner, _id)| *owner != window_id);
+    }
+    if let Ok(mut requests) = runtime.focus_requests.lock() {
+        requests.retain(|(owner, _id), _req| *owner != window_id);
+    }
+    if let Ok(mut refocusing) = runtime.refocusing.lock() {
+        refocusing.retain(|(owner, _id)| *owner != window_id);
+    }
+    if let Ok(mut hover) = runtime.item_drag_hover.lock() {
+        hover.remove(&window_id);
+    }
+    if let Ok(mut pending) = runtime.item_drag_pending.lock() {
+        pending.remove(&window_id);
+    }
+    if let Ok(mut held) = runtime.pointer_held.lock() {
+        held.retain(|(owner, _id), _instant| *owner != window_id);
+    }
+}
+
 #[cfg(feature = "real-gpui")]
 fn handle_platform_window_closed(
     windows: &mut HashMap<WindowKey, ManagedWindow>,
@@ -2295,9 +2376,7 @@ fn handle_platform_window_closed(
 
     if let Some(key) = key {
         if let Some(window) = windows.remove(&key) {
-            if let Ok(mut bounds) = window.runtime.element_bounds.lock() {
-                bounds.forget_window(key.1);
-            }
+            forget_window_state(&window.runtime, key.1);
             let _ = push_event(
                 &window.runtime,
                 NativeEvent::WindowClosed { window_id: key.1 },
@@ -2458,12 +2537,7 @@ fn close_gpui_window(
         .remove(&key)
         .ok_or_else(|| "unknown_window".to_string())?;
     let runtime = window.runtime.clone();
-    runtime.inspector.forget(key.1);
-    runtime.tooltips.forget(key.1);
-    runtime.announcements.forget(key.1);
-    if let Ok(mut bounds) = runtime.element_bounds.lock() {
-        bounds.forget_window(key.1);
-    }
+    forget_window_state(&runtime, key.1);
     close_managed_window(window, cx)?;
     push_event(&runtime, NativeEvent::WindowClosed { window_id: key.1 })
         .map_err(|_error| "runtime_lock_failed".to_string())
@@ -2710,6 +2784,7 @@ fn prompt_path(
                     window_id,
                     event,
                     value: Some(value),
+                    masked: false,
                 },
             );
         })
@@ -3197,5 +3272,32 @@ mod file_drag_tests {
             Ok(())
         );
         assert!(!cx.cx.update(|cx| cx.has_active_drag()));
+    }
+}
+
+#[cfg(all(test, feature = "real-gpui"))]
+mod dialog_drop_tests {
+    use super::{ElementNode, ElixirRoot, WindowState};
+    use crate::runtime::RuntimeState;
+    use std::sync::Arc;
+
+    #[test]
+    fn dropping_a_dialog_root_clears_its_input_values_without_touching_others() {
+        let runtime = Arc::new(RuntimeState::new());
+        {
+            let mut values = runtime.input_values.lock().unwrap();
+            values.insert("dialog-input".to_string(), "draft".to_string());
+            values.insert("main-input".to_string(), "keep".to_string());
+        }
+
+        let window_state = Arc::new(WindowState::new(ElementNode::empty_root(), Vec::new()));
+        let mut root = ElixirRoot::new(window_state, runtime.clone(), 1, false, false, false);
+        root.inspect_layer = 1;
+        root.tracked_input_ids.insert("dialog-input".to_string());
+        drop(root);
+
+        let values = runtime.input_values.lock().unwrap();
+        assert!(!values.contains_key("dialog-input"));
+        assert_eq!(values.get("main-input").map(String::as_str), Some("keep"));
     }
 }

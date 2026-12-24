@@ -284,4 +284,65 @@ defmodule Mix.Tasks.Gpui.SmokeTest do
       Mix.Tasks.Gpui.Smoke.run([Path.join(tmp, "nope.json")])
     end
   end
+
+  test "--secret FIELD reads GPUI_SECRET_<FIELD>, raises naming missing var, and never echoes secrets",
+       %{tmp: tmp, flows: flows} do
+    fake =
+      FakeInspector.start(fn
+        "run_flow", args ->
+          {:ok,
+           %{
+             passed: true,
+             steps: length(args["steps"]),
+             executed: length(args["steps"]),
+             failed: nil,
+             health: %{checked: false, findings: []},
+             duration_ms: 1
+           }}
+
+        "coverage", _args ->
+          {:error, "unknown command"}
+      end)
+
+    on_exit(fn -> FakeInspector.stop(fake) end)
+    flow = flow!(flows, "secret_flow", [%{cmd: "settle", args: %{}}])
+
+    System.put_env("GPUI_SECRET_PASSWORD", "env-secret-pw")
+    on_exit(fn -> System.delete_env("GPUI_SECRET_PASSWORD") end)
+
+    Mix.Tasks.Gpui.Smoke.run([
+      "--endpoint",
+      fake.file,
+      "--no-health",
+      "--artifacts-dir",
+      Path.join(tmp, "artifacts"),
+      "--secret",
+      "password",
+      "--secret",
+      "pin=1234",
+      flow
+    ])
+
+    assert_received {:inspector_request, "run_flow",
+                     %{"secrets" => %{"password" => "env-secret-pw", "pin" => "1234"}}}
+
+    System.delete_env("GPUI_SECRET_MISSING_TOKEN")
+
+    assert_raise Mix.Error, ~r/GPUI_SECRET_MISSING_TOKEN/, fn ->
+      Mix.Tasks.Gpui.Smoke.run(["--endpoint", fake.file, "--secret", "missing_token", flow])
+    end
+
+    bad =
+      assert_raise Mix.Error, fn ->
+        Mix.Tasks.Gpui.Smoke.run([
+          "--endpoint",
+          fake.file,
+          "--secret",
+          "=leaked-cli-secret",
+          flow
+        ])
+      end
+
+    refute Exception.message(bad) =~ "leaked-cli-secret"
+  end
 end

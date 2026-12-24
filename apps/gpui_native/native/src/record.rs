@@ -47,8 +47,11 @@ pub(crate) struct ObservedInput {
     /// The inspector's layout frame of the window when the input arrived.
     pub(crate) frame: u64,
     /// The text of the focused text field before the input was handled (none: no text
-    /// field has the focus): what a person typed up to a key or click that ends it.
+    /// field has the focus, or the focused field is masked): what a person typed up to a
+    /// key or click that ends it.
     pub(crate) value: Option<String>,
+    /// Whether the focused text field when the input arrived was masked.
+    pub(crate) masked: bool,
     /// When it arrived, in wall-clock milliseconds since the UNIX epoch: used to measure
     /// how long a press or touch was held and to order recorded inputs against stub controls.
     pub(crate) time_ms: u64,
@@ -206,7 +209,12 @@ fn record(
             .map_or(0, |since| {
                 u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
             });
-        input.value = focused_text(&runtime, window_id, window);
+        let (value, masked) = focused_field(&runtime, window_id, window);
+        input.value = value;
+        input.masked = masked;
+        if masked {
+            redact_masked(&mut input);
+        }
         runtime.recorder.push(input);
     }
 }
@@ -225,27 +233,86 @@ pub(crate) fn composed(edit: gpui::PlatformImeEdit<'_>) -> ObservedInput {
     }
 }
 
-/// The text of `window_id`'s focused text field, as it is before the input arriving
-/// now is handled.
-fn focused_text(
+/// The text and masked state of `window_id`'s focused text field before the input
+/// arriving now is handled. Masked fields never return their text.
+fn focused_field(
     runtime: &crate::runtime::RuntimeState,
     window_id: u64,
     window: &gpui::Window,
-) -> Option<String> {
-    let focused = runtime
-        .focus_handles
-        .lock()
-        .ok()?
-        .iter()
-        .find(|((owner, _id), handle)| *owner == window_id && handle.is_focused(window))
-        .map(|((_owner, id), _handle)| id.clone())?;
-    let key = runtime
+) -> (Option<String>, bool) {
+    let focused = runtime.focus_handles.lock().ok().and_then(|handles| {
+        handles
+            .iter()
+            .find(|((owner, _id), handle)| *owner == window_id && handle.is_focused(window))
+            .map(|((_owner, id), _handle)| id.clone())
+    });
+    let Some(focused) = focused else {
+        return (None, false);
+    };
+    let field = runtime
         .text_fields
         .lock()
-        .ok()?
-        .get(&(window_id, focused))?
-        .clone();
-    runtime.input_values.lock().ok()?.get(&key).cloned()
+        .ok()
+        .and_then(|fields| fields.get(&(window_id, focused)).cloned());
+    let Some((key, masked)) = field else {
+        return (None, false);
+    };
+    if masked {
+        return (None, true);
+    }
+    let value = runtime
+        .input_values
+        .lock()
+        .ok()
+        .and_then(|values| values.get(&key).cloned());
+    (value, false)
+}
+
+/// Removes typed or composed characters from input directed at a masked field so secrets
+/// never leave the native layer. Only navigation, submit, F keys (without alt) and
+/// cmd/ctrl shortcuts without alt keep their key name and modifiers.
+pub(crate) fn redact_masked(input: &mut ObservedInput) {
+    input.value = None;
+    input.masked = true;
+    match input.kind.as_str() {
+        "compose" => {
+            input.text = None;
+        }
+        "key" | "key_up" => {
+            let has_alt = input.modifiers.iter().any(|m| m == "alt");
+            let has_cmd_or_ctrl = input
+                .modifiers
+                .iter()
+                .any(|m| matches!(m.as_str(), "ctrl" | "cmd"));
+            let keep = !has_alt && (has_cmd_or_ctrl || is_navigation_key(&input.key));
+            input.text = None;
+            if !keep {
+                input.key.clear();
+                input.modifiers.clear();
+            }
+        }
+        _ => {}
+    }
+}
+
+fn is_navigation_key(key: &str) -> bool {
+    matches!(
+        key,
+        "tab"
+            | "enter"
+            | "escape"
+            | "up"
+            | "down"
+            | "left"
+            | "right"
+            | "home"
+            | "end"
+            | "pageup"
+            | "pagedown"
+    ) || key
+        .strip_prefix('f')
+        .and_then(|n| n.parse::<u8>().ok())
+        .is_some_and(|n| (1..=24).contains(&n))
 }
 
 fn button_name(button: gpui::MouseButton) -> &'static str {
@@ -288,6 +355,7 @@ fn input(kind: &str, position: gpui::Point<gpui::Pixels>) -> ObservedInput {
         paths: Vec::new(),
         frame: 0,
         value: None,
+        masked: false,
         time_ms: 0,
     }
 }
@@ -640,5 +708,143 @@ mod tests {
         assert_eq!(drained[0].clicks, 2);
         assert!(recorder.drain().is_empty());
         recorder.stop();
+    }
+
+    #[test]
+    fn redact_masked_strips_typed_characters_and_value_but_keeps_navigation_keys() {
+        let mut typed = ObservedInput {
+            key: "s".into(),
+            text: Some("S".into()),
+            modifiers: vec!["shift".into()],
+            value: Some("hunter2".into()),
+            ..input("key", gpui::Point::default())
+        };
+        redact_masked(&mut typed);
+        assert!(typed.masked);
+        assert_eq!(typed.value, None);
+        assert_eq!(typed.text, None);
+        assert_eq!(typed.key, "");
+        assert!(typed.modifiers.is_empty());
+
+        let mut backspace = ObservedInput {
+            key: "backspace".into(),
+            value: Some("hunter2".into()),
+            ..input("key", gpui::Point::default())
+        };
+        redact_masked(&mut backspace);
+        assert!(backspace.masked);
+        assert_eq!(backspace.key, "");
+        assert_eq!(backspace.value, None);
+
+        let mut enter = ObservedInput {
+            key: "enter".into(),
+            text: Some("\r".into()),
+            value: Some("hunter2".into()),
+            ..input("key", gpui::Point::default())
+        };
+        redact_masked(&mut enter);
+        assert!(enter.masked);
+        assert_eq!(enter.key, "enter");
+        assert_eq!(enter.text, None);
+        assert_eq!(enter.value, None);
+
+        let mut paste = ObservedInput {
+            key: "v".into(),
+            modifiers: vec!["cmd".into()],
+            text: Some("v".into()),
+            value: Some("hunter2".into()),
+            ..input("key", gpui::Point::default())
+        };
+        redact_masked(&mut paste);
+        assert!(paste.masked);
+        assert_eq!(paste.key, "v");
+        assert_eq!(paste.modifiers, vec!["cmd"]);
+        assert_eq!(paste.text, None);
+        assert_eq!(paste.value, None);
+
+        let mut composed = ObservedInput {
+            key: "commit".into(),
+            text: Some("秘密".into()),
+            value: Some("秘密".into()),
+            ..input("compose", gpui::Point::default())
+        };
+        redact_masked(&mut composed);
+        assert!(composed.masked);
+        assert_eq!(composed.key, "commit");
+        assert_eq!(composed.text, None);
+        assert_eq!(composed.value, None);
+    }
+
+    #[test]
+    fn redact_masked_clears_option_altgr_dead_keys_and_shift_combos() {
+        // Option+g on macOS (produces ©).
+        let mut option_key = ObservedInput {
+            key: "g".into(),
+            modifiers: vec!["alt".into()],
+            text: Some("©".into()),
+            ..input("key", gpui::Point::default())
+        };
+        redact_masked(&mut option_key);
+        assert_eq!(option_key.key, "");
+        assert_eq!(option_key.text, None);
+        assert!(option_key.modifiers.is_empty());
+
+        // AltGr (Ctrl+Alt+e on Windows/Linux, produces €).
+        let mut altgr = ObservedInput {
+            key: "e".into(),
+            modifiers: vec!["ctrl".into(), "alt".into()],
+            text: Some("€".into()),
+            ..input("key", gpui::Point::default())
+        };
+        redact_masked(&mut altgr);
+        assert_eq!(altgr.key, "");
+        assert_eq!(altgr.text, None);
+        assert!(altgr.modifiers.is_empty());
+
+        // Dead keys (with or without modifiers).
+        let mut dead = ObservedInput {
+            key: "dead_acute".into(),
+            modifiers: vec!["alt".into()],
+            ..input("key", gpui::Point::default())
+        };
+        redact_masked(&mut dead);
+        assert_eq!(dead.key, "");
+        assert!(dead.modifiers.is_empty());
+
+        // Shift+symbol without text (e.g. key_up or layout-shifted key).
+        let mut shifted = ObservedInput {
+            key: "!".into(),
+            modifiers: vec!["shift".into()],
+            ..input("key_up", gpui::Point::default())
+        };
+        redact_masked(&mut shifted);
+        assert_eq!(shifted.key, "");
+        assert!(shifted.modifiers.is_empty());
+
+        // Navigation with Shift, F keys, and Cmd/Ctrl shortcuts without Alt stay.
+        let mut shift_tab = ObservedInput {
+            key: "tab".into(),
+            modifiers: vec!["shift".into()],
+            ..input("key", gpui::Point::default())
+        };
+        redact_masked(&mut shift_tab);
+        assert_eq!(shift_tab.key, "tab");
+        assert_eq!(shift_tab.modifiers, vec!["shift"]);
+
+        let mut f5 = ObservedInput {
+            key: "f5".into(),
+            ..input("key", gpui::Point::default())
+        };
+        redact_masked(&mut f5);
+        assert_eq!(f5.key, "f5");
+
+        let mut cmd_alt = ObservedInput {
+            key: "k".into(),
+            modifiers: vec!["cmd".into(), "alt".into()],
+            ..input("key", gpui::Point::default())
+        };
+        redact_masked(&mut cmd_alt);
+        assert_eq!(cmd_alt.key, "");
+        assert!(cmd_alt.modifiers.is_empty());
     }
 }

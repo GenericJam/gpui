@@ -23,7 +23,7 @@ use std::{
     collections::{HashMap, HashSet},
     hash::Hash,
     sync::{
-        atomic::{AtomicU32, AtomicU8, Ordering},
+        atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
         Arc, Mutex,
     },
 };
@@ -95,7 +95,7 @@ pub(crate) struct OptionRecorder {
     window_id: u64,
     /// The select's tree position and layer, as of its last render.
     owner: AtomicU32,
-    layer: AtomicU8,
+    layer: AtomicU64,
 }
 
 impl OptionRecorder {
@@ -104,7 +104,7 @@ impl OptionRecorder {
             runtime,
             window_id,
             owner: AtomicU32::new(0),
-            layer: AtomicU8::new(crate::inspect::CONTENT_LAYER),
+            layer: AtomicU64::new(crate::inspect::CONTENT_LAYER),
         }
     }
 
@@ -224,6 +224,7 @@ impl SearchableListDelegate for NativeComboboxDelegate {
                     window_id: self.window_id,
                     event,
                     value: Some(EventValue::String(query.to_string())),
+                    masked: false,
                 },
             );
         }
@@ -287,7 +288,7 @@ pub(crate) struct ComponentInput {
     pub(crate) submit_event: SharedEvent,
     pub(crate) focus_request: u64,
     pub(crate) placeholder: String,
-    pub(crate) masked: bool,
+    pub(crate) masked: Arc<AtomicBool>,
     pub(crate) loading: bool,
     /// Text was being composed (marked) when the input was last rendered.
     pub(crate) composing: bool,
@@ -325,7 +326,7 @@ pub(crate) struct DialogConfig {
     /// inspector records its panel and close button there.
     pub(crate) id: String,
     pub(crate) tree_index: usize,
-    pub(crate) layer: u8,
+    pub(crate) dialog_layer: u64,
 }
 
 pub(crate) struct ComponentOverlayState {

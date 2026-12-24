@@ -40,5 +40,6 @@ fn value_event(kind: crate::InputKind, value: ComponentValueEvent) -> crate::Nat
         window_id: value.envelope.window_id,
         event: value.envelope.event,
         value: crate::component_value_to_event_value(value.value),
+        masked: false,
     }
 }

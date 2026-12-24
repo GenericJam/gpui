@@ -44,6 +44,23 @@
 
 ### Fixed
 
+- Masked `UI.input` values are never stored in `input_values`, never returned in layout
+  snapshots, never copied or cut to the clipboard (shortcuts and context menu do nothing,
+  leaving text and clipboard untouched), and never leave native `record.rs` (only
+  navigation/submit/F keys without Alt and Cmd/Ctrl shortcuts without Alt stay; Option,
+  AltGr, dead keys, Shift combos, and IME text are cleared); masked input events carry
+  the internal `masked` wire marker so `GPUI.Inspector` redacts them. (#127)
+- Dialog inspection allocates a unique layer per dialog root, sets each dialog content
+  view's absolute tree base, publishes the content and matching-generation dialog layers
+  once per window frame, drops stale-generation animating-out dialogs, and clears a
+  dropped dialog root's stored `input_values`. (#127)
+- Separated `ElementRenderContext.tree_index` from `next_element_id` so GPUI element IDs
+  and input keys no longer depend on inspector tree positions. (#127)
+- Replaced prefix-based `input_values` pruning in `virtual_list`, `tree`, `data_table`,
+  `virtual_collection`, and `ElixirRoot` with exact-key removal so sibling collections
+  whose ids share a prefix (`items` vs `items-2`) keep their input values; closing a
+  window on either close path clears its per-window `input_values`, `text_fields`, and
+  `focus_handles`. (#127)
 - Replacing or dropping a raster resource redraws its windows, so a window cannot
   present an older scene that uses the freed texture, which could crash the app. (#125)
 - macOS desktop tests recover focus from covering applications before sending real OS

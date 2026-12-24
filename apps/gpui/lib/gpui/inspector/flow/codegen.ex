@@ -210,6 +210,10 @@ defmodule GPUI.Inspector.Flow.Codegen do
   defp call(cmd, args) when cmd in @no_target,
     do: inspector(Map.fetch!(@functions, cmd), [], opts(args))
 
+  defp call("fill", %{"secret" => secret} = args)
+       when is_binary(secret) and not is_map_key(args, "text"),
+       do: inspector(:fill, [target(fetch(args, "target")), secret_env(secret)], opts(args))
+
   defp call("fill", args),
     do: inspector(:fill, [target(fetch(args, "target")), fetch(args, "text")], opts(args))
 
@@ -229,9 +233,24 @@ defmodule GPUI.Inspector.Flow.Codegen do
     inspector(:press, [fetch(args, "key")], target ++ held ++ opts(args))
   end
 
+  defp call("type", %{"secret" => secret} = args)
+       when is_binary(secret) and not is_map_key(args, "text") do
+    into = if t = args["into"], do: [into: target(t)], else: []
+    inspector(:type, [secret_env(secret)], into ++ opts(args))
+  end
+
   defp call("type", args) do
     into = if t = args["into"], do: [into: target(t)], else: []
     inspector(:type, [fetch(args, "text")], into ++ opts(args))
+  end
+
+  defp call("compose", %{"secret" => secret} = args)
+       when is_binary(secret) and not is_map_key(args, "text") do
+    inspector(
+      :compose,
+      [target(fetch(args, "target")), secret_env(secret)],
+      given(args, ~w(commit cancel dead_keys selection)) ++ opts(args)
+    )
   end
 
   defp call("compose", args),
@@ -529,4 +548,9 @@ defmodule GPUI.Inspector.Flow.Codegen do
   end
 
   defp literal(value), do: value
+
+  defp secret_env(name) do
+    env_var = GPUI.Inspector.Flow.secret_env_var(name)
+    {{:., [], [{:__aliases__, [alias: false], [:System]}, :fetch_env!]}, [], [env_var]}
+  end
 end

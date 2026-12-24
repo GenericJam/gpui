@@ -1208,11 +1208,49 @@ whose id was generated alike among them. Edit the flow freely.
 `run_flow` replays one (`--trace DIR` records the replay, `--no-health` skips the health
 check, `--update-screenshots` rewrites screenshot baselines that don't match,
 `--step-timeout MS` stops a step still running after that long and fails the flow at
-it; a step whose own `timeout` is longer gets that plus 5 s):
+it; a step whose own `timeout` is longer gets that plus 5 s; `--secret FIELD` reads
+`GPUI_SECRET_<FIELD>` from the environment, preferred, and `--secret FIELD=VALUE` passes
+a value directly on the command line, where it is visible in the process list; repeatable):
 
 ```sh
 mix gpui.inspect run_flow smoke/save_profile.json
+GPUI_SECRET_PASSWORD=s3cr3t mix gpui.inspect run_flow smoke/login.json --secret password
+mix gpui.inspect run_flow smoke/login.json --secret password=s3cr3t
 ```
+
+### Masked inputs and `secrets`
+
+Values in masked inputs (`UI.input masked={true}`) are never exposed by the inspector:
+`layout`, `find`, `tree`, `aria_snapshot`, `expect`, `events`, MCP replies, `fill` /
+`type` / `compose` results (including `effect.stub_calls` arguments), traces
+(`trace.jsonl`, `index.html`, `flow.json`) and recorded flows never include the secret
+text, and copy/cut inside a masked input do nothing (leaving both the clipboard and the
+field text untouched). Masking checks fail closed: when the target cannot be resolved to
+a plain element (unresolved or ambiguous target, missing layout, or error), input text
+and `expect value:` values are redacted rather than logged or traced. The application
+itself, `GPUI.Runtime.events/1`, and runtime subscribers still receive the real value.
+(Note that `assigns/2` returns the root view's raw assigns map and `GPUI.Stub.calls/1` /
+`stubs` return raw arguments passed across stubbed seams by design, so avoid calling
+`assigns/2` or `stubs` in shared traces if your view stores or passes secrets directly.)
+
+Masking is decided per event: if a user clicks a "show password" toggle to unmask the
+field and types while it is unmasked, those keystrokes are recorded and replayed as
+plain `fill` text.
+
+When recording or tracing typing into a masked field, the step is written as a placeholder
+with `"secret"` instead of `"text"`:
+
+```json
+{"cmd": "fill", "args": {"target": "password", "secret": "password"}}
+```
+
+Replaying a flow containing a secret placeholder raises an error naming the field unless
+the caller supplies it via `secrets: %{"password" => value}` (`GPUI.Inspector.Flow.run/3`),
+`"secrets": {"password": "..."}` (`run_flow` over the endpoint/MCP), or `--secret
+password` (reads `GPUI_SECRET_PASSWORD`, preferred) / `--secret password=...` (visible in
+the process list) on `mix gpui.smoke` and `mix gpui.inspect run_flow`. Supplied secrets
+are never written to traces or failure reports. `mix gpui.gen.flow_test` turns secret
+steps into `System.fetch_env!("GPUI_SECRET_<FIELD>")`.
 
 Steps run in order and the first that fails stops the flow; the reply's `failed` names
 it (`index` from 1, `cmd`, `args`, `error`). Around the flow the app's health is

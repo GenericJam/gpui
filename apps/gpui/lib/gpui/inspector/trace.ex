@@ -150,18 +150,21 @@ defmodule GPUI.Inspector.Trace do
     window = args["window"]
     mark = Log.mark()
     time = DateTime.utc_now()
-    # Before the step: an action may remove the element its generated id names.
+    # Before the step: an action may remove the element its generated id names, or move
+    # focus away from a masked input.
     steady = steady_targets(step.runtime, cmd, args)
+    recorded_args = recorded_args(step.runtime, cmd, args, context)
     {before, step} = if captured?, do: shoot(step, window, "before"), else: {nil, step}
     perf_before = perf_snapshot(step.runtime)
     started = System.monotonic_time(:microsecond)
 
     # A failed screenshot expectation leaves its images in the step's own folder.
     results = Path.join(step.dir, shot_folder(step.index))
+    run_context = Keyword.delete(context, :recorded_args)
 
     {outcome, stacktrace} =
       try do
-        {{:ok, Server.run(step.runtime, cmd, args, [results_dir: results] ++ context)}, nil}
+        {{:ok, Server.run(step.runtime, cmd, args, [results_dir: results] ++ run_context)}, nil}
       catch
         kind, reason -> {{kind, reason}, __STACKTRACE__}
       end
@@ -176,7 +179,7 @@ defmodule GPUI.Inspector.Trace do
         index: step.index,
         time: DateTime.to_iso8601(time),
         cmd: cmd,
-        args: args,
+        args: recorded_args,
         window: window,
         duration_ms: duration_ms,
         logs: Enum.map(Log.since(mark, :warning), &Map.take(&1, [:time, :level, :message]))
@@ -201,6 +204,39 @@ defmodule GPUI.Inspector.Trace do
       {kind, reason} -> :erlang.raise(kind, reason, stacktrace)
     end
   end
+
+  # Redacts arguments for steps targeting a masked or unknown input, and any `"secrets"`
+  # maps at any depth, before anything is written to trace.jsonl, index.html or flow.json.
+  defp recorded_args(runtime, cmd, args, context) do
+    base =
+      case Keyword.fetch(context, :recorded_args) do
+        {:ok, recorded} ->
+          recorded
+
+        :error ->
+          redact_masked_args(cmd, Inspector.target_masking(runtime, cmd, args), args)
+      end
+
+    Flow.redact_secrets(base)
+  end
+
+  defp redact_masked_args(cmd, {:masked, key}, %{"text" => _text} = args)
+       when cmd in ~w(fill type compose),
+       do: args |> Map.delete("text") |> Map.put("secret", key)
+
+  defp redact_masked_args(cmd, :unknown, %{"text" => _text} = args)
+       when cmd in ~w(fill type compose),
+       do: Map.put(args, "text", "[masked]")
+
+  defp redact_masked_args("expect", {:masked, _key}, %{"value" => value} = args)
+       when not is_nil(value),
+       do: Map.put(args, "value", "[masked]")
+
+  defp redact_masked_args("expect", :unknown, %{"value" => value} = args)
+       when not is_nil(value),
+       do: Map.put(args, "value", "[masked]")
+
+  defp redact_masked_args(_cmd, _masking, args), do: args
 
   # For each of a replayable step's targets naming an element by a generated-looking id:
   # what names that element without it now, or nil. A `count` assertion counts every
@@ -594,7 +630,7 @@ defmodule GPUI.Inspector.Trace do
 
   defp outcome_fields(cmd, {:ok, result}, _stacktrace, step) do
     result = keep_png(cmd, result, step)
-    json = Server.jsonable(result)
+    json = result |> Server.jsonable() |> Flow.redact_secrets()
     %{ok: true, result: json, verdict: verdict(json)}
   end
 

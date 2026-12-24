@@ -71,7 +71,7 @@ struct VisibleTable {
     selected_foreground: gpui::Hsla,
     border: gpui::Hsla,
     /// The layer and tree generation the table was rendered in (`crate::inspect::in_layer`).
-    layer: (u8, u64),
+    layer: (u64, u64),
 }
 
 #[cfg(feature = "components")]
@@ -525,7 +525,8 @@ fn render_visible_rows(
                     runtime: runtime.clone(),
                     window_id,
                     acknowledged_events,
-                    next_element_id: cell_index,
+                    next_element_id: 0,
+                    tree_index: cell_index,
                     id_namespace: format!("table-{}-{}-{}", table.id, row_id, column.id),
                     active_input_ids: &mut active_input_ids,
                     input_entities: &mut component.collection.input_entities,
@@ -588,8 +589,7 @@ fn render_visible_rows(
 
     component
         .collection
-        .input_entities
-        .retain(|input_id, _entity| active_input_ids.contains(input_id));
+        .retain_inputs(&active_input_ids, &runtime);
     component.collection.components.finish_render(window, cx);
     rendered
 }

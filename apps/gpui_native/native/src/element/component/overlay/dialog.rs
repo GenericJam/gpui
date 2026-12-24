@@ -11,7 +11,7 @@ use crate::{
 
 #[cfg(feature = "components")]
 pub(crate) fn render_dialog(
-    element_id: usize,
+    tree_index: usize,
     node: DialogComponentNode,
     context: &mut ElementRenderContext<'_, '_>,
 ) -> gpui::AnyElement {
@@ -25,9 +25,13 @@ pub(crate) fn render_dialog(
     };
     use gpui_component::WindowExt;
 
-    // The content is a root of its own (the dialog layer), numbered from its node.
-    let trigger_at = super::slot_position(element_id, &node.children, |child| {
+    // The content is a root of its own (in its own dialog layer), numbered from its
+    // `:ui_dialog_content` node's absolute position in the window's tree.
+    let trigger_at = super::slot_position(tree_index, &node.children, |child| {
         matches!(child, crate::ElementNode::DialogTriggerComponent(_))
+    });
+    let content_at = super::slot_position(tree_index, &node.children, |child| {
+        matches!(child, crate::ElementNode::DialogContentComponent(_))
     });
     let (trigger, content) = match dialog_slots(node.children) {
         Some(slots) => slots,
@@ -35,6 +39,11 @@ pub(crate) fn render_dialog(
     };
     let content_tree = dialog_content_tree(content);
     let width = context.points(node.width.clamp(1.0, 4096.0));
+    let dialog_layer = context
+        .components
+        .dialog_mut(&node.id)
+        .and_then(|dialog| dialog.config.lock().ok().map(|config| config.dialog_layer))
+        .unwrap_or_else(|| context.runtime.inspector.allocate_layer());
     let current_config = DialogConfig {
         title: node.title.clone(),
         width,
@@ -44,8 +53,8 @@ pub(crate) fn render_dialog(
         close_button: node.close_button,
         style: node.style.clone(),
         id: node.id.clone(),
-        tree_index: element_id,
-        layer: crate::inspect::current_layer(),
+        tree_index,
+        dialog_layer,
     };
 
     if context.components.dialog_mut(&node.id).is_none() {
@@ -104,6 +113,7 @@ pub(crate) fn render_dialog(
         let content_state_for_view = content_state.clone();
         let content_runtime = context.runtime.clone();
         let content_focus_for_view = content_focus.clone();
+        let id_namespace = format!("dialog-{dialog_layer}");
         let content_view = context.cx.new(move |_cx| {
             crate::ElixirRoot::new_dialog(
                 content_state_for_view,
@@ -111,6 +121,8 @@ pub(crate) fn render_dialog(
                 window_id,
                 content_focus_for_view,
                 key_handler,
+                dialog_layer,
+                id_namespace,
             )
         });
         context.components.insert_dialog(
@@ -141,6 +153,7 @@ pub(crate) fn render_dialog(
         content_tree,
         context.acknowledged_events,
         crate::inspect::current_generation(),
+        content_at,
     );
     if let Ok(mut keyboard) = dialog.keyboard.lock() {
         *keyboard = node.keyboard;
@@ -182,6 +195,7 @@ pub(crate) fn render_dialog(
     let opened_focus = content_focus.clone();
     let close_focus = dialog.close_focus.clone();
     let content_view = dialog.content.clone();
+    let content_state = dialog.content_state.clone();
     let config = dialog.config.clone();
     let runtime = context.runtime.clone();
     let window_id = context.window_id;
@@ -204,6 +218,7 @@ pub(crate) fn render_dialog(
         let callback_trigger_present = trigger_present.clone();
         context.window.defer(context.cx, move |window, cx| {
             let content_view = content_view.clone();
+            let content_state = content_state.clone();
             let callback_runtime = callback_runtime.clone();
             let callback_binding = callback_binding.clone();
             let callback_effective_open = callback_effective_open.clone();
@@ -226,12 +241,13 @@ pub(crate) fn render_dialog(
                             style: crate::StyleAttrs::default(),
                             id: String::new(),
                             tree_index: 0,
-                            layer: crate::inspect::CONTENT_LAYER,
+                            dialog_layer,
                         });
                 let (panel_observer, close_observer) = dialog_observers(
                     &observed_runtime,
                     window_id,
                     &config,
+                    &content_state,
                     &panel_focus,
                     &close_focus,
                 );
@@ -374,16 +390,17 @@ fn dialog_observers(
     runtime: &crate::SharedRuntime,
     window_id: u64,
     config: &crate::element::component_registry::DialogConfig,
+    content_state: &crate::SharedWindow,
     content_focus: &gpui::FocusHandle,
     close_focus: &gpui::FocusHandle,
 ) -> (Option<gpui::AnyElement>, Option<gpui::AnyElement>) {
-    use crate::inspect::{layer_observer, InspectMeta};
+    use crate::inspect::{dialog_panel_observer, layer_observer, InspectMeta};
 
     if !runtime.inspector.enabled() {
         return (None, None);
     }
-    let key = (window_id, config.layer);
-    let panel = layer_observer(
+    let key = (window_id, config.dialog_layer);
+    let panel = dialog_panel_observer(
         InspectMeta {
             id: Some(config.id.clone()),
             role: Some("dialog".to_string()),
@@ -396,7 +413,9 @@ fn dialog_observers(
             )
         },
         runtime.clone(),
-        key,
+        window_id,
+        config.dialog_layer,
+        content_state.clone(),
     );
     let close = config.close_button.then(|| {
         layer_observer(

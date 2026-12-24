@@ -89,6 +89,7 @@ defmodule GPUI.Inspector.Recording do
   @select_steps 12
   @editing_keys ~w(backspace delete left right home end up down)
   @editing_shortcuts ~w(a c x v z)
+  @masked_passthrough_keys ~w(tab enter escape pageup pagedown)
   @acting ~w(click dblclick fill type press drag scroll pinch long_press touch select_option
              drop_files)
 
@@ -141,6 +142,7 @@ defmodule GPUI.Inspector.Recording do
   def watching(state) do
     typing =
       case state.pending do
+        %{kind: :typing, editable: true, masked: true} -> []
         %{kind: :typing, editable: true, target: target, window: window} -> [{window, target}]
         _other -> []
       end
@@ -235,9 +237,20 @@ defmodule GPUI.Inspector.Recording do
   def add(state, %{kind: :key_up} = up), do: release(state, up)
 
   # Text an input method composes in an input is typed there: the `fill` writes what the
-  # input ended up showing.
+  # input ended up showing (or a secret placeholder for a masked input).
   def add(state, %{kind: :compose, focused: %{editable: true} = focused} = composed) do
-    gather(state, composed[:window], focused, true, {:compose, composed.key, composed.text}, nil)
+    if composed[:masked] == true or focused[:masked] == true do
+      gather_masked(state, composed[:window], focused)
+    else
+      gather(
+        state,
+        composed[:window],
+        focused,
+        true,
+        {:compose, composed.key, composed.text},
+        nil
+      )
+    end
   end
 
   # In another element taking text (a text surface, whose text no `fill` replays), each
@@ -519,9 +532,18 @@ defmodule GPUI.Inspector.Recording do
   defp keystroke(state, key) do
     focused = key[:focused]
     editable? = focused != nil and focused.editable == true
-    typed = typed(key)
+    masked? = key[:masked] == true or (focused != nil and focused[:masked] == true)
+    typed = if masked?, do: nil, else: typed(key)
 
     cond do
+      masked? and not masked_passthrough?(key, state.primary) ->
+        if editable? do
+          state = gather_masked(state, key[:window], focused)
+          if key.key == "", do: state, else: absorb(state, key)
+        else
+          state
+        end
+
       editable? and editing?(key, typed, state.primary) ->
         state |> typing(key, focused, true, typed) |> absorb(key)
 
@@ -608,6 +630,9 @@ defmodule GPUI.Inspector.Recording do
   # A key comes up: the end of the key step written last, or a release of its own when
   # its key was left down (`release: false`) or came up under another name; a typed
   # key's needs none.
+  # A redacted key release from a masked input carries no key name to emit.
+  defp release(state, %{key: ""}), do: state
+
   defp release(state, up) do
     {name, renamed?} =
       case down_key(state, up) do
@@ -705,6 +730,25 @@ defmodule GPUI.Inspector.Recording do
          Enum.all?(modifiers, &(&1 in [primary, "shift"])))
   end
 
+  # Inside a masked field, only submit/paging/F keys (without Alt) and non-editing
+  # Cmd/Ctrl shortcuts without Alt may be recorded as key presses. Everything else
+  # (plain chars, Shift/Option/AltGr combos, dead keys, editing keys) is absorbed.
+  defp masked_passthrough?(%{key: key, modifiers: modifiers} = pressed, primary)
+       when is_binary(key) and is_list(modifiers) do
+    recordable? =
+      "ctrl" in modifiers or "cmd" in modifiers or key in @masked_passthrough_keys or
+        f_key?(key)
+
+    recordable? and "alt" not in modifiers and key != "" and key not in @editing_keys and
+      not editing?(pressed, nil, primary)
+  end
+
+  defp masked_passthrough?(_key, _primary), do: false
+
+  defp f_key?("f" <> number), do: match?({n, ""} when n in 1..24, Integer.parse(number))
+
+  defp f_key?(_key), do: false
+
   # `last` is the key that typed the newest text where no input has focus, while it is
   # down: when it repeats, it is a press of its own.
   defp typing(state, key, focused, editable, typed) do
@@ -734,6 +778,7 @@ defmodule GPUI.Inspector.Recording do
           target: target,
           window: window,
           editable: editable,
+          masked: false,
           before: focused && focused.value,
           keys: [entry],
           last: last,
@@ -741,6 +786,43 @@ defmodule GPUI.Inspector.Recording do
         }
 
         %{state | pending: run}
+    end
+  end
+
+  defp gather_masked(state, window, focused) do
+    target = focused && focused.target
+    secret = secret_key(focused, target)
+
+    case state.pending do
+      %{kind: :typing, target: ^target, window: ^window, editable: true, masked: true} ->
+        state
+
+      _other ->
+        state = state |> flush() |> unwatch_select()
+
+        run = %{
+          kind: :typing,
+          target: target,
+          secret: secret,
+          window: window,
+          editable: true,
+          masked: true,
+          before: nil,
+          keys: [],
+          last: nil,
+          final: nil
+        }
+
+        %{state | pending: run}
+    end
+  end
+
+  defp secret_key(focused, target) do
+    cond do
+      is_binary(focused[:secret]) and focused[:secret] != "" -> focused[:secret]
+      is_binary(target) and target != "" -> target
+      is_map(target) and is_binary(target["name"]) and target["name"] != "" -> target["name"]
+      true -> "secret"
     end
   end
 
@@ -797,6 +879,12 @@ defmodule GPUI.Inspector.Recording do
       |> with_window(pinch)
 
     %{state | pending: nil} |> push(step("pinch", args))
+  end
+
+  defp flush(%{pending: %{kind: :typing, masked: true} = run} = state) do
+    state = %{state | pending: nil}
+    args = with_window(%{"target" => run.target, "secret" => run.secret}, run)
+    push(state, step("fill", args))
   end
 
   defp flush(%{pending: %{kind: :typing} = run} = state) do

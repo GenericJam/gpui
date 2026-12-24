@@ -562,7 +562,7 @@ defmodule GPUI.Inspector.A11y do
   def modal(%{dialogs: []}), do: nil
 
   def modal(model) do
-    dialog = Enum.max(model.dialogs)
+    dialog = List.last(model.dialogs)
     attrs = model.nodes[dialog].attrs
 
     start =
