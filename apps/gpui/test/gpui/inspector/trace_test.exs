@@ -1412,12 +1412,16 @@ defmodule GPUI.Inspector.TraceTest do
       assert %{filled: "busy-ok"} =
                Trace.run(busy_trace, "fill", %{"target" => "note", "text" => "busy-ok"})
 
+      assert %{pass: true} =
+               Trace.run(busy_trace, "expect", %{"target" => "note", "value" => "busy-ok"})
+
       %{flow: busy_flow_path} = Trace.stop(busy_trace)
       :persistent_term.put({DelayedPlainDisplay, :delay_ms}, 0)
 
-      assert {:ok, %{steps: [busy_type, busy_fill]}} = Flow.load(busy_flow_path)
+      assert {:ok, %{steps: [busy_type, busy_fill, busy_expect]}} = Flow.load(busy_flow_path)
       assert busy_type.args == %{"text" => "!"}
       assert busy_fill.args == %{"target" => "note", "text" => "busy-ok"}
+      assert busy_expect.args == %{"target" => "note", "value" => "busy-ok"}
     end
 
     test "a failed ambiguous fill writes a secret placeholder that replay refuses, never [masked] text",
@@ -1760,12 +1764,49 @@ defmodule GPUI.Inspector.TraceTest do
                {"press", %{"key" => "primary-s"}}
              ]
 
-      assert_raise ArgumentError, ~r/password/, fn ->
-        Flow.run(runtime, flow, health: false)
+      # One key is not the field's text: no secret makes the step replayable.
+      refused = ~r/step 1.*masked field "password".*fill step/
+
+      assert_raise ArgumentError, refused, fn ->
+        Flow.run(runtime, flow, health: false, secrets: %{"password" => "hunter2"})
       end
 
+      assert_raise ArgumentError, refused, fn ->
+        GPUI.Inspector.Flow.Codegen.to_exunit(flow, app: "MyApp")
+      end
+    end
+
+    test "a failing step whose error quotes a secret leaves it out of the report",
+         %{secret_runtime: runtime} do
+      {:ok, flow} =
+        Flow.parse(
+          [
+            %{"cmd" => "fill", "args" => %{"target" => "password", "secret" => "password"}},
+            %{
+              "cmd" => "expect",
+              "args" => %{"assigns" => ["password"], "equals" => "other", "timeout" => 50}
+            }
+          ],
+          "quoting"
+        )
+
+      report = Flow.run(runtime, flow, health: false, secrets: %{"password" => "hunter2"})
+
+      assert %{passed: false, failed: %{index: 2, error: error}} = report
+      assert error =~ "[masked]"
+      refute inspect(report) =~ "hunter2"
+    end
+
+    test "a test generated from an asserted secret reads it from the environment" do
+      {:ok, flow} =
+        Flow.parse(
+          [%{"cmd" => "expect", "args" => %{"target" => "note", "secret" => "note"}}],
+          "asserted"
+        )
+
       code = GPUI.Inspector.Flow.Codegen.to_exunit(flow, app: "MyApp")
-      assert code =~ ~s[Inspector.press(runtime, System.fetch_env!("GPUI_SECRET_PASSWORD"))]
+      assert code =~ ~s[value: System.fetch_env!("GPUI_SECRET_NOTE")]
+      assert {:ok, _quoted} = Code.string_to_quoted(code)
     end
   end
 end

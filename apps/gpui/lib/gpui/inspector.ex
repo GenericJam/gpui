@@ -87,6 +87,10 @@ defmodule GPUI.Inspector do
 
   @settle_ms 60
   @timeout 5_000
+
+  # How long to look for whether a step's text belongs to a masked input. Unanswered
+  # counts as masked, so a window that doesn't draw never holds a step up.
+  @masking_read_ms 200
   @scroll_attempts 20
   # A held key's auto-repeat, at common desktop defaults (`xset r rate 500 30`).
   @key_repeat_delay_ms 500
@@ -1560,8 +1564,6 @@ defmodule GPUI.Inspector do
   def press(runtime, keystroke, opts \\ []) when is_binary(keystroke) do
     held = held_key!(opts)
     window_id = window_id(runtime, opts)
-    secret_step? = Keyword.get(opts, :masked, false) == true
-    timeout = Keyword.get(opts, :timeout, @timeout)
     keystroke = keystroke(Keyword.get(opts, :modifiers, []), keystroke)
     text_key? = text_producing_key?(keystroke)
 
@@ -1580,11 +1582,11 @@ defmodule GPUI.Inspector do
           element_masking_value(focused_element, opts[:target])
 
         true ->
-          focus_masking(runtime, window_id, timeout)
+          focus_masking(runtime, window_id, @masking_read_ms)
       end
 
-    masked? = secret_step? or (text_key? and masking != :plain)
-    secret_field = if text_key? or secret_step?, do: :key
+    masked? = masking != :plain
+    secret_field = if text_key?, do: :key
     clipboard? = keystroke =~ ~r/(^|-)(ctrl|cmd|super|secondary|platform)-/
 
     result =
@@ -1714,12 +1716,11 @@ defmodule GPUI.Inspector do
   def type(runtime, text, opts \\ []) when is_binary(text) do
     window_id = window_id(runtime, opts)
     secret_step? = Keyword.get(opts, :masked, false) == true
-    timeout = Keyword.get(opts, :timeout, @timeout)
 
     masking =
       case opts[:into] do
         nil ->
-          focus_masking(runtime, window_id, timeout)
+          focus_masking(runtime, window_id, @masking_read_ms)
 
         target ->
           {_clicked, element} =
@@ -3646,7 +3647,7 @@ defmodule GPUI.Inspector do
   def target_masking(runtime, cmd, args, opts \\ [])
 
   def target_masking(runtime, "expect", args, opts) do
-    timeout = Keyword.get(opts, :timeout, 200)
+    timeout = Keyword.get(opts, :timeout, @masking_read_ms)
 
     case {args["target"], Map.has_key?(args, "value")} do
       {nil, false} -> :plain
@@ -3656,7 +3657,7 @@ defmodule GPUI.Inspector do
   end
 
   def target_masking(runtime, cmd, args, opts) when cmd in ~w(fill compose) do
-    timeout = Keyword.get(opts, :timeout, 200)
+    timeout = Keyword.get(opts, :timeout, @masking_read_ms)
 
     case args["target"] do
       nil -> :unknown
@@ -3665,7 +3666,7 @@ defmodule GPUI.Inspector do
   end
 
   def target_masking(runtime, "type", args, opts) do
-    timeout = Keyword.get(opts, :timeout, 200)
+    timeout = Keyword.get(opts, :timeout, @masking_read_ms)
 
     case args["into"] do
       nil -> focus_masking(runtime, args["window"], timeout)
@@ -3675,7 +3676,7 @@ defmodule GPUI.Inspector do
 
   def target_masking(runtime, "press", args, opts) do
     if text_producing_key?(args["key"], args["modifiers"] || []) do
-      timeout = Keyword.get(opts, :timeout, 200)
+      timeout = Keyword.get(opts, :timeout, @masking_read_ms)
 
       case args["target"] do
         nil -> focus_masking(runtime, args["window"], timeout)

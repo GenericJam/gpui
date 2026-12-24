@@ -190,7 +190,7 @@ defmodule GPUI.Inspector.Trace do
       |> Map.merge(
         capture_fields(captured?, step, window, {before, after_shot}, compared(step, results))
       )
-      |> scrub_secret_values(secret_values)
+      |> Flow.scrub_values(secret_values)
 
     try do
       GenServer.call(trace, {:record, step.ref, record, step.capture})
@@ -232,6 +232,9 @@ defmodule GPUI.Inspector.Trace do
   defp redact_after_step(_runtime, cmd, args, {:ok, _result})
        when cmd in ~w(fill type compose press),
        do: args
+
+  # A masked field's value never reads, so an assertion on a value only passes on a plain one.
+  defp redact_after_step(_runtime, "expect", args, {:ok, _passed}), do: args
 
   defp redact_after_step(runtime, "expect", %{"value" => value} = args, _outcome)
        when not is_nil(value) do
@@ -301,21 +304,6 @@ defmodule GPUI.Inspector.Trace do
        do: args |> Map.delete("text") |> Map.put("secret", key)
 
   defp placeholder_args(_cmd, args, _key), do: args
-
-  defp scrub_secret_values(term, []), do: term
-
-  defp scrub_secret_values(value, secrets) when is_binary(value) do
-    Enum.reduce(secrets, value, &String.replace(&2, &1, "[masked]"))
-  end
-
-  defp scrub_secret_values(map, secrets) when is_map(map) do
-    Map.new(map, fn {k, v} -> {k, scrub_secret_values(v, secrets)} end)
-  end
-
-  defp scrub_secret_values(list, secrets) when is_list(list),
-    do: Enum.map(list, &scrub_secret_values(&1, secrets))
-
-  defp scrub_secret_values(value, _secrets), do: value
 
   # For each of a replayable step's targets naming an element by a generated-looking id:
   # what names that element without it now, or nil. A `count` assertion counts every

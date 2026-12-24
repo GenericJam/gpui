@@ -351,8 +351,16 @@ defmodule GPUI.Inspector.Flow do
 
     trace_summary = if trace, do: stop_trace(trace)
 
+    # The application may quote what a step entered in an error or a log entry.
+    failed = scrub_values(failed, secret_values)
+
     findings =
-      if health?, do: findings(before, health(runtime), Log.since(mark, :warning)), else: []
+      if health?,
+        do:
+          before
+          |> findings(health(runtime), Log.since(mark, :warning))
+          |> scrub_values(secret_values),
+        else: []
 
     %{
       name: name,
@@ -484,6 +492,22 @@ defmodule GPUI.Inspector.Flow do
 
   defp redact_secret_values(_other), do: "[masked]"
 
+  @doc false
+  # Replaces the secrets a flow was given wherever `term`'s text holds one.
+  @spec scrub_values(term(), [String.t()]) :: term()
+  def scrub_values(term, []), do: term
+
+  def scrub_values(text, secrets) when is_binary(text),
+    do: Enum.reduce(secrets, text, &String.replace(&2, &1, "[masked]"))
+
+  def scrub_values(map, secrets) when is_map(map),
+    do: Map.new(map, fn {key, value} -> {key, scrub_values(value, secrets)} end)
+
+  def scrub_values(list, secrets) when is_list(list),
+    do: Enum.map(list, &scrub_values(&1, secrets))
+
+  def scrub_values(value, _secrets), do: value
+
   defp normalize_secrets(secrets) when is_map(secrets),
     do: Map.new(secrets, fn {k, v} -> {to_string(k), v} end)
 
@@ -496,16 +520,29 @@ defmodule GPUI.Inspector.Flow do
     steps
     |> Enum.with_index(1)
     |> Enum.each(fn {%{cmd: cmd, args: args}, index} ->
-      if secret_placeholder?(cmd, args) do
-        key = args["secret"]
-
-        unless is_binary(Map.get(secrets, key)) do
-          raise ArgumentError,
-                "#{name}: step #{index} (#{cmd}) needs a secret for masked field " <>
-                  "#{inspect(key)}; pass secrets: %{#{inspect(key)} => value}"
-        end
-      end
+      if secret_placeholder?(cmd, args),
+        do: validate_secret!("#{name}: step #{index} (#{cmd})", cmd, args["secret"], secrets)
     end)
+  end
+
+  defp validate_secret!(step, "press", key, _secrets),
+    do: raise(ArgumentError, "#{step} #{masked_press_message(key)}")
+
+  defp validate_secret!(step, _cmd, key, secrets) do
+    unless is_binary(Map.get(secrets, key)) do
+      raise ArgumentError,
+            "#{step} needs a secret for masked field #{inspect(key)}; " <>
+              "pass secrets: %{#{inspect(key)} => value}"
+    end
+  end
+
+  @doc false
+  # Why a recorded key press into a masked field can't run again: its secret is the
+  # field's whole text, not the key.
+  @spec masked_press_message(String.t()) :: String.t()
+  def masked_press_message(key) do
+    "is a key pressed in masked field #{inspect(key)}, which was not recorded; " <>
+      "replace it with a fill step taking that field's secret"
   end
 
   defp secret_placeholder?("press", %{"secret" => key} = args)
@@ -521,10 +558,6 @@ defmodule GPUI.Inspector.Flow do
        do: true
 
   defp secret_placeholder?(_cmd, _args), do: false
-
-  defp resolve_secret("press", %{"secret" => key} = args, secrets)
-       when is_binary(key) and not is_map_key(args, "key"),
-       do: {:secret, args |> Map.delete("secret") |> Map.put("key", Map.fetch!(secrets, key))}
 
   defp resolve_secret("expect", %{"secret" => key} = args, secrets)
        when is_binary(key) and not is_map_key(args, "value"),

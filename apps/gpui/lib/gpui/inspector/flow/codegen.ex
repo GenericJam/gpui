@@ -226,11 +226,8 @@ defmodule GPUI.Inspector.Flow.Codegen do
       )
 
   defp call("press", %{"secret" => secret} = args)
-       when is_binary(secret) and not is_map_key(args, "key") do
-    target = if t = args["target"], do: [target: target(t)], else: []
-    held = for key <- ~w(hold repeat held release), args[key] != nil, do: option(key, args[key])
-    inspector(:press, [secret_env(secret)], target ++ held ++ opts(args))
-  end
+       when is_binary(secret) and not is_map_key(args, "key"),
+       do: raise(ArgumentError, "it #{GPUI.Inspector.Flow.masked_press_message(secret)}")
 
   defp call("press", args) do
     target = if t = args["target"], do: [target: target(t)], else: []
@@ -427,8 +424,9 @@ defmodule GPUI.Inspector.Flow.Codegen do
       args
       |> Map.drop(["target" | @expect_option_keys])
       |> Enum.sort_by(&assertion_rank/1)
-      |> Enum.map(fn {key, value} ->
-        {known(@assertions, key, "assertion"), assertion_value(key, value)}
+      |> Enum.map(fn
+        {"secret", field} -> {:value, secret_env(field)}
+        {key, value} -> {known(@assertions, key, "assertion"), assertion_value(key, value)}
       end)
 
     target = if t = args["target"], do: target(t)
