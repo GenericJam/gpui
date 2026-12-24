@@ -914,4 +914,899 @@ defmodule GPUI.Inspector.TraceTest do
       assert error =~ "didn't finish within 300 ms"
     end
   end
+
+  describe "masked inputs in traces and flows" do
+    defmodule SecretDisplay do
+      @behaviour GPUI.Display
+
+      @impl GPUI.Display
+      defdelegate start_link(opts), to: GPUI.Test.Display
+      @impl GPUI.Display
+      defdelegate sync(display, snapshot), to: GPUI.Test.Display
+      @impl GPUI.Display
+      defdelegate drain_events(display), to: GPUI.Test.Display
+      @impl GPUI.Display
+      defdelegate inject_event(display, event), to: GPUI.Test.Display
+      @impl GPUI.Display
+      defdelegate presentation_capabilities(display), to: GPUI.Test.Display
+      @impl GPUI.Display
+      defdelegate await_frame(display, window_id, timeout), to: GPUI.Test.Display
+      @impl GPUI.Display
+      defdelegate frame_token(display, window_id), to: GPUI.Test.Display
+
+      @impl GPUI.Display
+      def inspect_layout(_display, window_id) do
+        {:ok,
+         %{
+           window_id: window_id,
+           frame: System.unique_integer([:positive, :monotonic]),
+           newly_enabled: false,
+           width: 400.0,
+           height: 200.0,
+           elements: [
+             %{
+               id: nil,
+               index: 1,
+               tag: "div",
+               x: 0.0,
+               y: 0.0,
+               width: 400.0,
+               height: 200.0,
+               order: 0,
+               features: []
+             },
+             %{
+               id: "password",
+               index: 2,
+               tag: "ui_input",
+               x: 10.0,
+               y: 10.0,
+               width: 200.0,
+               height: 30.0,
+               order: 1,
+               features: ["focus"],
+               focused: true
+             }
+           ]
+         }}
+      end
+
+      @impl GPUI.Display
+      def inject_input(_display, _window_id, input) do
+        runtime = :persistent_term.get({__MODULE__, :runtime})
+
+        case input do
+          %{kind: "key", key: "secondary-a"} ->
+            :persistent_term.put({__MODULE__, :selected}, true)
+
+          %{kind: "text", key: char} ->
+            selected = :persistent_term.get({__MODULE__, :selected}, false)
+            :persistent_term.put({__MODULE__, :selected}, false)
+            current = if selected, do: "", else: Inspector.assigns(runtime).password
+
+            GPUI.Runtime.dispatch_event(runtime, %{
+              type: :change,
+              window_id: 1,
+              event: "pw_changed",
+              value: current <> char,
+              masked: true
+            })
+
+          _other ->
+            :ok
+        end
+
+        :ok
+      end
+    end
+
+    defmodule SecretView do
+      use GPUI.View
+
+      @impl GPUI.View
+      def render(assigns) do
+        %GPUI.Element{
+          type: :div,
+          attrs: [],
+          children: [
+            %GPUI.Element{
+              type: :ui_input,
+              attrs: [
+                id: "password",
+                label: "Password",
+                value: assigns.password,
+                masked: true,
+                "phx-change": "pw_changed"
+              ]
+            }
+          ]
+        }
+      end
+
+      @impl GPUI.View
+      def handle_event("pw_changed", %{value: value}, assigns),
+        do: {:noreply, %{assigns | password: value}}
+    end
+
+    defmodule SecretApp do
+      use GPUI.Application
+
+      @impl GPUI.Application
+      def mount(_args), do: {:ok, [window("Login", do: root(SecretView, password: ""))]}
+    end
+
+    setup %{dir: dir} do
+      :persistent_term.put({SecretDisplay, :selected}, false)
+      runtime = start_runtime!(SecretApp, display: SecretDisplay)
+      :persistent_term.put({SecretDisplay, :runtime}, runtime)
+      %{secret_runtime: runtime, secret_dir: Path.join(dir, "secret")}
+    end
+
+    test "Trace.run redacts masked fill/type/expect in trace.jsonl, index.html and flow.json",
+         %{secret_runtime: runtime, secret_dir: dir} do
+      {:ok, trace} = Trace.start(runtime, path: dir, screenshots: false)
+
+      Trace.run(trace, "fill", %{"target" => "password", "text" => "hunter2"})
+      Trace.run(trace, "type", %{"text" => "!"})
+
+      assert_raise ArgumentError, fn ->
+        Trace.run(trace, "expect", %{
+          "target" => "password",
+          "value" => "hunter2!",
+          "timeout" => 50
+        })
+      end
+
+      %{flow: flow_path, index: index_path} = Trace.stop(trace)
+
+      assert Inspector.assigns(runtime).password == "hunter2!"
+
+      for file <- [Path.join(dir, "trace.jsonl"), index_path, flow_path] do
+        content = File.read!(file)
+        refute content =~ "hunter2", "#{file} leaked the masked value"
+      end
+
+      # Generated flow.json contains a secret placeholder step, never raw text.
+      assert {:ok, %{steps: steps}} = Flow.load(flow_path)
+
+      assert Enum.any?(steps, fn
+               %{cmd: "fill", args: %{"target" => "password", "secret" => "password"}} -> true
+               _ -> false
+             end)
+    end
+
+    test "replaying a secret placeholder raises without secrets and succeeds with secrets without leaking",
+         %{secret_runtime: runtime, secret_dir: dir} do
+      {:ok, flow} =
+        Flow.parse(
+          [
+            %{"cmd" => "fill", "args" => %{"target" => "password", "secret" => "password"}},
+            %{"cmd" => "expect", "args" => %{"target" => "password", "visible" => true}}
+          ],
+          "login"
+        )
+
+      # Replaying without supplying secrets must raise a clear error naming the field.
+      assert_raise ArgumentError, ~r/password/, fn ->
+        Flow.run(runtime, flow, health: false)
+      end
+
+      # Replaying with secrets delivers the real value to the app and keeps it out of traces.
+      replay_dir = Path.join(dir, "replay")
+
+      assert %{passed: true, executed: 2} =
+               Flow.run(runtime, flow,
+                 health: false,
+                 trace: replay_dir,
+                 screenshots: false,
+                 secrets: %{"password" => "s3cr3t-pass"}
+               )
+
+      assert Inspector.assigns(runtime).password == "s3cr3t-pass"
+
+      for file <- [
+            Path.join(replay_dir, "trace.jsonl"),
+            Path.join(replay_dir, "index.html"),
+            Path.join(replay_dir, "flow.json")
+          ] do
+        refute File.read!(file) =~ "s3cr3t-pass"
+      end
+
+      # If a secret placeholder step fails, report.failed.args keeps the placeholder, not the secret.
+      {:ok, failing_flow} =
+        Flow.parse(
+          [
+            %{
+              "cmd" => "fill",
+              "args" => %{"target" => "missing-pw", "secret" => "password", "timeout" => 50}
+            }
+          ],
+          "bad-login"
+        )
+
+      report =
+        Flow.run(runtime, failing_flow, health: false, secrets: %{"password" => "s3cr3t-pass"})
+
+      assert %{passed: false, failed: %{args: failed_args}} = report
+      assert failed_args["secret"] == "password"
+      refute Map.has_key?(failed_args, "text")
+      refute inspect(report) =~ "s3cr3t-pass"
+    end
+
+    test "Trace.run redacts secrets maps in run_flow and nested args at any depth",
+         %{secret_runtime: runtime, secret_dir: dir} do
+      nested_dir = Path.join(dir, "run-flow-trace")
+      {:ok, trace} = Trace.start(runtime, path: nested_dir, screenshots: false)
+
+      Trace.run(trace, "run_flow", %{
+        "name" => "login",
+        "health" => false,
+        "steps" => [
+          %{"cmd" => "fill", "args" => %{"target" => "password", "secret" => "password"}}
+        ],
+        "secrets" => %{"password" => "ultra-secret-value"}
+      })
+
+      # Even a failing command with nested secrets in a list/map must never write the secret.
+      assert %{passed: false} =
+               Trace.run(trace, "run_flow", %{
+                 "health" => false,
+                 "steps" => [
+                   %{
+                     "cmd" => "fill",
+                     "args" => %{"secrets" => %{"nested" => "nested-secret-value"}}
+                   }
+                 ]
+               })
+
+      %{flow: flow_path, index: index_path} = Trace.stop(trace)
+
+      for file <- [Path.join(nested_dir, "trace.jsonl"), index_path, flow_path] do
+        content = File.read!(file)
+        refute content =~ "ultra-secret-value", "#{file} leaked top-level run_flow secret"
+        refute content =~ "nested-secret-value", "#{file} leaked nested secret"
+      end
+    end
+
+    test "Trace.run fails closed when target masking is unknown (unresolved target)",
+         %{secret_runtime: runtime, secret_dir: dir} do
+      unknown_dir = Path.join(dir, "unknown-target")
+      {:ok, trace} = Trace.start(runtime, path: unknown_dir, screenshots: false)
+
+      assert_raise ArgumentError, fn ->
+        Trace.run(trace, "fill", %{
+          "target" => "does-not-exist",
+          "text" => "unknown-fill-secret",
+          "timeout" => 50
+        })
+      end
+
+      assert_raise ArgumentError, fn ->
+        Trace.run(trace, "expect", %{
+          "target" => "does-not-exist",
+          "value" => "unknown-expect-secret",
+          "timeout" => 50
+        })
+      end
+
+      %{flow: flow_path, index: index_path} = Trace.stop(trace)
+
+      for file <- [Path.join(unknown_dir, "trace.jsonl"), index_path, flow_path] do
+        content = File.read!(file)
+        refute content =~ "unknown-fill-secret", "#{file} leaked fill text on unknown target"
+        refute content =~ "unknown-expect-secret", "#{file} leaked expect value on unknown target"
+      end
+    end
+
+    test "secret CLI helpers read GPUI_SECRET_<FIELD>, accept FIELD=VALUE, and never echo secrets",
+         %{secret_runtime: runtime} do
+      assert Flow.secret_env_var("api-token") == "GPUI_SECRET_API_TOKEN"
+      assert Flow.parse_secret_option!("password=hunter2") == {"password", "hunter2"}
+
+      System.put_env("GPUI_SECRET_API_TOKEN", "from-env-token")
+      on_exit(fn -> System.delete_env("GPUI_SECRET_API_TOKEN") end)
+      assert Flow.parse_secret_option!("api-token") == {"api-token", "from-env-token"}
+
+      System.delete_env("GPUI_SECRET_MISSING_PW")
+
+      assert_raise ArgumentError, ~r/GPUI_SECRET_MISSING_PW/, fn ->
+        Flow.parse_secret_option!("missing_pw")
+      end
+
+      bad_err =
+        assert_raise ArgumentError, fn ->
+          Flow.parse_secret_option!("=do-not-echo-me")
+        end
+
+      refute Exception.message(bad_err) =~ "do-not-echo-me"
+
+      {:ok, flow} = Flow.parse([%{"cmd" => "settle", "args" => %{}}], "noop")
+
+      norm_err =
+        assert_raise ArgumentError, fn ->
+          Flow.run(runtime, flow, health: false, secrets: "do-not-echo-secret-arg")
+        end
+
+      refute Exception.message(norm_err) =~ "do-not-echo-secret-arg"
+    end
+
+    test "a plain field that appears during the step is recorded in full and replays",
+         %{dir: dir} do
+      defmodule DelayedPlainDisplay do
+        @behaviour GPUI.Display
+
+        @impl GPUI.Display
+        defdelegate start_link(opts), to: GPUI.Test.Display
+        @impl GPUI.Display
+        defdelegate sync(display, snapshot), to: GPUI.Test.Display
+        @impl GPUI.Display
+        defdelegate drain_events(display), to: GPUI.Test.Display
+        @impl GPUI.Display
+        defdelegate inject_event(display, event), to: GPUI.Test.Display
+        @impl GPUI.Display
+        defdelegate presentation_capabilities(display), to: GPUI.Test.Display
+        @impl GPUI.Display
+        defdelegate await_frame(display, window_id, timeout), to: GPUI.Test.Display
+        @impl GPUI.Display
+        defdelegate frame_token(display, window_id), to: GPUI.Test.Display
+
+        @impl GPUI.Display
+        def inspect_layout(_display, window_id) do
+          reads = :persistent_term.get({__MODULE__, :reads}, 0) + 1
+          :persistent_term.put({__MODULE__, :reads}, reads)
+          delay = :persistent_term.get({__MODULE__, :delay_ms}, 0)
+          if delay > 0, do: Process.sleep(delay)
+          runtime = :persistent_term.get({__MODULE__, :runtime})
+          value = Inspector.assigns(runtime).note
+          appear_at = :persistent_term.get({__MODULE__, :appear_at}, 2)
+
+          elements =
+            [
+              %{
+                id: nil,
+                index: 1,
+                tag: "div",
+                x: 0.0,
+                y: 0.0,
+                width: 400.0,
+                height: 300.0,
+                order: 0,
+                features: []
+              }
+            ] ++
+              if reads >= appear_at do
+                [
+                  %{
+                    id: "note",
+                    index: 2,
+                    tag: "ui_input",
+                    x: 10.0,
+                    y: 10.0,
+                    width: 200.0,
+                    height: 30.0,
+                    order: 1,
+                    features: ["focus"],
+                    focused: true,
+                    value: value
+                  }
+                ]
+              else
+                []
+              end
+
+          {:ok,
+           %{
+             window_id: window_id,
+             frame: System.unique_integer([:positive, :monotonic]),
+             newly_enabled: false,
+             width: 400.0,
+             height: 300.0,
+             elements: elements
+           }}
+        end
+
+        @impl GPUI.Display
+        def inject_input(_display, _window_id, input) do
+          runtime = :persistent_term.get({__MODULE__, :runtime})
+
+          case input do
+            %{kind: "key", key: "secondary-a"} ->
+              :persistent_term.put({__MODULE__, :selected}, true)
+
+            %{kind: "text", key: char} ->
+              selected = :persistent_term.get({__MODULE__, :selected}, false)
+              :persistent_term.put({__MODULE__, :selected}, false)
+              current = if selected, do: "", else: Inspector.assigns(runtime).note
+
+              GPUI.Runtime.dispatch_event(runtime, %{
+                type: :change,
+                window_id: 1,
+                event: "note_changed",
+                value: current <> char
+              })
+
+            _other ->
+              :ok
+          end
+
+          :ok
+        end
+      end
+
+      defmodule DelayedPlainView do
+        use GPUI.View
+
+        @impl GPUI.View
+        def render(assigns) do
+          %GPUI.Element{
+            type: :div,
+            attrs: [],
+            children: [
+              %GPUI.Element{
+                type: :ui_input,
+                attrs: [
+                  id: "note",
+                  label: "Note",
+                  value: assigns.note,
+                  "phx-change": "note_changed"
+                ]
+              }
+            ]
+          }
+        end
+
+        @impl GPUI.View
+        def handle_event("note_changed", %{value: value}, assigns),
+          do: {:noreply, %{assigns | note: value}}
+      end
+
+      defmodule DelayedPlainApp do
+        use GPUI.Application
+
+        @impl GPUI.Application
+        def mount(_args), do: {:ok, [window("Delayed", do: root(DelayedPlainView, note: ""))]}
+      end
+
+      :persistent_term.put({DelayedPlainDisplay, :reads}, 0)
+      :persistent_term.put({DelayedPlainDisplay, :delay_ms}, 0)
+      :persistent_term.put({DelayedPlainDisplay, :appear_at}, 2)
+      :persistent_term.put({DelayedPlainDisplay, :selected}, false)
+      runtime = start_runtime!(DelayedPlainApp, display: DelayedPlainDisplay)
+      :persistent_term.put({DelayedPlainDisplay, :runtime}, runtime)
+
+      # Target is absent at step start (read 1) and appears during fill (read 2+).
+      delayed_dir = Path.join(dir, "delayed-plain")
+      {:ok, trace} = Trace.start(runtime, path: delayed_dir, screenshots: false)
+
+      assert %{filled: "hello world"} =
+               Trace.run(trace, "fill", %{"target" => "note", "text" => "hello world"})
+
+      assert %{pass: true} =
+               Trace.run(trace, "expect", %{"target" => "note", "value" => "hello world"})
+
+      %{flow: flow_path} = Trace.stop(trace)
+
+      assert {:ok, %{steps: [fill_step, expect_step]} = flow} = Flow.load(flow_path)
+      assert fill_step.args == %{"target" => "note", "text" => "hello world"}
+      assert expect_step.args == %{"target" => "note", "value" => "hello world"}
+
+      # Replay from a fresh runtime works cleanly without secrets.
+      :persistent_term.put({DelayedPlainDisplay, :reads}, 0)
+      :persistent_term.put({DelayedPlainDisplay, :selected}, false)
+      replay_rt = start_runtime!(DelayedPlainApp, display: DelayedPlainDisplay)
+      :persistent_term.put({DelayedPlainDisplay, :runtime}, replay_rt)
+      assert %{passed: true, executed: 2} = Flow.run(replay_rt, flow, health: false)
+      assert Inspector.assigns(replay_rt).note == "hello world"
+
+      # A busy window (layout read taking > 200ms) keeps a plain field's text in full.
+      :persistent_term.put({DelayedPlainDisplay, :reads}, 10)
+      :persistent_term.put({DelayedPlainDisplay, :delay_ms}, 260)
+      :persistent_term.put({DelayedPlainDisplay, :appear_at}, 1)
+      :persistent_term.put({DelayedPlainDisplay, :selected}, false)
+
+      busy_dir = Path.join(dir, "busy-plain")
+      {:ok, busy_trace} = Trace.start(replay_rt, path: busy_dir, screenshots: false)
+
+      assert %{typed: "!"} = Trace.run(busy_trace, "type", %{"text" => "!"})
+
+      assert %{filled: "busy-ok"} =
+               Trace.run(busy_trace, "fill", %{"target" => "note", "text" => "busy-ok"})
+
+      assert %{pass: true} =
+               Trace.run(busy_trace, "expect", %{"target" => "note", "value" => "busy-ok"})
+
+      %{flow: busy_flow_path} = Trace.stop(busy_trace)
+      :persistent_term.put({DelayedPlainDisplay, :delay_ms}, 0)
+
+      assert {:ok, %{steps: [busy_type, busy_fill, busy_expect]}} = Flow.load(busy_flow_path)
+      assert busy_type.args == %{"text" => "!"}
+      assert busy_fill.args == %{"target" => "note", "text" => "busy-ok"}
+      assert busy_expect.args == %{"target" => "note", "value" => "busy-ok"}
+    end
+
+    test "a failed ambiguous fill writes a secret placeholder that replay refuses, never [masked] text",
+         %{dir: dir} do
+      defmodule AmbiguousDisplay do
+        @behaviour GPUI.Display
+
+        @impl GPUI.Display
+        defdelegate start_link(opts), to: GPUI.Test.Display
+        @impl GPUI.Display
+        defdelegate sync(display, snapshot), to: GPUI.Test.Display
+        @impl GPUI.Display
+        defdelegate drain_events(display), to: GPUI.Test.Display
+        @impl GPUI.Display
+        defdelegate inject_event(display, event), to: GPUI.Test.Display
+        @impl GPUI.Display
+        defdelegate presentation_capabilities(display), to: GPUI.Test.Display
+        @impl GPUI.Display
+        defdelegate await_frame(display, window_id, timeout), to: GPUI.Test.Display
+        @impl GPUI.Display
+        defdelegate frame_token(display, window_id), to: GPUI.Test.Display
+
+        @impl GPUI.Display
+        def inspect_layout(_display, window_id) do
+          {:ok,
+           %{
+             window_id: window_id,
+             frame: System.unique_integer([:positive, :monotonic]),
+             newly_enabled: false,
+             width: 400.0,
+             height: 300.0,
+             elements: [
+               %{
+                 id: "a",
+                 index: 2,
+                 tag: "ui_input",
+                 x: 10.0,
+                 y: 10.0,
+                 width: 120.0,
+                 height: 30.0,
+                 order: 1,
+                 features: ["focus"],
+                 value: ""
+               },
+               %{
+                 id: "b",
+                 index: 3,
+                 tag: "ui_input",
+                 x: 10.0,
+                 y: 50.0,
+                 width: 120.0,
+                 height: 30.0,
+                 order: 2,
+                 features: ["focus"]
+               }
+             ]
+           }}
+        end
+      end
+
+      defmodule AmbiguousView do
+        use GPUI.View
+
+        @impl GPUI.View
+        def render(_assigns) do
+          %GPUI.Element{
+            type: :div,
+            attrs: [],
+            children: [
+              %GPUI.Element{type: :ui_input, attrs: [id: "a", value: ""]},
+              %GPUI.Element{type: :ui_input, attrs: [id: "b", value: "", masked: true]}
+            ]
+          }
+        end
+      end
+
+      defmodule AmbiguousApp do
+        use GPUI.Application
+
+        @impl GPUI.Application
+        def mount(_args), do: {:ok, [window("Amb", do: root(AmbiguousView, %{}))]}
+      end
+
+      runtime = start_runtime!(AmbiguousApp, display: AmbiguousDisplay)
+      amb_dir = Path.join(dir, "ambiguous")
+      {:ok, trace} = Trace.start(runtime, path: amb_dir, screenshots: false)
+
+      assert_raise ArgumentError, ~r/matches 2/, fn ->
+        Trace.run(trace, "fill", %{
+          "target" => %{"role" => "textbox"},
+          "text" => "ambiguous-secret",
+          "timeout" => 50
+        })
+      end
+
+      Trace.stop(trace)
+
+      [%{"type" => "trace"}, step, %{"type" => "end"}] = lines(amb_dir)
+      assert step["args"]["secret"] == "secret"
+      refute Map.has_key?(step["args"], "text")
+      refute File.read!(Path.join(amb_dir, "trace.jsonl")) =~ "ambiguous-secret"
+      refute File.read!(Path.join(amb_dir, "index.html")) =~ "ambiguous-secret"
+
+      {:ok, flow} = Flow.parse([%{"cmd" => step["cmd"], "args" => step["args"]}], "ambiguous")
+
+      assert_raise ArgumentError, ~r/needs a secret/, fn ->
+        Flow.run(runtime, flow, health: false)
+      end
+    end
+
+    test "replaying a secret into an unmasked field (fill, type, compose, expect) leaks no secret",
+         %{dir: dir} do
+      defmodule RewritingUnmaskedDisplay do
+        @behaviour GPUI.Display
+
+        @impl GPUI.Display
+        defdelegate start_link(opts), to: GPUI.Test.Display
+        @impl GPUI.Display
+        defdelegate sync(display, snapshot), to: GPUI.Test.Display
+        @impl GPUI.Display
+        defdelegate drain_events(display), to: GPUI.Test.Display
+        @impl GPUI.Display
+        defdelegate inject_event(display, event), to: GPUI.Test.Display
+        @impl GPUI.Display
+        defdelegate presentation_capabilities(display), to: GPUI.Test.Display
+        @impl GPUI.Display
+        defdelegate await_frame(display, window_id, timeout), to: GPUI.Test.Display
+        @impl GPUI.Display
+        defdelegate frame_token(display, window_id), to: GPUI.Test.Display
+
+        @impl GPUI.Display
+        def inspect_layout(_display, window_id) do
+          runtime = :persistent_term.get({__MODULE__, :runtime})
+          value = Inspector.assigns(runtime).field
+
+          {:ok,
+           %{
+             window_id: window_id,
+             frame: System.unique_integer([:positive, :monotonic]),
+             newly_enabled: false,
+             width: 400.0,
+             height: 300.0,
+             elements: [
+               %{
+                 id: "field",
+                 index: 2,
+                 tag: "ui_input",
+                 x: 10.0,
+                 y: 10.0,
+                 width: 200.0,
+                 height: 30.0,
+                 order: 1,
+                 features: ["focus"],
+                 focused: true,
+                 value: value
+               }
+             ]
+           }}
+        end
+
+        @impl GPUI.Display
+        def inject_input(_display, _window_id, input) do
+          runtime = :persistent_term.get({__MODULE__, :runtime})
+
+          case input do
+            %{kind: "key", key: "secondary-a"} ->
+              :persistent_term.put({__MODULE__, :selected}, true)
+
+            %{kind: "text", key: char} ->
+              selected = :persistent_term.get({__MODULE__, :selected}, false)
+              :persistent_term.put({__MODULE__, :selected}, false)
+              current = if selected, do: "", else: Inspector.assigns(runtime).field
+
+              GPUI.Runtime.dispatch_event(runtime, %{
+                type: :change,
+                window_id: 1,
+                event: "field_changed",
+                value: current <> char
+              })
+
+            %{kind: "compose_commit", key: text} ->
+              GPUI.Runtime.dispatch_event(runtime, %{
+                type: :change,
+                window_id: 1,
+                event: "field_changed",
+                value: text
+              })
+
+            _other ->
+              :ok
+          end
+
+          :ok
+        end
+      end
+
+      defmodule RewritingUnmaskedView do
+        use GPUI.View
+
+        @impl GPUI.View
+        def render(assigns) do
+          %GPUI.Element{
+            type: :div,
+            attrs: [],
+            children: [
+              %GPUI.Element{
+                type: :ui_input,
+                attrs: [
+                  id: "field",
+                  label: "Unmasked Field",
+                  value: assigns.field,
+                  "phx-change": "field_changed"
+                ]
+              }
+            ]
+          }
+        end
+
+        # Deliberately rewrites incoming text so fill's value check fails.
+        @impl GPUI.View
+        def handle_event("field_changed", %{value: value}, assigns),
+          do: {:noreply, %{assigns | field: "rewritten:" <> value}}
+      end
+
+      defmodule RewritingUnmaskedApp do
+        use GPUI.Application
+
+        @impl GPUI.Application
+        def mount(_args),
+          do: {:ok, [window("Unmasked", do: root(RewritingUnmaskedView, field: ""))]}
+      end
+
+      :persistent_term.put({RewritingUnmaskedDisplay, :selected}, false)
+      runtime = start_runtime!(RewritingUnmaskedApp, display: RewritingUnmaskedDisplay)
+      :persistent_term.put({RewritingUnmaskedDisplay, :runtime}, runtime)
+
+      secret = "hunter2-unmasked-secret"
+
+      # 1. fill into an unmasked field that rewrites the value: error, report and trace hide it.
+      {:ok, fill_flow} =
+        Flow.parse(
+          [
+            %{
+              "cmd" => "fill",
+              "args" => %{"target" => "field", "secret" => "pw", "timeout" => 80}
+            }
+          ],
+          "rewrite-fill"
+        )
+
+      fill_trace_dir = Path.join(dir, "unmasked-fill")
+
+      fill_report =
+        Flow.run(runtime, fill_flow,
+          health: false,
+          trace: fill_trace_dir,
+          screenshots: false,
+          secrets: %{"pw" => secret}
+        )
+
+      assert %{passed: false, failed: %{error: fill_error}} = fill_report
+      assert fill_error =~ "[masked]"
+      refute fill_error =~ secret
+      refute inspect(fill_report) =~ secret
+
+      for file <- [
+            Path.join(fill_trace_dir, "trace.jsonl"),
+            Path.join(fill_trace_dir, "index.html"),
+            Path.join(fill_trace_dir, "flow.json")
+          ] do
+        refute File.read!(file) =~ secret, "#{file} leaked replayed secret"
+      end
+
+      # 2. type, compose, and expect secret steps against the unmasked field leak no secret.
+      {:ok, other_flow} =
+        Flow.parse(
+          [
+            %{"cmd" => "type", "args" => %{"into" => "field", "secret" => "pw"}},
+            %{
+              "cmd" => "compose",
+              "args" => %{"target" => "field", "secret" => "pw", "commit" => true}
+            },
+            %{
+              "cmd" => "expect",
+              "args" => %{"target" => "field", "secret" => "pw", "timeout" => 80}
+            }
+          ],
+          "unmasked-other"
+        )
+
+      other_trace_dir = Path.join(dir, "unmasked-other")
+
+      other_report =
+        Flow.run(runtime, other_flow,
+          health: false,
+          trace: other_trace_dir,
+          screenshots: false,
+          secrets: %{"pw" => secret}
+        )
+
+      assert %{passed: false, failed: %{cmd: "expect", error: expect_error}} = other_report
+      assert expect_error =~ "[masked]"
+      refute expect_error =~ secret
+      refute inspect(other_report) =~ secret
+
+      for file <- [
+            Path.join(other_trace_dir, "trace.jsonl"),
+            Path.join(other_trace_dir, "index.html"),
+            Path.join(other_trace_dir, "flow.json")
+          ] do
+        refute File.read!(file) =~ secret, "#{file} leaked replayed secret"
+      end
+    end
+
+    test "press producing text on a masked field records a placeholder while navigation/shortcuts stay",
+         %{secret_runtime: runtime, secret_dir: dir} do
+      press_dir = Path.join(dir, "masked-press")
+      {:ok, trace} = Trace.start(runtime, path: press_dir, screenshots: false)
+
+      assert %{key: "[masked]", masked: true} = Trace.run(trace, "press", %{"key" => "a"})
+      assert %{key: "[masked]", masked: true} = Trace.run(trace, "press", %{"key" => "alt-g"})
+      assert %{key: "enter"} = enter = Trace.run(trace, "press", %{"key" => "enter"})
+      refute Map.has_key?(enter, :masked)
+      assert %{key: "secondary-s"} = save = Trace.run(trace, "press", %{"key" => "primary-s"})
+      refute Map.has_key?(save, :masked)
+
+      %{flow: flow_path, index: index_path} = Trace.stop(trace)
+
+      for file <- [Path.join(press_dir, "trace.jsonl"), index_path, flow_path] do
+        content = File.read!(file)
+        refute content =~ "alt-g", "#{file} leaked alt-g press on masked field"
+      end
+
+      assert {:ok, %{steps: steps} = flow} = Flow.load(flow_path)
+
+      assert Enum.map(steps, &{&1.cmd, &1.args}) == [
+               {"press", %{"secret" => "password"}},
+               {"press", %{"secret" => "password"}},
+               {"press", %{"key" => "enter"}},
+               {"press", %{"key" => "primary-s"}}
+             ]
+
+      # One key is not the field's text: no secret makes the step replayable.
+      refused = ~r/step 1.*masked field "password".*fill step/
+
+      assert_raise ArgumentError, refused, fn ->
+        Flow.run(runtime, flow, health: false, secrets: %{"password" => "hunter2"})
+      end
+
+      assert_raise ArgumentError, refused, fn ->
+        GPUI.Inspector.Flow.Codegen.to_exunit(flow, app: "MyApp")
+      end
+    end
+
+    test "a failing step whose error quotes a secret leaves it out of the report",
+         %{secret_runtime: runtime} do
+      {:ok, flow} =
+        Flow.parse(
+          [
+            %{"cmd" => "fill", "args" => %{"target" => "password", "secret" => "password"}},
+            %{
+              "cmd" => "expect",
+              "args" => %{"assigns" => ["password"], "equals" => "other", "timeout" => 50}
+            }
+          ],
+          "quoting"
+        )
+
+      report = Flow.run(runtime, flow, health: false, secrets: %{"password" => "hunter2"})
+
+      assert %{passed: false, failed: %{index: 2, error: error}} = report
+      assert error =~ "[masked]"
+      refute inspect(report) =~ "hunter2"
+    end
+
+    test "a test generated from an asserted secret reads it from the environment" do
+      {:ok, flow} =
+        Flow.parse(
+          [%{"cmd" => "expect", "args" => %{"target" => "note", "secret" => "note"}}],
+          "asserted"
+        )
+
+      code = GPUI.Inspector.Flow.Codegen.to_exunit(flow, app: "MyApp")
+      assert code =~ ~s[value: System.fetch_env!("GPUI_SECRET_NOTE")]
+      assert {:ok, _quoted} = Code.string_to_quoted(code)
+    end
+  end
 end

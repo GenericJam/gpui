@@ -107,6 +107,7 @@ pub(crate) fn render(
                         window_id,
                         event,
                         value: Some(EventValue::Numbers(sizes)),
+                        masked: false,
                     },
                 );
             }

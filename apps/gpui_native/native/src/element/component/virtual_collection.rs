@@ -24,7 +24,43 @@ pub(crate) struct ComponentVirtualCollection {
 #[derive(Default)]
 struct VirtualItemState {
     input_entities: std::collections::HashMap<String, gpui::Entity<crate::NativeTextInput>>,
+    tracked_input_ids: std::collections::HashSet<String>,
     components: crate::element::component_registry::ComponentRegistry,
+}
+
+#[cfg(feature = "components")]
+impl VirtualItemState {
+    fn retain_inputs(
+        &mut self,
+        active_input_ids: &std::collections::HashSet<String>,
+        runtime: &crate::SharedRuntime,
+    ) {
+        let mut removed = Vec::new();
+        self.input_entities.retain(|input_id, _entity| {
+            let keep = active_input_ids.contains(input_id);
+            if !keep {
+                removed.push(input_id.clone());
+            }
+            keep
+        });
+        for input_id in &self.tracked_input_ids {
+            if !active_input_ids.contains(input_id) {
+                removed.push(input_id.clone());
+            }
+        }
+        self.tracked_input_ids = active_input_ids.clone();
+        if !removed.is_empty() {
+            if let Ok(mut input_values) = runtime.input_values.lock() {
+                for input_id in removed {
+                    input_values.remove(&input_id);
+                }
+            }
+        }
+    }
+
+    fn clear_inputs(&mut self, runtime: &crate::SharedRuntime) {
+        self.retain_inputs(&std::collections::HashSet::new(), runtime);
+    }
 }
 
 #[cfg(feature = "components")]
@@ -51,16 +87,25 @@ impl ComponentVirtualCollection {
         &mut self,
         node: &VirtualCollectionComponentNode,
         item_keys: Vec<(String, u64)>,
+        runtime: &crate::SharedRuntime,
     ) -> bool {
         let next_alignment = node.alignment.as_deref().unwrap_or("top");
         let next_overdraw = (node.overdraw as f32).clamp(0.0, 4096.0);
         if self.alignment != next_alignment || self.overdraw != next_overdraw {
+            for state in self.item_states.values_mut() {
+                state.clear_inputs(runtime);
+            }
             return false;
         }
 
         reconcile_item_keys(&self.list_state, &self.item_keys, &item_keys);
-        self.item_states
-            .retain(|id, _state| item_keys.iter().any(|(item_id, _revision)| item_id == id));
+        self.item_states.retain(|id, state| {
+            let keep = item_keys.iter().any(|(item_id, _revision)| item_id == id);
+            if !keep {
+                state.clear_inputs(runtime);
+            }
+            keep
+        });
         self.item_keys = item_keys;
 
         if self.range_event != node.range {
@@ -146,7 +191,7 @@ pub(crate) fn render(
     let keep = context
         .components
         .virtual_collection_mut(&node.id)
-        .is_some_and(|component| component.reconcile(&node, item_keys.clone()));
+        .is_some_and(|component| component.reconcile(&node, item_keys.clone(), &context.runtime));
     if !keep {
         let mut component = ComponentVirtualCollection::new(&node);
         component.item_keys = item_keys;
@@ -278,7 +323,8 @@ fn render_variable_item(
             runtime: runtime.clone(),
             window_id,
             acknowledged_events,
-            next_element_id: item.index + 1,
+            next_element_id: 0,
+            tree_index: item.index + 1,
             id_namespace: format!("variable-{collection_id}-{}", item.id),
             active_input_ids: &mut active_input_ids,
             input_entities: &mut item_state.input_entities,
@@ -295,9 +341,7 @@ fn render_variable_item(
             .map(|child| child.render(&mut item_context))
             .collect::<Vec<_>>()
     };
-    item_state
-        .input_entities
-        .retain(|input_id, _entity| active_input_ids.contains(input_id));
+    item_state.retain_inputs(&active_input_ids, &runtime);
     item_state.components.finish_render(window, cx);
 
     let mut element = apply_generated_render_styles(gpui::div(), item.style.clone())

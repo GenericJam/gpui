@@ -2,6 +2,29 @@
 
 ## Unreleased
 
+### Fixed
+
+- Masked inputs (`UI.input masked={true}`) no longer expose their text through the
+  inspector, MCP server, action results (`fill`/`type`/`compose`, including
+  `effect.stub_calls` arguments), handled `events`, callback failure stacktraces,
+  clipboard copy/cut (both shortcuts and context menu do nothing), traces
+  (`trace.jsonl`, `index.html`, `flow.json`, including nested `secrets` maps), failure
+  reports, recorded flows (including Option/AltGr, dead-key, and Shift combinations), or
+  generated ExUnit tests, while keeping the real value in the app, `GPUI.Runtime.events/1`,
+  and subscribers without leaking internal flags to `handle_event/3`. Masking checks fail
+  closed when targets cannot be resolved. Recorded masked inputs emit secret placeholder
+  steps that raise on replay unless supplied via `secrets: %{"element-id" => value}`
+  (`--secret FIELD` reading `GPUI_SECRET_<FIELD>`, or `--secret FIELD=VALUE`, in
+  `mix gpui.smoke` and `mix gpui.inspect run_flow`). (#127)
+- Open and nested dialogs now use native per-dialog layers and absolute tree positions,
+  publish whole-window frames together, exclude stale-generation animating-out dialogs,
+  clear dropped dialog input values, and derive modal state and `Inspector.dialogs/2`
+  from laid-out dialogs rather than template `open` attributes. (#127)
+- Element IDs and input keys no longer depend on inspector tree positions, and virtual
+  lists, trees, data tables, and variable collections prune only their own exact removed
+  input keys (never sibling collections sharing an id prefix); closing a window clears
+  its stored input values and focus handles. (#127)
+
 ### Added
 
 - Optional small application icon `priv/branding/icon-small.png` (#76): every icon size

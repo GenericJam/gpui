@@ -46,6 +46,7 @@ defmodule Mix.Tasks.Gpui.Test.E2e do
        apps/gpui_native/test/e2e/gpui/native/image_lab_test.exs
        apps/gpui_native/test/e2e/gpui/native/inspector_agent_test.exs
        apps/gpui_native/test/e2e/gpui/native/inspector_gallery_layout_test.exs
+       apps/gpui_native/test/e2e/gpui/native/inspector_masked_test.exs
        apps/gpui_native/test/e2e/gpui/native/inspector_sidebar_test.exs
        apps/gpui_native/test/e2e/gpui/native/inspector_virtual_lists_test.exs
        apps/gpui_native/test/e2e/gpui/native/interactivity_test.exs

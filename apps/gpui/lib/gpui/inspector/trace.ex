@@ -158,10 +158,12 @@ defmodule GPUI.Inspector.Trace do
 
     # A failed screenshot expectation leaves its images in the step's own folder.
     results = Path.join(step.dir, shot_folder(step.index))
+    secret_values = Keyword.get(context, :secret_values, [])
+    run_context = Keyword.drop(context, [:recorded_args, :secret_values])
 
     {outcome, stacktrace} =
       try do
-        {{:ok, Server.run(step.runtime, cmd, args, [results_dir: results] ++ context)}, nil}
+        {{:ok, Server.run(step.runtime, cmd, args, [results_dir: results] ++ run_context)}, nil}
       catch
         kind, reason -> {{kind, reason}, __STACKTRACE__}
       end
@@ -169,6 +171,7 @@ defmodule GPUI.Inspector.Trace do
     duration_ms = div(System.monotonic_time(:microsecond) - started, 1_000)
     perf = perf_since(step.runtime, perf_before)
     {after_shot, step} = if captured?, do: shoot(step, window, "after"), else: {nil, step}
+    recorded_args = recorded_args(step.runtime, cmd, args, context, outcome)
 
     record =
       %{
@@ -176,7 +179,7 @@ defmodule GPUI.Inspector.Trace do
         index: step.index,
         time: DateTime.to_iso8601(time),
         cmd: cmd,
-        args: args,
+        args: recorded_args,
         window: window,
         duration_ms: duration_ms,
         logs: Enum.map(Log.since(mark, :warning), &Map.take(&1, [:time, :level, :message]))
@@ -187,6 +190,7 @@ defmodule GPUI.Inspector.Trace do
       |> Map.merge(
         capture_fields(captured?, step, window, {before, after_shot}, compared(step, results))
       )
+      |> Flow.scrub_values(secret_values)
 
     try do
       GenServer.call(trace, {:record, step.ref, record, step.capture})
@@ -201,6 +205,105 @@ defmodule GPUI.Inspector.Trace do
       {kind, reason} -> :erlang.raise(kind, reason, stacktrace)
     end
   end
+
+  # Decides argument redaction AFTER the step ran, from what the action actually resolved
+  # (or a post-step lookup for `expect` and failed steps), and redacts any `"secrets"` maps
+  # at any depth. Never writes `"[masked]"` as replayable text or expected value: redacted
+  # steps become `"secret"` placeholders so replay refuses them unless supplied.
+  defp recorded_args(runtime, cmd, args, context, outcome) do
+    base =
+      case Keyword.fetch(context, :recorded_args) do
+        {:ok, recorded} ->
+          recorded
+
+        :error ->
+          redact_after_step(runtime, cmd, args, outcome)
+      end
+
+    Flow.redact_secrets(base)
+  end
+
+  defp redact_after_step(runtime, cmd, args, {:ok, %{masked: true} = result})
+       when cmd in ~w(fill type compose press) do
+    key = masked_secret_key(runtime, cmd, args, result)
+    placeholder_args(cmd, args, key)
+  end
+
+  defp redact_after_step(_runtime, cmd, args, {:ok, _result})
+       when cmd in ~w(fill type compose press),
+       do: args
+
+  # A masked field's value never reads, so an assertion on a value only passes on a plain one.
+  defp redact_after_step(_runtime, "expect", args, {:ok, _passed}), do: args
+
+  defp redact_after_step(runtime, "expect", %{"value" => value} = args, _outcome)
+       when not is_nil(value) do
+    case Inspector.target_masking(runtime, "expect", args) do
+      :plain -> args
+      {:masked, key} -> placeholder_args("expect", args, key)
+      :unknown -> placeholder_args("expect", args, fallback_secret_key(args))
+    end
+  end
+
+  defp redact_after_step(runtime, cmd, args, {_kind, _reason})
+       when cmd in ~w(fill type compose press) do
+    case Inspector.target_masking(runtime, cmd, args) do
+      :plain -> args
+      {:masked, key} -> placeholder_args(cmd, args, key)
+      :unknown -> placeholder_args(cmd, args, fallback_secret_key(args))
+    end
+  end
+
+  defp redact_after_step(_runtime, _cmd, args, _outcome), do: args
+
+  defp masked_secret_key(runtime, cmd, args, result) do
+    case Inspector.target_masking(runtime, cmd, args) do
+      {:masked, key} -> key
+      _other -> result_secret_key(result) || fallback_secret_key(args)
+    end
+  end
+
+  defp result_secret_key(%{target: described}) when is_binary(described) do
+    case Regex.run(~r/#([^\s]+)\z/, described) do
+      [_, id] -> id
+      _none -> nil
+    end
+  end
+
+  defp result_secret_key(_result), do: nil
+
+  defp fallback_secret_key(args) do
+    target = args["target"] || args["into"]
+
+    cond do
+      is_binary(target) and String.trim_leading(target, "#") != "" ->
+        String.trim_leading(target, "#")
+
+      is_map(target) and is_binary(target["test_id"]) and target["test_id"] != "" ->
+        String.trim_leading(target["test_id"], "#")
+
+      is_map(target) and is_binary(target["name"]) and target["name"] != "" ->
+        target["name"]
+
+      true ->
+        "secret"
+    end
+  end
+
+  defp placeholder_args("press", %{"key" => _key} = args, key) do
+    if Inspector.text_producing_key?(args["key"], args["modifiers"] || []),
+      do: args |> Map.delete("key") |> Map.delete("modifiers") |> Map.put("secret", key),
+      else: args
+  end
+
+  defp placeholder_args("expect", %{"value" => value} = args, key) when not is_nil(value),
+    do: args |> Map.delete("value") |> Map.put("secret", key)
+
+  defp placeholder_args(cmd, %{"text" => text} = args, key)
+       when cmd in ~w(fill type compose) and is_binary(text),
+       do: args |> Map.delete("text") |> Map.put("secret", key)
+
+  defp placeholder_args(_cmd, args, _key), do: args
 
   # For each of a replayable step's targets naming an element by a generated-looking id:
   # what names that element without it now, or nil. A `count` assertion counts every
@@ -594,7 +697,7 @@ defmodule GPUI.Inspector.Trace do
 
   defp outcome_fields(cmd, {:ok, result}, _stacktrace, step) do
     result = keep_png(cmd, result, step)
-    json = Server.jsonable(result)
+    json = result |> Server.jsonable() |> Flow.redact_secrets()
     %{ok: true, result: json, verdict: verdict(json)}
   end
 

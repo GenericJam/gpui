@@ -179,7 +179,8 @@ defmodule Mix.Tasks.Gpui.Inspect do
       mix gpui.inspect record_stop               # flow, written as it grows (needs a
                                                  # visible window; or `mix gpui.record`)
       mix gpui.inspect run_flow FLOW.json [--trace DIR] [--no-health] [--update-screenshots]
-         [--step-timeout MS]                     # a step still running after MS fails it
+         [--step-timeout MS] [--secret FIELD | FIELD=VALUE] # FIELD reads GPUI_SECRET_<FIELD>
+                                                 # (FIELD=VALUE is visible in the process list)
 
   Every command between `trace_start` and `trace_stop` is a step of the trace; open its
   `index.html` to see them with screenshots, and keep its `flow.json` as a smoke test
@@ -282,7 +283,8 @@ defmodule Mix.Tasks.Gpui.Inspect do
     with: :string,
     emit: :string,
     args: :string,
-    reset: :boolean
+    reset: :boolean,
+    secret: :keep
   ]
 
   @impl Mix.Task
@@ -590,7 +592,8 @@ defmodule Mix.Tasks.Gpui.Inspect do
       trace: opts[:trace] && Path.expand(opts[:trace]),
       health: opts[:health],
       update_screenshots: opts[:update_screenshots],
-      step_timeout: opts[:step_timeout]
+      step_timeout: opts[:step_timeout],
+      secrets: secret_pairs!(Keyword.get_values(opts, :secret))
     }
 
   defp command_args(cmd, [], _opts)
@@ -605,6 +608,14 @@ defmodule Mix.Tasks.Gpui.Inspect do
       )
 
   defp out(opts), do: opts[:out] && Path.expand(opts[:out])
+
+  defp secret_pairs!([]), do: nil
+
+  defp secret_pairs!(entries) do
+    Map.new(entries, &GPUI.Inspector.Flow.parse_secret_option!/1)
+  rescue
+    error in ArgumentError -> Mix.raise(Exception.message(error))
+  end
 
   defp press(opts) do
     %{

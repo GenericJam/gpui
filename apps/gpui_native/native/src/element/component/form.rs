@@ -20,7 +20,10 @@ use crate::{
 #[cfg(feature = "components")]
 use crate::{RadioOptionNode, SelectOptionNode};
 #[cfg(feature = "components")]
-use std::sync::{Arc, Mutex};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc, Mutex,
+};
 
 #[cfg(feature = "components")]
 #[derive(Debug, PartialEq)]
@@ -158,26 +161,31 @@ pub(crate) fn render_input_component(
             node.value.clone(),
         )));
         let submit_event: SharedEvent = Arc::new(Mutex::new(node.submit.clone()));
+        let masked = Arc::new(AtomicBool::new(node.masked));
         let runtime = context.runtime.clone();
         let runtime_for_subscription = runtime.clone();
         let window_id = context.window_id;
         let event_binding = binding.clone();
         let event_submit = submit_event.clone();
+        let event_masked = masked.clone();
         let field_id = node.id.clone();
         let subscription = context.cx.subscribe_in(
             &state,
             context.window,
             move |_root, state, event: &InputEvent, window, cx| {
                 let value = state.read(cx).value().to_string();
+                let is_masked = event_masked.load(Ordering::Acquire);
 
                 match event {
                     InputEvent::Change => {
-                        publish_input_value(
-                            &runtime_for_subscription,
-                            window_id,
-                            &field_id,
-                            &value,
-                        );
+                        if !is_masked {
+                            publish_input_value(
+                                &runtime_for_subscription,
+                                window_id,
+                                &field_id,
+                                &value,
+                            );
+                        }
                         // The view's own value, set by a render, is no edit to report.
                         let event = event_binding
                             .lock()
@@ -202,6 +210,7 @@ pub(crate) fn render_input_component(
                                 window_id,
                                 event,
                                 value: Some(EventValue::String(value.clone())),
+                                masked: is_masked,
                             },
                         );
                         if let (Ok(sequence), Ok(mut binding)) = (sequence, event_binding.lock()) {
@@ -219,6 +228,7 @@ pub(crate) fn render_input_component(
                                     window_id,
                                     event,
                                     value: Some(EventValue::String(value)),
+                                    masked: is_masked,
                                 },
                             );
                         }
@@ -267,7 +277,7 @@ pub(crate) fn render_input_component(
                 submit_event,
                 focus_request: previous.map_or(0, |(request, _focused)| request),
                 placeholder: node.placeholder.clone().unwrap_or_default(),
-                masked: node.masked,
+                masked,
                 loading: false,
                 composing: false,
                 _subscription: subscription,
@@ -306,10 +316,18 @@ pub(crate) fn render_input_component(
     let request_focus = input.focus_request != node.focus_request;
     input.focus_request = node.focus_request;
     // What the field shows, for the inspector and the recorder (`text_fields`).
+    // Masked inputs are never published to `input_values`.
     let value_key = input_value_key(context.window_id, &context.id_namespace, &node.id);
-    context.active_input_ids.insert(value_key.clone());
+    if !node.masked {
+        context.active_input_ids.insert(value_key.clone());
+    } else if let Ok(mut values) = context.runtime.input_values.lock() {
+        values.remove(&value_key);
+    }
     if let Ok(mut fields) = context.runtime.text_fields.lock() {
-        fields.insert((context.window_id, node.id.clone()), value_key);
+        fields.insert(
+            (context.window_id, node.id.clone()),
+            (value_key, node.masked),
+        );
     }
     let current_value = input.state.read(context.cx).value();
     let composing = input.state.update(context.cx, |state, cx| {
@@ -317,7 +335,7 @@ pub(crate) fn render_input_component(
     });
     // Marked text changes no value the view hears of: what the field shows while (and
     // right after) composing is noted here.
-    if remade || created || composing || input.composing {
+    if !node.masked && (remade || created || composing || input.composing) {
         publish_input_value(
             &context.runtime,
             context.window_id,
@@ -341,8 +359,10 @@ pub(crate) fn render_input_component(
             }
         });
         // `set_value` reports no change: note what the field shows now.
-        let shown = input.state.read(context.cx).value();
-        publish_input_value(&context.runtime, context.window_id, &node.id, &shown);
+        if !node.masked {
+            let shown = input.state.read(context.cx).value();
+            publish_input_value(&context.runtime, context.window_id, &node.id, &shown);
+        }
     }
 
     let placeholder = node.placeholder.unwrap_or_default();
@@ -352,11 +372,15 @@ pub(crate) fn render_input_component(
             state.set_placeholder(placeholder, context.window, cx)
         });
     }
-    if input.masked != node.masked {
-        input.masked = node.masked;
+    if input.masked.load(Ordering::Acquire) != node.masked {
+        input.masked.store(node.masked, Ordering::Release);
         input.state.update(context.cx, |state, cx| {
             state.set_masked(node.masked, context.window, cx)
         });
+        if !node.masked {
+            let shown = input.state.read(context.cx).value();
+            publish_input_value(&context.runtime, context.window_id, &node.id, &shown);
+        }
     }
     if input.loading != node.loading {
         input.loading = node.loading;
@@ -497,16 +521,20 @@ pub(crate) fn input_value_key(window_id: u64, namespace: &str, id: &str) -> Stri
     format!("gpui-elixir-input-{window_id}-{namespace}-ui-{id}")
 }
 
-/// Notes `value` as what the `UI.input` `id` shows now.
+/// Notes `value` as what the `UI.input` `id` shows now, unless it is masked.
 #[cfg(feature = "components")]
 fn publish_input_value(runtime: &crate::SharedRuntime, window_id: u64, id: &str, value: &str) {
-    let key = runtime
+    let field = runtime
         .text_fields
         .lock()
         .ok()
         .and_then(|fields| fields.get(&(window_id, id.to_string())).cloned());
-    if let (Some(key), Ok(mut values)) = (key, runtime.input_values.lock()) {
-        values.insert(key, value.to_string());
+    if let (Some((key, masked)), Ok(mut values)) = (field, runtime.input_values.lock()) {
+        if masked {
+            values.remove(&key);
+        } else {
+            values.insert(key, value.to_string());
+        }
     }
 }
 
@@ -607,6 +635,7 @@ pub(crate) fn render_select_component(
                             window_id,
                             event,
                             value: Some(event_value),
+                            masked: false,
                         },
                     );
                     if let (Ok(sequence), Ok(mut binding)) = (sequence, event_binding.lock()) {
@@ -797,6 +826,7 @@ pub(crate) fn render_combobox_component(
                             window_id,
                             event,
                             value: Some(event_value),
+                            masked: false,
                         },
                     );
                     if let (Ok(sequence), Ok(mut binding)) = (sequence, event_binding.lock()) {
@@ -967,6 +997,7 @@ pub(crate) fn render_input_component(
 ) -> gpui::AnyElement {
     super::super::render_input_primitive(
         element_id,
+        element_id,
         InputNode {
             style: node.style,
             id: Some(node.id),
@@ -1038,6 +1069,80 @@ mod tests {
                 assert_eq!(state.selected_range(), 6..9);
                 assert_eq!(state.marked_text_range(window, cx), Some(2..5));
             })
+        });
+    }
+
+    #[gpui::test]
+    fn masked_input_ignores_copy_and_cut(cx: &mut gpui::TestAppContext) {
+        use gpui::{ClipboardItem, Focusable, IntoElement, ParentElement, Render, Styled};
+        use gpui_component::input::{Copy, Cut, Input, InputState};
+
+        struct Host(gpui::Entity<InputState>);
+
+        impl Render for Host {
+            fn render(
+                &mut self,
+                _window: &mut gpui::Window,
+                _cx: &mut gpui::Context<Self>,
+            ) -> impl IntoElement {
+                gpui::div().size_full().child(Input::new(&self.0))
+            }
+        }
+
+        cx.update(gpui_component::init);
+        let mut created = None;
+        let (_root, cx) = cx.add_window_view(|window, cx| {
+            let state = gpui::AppContext::new(cx, |cx| InputState::new(window, cx).masked(true));
+            created = Some(state.clone());
+            let host = gpui::AppContext::new(cx, |_cx| Host(state));
+            gpui_component::Root::new(host, window, cx)
+        });
+        let state = created.expect("the window was built");
+
+        cx.update(|window, cx| {
+            cx.write_to_clipboard(ClipboardItem::new_string("keep-me".into()));
+            state.update(cx, |state, cx| {
+                state.set_value("hunter2", window, cx);
+                state.set_selected_range(0..7, cx);
+            });
+            state.focus_handle(cx).focus(window, cx);
+        });
+        cx.run_until_parked();
+
+        cx.dispatch_action(Copy);
+        cx.dispatch_action(Cut);
+        cx.run_until_parked();
+
+        cx.update(|_window, cx| {
+            assert_eq!(
+                cx.read_from_clipboard().and_then(|item| item.text()),
+                Some("keep-me".to_string())
+            );
+            assert_eq!(state.read(cx).value().as_ref(), "hunter2");
+        });
+
+        // Unmasking restores normal copy and cut.
+        cx.update(|window, cx| {
+            state.update(cx, |state, cx| {
+                state.set_masked(false, window, cx);
+                state.set_selected_range(0..7, cx);
+            });
+        });
+        cx.run_until_parked();
+
+        cx.dispatch_action(Copy);
+        cx.run_until_parked();
+        cx.update(|_window, cx| {
+            assert_eq!(
+                cx.read_from_clipboard().and_then(|item| item.text()),
+                Some("hunter2".to_string())
+            );
+        });
+
+        cx.dispatch_action(Cut);
+        cx.run_until_parked();
+        cx.update(|_window, cx| {
+            assert_eq!(state.read(cx).value().as_ref(), "");
         });
     }
 

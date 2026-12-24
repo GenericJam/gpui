@@ -52,6 +52,10 @@ defmodule Mix.Tasks.Gpui.Smoke do
       coverage report (slower)
     * `--junit PATH` — a JUnit XML report
     * `--fail-fast` — stop at the first flow that fails
+    * `--secret FIELD` / `--secret FIELD=VALUE` (repeatable) — supply a value for a
+      masked input placeholder step in a flow (`secrets: %{field => value}`). `FIELD`
+      reads `GPUI_SECRET_<FIELD>` from the environment (preferred); `FIELD=VALUE` passes
+      the value on the command line, where it is visible in the process list
     * `--no-health` — skip the health check
 
   Paths given are flow files or directories of them (`*.json`); without any,
@@ -93,7 +97,8 @@ defmodule Mix.Tasks.Gpui.Smoke do
     fail_fast: :boolean,
     health: :boolean,
     update_screenshots: :boolean,
-    cover: :boolean
+    cover: :boolean,
+    secret: :keep
   ]
 
   @handle "smoke"
@@ -146,7 +151,14 @@ defmodule Mix.Tasks.Gpui.Smoke do
     if Keyword.get(opts, :jobs, 1) > 1 and (opts[:endpoint] || opts[:app]),
       do: Mix.raise("--jobs launches its own instances; it can't drive --endpoint or --app")
 
-    {opts, paths}
+    secrets =
+      try do
+        Map.new(Keyword.get_values(opts, :secret), &Flow.parse_secret_option!/1)
+      rescue
+        error in ArgumentError -> Mix.raise(Exception.message(error))
+      end
+
+    {Keyword.put(opts, :parsed_secrets, secrets), paths}
   end
 
   defp load!(file) do
@@ -311,7 +323,8 @@ defmodule Mix.Tasks.Gpui.Smoke do
       "trace" => trace,
       "health" => Keyword.get(ctx.opts, :health, true),
       "update_screenshots" => ctx.opts[:update_screenshots] == true,
-      "step_timeout" => Keyword.get(ctx.opts, :step_timeout, @step_timeout)
+      "step_timeout" => Keyword.get(ctx.opts, :step_timeout, @step_timeout),
+      "secrets" => Keyword.get(ctx.opts, :parsed_secrets, %{})
     }
 
     result =

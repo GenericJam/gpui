@@ -192,6 +192,205 @@ defmodule GPUI.DevServer.MCPTest do
     assert Enum.map(replies, & &1["id"]) == [1, 2]
   end
 
+  describe "masked inputs through MCP" do
+    defmodule MaskedDisplay do
+      @behaviour GPUI.Display
+
+      @impl GPUI.Display
+      defdelegate start_link(opts), to: GPUI.Test.Display
+      @impl GPUI.Display
+      defdelegate sync(display, snapshot), to: GPUI.Test.Display
+      @impl GPUI.Display
+      defdelegate drain_events(display), to: GPUI.Test.Display
+      @impl GPUI.Display
+      defdelegate inject_event(display, event), to: GPUI.Test.Display
+      @impl GPUI.Display
+      defdelegate presentation_capabilities(display), to: GPUI.Test.Display
+      @impl GPUI.Display
+      defdelegate await_frame(display, window_id, timeout), to: GPUI.Test.Display
+      @impl GPUI.Display
+      defdelegate frame_token(display, window_id), to: GPUI.Test.Display
+
+      @impl GPUI.Display
+      def inspect_layout(_display, window_id) do
+        {:ok,
+         %{
+           window_id: window_id,
+           frame: System.unique_integer([:positive, :monotonic]),
+           newly_enabled: false,
+           width: 400.0,
+           height: 200.0,
+           elements: [
+             %{
+               id: nil,
+               index: 1,
+               tag: "div",
+               x: 0.0,
+               y: 0.0,
+               width: 400.0,
+               height: 200.0,
+               order: 0,
+               features: []
+             },
+             %{
+               id: "password",
+               index: 2,
+               tag: "ui_input",
+               x: 10.0,
+               y: 10.0,
+               width: 200.0,
+               height: 30.0,
+               order: 1,
+               features: ["focus"],
+               focused: true
+             }
+           ]
+         }}
+      end
+
+      @impl GPUI.Display
+      def inject_input(_display, _window_id, input) do
+        runtime = :persistent_term.get({__MODULE__, :runtime})
+
+        case input do
+          %{kind: "key", key: "secondary-a"} ->
+            :persistent_term.put({__MODULE__, :selected}, true)
+
+          %{kind: "text", key: char} ->
+            selected = :persistent_term.get({__MODULE__, :selected}, false)
+            :persistent_term.put({__MODULE__, :selected}, false)
+            current = if selected, do: "", else: GPUI.Inspector.assigns(runtime).password
+
+            GPUI.Runtime.dispatch_event(runtime, %{
+              type: :change,
+              window_id: 1,
+              event: "pw_changed",
+              value: current <> char,
+              masked: true
+            })
+
+          _other ->
+            :ok
+        end
+
+        :ok
+      end
+    end
+
+    defmodule MaskedView do
+      use GPUI.View
+
+      @impl GPUI.View
+      def render(assigns) do
+        %GPUI.Element{
+          type: :div,
+          attrs: [],
+          children: [
+            %GPUI.Element{
+              type: :ui_input,
+              attrs: [
+                id: "password",
+                label: "Password",
+                value: assigns.password,
+                masked: true,
+                "phx-change": "pw_changed"
+              ]
+            }
+          ]
+        }
+      end
+
+      @impl GPUI.View
+      def handle_event("pw_changed", %{value: value}, assigns),
+        do: {:noreply, %{assigns | password: value}}
+    end
+
+    defmodule MaskedApp do
+      use GPUI.Application
+
+      @impl GPUI.Application
+      def mount(_args), do: {:ok, [window("Secret", do: root(MaskedView, password: "init-pw"))]}
+    end
+
+    test "MCP replies never leak masked input values and run_flow enforces secrets" do
+      :persistent_term.put({MaskedDisplay, :selected}, false)
+
+      runtime =
+        start_supervised!({GPUI.Runtime, app: MaskedApp, display: MaskedDisplay, name: nil})
+
+      :persistent_term.put({MaskedDisplay, :runtime}, runtime)
+      app_name = inspect(MaskedApp)
+
+      {:ok, server} = GenServer.start(GPUI.Inspector.Server, runtime: runtime, app: MaskedApp)
+
+      on_exit(fn ->
+        try do
+          if Process.alive?(server), do: GenServer.stop(server)
+        catch
+          :exit, _ -> :ok
+        end
+      end)
+
+      assert is_pid(server)
+
+      for {tool, args} <- [
+            {"layout", %{"app" => app_name}},
+            {"find", %{"query" => "password", "app" => app_name}},
+            {"tree", %{"app" => app_name}},
+            {"aria_snapshot", %{"app" => app_name}}
+          ] do
+        reply = call!(tool, args)
+        assert reply["isError"] == false
+        refute inspect(reply) =~ "init-pw"
+      end
+
+      fill_reply =
+        call!("fill", %{"target" => "password", "text" => "mcp-secret", "app" => app_name})
+
+      assert fill_reply["isError"] == false
+      refute inspect(fill_reply) =~ "mcp-secret"
+      assert GPUI.Inspector.assigns(runtime).password == "mcp-secret"
+
+      events_reply = call!("events", %{"app" => app_name})
+      assert events_reply["isError"] == false
+      refute inspect(events_reply) =~ "mcp-secret"
+      assert inspect(events_reply) =~ "[masked]"
+
+      expect_reply =
+        call!("expect", %{
+          "target" => "password",
+          "value" => "mcp-secret",
+          "timeout" => 50,
+          "app" => app_name
+        })
+
+      assert expect_reply["isError"] == true
+      refute inspect(expect_reply) =~ "mcp-secret"
+
+      placeholder_steps = [
+        %{"cmd" => "fill", "args" => %{"target" => "password", "secret" => "password"}}
+      ]
+
+      missing_secret =
+        call!("run_flow", %{"steps" => placeholder_steps, "health" => false, "app" => app_name})
+
+      assert missing_secret["isError"] == true
+      assert inspect(missing_secret) =~ "password"
+
+      supplied_secret =
+        call!("run_flow", %{
+          "steps" => placeholder_steps,
+          "health" => false,
+          "secrets" => %{"password" => "replayed-pw"},
+          "app" => app_name
+        })
+
+      assert supplied_secret["isError"] == false
+      refute inspect(supplied_secret) =~ "replayed-pw"
+      assert GPUI.Inspector.assigns(runtime).password == "replayed-pw"
+    end
+  end
+
   defp call!(name, arguments),
     do: rpc!("tools/call", %{"name" => name, "arguments" => arguments})["result"]
 

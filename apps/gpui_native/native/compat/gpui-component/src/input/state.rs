@@ -1795,14 +1795,17 @@ impl InputState {
                     .separator();
             }
 
+            // GPUI-ELIXIR PATCH: disable Cut and Copy in masked inputs' context menu.
+            let can_copy = is_selected && !self.masked;
+
             menu.menu_with_disabled(
                 rust_i18n::t!("Input.Cut"),
-                !(is_enable && is_selected),
+                !(is_enable && can_copy),
                 Box::new(crate::input::Cut),
             )
             .menu_with_disabled(
                 rust_i18n::t!("Input.Copy"),
-                !is_selected,
+                !can_copy,
                 Box::new(crate::input::Copy),
             )
             .menu_with_disabled(
@@ -2101,7 +2104,8 @@ impl InputState {
     }
 
     pub(super) fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
-        if self.selected_range.is_empty() {
+        // GPUI-ELIXIR PATCH: masked inputs never copy their text to the clipboard.
+        if self.masked || self.selected_range.is_empty() {
             return;
         }
 
@@ -2110,7 +2114,8 @@ impl InputState {
     }
 
     pub(super) fn cut(&mut self, _: &Cut, window: &mut Window, cx: &mut Context<Self>) {
-        if self.selected_range.is_empty() {
+        // GPUI-ELIXIR PATCH: masked inputs ignore cut (leaving text and clipboard untouched).
+        if self.masked || self.selected_range.is_empty() {
             return;
         }
 

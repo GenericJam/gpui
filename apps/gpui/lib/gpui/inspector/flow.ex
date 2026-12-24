@@ -308,7 +308,10 @@ defmodule GPUI.Inspector.Flow do
       does;
     * `:step_timeout` — milliseconds a step may take (default: no limit); a step whose
       own `timeout` is longer gets that plus 5000. A step still running then is stopped
-      and fails the flow, the error saying how long it was given.
+      and fails the flow, the error saying how long it was given;
+    * `:secrets` — `%{field => value}` supplying values for masked input placeholder steps
+      (`%{"target" => ..., "secret" => field}`). Replaying a flow containing a secret step
+      without a matching entry raises `ArgumentError` naming the field.
 
   Returns a report: `passed`, `steps` and `executed`, the `failed` step (`index` from 1,
   `cmd`, `args`, `error`) when one failed, `health` (`checked` and `findings`), the
@@ -316,6 +319,8 @@ defmodule GPUI.Inspector.Flow do
   """
   @spec run(GenServer.server(), t(), keyword()) :: report()
   def run(runtime, %{name: name, steps: steps}, opts \\ []) do
+    secrets = normalize_secrets(Keyword.get(opts, :secrets, %{}))
+    validate_secrets!(name, steps, secrets)
     started = System.monotonic_time(:millisecond)
     health? = Keyword.get(opts, :health, true)
     Log.install()
@@ -323,21 +328,39 @@ defmodule GPUI.Inspector.Flow do
     before = if health?, do: health(runtime)
 
     trace = start_trace(runtime, name, opts)
-    context = if opts[:update_screenshots], do: [update_screenshots: true], else: []
+    secret_values = secrets |> Map.values() |> Enum.filter(&(is_binary(&1) and &1 != ""))
+
+    context =
+      []
+      |> then(
+        &if(opts[:update_screenshots], do: Keyword.put(&1, :update_screenshots, true), else: &1)
+      )
+      |> then(
+        &if(secret_values != [], do: Keyword.put(&1, :secret_values, secret_values), else: &1)
+      )
+
     limit = opts[:step_timeout]
     _ = GPUI.Stub.reset_all()
 
     {executed, failed} =
       try do
-        replay(runtime, trace && elem(trace, 0), steps, context, limit)
+        replay(runtime, trace && elem(trace, 0), steps, context, limit, secrets)
       after
         _ = GPUI.Stub.reset_all()
       end
 
     trace_summary = if trace, do: stop_trace(trace)
 
+    # The application may quote what a step entered in an error or a log entry.
+    failed = scrub_values(failed, secret_values)
+
     findings =
-      if health?, do: findings(before, health(runtime), Log.since(mark, :warning)), else: []
+      if health?,
+        do:
+          before
+          |> findings(health(runtime), Log.since(mark, :warning))
+          |> scrub_values(secret_values),
+        else: []
 
     %{
       name: name,
@@ -374,20 +397,177 @@ defmodule GPUI.Inspector.Flow do
       end
   end
 
-  defp replay(runtime, trace, steps, context, limit) do
+  defp replay(runtime, trace, steps, context, limit, secrets) do
     steps
     |> Enum.with_index(1)
     |> Enum.reduce_while({0, nil}, fn {%{cmd: cmd, args: args}, index}, {executed, nil} ->
+      {exec_args, step_context} =
+        case resolve_secret(cmd, args, secrets) do
+          {:secret, resolved} ->
+            {resolved, context |> Keyword.put(:recorded_args, args) |> Keyword.put(:masked, true)}
+
+          :plain ->
+            {args, context}
+        end
+
       try do
-        run_step(runtime, trace, cmd, args, step_limit(context, limit, args))
+        run_step(runtime, trace, cmd, exec_args, step_limit(step_context, limit, exec_args))
         {:cont, {executed + 1, nil}}
       catch
         kind, reason ->
           error = Server.error_message(kind, reason, __STACKTRACE__)
-          {:halt, {executed + 1, %{index: index, cmd: cmd, args: args, error: error}}}
+
+          {:halt,
+           {executed + 1, %{index: index, cmd: cmd, args: redact_secrets(args), error: error}}}
       end
     end)
   end
+
+  @doc """
+  The environment variable name for a masked field secret (`GPUI_SECRET_<FIELD>`).
+  """
+  @spec secret_env_var(String.t()) :: String.t()
+  def secret_env_var(name) when is_binary(name) do
+    suffix =
+      name
+      |> String.upcase()
+      |> String.replace(~r/[^A-Z0-9]+/, "_")
+      |> String.trim("_")
+      |> then(&if(&1 == "", do: "VALUE", else: &1))
+
+    "GPUI_SECRET_" <> suffix
+  end
+
+  @doc """
+  Parses a CLI `--secret` option: `FIELD` reads `GPUI_SECRET_<FIELD>` from the
+  environment (raising naming the variable when unset), while `FIELD=VALUE` supplies
+  `VALUE` directly. Errors never echo secret values or raw option text.
+  """
+  @spec parse_secret_option!(String.t()) :: {String.t(), String.t()}
+  def parse_secret_option!(entry) when is_binary(entry) do
+    case String.split(entry, "=", parts: 2) do
+      ["", _value] ->
+        raise ArgumentError,
+              "--secret takes FIELD (reading GPUI_SECRET_<FIELD>) or FIELD=VALUE"
+
+      [field, value] ->
+        {field, value}
+
+      [""] ->
+        raise ArgumentError,
+              "--secret takes FIELD (reading GPUI_SECRET_<FIELD>) or FIELD=VALUE"
+
+      [field] ->
+        var = secret_env_var(field)
+
+        case System.fetch_env(var) do
+          {:ok, value} -> {field, value}
+          :error -> raise ArgumentError, "missing environment variable #{var} for --secret"
+        end
+    end
+  end
+
+  def parse_secret_option!(_other) do
+    raise ArgumentError, "--secret takes FIELD (reading GPUI_SECRET_<FIELD>) or FIELD=VALUE"
+  end
+
+  @doc false
+  # Recursively replaces values under any `"secrets"` / `:secrets` key at any depth.
+  @spec redact_secrets(term()) :: term()
+  def redact_secrets(map) when is_map(map) do
+    Map.new(map, fn
+      {key, value} when key in ["secrets", :secrets] ->
+        {key, redact_secret_values(value)}
+
+      {key, value} ->
+        {key, redact_secrets(value)}
+    end)
+  end
+
+  def redact_secrets(list) when is_list(list), do: Enum.map(list, &redact_secrets/1)
+  def redact_secrets(value), do: value
+
+  defp redact_secret_values(map) when is_map(map),
+    do: Map.new(map, fn {key, _value} -> {key, "[masked]"} end)
+
+  defp redact_secret_values(_other), do: "[masked]"
+
+  @doc false
+  # Replaces the secrets a flow was given wherever `term`'s text holds one.
+  @spec scrub_values(term(), [String.t()]) :: term()
+  def scrub_values(term, []), do: term
+
+  def scrub_values(text, secrets) when is_binary(text),
+    do: Enum.reduce(secrets, text, &String.replace(&2, &1, "[masked]"))
+
+  def scrub_values(map, secrets) when is_map(map),
+    do: Map.new(map, fn {key, value} -> {key, scrub_values(value, secrets)} end)
+
+  def scrub_values(list, secrets) when is_list(list),
+    do: Enum.map(list, &scrub_values(&1, secrets))
+
+  def scrub_values(value, _secrets), do: value
+
+  defp normalize_secrets(secrets) when is_map(secrets),
+    do: Map.new(secrets, fn {k, v} -> {to_string(k), v} end)
+
+  defp normalize_secrets(nil), do: %{}
+
+  defp normalize_secrets(_other),
+    do: raise(ArgumentError, "secrets must be a map of %{field => value}")
+
+  defp validate_secrets!(name, steps, secrets) do
+    steps
+    |> Enum.with_index(1)
+    |> Enum.each(fn {%{cmd: cmd, args: args}, index} ->
+      if secret_placeholder?(cmd, args),
+        do: validate_secret!("#{name}: step #{index} (#{cmd})", cmd, args["secret"], secrets)
+    end)
+  end
+
+  defp validate_secret!(step, "press", key, _secrets),
+    do: raise(ArgumentError, "#{step} #{masked_press_message(key)}")
+
+  defp validate_secret!(step, _cmd, key, secrets) do
+    unless is_binary(Map.get(secrets, key)) do
+      raise ArgumentError,
+            "#{step} needs a secret for masked field #{inspect(key)}; " <>
+              "pass secrets: %{#{inspect(key)} => value}"
+    end
+  end
+
+  @doc false
+  # Why a recorded key press into a masked field can't run again: its secret is the
+  # field's whole text, not the key.
+  @spec masked_press_message(String.t()) :: String.t()
+  def masked_press_message(key) do
+    "is a key pressed in masked field #{inspect(key)}, which was not recorded; " <>
+      "replace it with a fill step taking that field's secret"
+  end
+
+  defp secret_placeholder?("press", %{"secret" => key} = args)
+       when is_binary(key) and not is_map_key(args, "key"),
+       do: true
+
+  defp secret_placeholder?("expect", %{"secret" => key} = args)
+       when is_binary(key) and not is_map_key(args, "value"),
+       do: true
+
+  defp secret_placeholder?(_cmd, %{"secret" => key} = args)
+       when is_binary(key) and not is_map_key(args, "text"),
+       do: true
+
+  defp secret_placeholder?(_cmd, _args), do: false
+
+  defp resolve_secret("expect", %{"secret" => key} = args, secrets)
+       when is_binary(key) and not is_map_key(args, "value"),
+       do: {:secret, args |> Map.delete("secret") |> Map.put("value", Map.fetch!(secrets, key))}
+
+  defp resolve_secret(_cmd, %{"secret" => key} = args, secrets)
+       when is_binary(key) and not is_map_key(args, "text"),
+       do: {:secret, args |> Map.delete("secret") |> Map.put("text", Map.fetch!(secrets, key))}
+
+  defp resolve_secret(_cmd, _args, _secrets), do: :plain
 
   @step_margin_ms 5_000
 

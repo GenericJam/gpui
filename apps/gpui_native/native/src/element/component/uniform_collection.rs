@@ -2,7 +2,7 @@
 
 use crate::element::component_registry::ComponentRegistry;
 use crate::{gpui, NativeTextInput};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
 pub(crate) struct ComponentUniformCollection {
@@ -13,6 +13,7 @@ pub(crate) struct ComponentUniformCollection {
     pub(crate) pending_requested_range: Option<Range<usize>>,
     pub(crate) range_emit_scheduled: bool,
     pub(crate) input_entities: HashMap<String, gpui::Entity<NativeTextInput>>,
+    pub(crate) tracked_input_ids: HashSet<String>,
     pub(crate) components: ComponentRegistry,
 }
 
@@ -26,8 +27,25 @@ impl ComponentUniformCollection {
             pending_requested_range: None,
             range_emit_scheduled: false,
             input_entities: HashMap::new(),
+            tracked_input_ids: HashSet::new(),
             components: ComponentRegistry::default(),
         }
+    }
+
+    /// Retains only active input entities and removes the exact keys that left this
+    /// collection from `runtime.input_values` (never by prefix, so sibling collections
+    /// whose ids share a prefix keep their input values).
+    pub(crate) fn retain_inputs(
+        &mut self,
+        active_input_ids: &HashSet<String>,
+        runtime: &crate::SharedRuntime,
+    ) {
+        prune_input_values(
+            &mut self.input_entities,
+            &mut self.tracked_input_ids,
+            active_input_ids,
+            runtime,
+        );
     }
 
     pub(crate) fn reconcile_reveal(
@@ -68,6 +86,35 @@ impl ComponentUniformCollection {
     pub(crate) fn reset_range_without_event(&mut self, range_event: Option<&str>) {
         if range_event.is_none() {
             self.last_requested_range = None;
+        }
+    }
+}
+
+fn prune_input_values<T>(
+    input_entities: &mut HashMap<String, T>,
+    tracked_input_ids: &mut HashSet<String>,
+    active_input_ids: &HashSet<String>,
+    runtime: &crate::SharedRuntime,
+) {
+    let mut removed = Vec::new();
+    input_entities.retain(|input_id, _entity| {
+        let keep = active_input_ids.contains(input_id);
+        if !keep {
+            removed.push(input_id.clone());
+        }
+        keep
+    });
+    for input_id in tracked_input_ids.iter() {
+        if !active_input_ids.contains(input_id) {
+            removed.push(input_id.clone());
+        }
+    }
+    *tracked_input_ids = active_input_ids.clone();
+    if !removed.is_empty() {
+        if let Ok(mut input_values) = runtime.input_values.lock() {
+            for input_id in removed {
+                input_values.remove(&input_id);
+            }
         }
     }
 }
@@ -236,6 +283,7 @@ pub(crate) fn emit_change(
             window_id,
             event: event.to_string(),
             value: Some(EventValue::String(value.to_string())),
+            masked: false,
         },
     );
 }
@@ -262,6 +310,7 @@ pub(crate) fn emit_cell_change(
                 row_id.to_string(),
                 column_id.to_string(),
             ])),
+            masked: false,
         },
     );
 }
@@ -337,5 +386,36 @@ mod tests {
         assert_eq!(target("enter", Some(1)), None);
         assert_eq!(target("home", None), None);
         assert_eq!(target("end", None), None);
+    }
+
+    #[test]
+    fn retain_inputs_prunes_only_exact_keys_not_shared_prefixes() {
+        let runtime = std::sync::Arc::new(crate::runtime::RuntimeState::new());
+        let items_key = "gpui-elixir-input-1-virtual-items-row1-id-title".to_string();
+        let items_ui_key = "gpui-elixir-input-1-virtual-items-row1-ui-note".to_string();
+        let items2_key = "gpui-elixir-input-1-virtual-items-2-row1-id-title".to_string();
+        let items2_ui_key = "gpui-elixir-input-1-virtual-items-2-row1-ui-note".to_string();
+        {
+            let mut values = runtime.input_values.lock().unwrap();
+            values.insert(items_key.clone(), "alpha".to_string());
+            values.insert(items_ui_key.clone(), "alpha-ui".to_string());
+            values.insert(items2_key.clone(), "beta".to_string());
+            values.insert(items2_ui_key.clone(), "beta-ui".to_string());
+        }
+
+        let mut entities = HashMap::from([(items_key.clone(), ())]);
+        let mut tracked = HashSet::from([items_key.clone(), items_ui_key.clone()]);
+        prune_input_values(&mut entities, &mut tracked, &HashSet::new(), &runtime);
+
+        assert!(entities.is_empty());
+        assert!(tracked.is_empty());
+        let values = runtime.input_values.lock().unwrap();
+        assert!(!values.contains_key(&items_key));
+        assert!(!values.contains_key(&items_ui_key));
+        assert_eq!(values.get(&items2_key).map(String::as_str), Some("beta"));
+        assert_eq!(
+            values.get(&items2_ui_key).map(String::as_str),
+            Some("beta-ui")
+        );
     }
 }

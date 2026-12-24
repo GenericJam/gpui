@@ -980,6 +980,7 @@ pub(crate) fn inject_event_impl<'a>(
                     window_id,
                     event: event_name,
                     value,
+                    masked: false,
                 },
             )?;
         }

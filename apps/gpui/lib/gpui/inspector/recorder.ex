@@ -230,6 +230,8 @@ defmodule GPUI.Inspector.Recorder do
 
   defp ends_typing?(recording, %{kind: :key_up} = up), do: Recording.releases?(recording, up)
 
+  defp ends_typing?(_recording, %{kind: :key, masked: true, key: ""}), do: false
+
   defp ends_typing?(_recording, %{kind: :key, text: text}) when is_binary(text),
     do: String.match?(text, ~r/\p{C}/u)
 
@@ -430,9 +432,10 @@ defmodule GPUI.Inspector.Recorder do
     case input.kind do
       kind when kind in ["down", "up"] ->
         element = model && pointer_element(model, point)
+        masked? = Map.get(input, :masked, false) == true
 
         Map.merge(base, %{
-          field_value: Map.get(input, :value),
+          field_value: if(masked?, do: nil, else: Map.get(input, :value)),
           button: input.button,
           clicks: input.clicks,
           target: model && locator(model, element, opts),
@@ -453,17 +456,25 @@ defmodule GPUI.Inspector.Recorder do
       kind when kind in ["key", "compose"] ->
         focused = model && focused_element(model)
 
+        masked? =
+          Map.get(input, :masked, false) == true or (focused != nil and focused[:masked] == true)
+
+        focused_target = focused && locator(model, focused, opts)
+
         Map.merge(base, %{
           key: input.key,
-          text: input.text,
+          text: if(masked?, do: nil, else: input.text),
           held: Map.get(input, :held, false),
-          field_value: Map.get(input, :value),
+          masked: masked?,
+          field_value: if(masked?, do: nil, else: Map.get(input, :value)),
           focused:
             focused &&
               %{
-                target: locator(model, focused, opts),
+                target: focused_target,
                 editable: focused.editable == true,
-                value: focused.value
+                masked: masked?,
+                secret: if(masked?, do: secret_name(focused, focused_target)),
+                value: if(masked?, do: nil, else: focused.value)
               }
         })
 
@@ -540,6 +551,10 @@ defmodule GPUI.Inspector.Recorder do
 
   defp focused_element(model) do
     model.elements |> Enum.filter(&(&1.focused == true)) |> Enum.max_by(& &1.order, fn -> nil end)
+  end
+
+  defp secret_name(element, target) do
+    element[:id] || element[:name] || if(is_binary(target), do: target, else: "secret")
   end
 
   @doc false

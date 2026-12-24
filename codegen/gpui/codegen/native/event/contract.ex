@@ -17,8 +17,9 @@ defmodule GPUI.Codegen.Native.Event.Contract do
        :encode_click_event, [:env, :window_id, :event, :modifiers]},
       {:Command, nil, named ++ [repeat: quote(do: boolean())], :encode_command_event,
        [:env, :window_id, :event, :repeat]},
-      {:Input, nil, [kind: quote(do: InputKind.t())] ++ named ++ [value: value],
-       :encode_input_event, [:env, A.ref(:kind), :window_id, :event, :value]}
+      {:Input, nil,
+       [kind: quote(do: InputKind.t())] ++ named ++ [value: value, masked: quote(do: boolean())],
+       :encode_input_event, [:env, A.ref(:kind), :window_id, :event, :value, :masked]}
     ] ++
       revisioned(named) ++
       [
@@ -60,8 +61,7 @@ defmodule GPUI.Codegen.Native.Event.Contract do
              fullscreen: quote(do: boolean()),
              display: quote(do: RustQ.Type.option(RustQ.Type.u64())),
              scale: quote(do: RustQ.Type.f64())
-           ],
-         :encode_window_state_event,
+           ], :encode_window_state_event,
          [:env, :window_id, :minimized, :maximized, :fullscreen, :display, :scale]},
         {:VirtualRange, "components",
          named ++ [first: quote(do: RustQ.Type.u64()), last: quote(do: RustQ.Type.u64())],

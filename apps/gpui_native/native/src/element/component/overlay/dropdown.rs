@@ -296,6 +296,7 @@ fn emit_select(
                 window_id,
                 event,
                 value: Some(EventValue::String(value)),
+                masked: false,
             },
         );
     }

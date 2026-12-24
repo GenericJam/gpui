@@ -36,6 +36,11 @@
 
 ### Fixed
 
+- `mix gpui.smoke` accepts repeatable `--secret FIELD` (reading `GPUI_SECRET_<FIELD>`)
+  and `--secret FIELD=VALUE` options for replaying flows with masked input placeholder
+  steps without echoing secrets in errors; secrets are never written to failure traces,
+  summary output, or JUnit XML, and MCP replies from `mix gpui.server` never leak masked
+  input values. (#127)
 - Killing a launched app that didn't stop when asked signals its processes by pid with
   the operand after `--`, and never the server itself, pid 1 or anything that isn't a
   pid (the endpoint file names the app's pid). Without `--`, Ubuntu 24.04's procps

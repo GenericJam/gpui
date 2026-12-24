@@ -47,7 +47,7 @@ struct VisibleTree {
     range_event: Option<String>,
     item_height: f32,
     /// The layer and tree generation the tree was rendered in (`crate::inspect::in_layer`).
-    layer: (u8, u64),
+    layer: (u64, u64),
 }
 
 #[cfg(feature = "components")]
@@ -338,7 +338,8 @@ fn render_visible(
                 runtime: runtime.clone(),
                 window_id,
                 acknowledged_events,
-                next_element_id: item.index + 1,
+                next_element_id: 0,
+                tree_index: item.index + 1,
                 id_namespace: format!("tree-{tree_id}-{item_id}"),
                 active_input_ids: &mut active_input_ids,
                 input_entities: &mut component.input_entities,
@@ -402,17 +403,8 @@ fn render_visible(
         rendered.push(element.into_any_element());
     }
 
-    component
-        .input_entities
-        .retain(|input_id, _entity| active_input_ids.contains(input_id));
+    component.retain_inputs(&active_input_ids, &runtime);
     component.components.finish_render(window, cx);
-
-    let input_prefix = format!("gpui-elixir-input-{window_id}-tree-{tree_id}-");
-    if let Ok(mut input_values) = runtime.input_values.lock() {
-        input_values.retain(|input_id, _value| {
-            !input_id.starts_with(&input_prefix) || active_input_ids.contains(input_id)
-        });
-    }
     rendered
 }
 

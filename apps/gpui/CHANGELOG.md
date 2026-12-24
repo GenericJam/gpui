@@ -2,6 +2,29 @@
 
 ## Unreleased
 
+### Fixed
+
+- Masked inputs (`UI.input masked={true}`) are never exposed in `GPUI.Inspector` reads
+  (`layout`, `find`, `tree`, `aria_snapshot`, `expect`, `events`), action results
+  (`fill`, `type`, `compose`, including blanked `effect.stub_calls` arguments), traces
+  (`trace.jsonl`, `index.html`, `flow.json`, including `secrets` at any depth), flow
+  failure reports, recorded flows (redacting Option/AltGr, dead-key, and Shift combos),
+  or `Flow.Codegen` ExUnit output. Masking checks fail closed via
+  `Inspector.target_masking/3`. `GPUI.Session` strips the internal `:masked` marker
+  before calling `handle_event/3` and sanitizes callback failure stacktraces/reasons for
+  masked events while keeping ordinary failures and the real value for the app and
+  `GPUI.Runtime.events/1`. Recorded masked inputs write secret placeholder steps
+  (`"secret"` instead of `"text"`) that raise naming the field on replay unless
+  `secrets: %{"element-id" => value}` is passed (`--secret FIELD` reading
+  `GPUI_SECRET_<FIELD>`, or `--secret FIELD=VALUE`, on `mix gpui.inspect run_flow`);
+  `Flow.Codegen` emits `System.fetch_env!/1`. `Locator.generated_id?/1` also treats
+  synthetic `gpui-elixir-input-` ids as generated. (#127)
+- `GPUI.Inspector.Model` and `GPUI.Inspector.dialogs/2` no longer guess open dialogs or
+  dialog base offsets from template `open` attributes when layout is available; they
+  derive open dialogs in paint order from laid-out `ui_dialog` elements so nested
+  dialogs, `dialogs/2`, `modal`, `tab_order`, `covering/3`, and `dialog_close` stay
+  accurate. (#127)
+
 ### Added
 
 - `GPUI.Application.Icon` gains optional `:small_source`, `default_small_source/0`

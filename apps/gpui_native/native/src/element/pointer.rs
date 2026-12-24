@@ -141,6 +141,7 @@ fn send(
             window_id,
             event: event.to_string(),
             value: Some(EventValue::Numbers(vec![phase, x, y, w, h])),
+            masked: false,
         },
     );
 }
@@ -153,6 +154,7 @@ pub(crate) fn is_move(event: &NativeEvent) -> Option<(u64, &str)> {
             window_id,
             event,
             value: Some(EventValue::Numbers(values)),
+            ..
         } if values.first() == Some(&1.0) => Some((*window_id, event.as_str())),
         _ => None,
     }

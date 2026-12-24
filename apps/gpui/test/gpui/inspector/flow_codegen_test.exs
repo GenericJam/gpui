@@ -439,4 +439,27 @@ defmodule GPUI.Inspector.Flow.CodegenTest do
     assert Codegen.slug("1st run") == "flow_1st_run"
     assert Codegen.slug("¿?") == "flow"
   end
+
+  test "masked secret placeholder steps read from environment variables with no literal secrets" do
+    steps = [
+      {"fill", %{"target" => "api-token", "secret" => "api-token"}},
+      {"type", %{"into" => "pin", "secret" => "pin"}},
+      {"compose", %{"target" => "passphrase", "secret" => "passphrase", "commit" => true}}
+    ]
+
+    generated = body(steps)
+
+    assert generated == """
+           Inspector.fill(runtime, "api-token", System.fetch_env!("GPUI_SECRET_API_TOKEN"))
+           Inspector.type(runtime, System.fetch_env!("GPUI_SECRET_PIN"), into: "pin")
+
+           Inspector.compose(runtime, "passphrase", System.fetch_env!("GPUI_SECRET_PASSPHRASE"),
+           commit: true
+           )\
+           """
+
+    source = generate(steps, [])
+    assert {:defmodule, _, _} = Code.string_to_quoted!(source)
+    assert IO.iodata_to_binary([Code.format_string!(source), "\n"]) == source
+  end
 end

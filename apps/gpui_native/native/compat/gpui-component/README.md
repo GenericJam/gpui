@@ -55,7 +55,10 @@ Changes from upstream (each marked `// GPUI-ELIXIR PATCH:`):
   `GPUI.Inspector.compose` give it) within the marked text, placed from where it starts.
   Upstream converted it against the whole document and added the replaced range's end
   to its end, so composing `に` after `ab` with the caret at its end put the caret at
-  byte 3, inside `に`. Unit-tested in `gpui_nif` (`src/element/component/form.rs`).
+  byte 3, inside `に`. `copy` and `cut` are no-ops when `self.masked` is true (leaving
+  both the clipboard and field text untouched), and the built-in context menu disables
+  Cut and Copy for masked inputs. Unit-tested in `gpui_nif`
+  (`src/element/component/form.rs`).
 - `src/input/a11y.rs` (new), `src/input/mod.rs`, `src/input/state.rs`,
   `src/input/input.rs`: expose AccessKit `Role::TextRun` children (one per logical
   paragraph, with UTF-8 `character_lengths` counting CRLF as a single 2-byte character;

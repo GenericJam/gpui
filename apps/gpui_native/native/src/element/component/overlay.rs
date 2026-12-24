@@ -218,6 +218,7 @@ fn request_open(
             window_id,
             event,
             value: Some(EventValue::Boolean(open)),
+            masked: false,
         },
     );
     if let (true, Ok(sequence), Ok(mut binding)) = (native_applied, sequence, binding.lock()) {
