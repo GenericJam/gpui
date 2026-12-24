@@ -1359,9 +1359,9 @@ pub(crate) enum WindowCommand {
     MenuAction {
         id: String,
     },
-    /// Frees the GPU textures of images that are no longer installed as resources.
-    DropImages {
-        images: Vec<std::sync::Arc<gpui::RenderImage>>,
+    /// Frees the GPU texture of an image that is no longer installed as a resource.
+    DropImage {
+        image: std::sync::Arc<gpui::RenderImage>,
     },
     /// Dispatches pointer, key or text input into a window as the platform would
     /// (`GPUI.Inspector`), whether or not the window has focus.
@@ -1833,10 +1833,11 @@ fn handle_window_command(
             }
         }
         WindowCommand::MenuAction { .. } => {}
-        WindowCommand::DropImages { images } => {
-            for image in images {
-                cx.drop_image(image, None);
-            }
+        WindowCommand::DropImage { image } => {
+            cx.drop_image(image, None);
+            // GPUI can present the last scene again without drawing, and that scene may
+            // still use the freed texture.
+            cx.refresh_windows();
         }
         WindowCommand::Inject {
             runtime_id,
