@@ -864,9 +864,9 @@ defmodule GPUI.Inspector do
         result =
           act(runtime, window_id, %{from: Tuple.to_list(start), to: Tuple.to_list(finish)}, fn ->
             input!(runtime, window_id, :move, start)
-            input!(runtime, window_id, :down, start, button: "left")
 
             holding(runtime, window_id, fn ->
+              input!(runtime, window_id, :down, start, button: "left")
               glide(runtime, window_id, start, finish, steps)
               input!(runtime, window_id, :up, finish, button: "left")
             end)
