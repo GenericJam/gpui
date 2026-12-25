@@ -12,10 +12,14 @@ defmodule GPUI.Inspector.Model do
     ui_input: "textbox",
     text_input: "textbox",
     ui_select: "combobox",
+    ui_select_option: "option",
     ui_combobox: "combobox",
     ui_slider: "slider",
+    ui_progress: "progressbar",
     ui_radio_group: "radiogroup",
+    ui_radio_option: "radio",
     ui_tabs: "tablist",
+    ui_tab: "tab",
     ui_dialog: "dialog",
     ui_dropdown_menu_item: "menuitem",
     button: "button",
@@ -40,6 +44,14 @@ defmodule GPUI.Inspector.Model do
     ui_tree: :ui_tree_item,
     ui_data_table: :ui_table_row,
     ui_sidebar: :ui_sidebar_group
+  }
+
+  # Owned option elements drawn by a control outside the rendered Elixir tree.
+  @part_types %{
+    ui_select: :ui_select_option,
+    ui_combobox: :ui_select_option,
+    ui_radio_group: :ui_radio_option,
+    ui_tabs: :ui_tab
   }
 
   # Roles whose name comes from the text inside them when they have no label.
@@ -214,23 +226,28 @@ defmodule GPUI.Inspector.Model do
       live: element[:live],
       focused: element.focused || nil,
       enabled: if(element.enabled, do: nil, else: false),
-      value: if(element.role in ~w(textbox combobox slider), do: element.value),
-      options: options(element),
+      value: if(element.role in ~w(textbox combobox slider progressbar), do: element.value),
+      options: if(element.type in [:ui_select, :ui_combobox], do: options(element)),
       children: children
     }
     |> Map.reject(fn {_key, value} -> value in [nil, []] end)
   end
 
   @doc """
-  A select's or combobox's options, each `%{label:, value:}`, in order (they aren't in
-  the tree while its list is closed); `[]` for other elements.
+  A control's declared options (`ui_select`, `ui_combobox`, `ui_radio_group`, `ui_tabs`),
+  each `%{label:, value:}` (with `disabled: true` when disabled), in order; `[]` for other
+  elements.
   """
-  def options(%{type: type, attrs: attrs}) when type in [:ui_select, :ui_combobox],
-    do: Enum.map(attrs[:options] || [], &option/1)
+  def options(%{type: type, attrs: attrs})
+      when type in [:ui_select, :ui_combobox, :ui_radio_group, :ui_tabs],
+      do: Enum.map(attrs[:options] || [], &option/1)
 
   def options(_element), do: []
 
   defp option(%{label: label, value: value, disabled: true}),
+    do: %{label: label, value: value, disabled: true}
+
+  defp option(%{"label" => label, "value" => value, "disabled" => true}),
     do: %{label: label, value: value, disabled: true}
 
   defp option(%{label: label, value: value}), do: %{label: label, value: value}
@@ -515,9 +532,10 @@ defmodule GPUI.Inspector.Model do
           {%{close | index: index, owner: nil}, {Map.put(nodes, index, node), index + 1}}
 
         %{owner: owner} = part, {nodes, index} when is_map_key(nodes, owner) ->
-          select = nodes[owner]
-          attrs = part_attrs(select.attrs, part[:value])
-          node = tree_node(:ui_select_option, attrs, [owner | select.ancestors], part.label)
+          parent = nodes[owner]
+          attrs = part_attrs(parent, part[:value])
+          type = part_type(part, parent.type)
+          node = tree_node(type, attrs, [owner | parent.ancestors], part.label)
           {%{part | index: index}, {Map.put(nodes, index, node), index + 1}}
 
         element, acc ->
@@ -527,14 +545,23 @@ defmodule GPUI.Inspector.Model do
     {elements, nodes}
   end
 
-  defp part_attrs(select_attrs, value) do
-    option = Enum.find(options(%{type: :ui_select, attrs: select_attrs}), &(&1.value == value))
+  defp part_type(%{tag: "ui_radio_option"}, _parent_type), do: :ui_radio_option
+  defp part_type(%{tag: "ui_tab"}, _parent_type), do: :ui_tab
+  defp part_type(%{tag: "ui_select_option"}, _parent_type), do: :ui_select_option
+  defp part_type(_part, parent_type), do: Map.get(@part_types, parent_type, :ui_select_option)
 
-    %{
+  defp part_attrs(parent, value) do
+    option = Enum.find(options(parent), &(&1.value == value))
+    selected? = parent.attrs[:value] == value
+
+    base = %{
       value: value,
-      disabled: (option && option[:disabled]) == true,
-      selected: if(select_attrs[:value] == value, do: true)
+      disabled: (option && option[:disabled]) == true
     }
+
+    if parent.type == :ui_radio_group,
+      do: Map.put(base, :checked, selected?),
+      else: Map.put(base, :selected, if(selected?, do: true))
   end
 
   ## Elements
@@ -678,6 +705,7 @@ defmodule GPUI.Inspector.Model do
   defp selected(attrs), do: flag(attrs[:selected]) || flag(attrs[:accessibility_selected])
 
   defp value(_element, :ui_input, %{masked: true}), do: nil
+  defp value(_element, :ui_progress, %{indeterminate: true}), do: nil
 
   defp value(element, _type, attrs) do
     cond do
@@ -716,10 +744,27 @@ defmodule GPUI.Inspector.Model do
 
   @doc "Laid-out elements containing a point, topmost first."
   def stack(model, {x, y}) do
+    by_index = Map.new(model.elements, &{&1.index, &1})
+
     model.elements
     |> Enum.filter(&(within?({x, y}, rect(&1)) and within?({x, y}, &1.clip)))
-    |> Enum.sort_by(& &1.order, :desc)
+    |> Enum.sort_by(&stack_order(&1, by_index), :desc)
   end
+
+  # Owned parts (tabs, radio options) are painted inside their owner even though the
+  # owner's component bounds are recorded after its children prepaint: put each part
+  # above its owner so hit-testing and recording pick the option, not the whole control.
+  defp stack_order(%{owner: owner, order: order}, by_index) when is_integer(owner) do
+    owner_order =
+      case by_index[owner] do
+        %{order: o} -> o
+        nil -> order
+      end
+
+    {max(order, owner_order), 1, order}
+  end
+
+  defp stack_order(%{order: order}, _by_index), do: {order, 0, order}
 
   defp within?({x, y}, {rx, ry, rw, rh}), do: x >= rx and x < rx + rw and y >= ry and y < ry + rh
   defp rect(element), do: {element.x, element.y, element.width, element.height}

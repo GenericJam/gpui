@@ -69,6 +69,12 @@ impl ElementRenderContext<'_, '_> {
         tree_index
     }
 
+    /// The tree position allocated for the node currently being rendered.
+    #[cfg(feature = "components")]
+    pub(crate) fn current_tree_index(&self) -> usize {
+        self.tree_index.saturating_sub(1)
+    }
+
     /// A component's length attribute (a row height, a panel size, an offset) in window
     /// points at the display's UI scale, as style lengths are (`crate::ui_scale`).
     pub(crate) fn points(&self, value: f64) -> f32 {

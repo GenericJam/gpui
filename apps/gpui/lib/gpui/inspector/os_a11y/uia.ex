@@ -78,6 +78,7 @@ defmodule GPUI.Inspector.OSA11y.UIA do
     "tabpanel" => ["pane"],
     "scrollable" => ["pane"],
     "splitter" => ["separator"],
+    "progressbar" => ["progress"],
     "menuitemcheckbox" => ["checkbox"],
     "menuitemradio" => ["radio"]
   }
