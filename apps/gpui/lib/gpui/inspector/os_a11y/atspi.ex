@@ -107,6 +107,7 @@ defmodule GPUI.Inspector.OSA11y.ATSPI do
     "scrollable" => ["group"],
     "splitter" => ["separator"],
     "searchbox" => ["textbox"],
+    "progressbar" => ["progress"],
     "main" => ["landmark"],
     "navigation" => ["landmark"],
     "banner" => ["landmark"],

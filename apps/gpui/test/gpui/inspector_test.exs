@@ -1568,7 +1568,7 @@ defmodule GPUI.InspectorTest do
       assert error.message =~ ~s|has no option "Go"; options: "Rust" (rust)|
 
       error = assert_raise ArgumentError, fn -> Inspector.click(form, "save", option: "Zig") end
-      assert error.message =~ "is no select or combobox"
+      assert error.message =~ "is no select, combobox, tabs, or radio group"
     end
 
     @tag form: [language: "rust"]

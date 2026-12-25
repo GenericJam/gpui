@@ -64,7 +64,7 @@ defmodule GPUI.Inspector.A11y do
                         menuitem menuitemcheckbox option treeitem splitter)
   @input_roles ~w(textbox combobox slider)
   @checkable_roles ~w(checkbox switch radio menuitemcheckbox)
-  @value_roles ~w(slider progress progressindicator splitter)
+  @value_roles ~w(slider progress progressbar progressindicator splitter)
   # Controls drawn by a component: it paints its own background and label.
   @component_tags ~w(ui_button ui_checkbox ui_switch ui_select ui_combobox ui_input)
 
@@ -212,6 +212,9 @@ defmodule GPUI.Inspector.A11y do
 
   defp blank?(text), do: text in [nil, ""] or String.trim(to_string(text)) == ""
 
+  # Tabs has no label prop; each tab carries its own name.
+  defp name_finding(%{type: :ui_tabs}), do: nil
+
   defp name_finding(element) do
     if interactive?(element) and element.role not in @input_roles and blank?(element.name) do
       finding("name", element, "#{what(element)} has no accessible name",
@@ -282,7 +285,7 @@ defmodule GPUI.Inspector.A11y do
     end
   end
 
-  @state_components [:ui_checkbox, :ui_switch, :ui_slider, :ui_tabs]
+  @state_components [:ui_checkbox, :ui_switch, :ui_slider, :ui_tabs, :ui_progress]
 
   # Components carry their own state; generic elements say it with attributes.
   defp state_finding(%{type: type}) when type in @state_components, do: nil

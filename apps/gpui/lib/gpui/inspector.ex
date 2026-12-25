@@ -99,6 +99,7 @@ defmodule GPUI.Inspector do
 
   @pointer_checks [:visible, :stable, :enabled, :receives]
   @hover_checks [:visible, :stable, :receives]
+  @modifiers ~w(shift alt option ctrl control cmd command super win platform primary secondary fn)
   @state_keys [
     :role,
     :name,
@@ -116,6 +117,10 @@ defmodule GPUI.Inspector do
 
   @typedoc "An element id, label or text, a window point, or a selector (`GPUI.Inspector.Locator`)."
   @type target :: Locator.t()
+
+  @doc false
+  @spec modifiers() :: [String.t()]
+  def modifiers, do: @modifiers
 
   @doc "The `GPUI.Runtime` processes running on this node."
   @spec runtimes() :: [pid()]
@@ -263,7 +268,14 @@ defmodule GPUI.Inspector do
     laid_out = if layout, do: Model.build(layout, tree).elements, else: []
     by_index = Map.new(laid_out, &{&1.index, &1})
     by_id = for %{id: id} = e <- laid_out, id != nil, into: %{}, do: {id, e}
-    {nodes, _next} = node(tree, 0, {by_id, by_index}, Keyword.get(opts, :all, false))
+
+    by_owner =
+      laid_out
+      |> Enum.filter(&is_integer(&1[:owner]))
+      |> Enum.sort_by(& &1.index)
+      |> Enum.group_by(& &1.owner)
+
+    {nodes, _next} = node(tree, 0, {by_id, by_index, by_owner}, Keyword.get(opts, :all, false))
 
     case nodes do
       [root] -> root
@@ -297,6 +309,12 @@ defmodule GPUI.Inspector do
           into: %{},
           do: {String.replace_prefix(name, "phx-", ""), value}
 
+    parts =
+      laid_out
+      |> elem(2)
+      |> Map.get(index, [])
+      |> Enum.map(&part_node/1)
+
     node =
       compact(
         %{
@@ -307,7 +325,7 @@ defmodule GPUI.Inspector do
           events: if(events == %{}, do: nil, else: events),
           drag_id: attrs[:drag_id],
           class: if(all?, do: attrs[:class]),
-          children: elements
+          children: elements ++ parts
         },
         element
       )
@@ -324,13 +342,15 @@ defmodule GPUI.Inspector do
   defp node(_other, index, _laid_out, _all?), do: {[], index}
 
   # The laid-out element for a node: by id, else by tree position when it looks the same.
-  defp match({by_id, by_index}, id, index, same?) do
+  defp match({by_id, by_index, _by_owner}, id, index, same?) do
     cond do
       id && by_id[id] -> by_id[id]
       (element = by_index[index]) && element.id == id && same?.(element) -> element
       true -> nil
     end
   end
+
+  defp part_node(part), do: compact(%{tag: part.type, label: part.label}, part)
 
   defp compact(node, nil), do: Map.reject(node, fn {_key, value} -> value in [nil, []] end)
 
@@ -718,14 +738,16 @@ defmodule GPUI.Inspector do
 
   @doc """
   Clicks `target`: moves the pointer to its centre, presses and releases. Waits until it
-  is visible, stable, enabled and receives the click. Options: `:modifiers` (`"shift"`,
-  `"alt"`, `"ctrl"`, `"cmd"`, `"primary"`), `:button` (`"left"`, `"right"`, `"middle"`),
+  is visible, stable, enabled and receives the click. Options: `:modifiers` (any of
+  `shift`, `alt`/`option`, `ctrl`/`control`, `cmd`/`command`/`super`/`win`/`platform`,
+  `primary`/`secondary`, `fn`), `:button` (`"left"`, `"right"`, `"middle"`),
   `:click_count`, `:timeout`, `:force`.
 
-  On a select or combobox, `option:` (its label or value) opens it and chooses that
-  option in one step, as `select_option/4` does. A click without it only opens the list:
-  the effect's verdict then says to pass `option:`. An open select's options are in the
-  layout too (role `option`, inside the select): `click` one as any other element.
+  On a select, combobox, tabs, or radio group, `option:` (its label or value) chooses
+  that option in one step, as `select_option/4` does. On a select or combobox, a click
+  without `option:` only opens the list: the effect's verdict then says to pass
+  `option:`. An open select's options (role `option`), tabs (role `tab`), and radio
+  options (role `radio`) are in the layout too: `click` one as any other element.
   """
   @spec click(GenServer.server(), target(), keyword()) :: map()
   def click(runtime, target, opts \\ []) do
@@ -742,8 +764,8 @@ defmodule GPUI.Inspector do
 
   defp click_element(runtime, target, opts) do
     window_id = window_id(runtime, opts)
-    {element, point, model} = locate!(runtime, window_id, target, @pointer_checks, opts)
     press = press_opts(opts)
+    {element, point, model} = locate!(runtime, window_id, target, @pointer_checks, opts)
     clicks = max(Keyword.get(opts, :click_count, 1), 1)
 
     result =
@@ -782,10 +804,11 @@ defmodule GPUI.Inspector do
   @spec hover(GenServer.server(), target(), keyword()) :: map()
   def hover(runtime, target, opts \\ []) do
     window_id = window_id(runtime, opts)
+    hover = modifier_opt(opts)
     {element, point, model} = locate!(runtime, window_id, target, @hover_checks, opts)
 
     act(runtime, window_id, aimed(element, point, model), fn ->
-      input!(runtime, window_id, :move, point, Keyword.take(opts, [:modifiers]))
+      input!(runtime, window_id, :move, point, hover)
     end)
   end
 
@@ -799,7 +822,17 @@ defmodule GPUI.Inspector do
   end
 
   defp press_opts(opts) do
-    [button: Keyword.get(opts, :button, "left"), modifiers: Keyword.get(opts, :modifiers, [])]
+    [
+      button: Keyword.get(opts, :button, "left"),
+      modifiers: validate_modifiers!(Keyword.get(opts, :modifiers, []))
+    ]
+  end
+
+  defp modifier_opt(opts) do
+    case Keyword.fetch(opts, :modifiers) do
+      {:ok, mods} -> [modifiers: validate_modifiers!(mods)]
+      :error -> []
+    end
   end
 
   @doc """
@@ -832,8 +865,11 @@ defmodule GPUI.Inspector do
           act(runtime, window_id, %{from: Tuple.to_list(start), to: Tuple.to_list(finish)}, fn ->
             input!(runtime, window_id, :move, start)
             input!(runtime, window_id, :down, start, button: "left")
-            glide(runtime, window_id, start, finish, steps)
-            input!(runtime, window_id, :up, finish, button: "left")
+
+            holding(runtime, window_id, fn ->
+              glide(runtime, window_id, start, finish, steps)
+              input!(runtime, window_id, :up, finish, button: "left")
+            end)
           end)
 
         drag_result(runtime, window_id, result, hit(model, start), finish)
@@ -1194,8 +1230,8 @@ defmodule GPUI.Inspector do
 
   defp pointer(runtime, kind, target, opts) do
     window_id = window_id(runtime, opts)
+    press = Keyword.take(opts, [:button]) ++ modifier_opt(opts)
     {element, point, model} = locate!(runtime, window_id, target, [], opts)
-    press = Keyword.take(opts, [:button, :modifiers])
 
     act(runtime, window_id, aimed(element, point, model), fn ->
       if kind != :move,
@@ -1220,7 +1256,7 @@ defmodule GPUI.Inspector do
   """
   @spec scroll(GenServer.server(), target(), {number(), number()}, keyword()) :: map()
   def scroll(runtime, target, {dx, dy}, opts \\ []) do
-    modifiers = Keyword.get(opts, :modifiers, [])
+    modifiers = validate_modifiers!(Keyword.get(opts, :modifiers, []))
 
     wheel(runtime, target, {dx, dy}, opts, %{}, fn window_id, point ->
       input!(runtime, window_id, :move, point)
@@ -1458,8 +1494,8 @@ defmodule GPUI.Inspector do
   def pinch(runtime, target, factor, opts \\ []) do
     moves = pinch_moves!(factor, max(Keyword.get(opts, :steps, 1), 1))
     window_id = window_id(runtime, opts)
+    held = [modifiers: validate_modifiers!(Keyword.get(opts, :modifiers, []))]
     {element, point, model} = locate!(runtime, window_id, target, @hover_checks, opts)
-    held = [modifiers: Keyword.get(opts, :modifiers, [])]
     last = if Keyword.get(opts, :cancel, false) == true, do: "cancel", else: "end"
 
     runtime
@@ -1698,14 +1734,35 @@ defmodule GPUI.Inspector do
   end
 
   defp keystroke(modifiers, key) do
-    names =
-      Enum.map(modifiers, fn
-        modifier when modifier in ["primary", :primary] -> "secondary"
-        modifier -> to_string(modifier)
-      end)
+    names = modifiers |> validate_modifiers!() |> Enum.map(&keystroke_modifier/1)
+    {inline_mods, base_key} = split_keystroke(key)
+    inline_names = Enum.map(inline_mods, &keystroke_modifier/1)
+    Enum.join(names ++ inline_names ++ [base_key], "-")
+  end
 
-    key = String.replace(key, ~r/(^|-)primary-/, "\\1secondary-")
-    Enum.join(names ++ [key], "-")
+  defp keystroke_modifier("primary"), do: "secondary"
+  defp keystroke_modifier("control"), do: "ctrl"
+  defp keystroke_modifier("option"), do: "alt"
+  defp keystroke_modifier("command"), do: "cmd"
+  defp keystroke_modifier("platform"), do: "cmd"
+  defp keystroke_modifier(other), do: other
+
+  defp validate_modifiers!(modifiers) when is_list(modifiers) do
+    Enum.map(modifiers, fn modifier ->
+      name = modifier |> to_string() |> String.downcase()
+
+      if name in @modifiers do
+        name
+      else
+        raise ArgumentError,
+              "unknown modifier #{inspect(modifier)}; use any of #{Enum.join(@modifiers, ", ")}"
+      end
+    end)
+  end
+
+  defp validate_modifiers!(other) do
+    raise ArgumentError,
+          "modifiers must be a list of #{Enum.join(@modifiers, ", ")}; got #{inspect(other)}"
   end
 
   @doc """
@@ -2094,24 +2151,30 @@ defmodule GPUI.Inspector do
     }
 
   @doc """
-  Chooses `option` (its value or its label) in the select or combobox `target`, as a
-  person does with the keyboard: opens it with a click, moves to the option with the
-  arrow keys (which pass over disabled options) and confirms with enter. Succeeds once
-  the application has handled the change: `value` is what the control shows after,
-  which is the option's value unless the application kept its own (an option that
-  starts an action, or a choice it refuses; the effect's verdict then says so). Fails
-  on a disabled option, and when no change event reached the application.
+  Chooses `option` (its value or its label) in a select, combobox, tab bar, or radio
+  group `target`.
+
+  For a select or combobox, opens it with a click, moves to the option with the arrow
+  keys (which pass over disabled options) and confirms with enter. Succeeds once the
+  application has handled the change: `value` is what the control shows after, which is
+  the option's value unless the application kept its own (an option that starts an
+  action, or a choice it refuses; the effect's verdict then says so).
+
+  For tabs (`GPUI.UI.tabs/1`) or a radio group (`GPUI.UI.radio_group/1`), clicks that
+  option directly and waits until it is selected, failing naming what is selected instead.
+  Fails on a disabled option, and when no change event reached the application.
   """
   @spec select_option(GenServer.server(), target(), String.t(), keyword()) :: map()
   def select_option(runtime, target, option, opts \\ []) when is_binary(option) do
     window_id = window_id(runtime, opts)
     {element, point, model} = locate!(runtime, window_id, target, @pointer_checks, opts)
 
-    unless element && element.type in [:ui_select, :ui_combobox],
+    unless element && element.type in [:ui_select, :ui_combobox, :ui_tabs, :ui_radio_group],
       do:
         raise(
           ArgumentError,
-          "#{describe_target(element, target)} is no select or combobox (ui_select, ui_combobox)"
+          "#{describe_target(element, target)} is no select, combobox, tabs, or radio group " <>
+            "(ui_select, ui_combobox, ui_tabs, ui_radio_group)"
         )
 
     options = Model.options(element)
@@ -2127,6 +2190,9 @@ defmodule GPUI.Inspector do
       element.value == chosen.value ->
         Map.merge(aimed, %{events: [], effect: no_action("already selected")})
 
+      element.type in [:ui_tabs, :ui_radio_group] ->
+        select_clickable_option(runtime, window_id, element, target, options, chosen, opts)
+
       true ->
         keys = arrow_keys(options, element.value, chosen) ++ ["enter"]
 
@@ -2140,6 +2206,53 @@ defmodule GPUI.Inspector do
           end)
 
         chosen_result(runtime, window_id, element, chosen, result, opts)
+    end
+  end
+
+  defp select_clickable_option(runtime, window_id, element, target, options, chosen, opts) do
+    role = if element.type == :ui_tabs, do: "tab", else: "radio"
+    scope = if element.id, do: %{test_id: element.id}, else: target
+
+    nth =
+      options
+      |> Enum.filter(&(&1.label == chosen.label))
+      |> Enum.find_index(&(&1.value == chosen.value)) || 0
+
+    option_target = %{role: role, name: chosen.label, exact: true, within: scope, nth: nth}
+
+    {opt_element, opt_point, opt_model} =
+      locate!(runtime, window_id, option_target, @pointer_checks, opts)
+
+    aimed = Map.put(aimed(opt_element, opt_point, opt_model), :selected, chosen)
+
+    result =
+      act(runtime, window_id, aimed, fn ->
+        click_at(runtime, window_id, opt_point)
+      end)
+
+    case poll(
+           runtime,
+           window_id,
+           opts,
+           &observe_same(&1, element, :value),
+           &(&1 == chosen.value)
+         ) do
+      {:ok, value} ->
+        Map.put(result, :value, value)
+
+      {:timeout, observed} ->
+        raise ArgumentError,
+              "select_option #{Model.describe(element)}: clicking #{inspect(chosen.label)} " <>
+                "didn't select it; #{describe_selected(options, observed)} is selected instead"
+    end
+  end
+
+  defp describe_selected(_options, nil), do: "nothing"
+
+  defp describe_selected(options, value) do
+    case Enum.find(options, &(&1.value == value)) do
+      %{label: label, value: val} -> "#{inspect(label)} (#{val})"
+      nil -> inspect(value)
     end
   end
 
@@ -3591,7 +3704,6 @@ defmodule GPUI.Inspector do
 
   @non_text_keys ~w(tab enter return escape esc up down left right home end pageup pagedown
                     backspace delete)
-  @keystroke_modifiers ~w(ctrl control alt option shift cmd command super secondary platform primary fn)
 
   @doc false
   # Whether `keystroke` (with optional `modifiers`) produces text rather than being a
@@ -3602,34 +3714,36 @@ defmodule GPUI.Inspector do
   def text_producing_key?(keystroke, modifiers) when is_binary(keystroke) do
     full =
       if is_list(modifiers) and modifiers != [],
-        do: keystroke(modifiers, keystroke),
+        do: Enum.map_join(modifiers, "-", &to_string/1) <> "-" <> keystroke,
         else: keystroke
 
     {mods, key} = split_keystroke(full)
-    alt? = "alt" in mods
+    key = String.downcase(key)
+    alt? = Enum.any?(mods, &(&1 in ~w(alt option)))
 
     shortcut? =
-      Enum.any?(mods, &(&1 in ~w(ctrl control cmd command super secondary platform primary)))
+      Enum.any?(mods, &(&1 in ~w(ctrl control cmd command super win secondary platform primary)))
 
     key != "" and (alt? or (not shortcut? and key not in @non_text_keys and not f_key?(key)))
   end
 
   def text_producing_key?(_other, _modifiers), do: false
 
-  defp split_keystroke(keystroke), do: do_split_keystroke(String.downcase(keystroke), [])
+  defp split_keystroke(keystroke), do: do_split_keystroke(keystroke, [])
 
   defp do_split_keystroke(rest, mods) do
-    case Enum.find(@keystroke_modifiers, &String.starts_with?(rest, &1 <> "-")) do
+    lower = String.downcase(rest)
+
+    case Enum.find(@modifiers, &String.starts_with?(lower, &1 <> "-")) do
       nil ->
         {Enum.reverse(mods), rest}
 
       mod ->
-        norm = if mod == "option", do: "alt", else: mod
-        suffix = String.replace_prefix(rest, mod <> "-", "")
+        suffix = binary_part(rest, byte_size(mod) + 1, byte_size(rest) - byte_size(mod) - 1)
 
         if suffix == "",
           do: {Enum.reverse(mods), rest},
-          else: do_split_keystroke(suffix, [norm | mods])
+          else: do_split_keystroke(suffix, [mod | mods])
     end
   end
 
@@ -4224,7 +4338,7 @@ defmodule GPUI.Inspector do
       Map.merge(
         %{kind: Atom.to_string(kind), x: x, y: y},
         Map.new(opts, fn
-          {:modifiers, mods} -> {:modifiers, Enum.map(mods, &to_string/1)}
+          {:modifiers, mods} -> {:modifiers, validate_modifiers!(mods)}
           other -> other
         end)
       )

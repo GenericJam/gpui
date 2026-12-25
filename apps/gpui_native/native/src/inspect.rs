@@ -604,6 +604,15 @@ pub(crate) fn component_meta(
         ElementNode::SelectComponent(n) => ("ui_select", &n.id, &n.label, &["click", "focus"]),
         ElementNode::ComboboxComponent(n) => ("ui_combobox", &n.id, &n.label, &["click", "focus"]),
         ElementNode::SwitchComponent(n) => ("ui_switch", &n.id, &n.label, &["click"]),
+        ElementNode::SliderComponent(n) => ("ui_slider", &n.id, &n.label, &["click"]),
+        ElementNode::RadioGroupComponent(n) => ("ui_radio_group", &n.id, &n.label, &["click"]),
+        ElementNode::TabsComponent(n) => ("ui_tabs", &n.id, &no_label, &["click"]),
+        ElementNode::ProgressComponent(n) => (
+            "ui_progress",
+            &n.id,
+            n.label.as_ref().unwrap_or(&no_label),
+            &[],
+        ),
         // Targetable (`compose`, `focus`) and reporting its focus; its text is its buffer's.
         ElementNode::TextSurface(n) => ("text_surface", &n.id, &no_label, &[]),
         _ => return None,
@@ -1169,20 +1178,21 @@ fn mouse_button(name: &str) -> Option<gpui::MouseButton> {
     }
 }
 
-fn modifiers(names: &[String]) -> gpui::Modifiers {
+fn modifiers(names: &[String]) -> Result<gpui::Modifiers, String> {
     let mut modifiers = gpui::Modifiers::default();
     for name in names {
-        match name.as_str() {
+        match name.to_ascii_lowercase().as_str() {
             "shift" => modifiers.shift = true,
-            "alt" => modifiers.alt = true,
-            "ctrl" => modifiers.control = true,
-            "cmd" | "platform" => modifiers.platform = true,
-            "primary" if cfg!(target_os = "macos") => modifiers.platform = true,
-            "primary" => modifiers.control = true,
-            _ => {}
+            "alt" | "option" => modifiers.alt = true,
+            "ctrl" | "control" => modifiers.control = true,
+            "cmd" | "command" | "platform" | "super" | "win" => modifiers.platform = true,
+            "primary" | "secondary" if cfg!(target_os = "macos") => modifiers.platform = true,
+            "primary" | "secondary" => modifiers.control = true,
+            "fn" => modifiers.function = true,
+            _ => return Err(format!("unknown_modifier: {name}")),
         }
     }
-    modifiers
+    Ok(modifiers)
 }
 
 /// The actions `input` stands for: one pointer event (a trackpad pinch step, a step of a
@@ -1198,7 +1208,7 @@ pub(crate) fn platform_inputs(input: &InjectedInput) -> Result<Vec<InjectedActio
     use InjectedAction::Platform;
 
     let position = gpui::point(gpui::px(input.x as f32), gpui::px(input.y as f32));
-    let held = modifiers(&input.modifiers);
+    let held = modifiers(&input.modifiers)?;
     let button = mouse_button(&input.button);
     let click_count = input.clicks.max(1);
 
@@ -2270,6 +2280,42 @@ mod tests {
     fn unknown_kinds_and_keystrokes_are_refused() {
         assert!(platform_inputs(&input("wiggle", "", "", &[])).is_err());
         assert!(platform_inputs(&input("key", "", "", &[])).is_err());
+    }
+
+    #[test]
+    fn modifier_aliases_work_and_unknown_modifiers_are_refused() {
+        let all = modifiers(&[
+            "Shift".into(),
+            "option".into(),
+            "control".into(),
+            "super".into(),
+            "fn".into(),
+        ])
+        .unwrap();
+        assert!(all.shift);
+        assert!(all.alt);
+        assert!(all.control);
+        assert!(all.platform);
+        assert!(all.function);
+
+        for alias in ["cmd", "command", "platform", "super", "win"] {
+            assert!(modifiers(&[alias.into()]).unwrap().platform);
+        }
+        for alias in ["primary", "secondary"] {
+            let parsed = modifiers(&[alias.into()]).unwrap();
+            if cfg!(target_os = "macos") {
+                assert!(parsed.platform);
+            } else {
+                assert!(parsed.control);
+            }
+        }
+
+        let err = modifiers(&["meta".into()]).unwrap_err();
+        assert!(err.contains("unknown_modifier: meta"), "got: {err}");
+        let err = platform_inputs(&input("down", "left", "", &["meta"]))
+            .err()
+            .expect("an unknown modifier is refused");
+        assert!(err.contains("unknown_modifier: meta"), "got: {err}");
     }
 
     #[test]

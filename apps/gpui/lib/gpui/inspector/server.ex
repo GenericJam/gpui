@@ -378,7 +378,7 @@ defmodule GPUI.Inspector.Server do
   }
   @modifiers %{
     "type" => "array",
-    "items" => %{"type" => "string", "enum" => ~w(shift alt ctrl cmd primary)},
+    "items" => %{"type" => "string", "enum" => Inspector.modifiers()},
     "description" => "Modifiers held: primary is cmd on macOS and ctrl elsewhere."
   }
   @button %{"type" => "string", "enum" => ~w(left right middle), "description" => "Default left."}
@@ -646,13 +646,14 @@ defmodule GPUI.Inspector.Server do
       description:
         "Click the target's centre (move, press, release). #{@waits} is visible (scrolled into " <>
           "view), stable, enabled and would receive the click; on timeout the error names the " <>
-          "failing check and what covers it. On a select or combobox, option opens it and " <>
-          "chooses that option, as select_option does. #{@action_result}",
+          "failing check and what covers it. On a select, combobox, tabs, or radio group, " <>
+          "option chooses that option, as select_option does. #{@action_result}",
       args: %{
         "target" => @target,
         "option" => %{
           "type" => "string",
-          "description" => "A select's or combobox's option (label or value) to choose."
+          "description" =>
+            "An option (label or value) to choose in a select, combobox, tabs, or radio group."
         },
         "modifiers" => @modifiers,
         "button" => @button,
@@ -727,9 +728,9 @@ defmodule GPUI.Inspector.Server do
     %{
       name: "select_option",
       description:
-        "Choose an option (its value or label) in a select or combobox (ui_select, ui_combobox) " <>
-          "with the keyboard as a person would, then wait until it shows the value. Errors list " <>
-          "the options. #{@action_result}",
+        "Choose an option (its value or label) in a select, combobox, tabs, or radio group " <>
+          "(ui_select, ui_combobox, ui_tabs, ui_radio_group), then wait until it shows the " <>
+          "value. Errors list the options. #{@action_result}",
       args: %{
         "target" => @target,
         "option" => %{"type" => "string"},

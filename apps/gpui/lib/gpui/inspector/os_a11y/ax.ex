@@ -106,6 +106,7 @@ defmodule GPUI.Inspector.OSA11y.AX do
     "footer" => ["contentinfo"],
     "header" => ["banner"],
     "searchbox" => ["textbox"],
+    "progressbar" => ["progress"],
     "scrollable" => ["group"]
   }
 
