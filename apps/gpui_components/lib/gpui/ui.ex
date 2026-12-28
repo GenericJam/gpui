@@ -469,7 +469,8 @@ defmodule GPUI.UI do
   Only the visible item range is rendered natively. `selected` identifies the
   controlled selection, while `reveal` requests that an item be scrolled into
   view using `reveal_strategy`. Selection changes are emitted through
-  `phx-change`.
+  `phx-change`. `phx-activate` receives the ID of the item to open: Enter on the
+  selection, or a double-click (after its `phx-change`).
 
   Source-backed lists set `total_count`, `offset`, and `phx-range`. Their
   children are a contiguous loaded slice beginning at `offset`; native scroll
@@ -621,6 +622,7 @@ defmodule GPUI.UI do
   children. Rows use the same controlled selection, reveal, overscan, and
   exclusive `phx-range` contract as `virtual_list/1`. `phx-sort` receives a
   sortable column ID, while `phx-cell-change` receives `[row_id, column_id]`.
+  `phx-activate` receives the ID of the row to open, as in `virtual_list/1`.
 
   #{ComponentsSchema.component_options_doc(:ui_data_table)}
   """
@@ -678,7 +680,8 @@ defmodule GPUI.UI do
   Builds an accessible source-backed tree.
 
   `phx-change` receives selection and `phx-toggle` receives the stable ID whose
-  expansion should change. Source-backed ranges follow the same exclusive
+  expansion should change. `phx-activate` receives the ID of the item to open, as in
+  `virtual_list/1`, except that a double-click on a branch toggles it. Source-backed ranges follow the same exclusive
   `phx-range` contract as `virtual_list/1`.
 
   #{ComponentsSchema.component_options_doc(:ui_tree)}

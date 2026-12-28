@@ -39,7 +39,7 @@ pub fn valid_command(id: &str, shortcut: &str) -> bool {
     !id.is_empty() && id.len() <= MAX_COMMAND_ID_BYTES && valid_shortcut(shortcut)
 }
 
-pub const NAMED_SHORTCUT_KEYS: [&str; 13] = [
+pub const NAMED_SHORTCUT_KEYS: [&str; 25] = [
     "up",
     "down",
     "left",
@@ -53,6 +53,18 @@ pub const NAMED_SHORTCUT_KEYS: [&str; 13] = [
     "space",
     "enter",
     "escape",
+    "f1",
+    "f2",
+    "f3",
+    "f4",
+    "f5",
+    "f6",
+    "f7",
+    "f8",
+    "f9",
+    "f10",
+    "f11",
+    "f12",
 ];
 
 pub fn valid_shortcut(shortcut: &str) -> bool {
@@ -109,6 +121,9 @@ mod tests {
         assert!(valid_command("scan", "space"));
         assert!(valid_command("save", "enter"));
         assert!(valid_command("leave", "escape"));
+        assert!(valid_command("rename", "f2"));
+        assert!(valid_command("close", "alt-f4"));
+        assert!(!valid_command("rename", "f13"));
         assert!(!valid_command("refresh", "tab"));
         assert!(!valid_command("refresh", "shift-shift-r"));
     }

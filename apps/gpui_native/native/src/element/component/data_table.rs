@@ -63,6 +63,7 @@ struct VisibleTable {
     overscan: usize,
     selected: Option<String>,
     change_event: Option<String>,
+    activate_event: Option<String>,
     cell_change_event: Option<String>,
     range_event: Option<String>,
     item_height: f32,
@@ -197,6 +198,7 @@ pub(crate) fn render(
         overscan,
         selected: node.selected.clone(),
         change_event: node.change.clone(),
+        activate_event: node.activate.clone(),
         cell_change_event: node.cell_change.clone(),
         range_event: node.range.clone(),
         item_height: context.points(node.item_height).max(1.0),
@@ -279,6 +281,7 @@ pub(crate) fn render(
     let runtime = context.runtime.clone();
     let window_id = context.window_id;
     let change_event = node.change.clone();
+    let activate_event = node.activate.clone();
     let cell_change_event = node.cell_change.clone();
     let key_rows = keys.clone();
     let key_columns = columns.clone();
@@ -344,6 +347,14 @@ pub(crate) fn render(
                 &row.id,
                 &key_columns[selected_column].id,
             );
+            if super::uniform_collection::activates(event) {
+                super::uniform_collection::emit_change(
+                    &runtime,
+                    window_id,
+                    activate_event.as_deref(),
+                    &row.id,
+                );
+            }
             key_scroll.scroll_to_item(row.index, gpui::ScrollStrategy::Nearest);
             window.refresh();
             cx.stop_propagation();
@@ -541,10 +552,12 @@ fn render_visible_rows(
             };
             let runtime = runtime.clone();
             let change_event = table.change_event.clone();
+            let activate_event = table.activate_event.clone();
             let cell_change_event = table.cell_change_event.clone();
             let event_row = row_id.clone();
             let event_column = column.id.clone();
             let focus = component.collection.focus_handle.clone();
+            let clicks = component.collection.clicks.clone();
             let cell_element = align_cell(
                 gpui::div()
                     .w(gpui::px(column.width))
@@ -565,7 +578,7 @@ fn render_visible_rows(
             if !row_disabled {
                 cell_element = cell_element
                     .cursor(gpui::CursorStyle::PointingHand)
-                    .on_click(move |_event, window, cx| {
+                    .on_click(move |event, window, cx| {
                         focus.focus(window, cx);
                         super::uniform_collection::emit_change(
                             &runtime,
@@ -580,6 +593,14 @@ fn render_visible_rows(
                             &event_row,
                             &event_column,
                         );
+                        if clicks.double(&event_row, event.click_count()) {
+                            super::uniform_collection::emit_change(
+                                &runtime,
+                                window_id,
+                                activate_event.as_deref(),
+                                &event_row,
+                            );
+                        }
                     });
             }
             row_element = row_element.child(cell_element);

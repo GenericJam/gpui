@@ -303,6 +303,14 @@ defmodule GPUI.Test do
   def change(runtime, event, value, opts \\ []),
     do: dispatch_value(runtime, :change, event, value, opts)
 
+  @doc """
+  Opens the item `id` of a list, table or tree: its `phx-activate`, as Enter and a
+  double-click send it.
+  """
+  @spec activate(GenServer.server(), String.t(), String.t(), keyword()) :: Snapshot.t()
+  def activate(runtime, event, id, opts \\ []) when is_binary(id) and id != "",
+    do: change(runtime, event, id, opts)
+
   @doc "Dispatches an input submission with its current string value."
   @spec submit(GenServer.server(), String.t(), String.t(), keyword()) :: Snapshot.t()
   def submit(runtime, event, value, opts \\ []) when is_binary(value),

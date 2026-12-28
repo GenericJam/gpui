@@ -5,9 +5,24 @@ use crate::{gpui, NativeTextInput};
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
+/// The item last clicked, so a double-click is two clicks on one item. The system counts
+/// clicks by place: when the first makes the list move (a bar above it goes away), the
+/// second lands on another item, which must not open.
+#[derive(Clone, Default)]
+pub(crate) struct ItemClicks(std::rc::Rc<std::cell::RefCell<Option<String>>>);
+
+impl ItemClicks {
+    /// Notes a click on item `id`, the `count`th in a row there; true for a double-click.
+    pub(crate) fn double(&self, id: &str, count: usize) -> bool {
+        let previous = self.0.replace(Some(id.to_string()));
+        count == 2 && previous.as_deref() == Some(id)
+    }
+}
+
 pub(crate) struct ComponentUniformCollection {
     pub(crate) scroll_handle: gpui::UniformListScrollHandle,
     pub(crate) focus_handle: gpui::FocusHandle,
+    pub(crate) clicks: ItemClicks,
     pub(crate) last_reveal: Option<(String, usize)>,
     pub(crate) last_requested_range: Option<Range<usize>>,
     pub(crate) pending_requested_range: Option<Range<usize>>,
@@ -22,6 +37,7 @@ impl ComponentUniformCollection {
         Self {
             scroll_handle: gpui::UniformListScrollHandle::new(),
             focus_handle: cx.focus_handle(),
+            clicks: ItemClicks::default(),
             last_reveal: None,
             last_requested_range: None,
             pending_requested_range: None,
@@ -157,6 +173,12 @@ pub(crate) fn linear_key_target<T>(
         }
         _other => None,
     }
+}
+
+/// Whether a key press opens the selected item (`phx-activate`): a plain Enter, once per
+/// press however long it is held.
+pub(crate) fn activates(event: &gpui::KeyDownEvent) -> bool {
+    event.keystroke.key == "enter" && !event.keystroke.modifiers.modified() && !event.is_held
 }
 
 pub(crate) fn next_enabled<T>(
@@ -386,6 +408,18 @@ mod tests {
         assert_eq!(target("enter", Some(1)), None);
         assert_eq!(target("home", None), None);
         assert_eq!(target("end", None), None);
+    }
+
+    #[test]
+    fn a_double_click_is_two_clicks_on_the_same_item() {
+        let clicks = ItemClicks::default();
+        assert!(!clicks.double("a", 1));
+        assert!(clicks.double("a", 2));
+        assert!(!clicks.double("a", 3));
+
+        // The list moved under the pointer between the clicks.
+        assert!(!clicks.double("a", 1));
+        assert!(!clicks.double("b", 2));
     }
 
     #[test]

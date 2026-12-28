@@ -21,7 +21,8 @@ end
 `primary` means Command on macOS and Control on other platforms. `ctrl`, `alt`,
 and `shift` may also be combined, for example `primary-shift-k`. The key is one
 lowercase letter or digit, or one of `up`, `down`, `left`, `right`, `home`,
-`end`, `pageup`, `pagedown`, `delete`, and `backspace`. Each window supports at
+`end`, `pageup`, `pagedown`, `delete`, `backspace`, `space`, `enter`, `escape`, and
+`f1` through `f12`. Each window supports at
 most 64 commands, and command IDs and shortcuts must be unique.
 
 ## Plain-key commands

@@ -240,7 +240,7 @@ defmodule GPUI.Components.Schema.Declarations do
         close_button: {:default, :boolean, true}
       ],
       children: true,
-      events: [change: :"phx-change"],
+      events: [change: :"phx-change", confirm: :"phx-confirm"],
       extension: nil,
       kind: :dialog_component,
       public_hidden_attrs: [],
@@ -547,7 +547,7 @@ defmodule GPUI.Components.Schema.Declarations do
         disabled: :boolean
       ],
       children: true,
-      events: [change: :"phx-change", range: :"phx-range"],
+      events: [change: :"phx-change", activate: :"phx-activate", range: :"phx-range"],
       extension: nil,
       kind: :virtual_list_component,
       public_hidden_attrs: [],
@@ -652,6 +652,7 @@ defmodule GPUI.Components.Schema.Declarations do
       children: true,
       events: [
         change: :"phx-change",
+        activate: :"phx-activate",
         cell_change: :"phx-cell-change",
         sort: :"phx-sort",
         range: :"phx-range"
@@ -716,7 +717,12 @@ defmodule GPUI.Components.Schema.Declarations do
         disabled: :boolean
       ],
       children: true,
-      events: [change: :"phx-change", toggle: :"phx-toggle", range: :"phx-range"],
+      events: [
+        change: :"phx-change",
+        activate: :"phx-activate",
+        toggle: :"phx-toggle",
+        range: :"phx-range"
+      ],
       extension: nil,
       kind: :tree_component,
       public_hidden_attrs: [],

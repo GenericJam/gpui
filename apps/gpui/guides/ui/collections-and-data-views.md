@@ -81,6 +81,12 @@ placement. Up/Down, Home/End, Enter, and Space operate from one listbox tab stop
 and skip disabled rows. Pointer selection focuses the list, and native
 accessibility exposes listbox and option roles with an active descendant.
 
+`phx-activate` opens an item, as a file manager or a mail list does: it receives the
+item ID on Enter (once per press, however long it is held) and on a double-click, each
+after the item's `phx-change`. Both clicks must land on the item: when the first makes the
+list move, the second opens nothing. Space only selects. Disabled items don't activate. Use
+`GPUI.Test.activate/4` to send it in tests. Data tables and trees have it too.
+
 The list itself must have a fixed or maximum height. Rows that differ from
 `item_height` violate the uniform-list contract. Filtering and sorting may
 replace or reorder children while scroll state remains attached to the list's
@@ -217,7 +223,8 @@ metadata:
 
 `phx-change` emits the selected item ID. `phx-toggle` requests controlled branch
 expansion or collapse; the application updates its source model and visible
-slice. Left collapses an expanded branch or selects its loaded parent. Right
+slice. A double-click on a branch toggles it, so `phx-activate` hears a double-click on
+a leaf only, and Enter on either. Left collapses an expanded branch or selects its loaded parent. Right
 expands a collapsed branch or selects its first loaded, enabled child. Up and
 Down skip disabled items, while Home and End retain the source-backed endpoint
 rules. Native accessibility exposes tree and tree-item roles plus level,

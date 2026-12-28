@@ -79,7 +79,8 @@ defmodule GPUI.UI.Overlay do
   A non-empty `title` supplies the dialog heading and names its optional
   trigger. Changes to `open` are emitted through `phx-change`. The native dialog traps
   focus while open and restores the previous focus when it closes. Escape and
-  overlay clicks request closure when enabled.
+  overlay clicks request closure when enabled. `phx-confirm` receives Enter while the
+  dialog itself has the focus, as when it opens; a focused control in it keeps its Enter.
 
   #{ComponentsSchema.component_options_doc(:ui_dialog)}
   """

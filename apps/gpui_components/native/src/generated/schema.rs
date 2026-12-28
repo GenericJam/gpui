@@ -2778,6 +2778,7 @@ pub(crate) struct DialogComponentNode {
     pub(crate) close_button: bool,
     pub(crate) children: Vec<ElementNode>,
     pub(crate) change: Option<String>,
+    pub(crate) confirm: Option<String>,
 }
 #[cfg(feature = "real-gpui")]
 #[allow(clippy::redundant_field_names)]
@@ -2797,6 +2798,7 @@ pub(crate) fn decode_generated_dialog_component<'a>(
         close_button: component_bool_attr(term, atoms::close_button())?.unwrap_or(true),
         children: decode_children(term)?,
         change: component_string_attr(term, atoms::phx_change())?,
+        confirm: component_string_attr(term, atoms::phx_confirm())?,
     })
 }
 #[derive(Clone, Debug)]
@@ -3230,6 +3232,7 @@ pub(crate) struct VirtualListComponentNode {
     pub(crate) disabled: bool,
     pub(crate) children: Vec<ElementNode>,
     pub(crate) change: Option<String>,
+    pub(crate) activate: Option<String>,
     pub(crate) range: Option<String>,
 }
 #[cfg(feature = "real-gpui")]
@@ -3267,6 +3270,7 @@ pub(crate) fn decode_generated_virtual_list_component<'a>(
         disabled: component_bool_attr(term, atoms::disabled())?.unwrap_or(false),
         children: decode_children(term)?,
         change: component_string_attr(term, atoms::phx_change())?,
+        activate: component_string_attr(term, atoms::phx_activate())?,
         range: component_string_attr(term, atoms::phx_range())?,
     })
 }
@@ -3433,6 +3437,7 @@ pub(crate) struct DataTableComponentNode {
     pub(crate) disabled: bool,
     pub(crate) children: Vec<ElementNode>,
     pub(crate) change: Option<String>,
+    pub(crate) activate: Option<String>,
     pub(crate) cell_change: Option<String>,
     pub(crate) sort: Option<String>,
     pub(crate) range: Option<String>,
@@ -3484,6 +3489,7 @@ pub(crate) fn decode_generated_data_table_component<'a>(
         disabled: component_bool_attr(term, atoms::disabled())?.unwrap_or(false),
         children: decode_children(term)?,
         change: component_string_attr(term, atoms::phx_change())?,
+        activate: component_string_attr(term, atoms::phx_activate())?,
         cell_change: component_string_attr(term, atoms::phx_cell_change())?,
         sort: component_string_attr(term, atoms::phx_sort())?,
         range: component_string_attr(term, atoms::phx_range())?,
@@ -3563,6 +3569,7 @@ pub(crate) struct TreeComponentNode {
     pub(crate) disabled: bool,
     pub(crate) children: Vec<ElementNode>,
     pub(crate) change: Option<String>,
+    pub(crate) activate: Option<String>,
     pub(crate) toggle: Option<String>,
     pub(crate) range: Option<String>,
 }
@@ -3601,6 +3608,7 @@ pub(crate) fn decode_generated_tree_component<'a>(
         disabled: component_bool_attr(term, atoms::disabled())?.unwrap_or(false),
         children: decode_children(term)?,
         change: component_string_attr(term, atoms::phx_change())?,
+        activate: component_string_attr(term, atoms::phx_activate())?,
         toggle: component_string_attr(term, atoms::phx_toggle())?,
         range: component_string_attr(term, atoms::phx_range())?,
     })

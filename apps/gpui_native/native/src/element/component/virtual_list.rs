@@ -37,6 +37,7 @@ struct VisibleList {
     overscan: usize,
     selected: Option<String>,
     change_event: Option<String>,
+    activate_event: Option<String>,
     range_event: Option<String>,
     item_height: f32,
     /// The layer and tree generation the list was rendered in (`crate::inspect::in_layer`).
@@ -141,6 +142,7 @@ pub(crate) fn render(
         overscan,
         selected: node.selected.clone(),
         change_event: node.change.clone(),
+        activate_event: node.activate.clone(),
         range_event: node.range.clone(),
         item_height: context.points(node.item_height).max(1.0),
         layer: (
@@ -169,6 +171,7 @@ pub(crate) fn render(
     let runtime = context.runtime.clone();
     let window_id = context.window_id;
     let change_event = node.change.clone();
+    let activate_event = node.activate.clone();
     let key_items = item_keys.clone();
     let key_scroll = scroll_handle.clone();
     let disabled = node.disabled;
@@ -208,6 +211,14 @@ pub(crate) fn render(
             change_event.as_deref(),
             &key_items[target].0,
         );
+        if super::uniform_collection::activates(event) {
+            super::uniform_collection::emit_change(
+                &runtime,
+                window_id,
+                activate_event.as_deref(),
+                &key_items[target].0,
+            );
+        }
         key_scroll.scroll_to_item(key_items[target].2, gpui::ScrollStrategy::Nearest);
         window.refresh();
         cx.stop_propagation();
@@ -280,8 +291,10 @@ fn render_visible_items(
         let item_disabled = item.disabled;
         let item_runtime = runtime.clone();
         let item_focus = component.focus_handle.clone();
+        let item_clicks = component.clicks.clone();
         let event_id = item.id.clone();
         let event_name = list.change_event.clone();
+        let activate_event = list.activate_event.clone();
         let item_element_id = format!("gpui-elixir-virtual-item-{window_id}-{list_id}-{item_id}");
         let observer = crate::element::item_observer(
             item.index,
@@ -333,7 +346,7 @@ fn render_visible_items(
         }
         if !item_disabled {
             element = element.cursor(gpui::CursorStyle::PointingHand).on_click(
-                move |_event, window, cx| {
+                move |event, window, cx| {
                     item_focus.focus(window, cx);
                     super::uniform_collection::emit_change(
                         &item_runtime,
@@ -341,6 +354,14 @@ fn render_visible_items(
                         event_name.as_deref(),
                         &event_id,
                     );
+                    if item_clicks.double(&event_id, event.click_count()) {
+                        super::uniform_collection::emit_change(
+                            &item_runtime,
+                            window_id,
+                            activate_event.as_deref(),
+                            &event_id,
+                        );
+                    }
                 },
             );
         }

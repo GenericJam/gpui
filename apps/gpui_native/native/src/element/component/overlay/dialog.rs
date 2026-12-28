@@ -51,6 +51,7 @@ pub(crate) fn render_dialog(
         closable: node.closable,
         keyboard: node.keyboard,
         close_button: node.close_button,
+        confirm: node.confirm.clone(),
         style: node.style.clone(),
         id: node.id.clone(),
         tree_index,
@@ -79,6 +80,7 @@ pub(crate) fn render_dialog(
         let key_config = config.clone();
         let key_trigger_focus = trigger_focus.clone();
         let key_trigger_present = trigger_present.clone();
+        let key_content_focus = content_focus.clone();
         let window_id = context.window_id;
         let key_handler = Arc::new(
             move |event: &gpui::KeyDownEvent, window: &mut gpui::Window, cx: &mut gpui::App| {
@@ -107,6 +109,19 @@ pub(crate) fn render_dialog(
                         &key_trigger_present,
                     );
                     cx.stop_propagation();
+                } else if super::super::uniform_collection::activates(event)
+                    && key_content_focus.is_focused(window)
+                {
+                    // The dialog itself has the focus, as when it opened: no control in it
+                    // is there to take Enter, so Enter answers the dialog.
+                    let confirm = key_config
+                        .lock()
+                        .ok()
+                        .and_then(|config| config.confirm.clone());
+                    if let Some(confirm) = confirm {
+                        crate::element::event::emit_click_event(&key_runtime, window_id, &confirm);
+                        cx.stop_propagation();
+                    }
                 }
             },
         );
@@ -238,6 +253,7 @@ pub(crate) fn render_dialog(
                             closable: true,
                             keyboard: true,
                             close_button: true,
+                            confirm: None,
                             style: crate::StyleAttrs::default(),
                             id: String::new(),
                             tree_index: 0,
@@ -259,10 +275,14 @@ pub(crate) fn render_dialog(
                     .close_button(config.close_button)
                     .close_button_identity(close_button_id(&config.id), close_focus.clone())
                     .observers(panel_observer, close_observer)
-                    // Enter belongs to the content (an input's submit, a focused
-                    // button); the app owns the open state and closes the dialog.
-                    // Escape and the close button still dismiss it.
-                    .on_ok(|_, _, _| false)
+                    // Enter belongs to the content: it goes on to the focused control (an
+                    // input's submit, a button), or to `phx-confirm` when the dialog itself
+                    // has the focus (`key_handler`). The app owns the open state and closes
+                    // the dialog; Escape and the close button still dismiss it.
+                    .on_ok(|_, _, cx| {
+                        cx.propagate();
+                        false
+                    })
                     .on_close({
                         let runtime = callback_runtime.clone();
                         let binding = callback_binding.clone();

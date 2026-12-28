@@ -17,6 +17,7 @@ defmodule GPUI.Test.Native.TreeTest do
         offset={0}
         item_height={40}
         phx-change="tree_selected"
+        phx-activate="tree_activated"
         phx-toggle="tree_toggled"
         class="h-[200px]"
       >
@@ -53,6 +54,15 @@ defmodule GPUI.Test.Native.TreeTest do
     press(ui, :arrow_right)
 
     assert_receive {:gpui, ^ui, {:event, %{type: :change, event: "tree_selected", value: "app"}}}
+  end
+
+  test "Enter activates the selected item, a branch too, without toggling it", %{ui: ui} do
+    render_tree(ui)
+    focus(ui, "files")
+    press(ui, :enter)
+
+    assert_receive {:gpui, ^ui, {:event, %{type: :change, event: "tree_activated", value: "lib"}}}
+    refute_received {:gpui, ^ui, {:event, %{event: "tree_toggled"}}}
   end
 
   test "linear navigation skips disabled items", %{ui: ui} do

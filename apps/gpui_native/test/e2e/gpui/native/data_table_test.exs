@@ -45,6 +45,7 @@ defmodule GPUI.Native.DataTableE2ETest do
           item_height={44}
           header_height={40}
           phx-change="row_selected"
+          phx-activate="row_activated"
           phx-cell-change="cell_selected"
           phx-sort="table_sorted"
           phx-range="table_range"
@@ -86,6 +87,8 @@ defmodule GPUI.Native.DataTableE2ETest do
            reveal_index: index
        }}
     end
+
+    def handle_event("row_activated", _event, assigns), do: {:noreply, assigns}
 
     def handle_event("table_sorted", %{value: column_id}, assigns) do
       direction =
@@ -186,6 +189,19 @@ defmodule GPUI.Native.DataTableE2ETest do
 
     Desktop.click!(desktop, native_window_id, at: {110, 22})
     assert await_event(runtime, "table_sorted") == "name"
+
+    # A double-click selects the row, then activates it; a click only selects it.
+    Desktop.repeat_click!(desktop, native_window_id, at: {110, 200}, count: 2)
+    activated = await_event(runtime, "row_activated")
+    assert %{selected: ^activated} = runtime |> GPUI.Runtime.snapshot!() |> hd_window_assigns()
+
+    Desktop.click!(desktop, native_window_id, at: {110, 288})
+    assert await_event(runtime, "row_selected") != activated
+
+    refute_receive {:gpui, ^runtime,
+                    %GPUI.Runtime.Update{events: [%{event: "row_activated"} | _rest]}},
+                   300
+
     assert Process.alive?(runtime)
   end
 

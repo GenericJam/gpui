@@ -11,9 +11,11 @@ defmodule GPUI.Components.NativeContract do
   @event_payloads %{
     change: :value,
     cell_change: :value,
+    activate: :value,
     click: :none,
     clipboard: :transfer,
     clipboard_write: :none,
+    confirm: :none,
     copy: :none,
     drag_enter: :transfer,
     drag_leave: :transfer,
