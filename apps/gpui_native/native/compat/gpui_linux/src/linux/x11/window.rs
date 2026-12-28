@@ -838,8 +838,11 @@ impl X11WindowState {
             let max_texture_size = renderer.max_texture_size();
             let mut size_hints = WmSizeHints::new();
             if let Some(size) = params.window_min_size {
-                size_hints.min_size =
-                    Some((f32::from(size.width) as i32, f32::from(size.height) as i32));
+                // GPUI-ELIXIR PATCH: in device pixels, as the window's bounds are.
+                size_hints.min_size = Some((
+                    (f32::from(size.width) * scale_factor).ceil() as i32,
+                    (f32::from(size.height) * scale_factor).ceil() as i32,
+                ));
             }
             size_hints.max_size = Some((max_texture_size as i32, max_texture_size as i32));
             check_reply(

@@ -59,6 +59,7 @@ defmodule GPUI.TestSupport.WindowStatesApp do
      [
        window title do
          size(420, 320)
+         min_size(210, 160)
          root(GPUI.TestSupport.WindowStatesApp.View, states: [], taps: 0, pointer: [])
        end
      ]}

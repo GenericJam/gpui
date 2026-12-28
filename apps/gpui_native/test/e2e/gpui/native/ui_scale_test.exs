@@ -3,6 +3,7 @@ defmodule GPUI.Native.UIScaleE2ETest do
 
   alias GPUI.Inspector
   alias GPUI.TestSupport.Desktop
+  alias GPUI.TestSupport.Desktop.HeadlessProcess
 
   import GPUI.TestSupport.Desktop, only: [start_runtime!: 3]
 
@@ -307,6 +308,30 @@ defmodule GPUI.Native.UIScaleE2ETest do
     # Larger: not below the minimum at that scale.
     assert %{ui_scale: 2.0} = Inspector.ui_scale(runtime, 2)
     assert %{width: 600, height: 400} = Desktop.minimum_size!(desktop, window)
+  end
+
+  # GPUI reads the display's scale once per OS process, so the app runs in its own.
+  @tag skip: not match?({:unix, :linux}, :os.type()) && "X11's WM_NORMAL_HINTS"
+  test "the minimum size a window opens with is in the pixels of a scaled display",
+       %{desktop: desktop} do
+    id = System.unique_integer([:positive])
+    title = "GPUI Display Scale Minimum E2E #{id}"
+    tmp = Path.join(System.tmp_dir!(), "gpui-display-scale-#{id}")
+    on_exit(fn -> File.rm_rf(tmp) end)
+
+    wire =
+      HeadlessProcess.start!(title, tmp,
+        app: "window_states_app.exs",
+        headless: false,
+        env: [{"GPUI_X11_SCALE_FACTOR", "2"}]
+      )
+
+    HeadlessProcess.request!(wire, "settle")
+    window = Desktop.window!(desktop, title)
+
+    # 420 x 320 points, at least 210 x 160.
+    assert %{frame: %{width: 840, height: 640}} = Desktop.window_info!(desktop, window)
+    assert %{width: 420, height: 320} = Desktop.minimum_size!(desktop, window)
   end
 
   test "ui_scale: :system starts at the system's text size and follows a change of it",

@@ -4,6 +4,9 @@
 
 ### Fixed
 
+- On Linux X11 with a scaled display (`Xft.dpi` above 96), a window opens with its
+  `min_size` in the display's pixels. The hint was written in points, so at 200% the user
+  could shrink the window to half its minimum. (#133)
 - Masked inputs (`UI.input masked={true}`) no longer expose their text through the
   inspector, MCP server, action results (`fill`/`type`/`compose`, including
   `effect.stub_calls` arguments), handled `events`, callback failure stacktraces,
