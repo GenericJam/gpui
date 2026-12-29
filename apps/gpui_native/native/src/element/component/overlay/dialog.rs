@@ -109,19 +109,34 @@ pub(crate) fn render_dialog(
                         &key_trigger_present,
                     );
                     cx.stop_propagation();
-                } else if super::super::uniform_collection::activates(event)
-                    && key_content_focus.is_focused(window)
+                } else if event.keystroke.key == "enter"
+                    && event
+                        .keystroke
+                        .modifiers
+                        .is_subset_of(&gpui::Modifiers::shift())
                 {
                     // The dialog itself has the focus, as when it opened: no control in it
                     // is there to take Enter, so Enter answers the dialog.
-                    let confirm = key_config
-                        .lock()
-                        .ok()
-                        .and_then(|config| config.confirm.clone());
-                    if let Some(confirm) = confirm {
-                        crate::element::event::emit_click_event(&key_runtime, window_id, &confirm);
-                        cx.stop_propagation();
+                    if super::super::uniform_collection::activates(
+                        event,
+                        &key_content_focus,
+                        window,
+                    ) {
+                        let confirm = key_config
+                            .lock()
+                            .ok()
+                            .and_then(|config| config.confirm.clone());
+                        if let Some(confirm) = confirm {
+                            crate::element::event::emit_click_event(
+                                &key_runtime,
+                                window_id,
+                                &confirm,
+                            );
+                        }
                     }
+                    // A control in the dialog has seen the key by now. Left unhandled it
+                    // would be typed, as a line break, into a focused field.
+                    cx.stop_propagation();
                 }
             },
         );
@@ -275,6 +290,9 @@ pub(crate) fn render_dialog(
                     .close_button(config.close_button)
                     .close_button_identity(close_button_id(&config.id), close_focus.clone())
                     .observers(panel_observer, close_observer)
+                    // A click on the title or the padding, or on a button that lets go of
+                    // the keyboard, leaves the dialog itself focused, as when it opened.
+                    .body_focus(panel_focus.clone())
                     // Enter belongs to the content: it goes on to the focused control (an
                     // input's submit, a button), or to `phx-confirm` when the dialog itself
                     // has the focus (`key_handler`). The app owns the open state and closes

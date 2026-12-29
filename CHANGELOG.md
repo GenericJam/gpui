@@ -30,9 +30,12 @@
 - `phx-activate` on `UI.virtual_list`, `UI.data_table` and `UI.tree`: the item to open, on
   Enter (once per press) and on a double-click, after its `phx-change`. A double-click on
   a tree's branch still toggles it. `GPUI.Test.activate/4` sends it in tests. (#132)
+- A click on a control in a list, table or tree item (a `UI.button`, a checkbox, an input)
+  no longer selects the item, nor takes the focus from the field clicked. (#132)
 - `phx-confirm` on `UI.Overlay.dialog`: Enter while the dialog itself has the focus, as
-  when it opens. Enter on a focused control in a dialog now reaches that control (a
-  focused button did nothing). (#132)
+  when it opens or after a click on its title, its padding or a button that leaves it
+  open. Enter on a focused control in a dialog now reaches that control (a focused button
+  did nothing). (#132)
 - Shortcuts take the function keys `f1` through `f12`. (#132)
 - Optional small application icon `priv/branding/icon-small.png` (#76): every icon size
   of 32 px and below uses the small icon (scaled from it if its pixel size differs),
