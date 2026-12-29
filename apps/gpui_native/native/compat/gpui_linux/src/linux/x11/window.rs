@@ -1391,6 +1391,7 @@ impl X11WindowStatePtr {
         }
     }
 
+    // GPUI-ELIXIR PATCH: see `set_scale_factor`.
     /// Rescales the minimum in `WM_NORMAL_HINTS` from the scale `old` to `scale`, keeping
     /// the other hints. It is read back, as `gpui_nif` rewrites it for a UI scale change.
     fn rescale_minimum_size(&self, scale: f32, old: f32) -> anyhow::Result<()> {
