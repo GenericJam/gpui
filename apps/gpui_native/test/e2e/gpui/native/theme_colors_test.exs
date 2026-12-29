@@ -35,6 +35,12 @@ defmodule GPUI.Native.ThemeColorsE2ETest do
     assert_colors(app, dark)
     set_theme!(app, :light)
     assert_colors(app, light)
+
+    # The page's 0x808080 behind the dialog, under half of 0x0E131B, then a quarter of red.
+    open_dialog!(app)
+    assert_backdrop(app, 0x474A4E)
+    set_theme!(app, :dark)
+    assert_backdrop(app, 0xA06060)
   end
 
   test "without colours the components draw what they always did" do
@@ -57,6 +63,12 @@ defmodule GPUI.Native.ThemeColorsE2ETest do
       input: 0x2F2F2F,
       progress: 0xFAFAFA
     })
+
+    # The dialog's layer: a twentieth of black over white in light, a fifth over 0x0A0A0A.
+    open_dialog!(app)
+    assert_backdrop(app, 0x080808)
+    set_theme!(app, :light)
+    assert_backdrop(app, 0xF2F2F2)
   end
 
   defp start!(opts) do
@@ -85,7 +97,7 @@ defmodule GPUI.Native.ThemeColorsE2ETest do
     request!(wire, "settle")
   end
 
-  defp assert_colors(%{wire: wire, tmp: tmp, scale: scale}, expected) do
+  defp assert_colors(%{wire: wire, scale: scale} = app, expected) do
     table = element(wire, "table")
     row = element(wire, "two")
     field = element(wire, "field")
@@ -101,17 +113,32 @@ defmodule GPUI.Native.ThemeColorsE2ETest do
       progress: {progress["x"] + 40, progress["y"] + progress["height"] - 4}
     }
 
+    image = screenshot(app)
+    for {part, rgb} <- expected, do: assert_pixel(image, part, points[part], scale, rgb)
+  end
+
+  defp open_dialog!(%{wire: wire}) do
+    request!(wire, "click", %{"target" => "ask"})
+    request!(wire, "expect", %{"target" => "question", "visible" => true})
+    request!(wire, "clock", %{"finish" => true})
+  end
+
+  # The window's bottom left corner, which the dialog leaves free.
+  defp assert_backdrop(%{scale: scale} = app, rgb),
+    do: assert_pixel(screenshot(app), :backdrop, {4, 390}, scale, rgb)
+
+  defp assert_pixel(image, part, point, scale, rgb) do
+    <<r, g, b>> = <<rgb::24>>
+    actual = pixel(image, point, scale)
+
+    assert Enum.all?(Enum.zip([r, g, b], actual), fn {a, b} -> abs(a - b) <= 1 end),
+           "#{part}: expected #{inspect([r, g, b])}, drawn #{inspect(actual)}"
+  end
+
+  defp screenshot(%{wire: wire, tmp: tmp}) do
     path = Path.join(tmp, "window-#{System.unique_integer([:positive])}.png")
     request!(wire, "screenshot", %{"path" => path})
-    image = PNG.decode!(File.read!(path))
-
-    for {part, rgb} <- expected do
-      <<r, g, b>> = <<rgb::24>>
-      actual = pixel(image, points[part], scale)
-
-      assert Enum.all?(Enum.zip([r, g, b], actual), fn {a, b} -> abs(a - b) <= 1 end),
-             "#{part}: expected #{inspect([r, g, b])}, drawn #{inspect(actual)}"
-    end
+    PNG.decode!(File.read!(path))
   end
 
   defp element(wire, id) do

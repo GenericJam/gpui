@@ -43,11 +43,11 @@ defmodule GPUI.Codegen.Native.WindowTest do
     assert %AST.Struct{name: :FrameRequest} = MetaAST.type_item!(Window, :FrameRequest)
     assert %AST.Struct{name: :FrameAfterRequest} = MetaAST.type_item!(Window, :FrameAfterRequest)
     assert %AST.Enum{name: :Theme} = MetaAST.type_item!(Window, :Theme)
-    assert nif_exported?(Window, :set_theme, 3)
+    assert nif_exported?(Window, :set_theme, 4)
     assert source =~ "await_frame_impl(env, runtime, frame_request(window_id, timeout_ms))"
     assert source =~ "frame_token_impl(env, runtime, close_request(window_id))"
     assert source =~ "frame_after_request(window_id, generation, timeout_ms)"
-    assert source =~ "set_theme_impl(env, runtime, mode, colors)"
+    assert source =~ "set_theme_impl(env, runtime, mode, colors, overlay_opacity)"
     assert source =~ "decode_tree(request.tree)"
   end
 

@@ -174,8 +174,9 @@ fn set_theme<'a>(
     runtime: ResourceArc<RuntimeResource>,
     mode: Theme,
     colors: Vec<(String, u32)>,
+    overlay_opacity: Option<f64>,
 ) -> NifResult<Term<'a>> {
-    set_theme_impl(env, runtime, mode, colors)
+    set_theme_impl(env, runtime, mode, colors, overlay_opacity)
 }
 #[rustler::nif(schedule = "DirtyIo")]
 #[allow(unused_variables)]

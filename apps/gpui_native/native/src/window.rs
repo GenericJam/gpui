@@ -1353,6 +1353,7 @@ pub(crate) enum WindowCommand {
         mode: NativeThemeMode,
         /// The application's own colours (`crate::theme_colors`).
         colors: Vec<(String, u32)>,
+        overlay_opacity: Option<f64>,
         reply: WindowCommandReply,
     },
     SetFonts {
@@ -1777,9 +1778,10 @@ fn handle_window_command(
         WindowCommand::SetTheme {
             mode,
             colors,
+            overlay_opacity,
             reply,
         } => {
-            let result = set_component_theme(mode, &colors, windows, cx);
+            let result = set_component_theme(mode, &colors, overlay_opacity, windows, cx);
             send_reply(reply, result);
         }
         WindowCommand::SetFonts {
@@ -2282,6 +2284,7 @@ fn attach_menu_bar(view: &gpui::Entity<ElixirRoot>, cx: &mut gpui::App) {
 fn set_component_theme(
     mode: NativeThemeMode,
     colors: &[(String, u32)],
+    overlay_opacity: Option<f64>,
     windows: &mut HashMap<WindowKey, ManagedWindow>,
     cx: &mut gpui::App,
 ) -> Result<(), String> {
@@ -2289,7 +2292,7 @@ fn set_component_theme(
         NativeThemeMode::Light => gpui_component::ThemeMode::Light,
         NativeThemeMode::Dark => gpui_component::ThemeMode::Dark,
     };
-    crate::theme_colors::apply(mode, colors, cx)?;
+    crate::theme_colors::apply(mode, colors, overlay_opacity, cx)?;
 
     windows.values().try_for_each(|window| {
         window
@@ -2303,6 +2306,7 @@ fn set_component_theme(
 fn set_component_theme(
     _mode: NativeThemeMode,
     _colors: &[(String, u32)],
+    _overlay_opacity: Option<f64>,
     _windows: &mut HashMap<WindowKey, ManagedWindow>,
     _cx: &mut gpui::App,
 ) -> Result<(), String> {

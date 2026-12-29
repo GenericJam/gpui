@@ -263,4 +263,123 @@ defmodule GPUI.Native.DialogInspectorE2ETest do
     assert [%{id: "outer"}] = Inspector.find(runtime, test_id: "outer")
     assert [%{id: "open-inner"}] = Inspector.find(runtime, test_id: "open-inner")
   end
+
+  # A centred dialog whose content grows by 20 lines at a time, or one at the top.
+  defmodule PlacedView do
+    use GPUI.View
+
+    alias GPUI.UI
+
+    @impl GPUI.View
+    def render(assigns) do
+      ~GPUI"""
+      <div class="flex flex-col w-full h-full gap-3 p-4 bg-white text-slate-900">
+        <UI.button id="open" label="Open" phx-click="open" />
+        <UI.Overlay.dialog id="placed" open={assigns.open} title="Placed" position={assigns.position} width={500} phx-change="changed">
+          <:content>
+            <div class="flex flex-col gap-2">
+              <UI.button id="more" label="More" phx-click="more" />
+              {for line <- 1..assigns.lines//1, do: line(line)}
+              <UI.button id="last" label="Last" phx-click="more" />
+            </div>
+          </:content>
+        </UI.Overlay.dialog>
+      </div>
+      """
+    end
+
+    defp line(number) do
+      assigns = %{number: number}
+      ~GPUI"<text>Line {assigns.number}</text>"
+    end
+
+    @impl GPUI.View
+    def handle_event("open", _event, assigns), do: {:noreply, %{assigns | open: true}}
+    def handle_event("changed", %{value: open}, assigns), do: {:noreply, %{assigns | open: open}}
+
+    def handle_event("more", _event, assigns),
+      do: {:noreply, %{assigns | lines: assigns.lines + 20}}
+  end
+
+  defmodule CenteredApp do
+    use GPUI.Application
+
+    @impl GPUI.Application
+    def mount(_args) do
+      {:ok,
+       [
+         window "GPUI Centered Dialog E2E #{System.unique_integer([:positive])}" do
+           size(960, 600)
+           root(PlacedView, open: false, lines: 0, position: "center")
+         end
+       ]}
+    end
+  end
+
+  defmodule TopApp do
+    use GPUI.Application
+
+    @impl GPUI.Application
+    def mount(_args) do
+      {:ok,
+       [
+         window "GPUI Top Dialog E2E #{System.unique_integer([:positive])}" do
+           size(960, 600)
+           root(PlacedView, open: false, lines: 0, position: "top")
+         end
+       ]}
+    end
+  end
+
+  @tag app: CenteredApp
+  test "a centred dialog stays in the middle of the window and inside it",
+       %{runtime: runtime} do
+    small = placed(runtime)
+    assert small.width == 500
+    assert_centered(small, {960, 600})
+
+    # Another window size, then one narrower than the dialog's own width.
+    Inspector.resize(runtime, {800, 500})
+    assert_centered(placed(runtime), {800, 500})
+    Inspector.resize(runtime, {420, 500})
+    narrow = placed(runtime)
+    assert narrow.width == 420 - 2 * 16
+    assert_centered(narrow, {420, 500})
+    Inspector.resize(runtime, {960, 600})
+
+    # Content taller than the window: the dialog stops short of its edges and scrolls.
+    Inspector.click(runtime, "more")
+    Inspector.click(runtime, "more")
+    tall = placed(runtime)
+    assert tall.height == 600 - 2 * 16
+    assert_centered(tall, {960, 600})
+    refute Inspector.find(runtime, test_id: "last") |> hd() |> Map.fetch!(:visible)
+    Inspector.scroll(runtime, "placed", {0, 2000})
+    Inspector.settle(runtime)
+    [last] = Inspector.find(runtime, test_id: "last")
+    assert last.visible
+    assert last.y + last.height < tall.y + tall.height
+  end
+
+  @tag app: TopApp
+  test "a dialog opens near the top without a position of its own", %{runtime: runtime} do
+    panel = placed(runtime)
+    assert_in_delta panel.y, 600 / 10, 1.5
+    assert_in_delta panel.x, (960 - 500) / 2, 1.5
+  end
+
+  defp placed(runtime) do
+    Inspector.clock(runtime, :finish)
+    Inspector.settle(runtime)
+    [panel] = Inspector.find(runtime, test_id: "placed")
+    # The clock is the application's, which the next test shares.
+    Inspector.clock(runtime, :resume)
+    # Its box is what the panel's 1 point border leaves.
+    %{x: panel.x - 1, y: panel.y - 1, width: panel.width + 2, height: panel.height + 2}
+  end
+
+  defp assert_centered(panel, {width, height}) do
+    assert_in_delta panel.x + panel.width / 2, width / 2, 1
+    assert_in_delta panel.y + panel.height / 2, height / 2, 1
+  end
 end

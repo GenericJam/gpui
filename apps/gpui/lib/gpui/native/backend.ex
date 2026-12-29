@@ -118,8 +118,12 @@ defmodule GPUI.Native.Backend do
   def await_frame_after(runtime, window_id, generation, timeout),
     do: call(:await_frame_after, [runtime, window_id, generation, timeout])
 
-  @doc "Changes the native component theme; `colors` (name and 0xRRGGBB) replace its own."
-  def set_theme(runtime, mode, colors), do: call(:set_theme, [runtime, mode, colors])
+  @doc """
+  Changes the native component theme; `colors` (name and 0xRRGGBB) and, unless nil,
+  `overlay_opacity` replace its own.
+  """
+  def set_theme(runtime, mode, colors, overlay_opacity),
+    do: call(:set_theme, [runtime, mode, colors, overlay_opacity])
 
   @doc "Registers font files with the native text system and sets the default family."
   def set_fonts(runtime, paths, family), do: call(:set_fonts, [runtime, paths, family])

@@ -12,17 +12,25 @@ defmodule GPUI.Display.Native.ThemeColors do
     table_selected table_selected_foreground
   )a
 
-  @type colors :: [{String.t(), 0..0xFFFFFF}]
+  @none %{colors: [], overlay_opacity: nil}
+
+  @type mode_colors :: %{
+          colors: [{String.t(), 0..0xFFFFFF}],
+          overlay_opacity: float() | nil
+        }
+  @type t :: %{light: mode_colors(), dark: mode_colors()}
 
   @doc "The names an application can give a colour."
   @spec names() :: [atom()]
   def names, do: @names
 
+  @doc "Whether neither mode has a colour or overlay opacity of the application's own."
+  @spec none?(t()) :: boolean()
+  def none?(colors), do: colors == %{light: @none, dark: @none}
+
   @doc "Checks the option and returns each mode's colours as the native library takes them."
-  @spec parse(term()) ::
-          {:ok, %{light: colors(), dark: colors()}}
-          | {:error, {:invalid_theme_colors, String.t()}}
-  def parse(nil), do: {:ok, %{light: [], dark: []}}
+  @spec parse(term()) :: {:ok, t()} | {:error, {:invalid_theme_colors, String.t()}}
+  def parse(nil), do: {:ok, %{light: @none, dark: @none}}
 
   def parse(modes) when is_map(modes) do
     with :ok <- check_modes(Map.keys(modes) -- [:light, :dark]),
@@ -39,9 +47,9 @@ defmodule GPUI.Display.Native.ThemeColors do
   defp check_modes([mode | _rest]),
     do: invalid("unknown mode #{inspect(mode)}, expected :light or :dark")
 
-  defp parse_mode(mode, colors) when is_map(colors) do
-    case Enum.find_value(colors, &problem/1) do
-      nil -> {:ok, Enum.map(colors, fn {name, rgb} -> {Atom.to_string(name), rgb} end)}
+  defp parse_mode(mode, given) when is_map(given) do
+    case Enum.find_value(given, &problem/1) do
+      nil -> {:ok, mode_colors(Map.pop(given, :overlay_opacity))}
       problem -> invalid("#{mode}: #{problem}")
     end
   end
@@ -49,9 +57,24 @@ defmodule GPUI.Display.Native.ThemeColors do
   defp parse_mode(mode, other),
     do: invalid("#{mode}: expected a map of colours, got: #{inspect(other)}")
 
-  defp problem({name, _rgb}) when name not in @names,
-    do:
-      "unknown colour #{inspect(name)}, expected one of #{Enum.map_join(@names, ", ", &inspect/1)}"
+  defp mode_colors({opacity, colors}) do
+    %{
+      colors: Enum.map(colors, fn {name, rgb} -> {Atom.to_string(name), rgb} end),
+      overlay_opacity: opacity && opacity / 1
+    }
+  end
+
+  defp problem({:overlay_opacity, opacity})
+       when is_number(opacity) and opacity >= 0 and opacity <= 1,
+       do: nil
+
+  defp problem({:overlay_opacity, opacity}),
+    do: ":overlay_opacity must be a number from 0.0 to 1.0, got: #{inspect(opacity)}"
+
+  defp problem({name, _rgb}) when name not in @names do
+    names = Enum.map_join(@names ++ [:overlay_opacity], ", ", &inspect/1)
+    "unknown colour #{inspect(name)}, expected one of #{names}"
+  end
 
   defp problem({_name, rgb}) when is_integer(rgb) and rgb in 0..0xFFFFFF, do: nil
 

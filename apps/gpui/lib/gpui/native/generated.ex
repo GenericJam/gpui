@@ -86,7 +86,7 @@ defmodule GPUI.Native.Generated do
         :erlang.nif_error(:nif_not_loaded)
       end
 
-      def set_theme(_runtime, _mode, _colors) do
+      def set_theme(_runtime, _mode, _colors, _overlay_opacity) do
         :erlang.nif_error(:nif_not_loaded)
       end
 

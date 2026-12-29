@@ -2776,6 +2776,7 @@ pub(crate) struct DialogComponentNode {
     pub(crate) closable: bool,
     pub(crate) keyboard: bool,
     pub(crate) close_button: bool,
+    pub(crate) position: Option<String>,
     pub(crate) children: Vec<ElementNode>,
     pub(crate) change: Option<String>,
     pub(crate) confirm: Option<String>,
@@ -2796,6 +2797,14 @@ pub(crate) fn decode_generated_dialog_component<'a>(
         closable: component_bool_attr(term, atoms::closable())?.unwrap_or(true),
         keyboard: component_bool_attr(term, atoms::keyboard())?.unwrap_or(true),
         close_button: component_bool_attr(term, atoms::close_button())?.unwrap_or(true),
+        position: match component_enum_attr(
+            term,
+            atoms::position(),
+            &vec!["top", "center"],
+        )? {
+            Some(value) => Some(value),
+            None => Some("top".to_string()),
+        },
         children: decode_children(term)?,
         change: component_string_attr(term, atoms::phx_change())?,
         confirm: component_string_attr(term, atoms::phx_confirm())?,

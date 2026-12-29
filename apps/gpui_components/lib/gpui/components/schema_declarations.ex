@@ -237,7 +237,8 @@ defmodule GPUI.Components.Schema.Declarations do
         overlay: {:default, :boolean, true},
         closable: {:default, :boolean, true},
         keyboard: {:default, :boolean, true},
-        close_button: {:default, :boolean, true}
+        close_button: {:default, :boolean, true},
+        position: {:default, {:enum, ["top", "center"]}, "top"}
       ],
       children: true,
       events: [change: :"phx-change", confirm: :"phx-confirm"],

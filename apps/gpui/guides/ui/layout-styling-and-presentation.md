@@ -399,13 +399,17 @@ display from starting with an error that names it.
 | `popover`, `popover_foreground` | menus, select lists and tooltips |
 | `danger`, `danger_foreground` | danger buttons: a tint of `danger` with `danger` text. `danger_foreground` is text on solid `danger`, which no `GPUI.UI` component draws today |
 | `progress_bar` | progress bars; `primary` when not given |
-| `overlay` | the layer behind a dialog, as see-through as the theme's own |
+| `overlay` | the layer behind a dialog, as see-through as the theme's own without an `overlay_opacity` |
 | `scrollbar`, `scrollbar_thumb`, `scrollbar_thumb_hover` | the scrollbar's track (see-through when not given), its thumb, and the thumb under the pointer (`scrollbar_thumb` when only that is given) |
 | `table_head`, `table_head_foreground` | the header of `UI.data_table` |
 | `table_row_border` | the lines of `UI.data_table` |
 | `table_selected`, `table_selected_foreground` | the selected row of `UI.data_table` |
 
 Hover and pressed shades follow the colour they belong to.
+
+`overlay_opacity`, a number from `0.0` to `1.0` in the same maps, sets how much the layer
+behind a dialog hides: `%{overlay: 0x0E131B, overlay_opacity: 0.5}`. The theme's own is
+about 0.05 in light and 0.2 in dark.
 
 See `GPUI.UI` for the complete option-level API and
 [Overlays and menus](overlays-and-menus.html) for named-slot components.

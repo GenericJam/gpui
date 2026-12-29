@@ -3,7 +3,7 @@ use std::{rc::Rc, sync::LazyLock, time::Duration};
 use gpui::{
     Animation, AnimationExt as _, AnyElement, App, Bounds, BoxShadow, ClickEvent, Edges,
     FocusHandle, Hsla, InteractiveElement, IntoElement, KeyBinding, MouseButton, ParentElement,
-    Pixels, Point, RenderOnce, Role, SharedString, StatefulInteractiveElement as _, StyleRefinement,
+    Length, Pixels, Point, RenderOnce, Role, SharedString, StatefulInteractiveElement as _, StyleRefinement,
     Styled, Window, WindowControlArea, actions, anchored, div, hsla, point, prelude::FluentBuilder,
     px,
 };
@@ -22,6 +22,8 @@ use crate::{
 
 pub static ANIMATION_DURATION: LazyLock<Duration> = LazyLock::new(|| Duration::from_secs_f64(0.25));
 const CONTEXT: &str = "Dialog";
+// GPUI-ELIXIR PATCH: `Dialog::centered`: what stays free around it in a small window.
+const CENTERED_MARGIN: Pixels = px(16.);
 
 actions!(dialog, [CancelDialog, ConfirmDialog]);
 
@@ -175,6 +177,8 @@ pub(crate) struct DialogProps {
     width: Pixels,
     max_width: Option<Pixels>,
     margin_top: Option<Pixels>,
+    // GPUI-ELIXIR PATCH: `Dialog::centered`.
+    centered: bool,
     close_button: bool,
 
     overlay: bool,
@@ -187,6 +191,7 @@ impl Default for DialogProps {
     fn default() -> Self {
         Self {
             margin_top: None,
+            centered: false,
             width: px(448.),
             max_width: None,
             overlay: true,
@@ -391,6 +396,14 @@ impl Dialog {
         self
     }
 
+    // GPUI-ELIXIR PATCH: `Dialog::centered`.
+    /// Keeps the dialog in the middle of the window, and inside it: content that doesn't
+    /// fit scrolls. Defaults to `false`: near the window's top, as tall as its content.
+    pub fn centered(mut self, centered: bool) -> Self {
+        self.props.centered = centered;
+        self
+    }
+
     /// Set the overlay of the dialog, defaults to `true`.
     pub fn overlay(mut self, overlay: bool) -> Self {
         self.props.overlay = overlay;
@@ -507,6 +520,25 @@ impl RenderOnce for Dialog {
         let base_size = window.text_style().font_size;
         let rem_size = window.rem_size();
 
+        // GPUI-ELIXIR PATCH: `Dialog::centered`: what the panel may take of the window, or
+        // less when its style says so.
+        let centered = self.props.centered;
+        let max_size = centered.then(|| {
+            let limit = |own: Option<Length>, available: Pixels| {
+                let fits = available - CENTERED_MARGIN * 2.;
+                match own {
+                    Some(Length::Definite(own)) => {
+                        own.to_pixels(available.into(), rem_size).min(fits)
+                    }
+                    _ => fits,
+                }
+            };
+            gpui::size(
+                limit(self.style.max_size.width, view_size.width),
+                limit(self.style.max_size.height, view_size.height),
+            )
+        });
+
         let mut paddings = Edges::all(px(16.));
         if let Some(pl) = self.style.padding.left {
             paddings.left = pl.to_pixels(base_size, rem_size);
@@ -533,6 +565,10 @@ impl RenderOnce for Dialog {
                     .occlude()
                     .w(view_size.width)
                     .h(view_size.height)
+                    // GPUI-ELIXIR PATCH: `Dialog::centered`.
+                    .when(centered, |this| {
+                        this.flex().flex_col().items_center().justify_center()
+                    })
                     .when(self.props.overlay_visible, |this| {
                         this.bg(overlay_color(self.props.overlay, cx))
                     })
@@ -611,10 +647,13 @@ impl RenderOnce for Dialog {
                             .absolute()
                             .occlude()
                             .relative()
-                            .left(x)
-                            .top(y)
+                            // GPUI-ELIXIR PATCH: `Dialog::centered`, also in the animation.
+                            .when(!centered, |this| this.left(x).top(y))
                             .w(self.props.width)
                             .when_some(self.props.max_width, |this, w| this.max_w(w))
+                            .when_some(max_size, |this, max| {
+                                this.max_w(max.width).max_h(max.height)
+                            })
                             // GPUI-ELIXIR PATCH: drawn first, under the panel's content.
                             .children(panel_observer)
                             .child(
@@ -712,7 +751,8 @@ impl RenderOnce for Dialog {
                                         inset: false,
                                     },
                                 ];
-                                this.top(y * delta).shadow(shadow)
+                                this.when(!centered, |this| this.top(y * delta))
+                                    .shadow(shadow)
                             })
                             .selection_scope(SelectionScope::Dialog(layer_ix)),
                     )

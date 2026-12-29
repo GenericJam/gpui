@@ -32,11 +32,12 @@ impl AppColors {
     }
 }
 
-/// Makes `mode` the theme, with the `given` colours (name and 0xRRGGBB) over its default
-/// ones. An error names the colour at fault and changes nothing.
+/// Makes `mode` the theme, with the `given` colours (name and 0xRRGGBB) and overlay
+/// opacity over its default ones. An error names the one at fault and changes nothing.
 pub(crate) fn apply(
     mode: ThemeMode,
     given: &[(String, u32)],
+    overlay_opacity: Option<f64>,
     cx: &mut gpui::App,
 ) -> Result<(), String> {
     let registry = ThemeRegistry::global(cx);
@@ -45,10 +46,10 @@ pub(crate) fn apply(
     } else {
         registry.default_light_theme()
     };
-    let (config, app_colors) = if given.is_empty() {
+    let (config, app_colors) = if given.is_empty() && overlay_opacity.is_none() {
         (default.clone(), AppColors::default())
     } else {
-        let (config, app_colors) = configure(default, given)?;
+        let (config, app_colors) = configure(default, given, overlay_opacity)?;
         (Rc::new(config), app_colors)
     };
 
@@ -66,6 +67,7 @@ pub(crate) fn apply(
 fn configure(
     default: &ThemeConfig,
     given: &[(String, u32)],
+    overlay_opacity: Option<f64>,
 ) -> Result<(ThemeConfig, AppColors), String> {
     let mut config = default.clone();
     let mut app_colors = AppColors::default();
@@ -85,6 +87,15 @@ fn configure(
         // colour, so its text is that colour's.
         config.colors.accent_foreground = config.colors.secondary_foreground.clone();
         config.colors.sidebar_accent_foreground = config.colors.secondary_foreground.clone();
+    }
+    if let Some(opacity) = overlay_opacity {
+        if !(0.0..=1.0).contains(&opacity) {
+            return Err(format!(
+                "theme overlay_opacity is not in 0.0..1.0: {opacity}"
+            ));
+        }
+        let color = overlay_color(&config.colors);
+        config.colors.overlay = Some(hex_with_alpha(color, opacity as f32));
     }
     Ok((config, app_colors))
 }
@@ -171,7 +182,12 @@ fn set(
         "danger" => colors.danger = Some(hex),
         "danger_foreground" => colors.danger_foreground = Some(hex),
         "progress_bar" => colors.progress_bar = Some(hex),
-        "overlay" => colors.overlay = Some(translucent(rgb, colors.overlay.as_ref())),
+        "overlay" => {
+            // As see-through as the default: an opaque layer behind a dialog would hide the
+            // window.
+            let alpha = overlay_color(colors).a;
+            colors.overlay = Some(hex_with_alpha(gpui::rgb(rgb).into(), alpha));
+        }
         "scrollbar" => colors.scrollbar = Some(hex),
         "scrollbar_thumb" => colors.scrollbar_thumb = Some(hex),
         "scrollbar_thumb_hover" => colors.scrollbar_thumb_hover = Some(hex),
@@ -185,13 +201,18 @@ fn set(
     Ok(())
 }
 
-/// `rgb` as see-through as `default`: an opaque layer behind a dialog would hide the
-/// window.
-fn translucent(rgb: u32, default: Option<&SharedString>) -> SharedString {
-    let alpha = default
+fn overlay_color(colors: &ThemeConfigColors) -> Hsla {
+    colors
+        .overlay
+        .as_ref()
         .and_then(|color| gpui_component::try_parse_color(color).ok())
-        .map_or(1.0, |color| color.a);
-    format!("#{rgb:06x}{:02x}", (alpha * 255.0).round() as u8).into()
+        .unwrap_or_else(gpui::transparent_black)
+}
+
+fn hex_with_alpha(color: Hsla, alpha: f32) -> SharedString {
+    let gpui::Rgba { r, g, b, a: _ } = color.into();
+    let [r, g, b, a] = [r, g, b, alpha].map(|channel| (channel * 255.0).round() as u8);
+    format!("#{r:02x}{g:02x}{b:02x}{a:02x}").into()
 }
 
 #[cfg(test)]
@@ -228,18 +249,19 @@ mod tests {
                 Theme::change(mode, None, cx);
                 let default = drawn(cx);
 
-                apply(mode, &[], cx).unwrap();
+                apply(mode, &[], None, cx).unwrap();
                 assert_eq!(drawn(cx), default);
 
                 apply(
                     mode,
                     &given(&[("primary", 0x0F766E), ("ring", 0x123456)]),
+                    None,
                     cx,
                 )
                 .unwrap();
                 assert_ne!(drawn(cx), default);
 
-                apply(mode, &[], cx).unwrap();
+                apply(mode, &[], None, cx).unwrap();
                 assert_eq!(drawn(cx), default);
                 assert_eq!(AppColors::of(cx), AppColors::default());
             }
@@ -254,13 +276,14 @@ mod tests {
                 apply(
                     ThemeMode::Light,
                     &given(&[("input", 0x112233), ("table_selected", 0xCCFBF1)]),
+                    None,
                     cx,
                 )
                 .unwrap();
                 assert_eq!(hex(cx.theme().input), 0x112233);
                 assert_eq!(AppColors::of(cx).table_selected.map(hex), Some(0xCCFBF1));
 
-                apply(ThemeMode::Dark, &given(&[("input", 0x445566)]), cx).unwrap();
+                apply(ThemeMode::Dark, &given(&[("input", 0x445566)]), None, cx).unwrap();
                 assert!(cx.theme().is_dark());
                 assert_eq!(hex(cx.theme().input), 0x445566);
                 assert_eq!(AppColors::of(cx).table_selected, None);
@@ -280,7 +303,7 @@ mod tests {
                 ("scrollbar_thumb", 0xFF0000),
             ]);
             for mode in [ThemeMode::Light, ThemeMode::Dark] {
-                apply(mode, &red, cx).unwrap();
+                apply(mode, &red, None, cx).unwrap();
                 let theme = cx.theme();
                 for (name, shade) in [
                     ("primary_hover", theme.primary_hover),
@@ -314,7 +337,7 @@ mod tests {
         cx.update(|cx| {
             gpui_component::init(cx);
             for mode in [ThemeMode::Light, ThemeMode::Dark] {
-                apply(mode, &[], cx).unwrap();
+                apply(mode, &[], None, cx).unwrap();
                 let alpha = cx.theme().overlay.a;
                 apply(
                     mode,
@@ -323,6 +346,7 @@ mod tests {
                         ("scrollbar_thumb", 0xFF0000),
                         ("overlay", 0x0000FF),
                     ]),
+                    None,
                     cx,
                 )
                 .unwrap();
@@ -334,19 +358,44 @@ mod tests {
     }
 
     #[gpui::test]
+    fn the_overlay_takes_the_opacity_given_with_or_without_its_colour(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            for mode in [ThemeMode::Light, ThemeMode::Dark] {
+                apply(mode, &given(&[("overlay", 0x0E131B)]), Some(0.5), cx).unwrap();
+                assert_eq!(hex(cx.theme().overlay), 0x0E131B);
+                assert!((cx.theme().overlay.a - 0.5).abs() < 0.01);
+
+                apply(mode, &[], Some(0.0), cx).unwrap();
+                assert_eq!(cx.theme().overlay.a, 0.0);
+
+                apply(mode, &[], Some(1.0), cx).unwrap();
+                assert_eq!(hex(cx.theme().overlay), 0x000000);
+                assert_eq!(cx.theme().overlay.a, 1.0);
+            }
+        });
+    }
+
+    #[gpui::test]
     fn a_wrong_colour_is_named_and_changes_nothing(cx: &mut gpui::TestAppContext) {
         cx.update(|cx| {
             gpui_component::init(cx);
             let before = drawn(cx);
             let unknown = given(&[("primary", 0xFF0000), ("primry", 0)]);
             assert_eq!(
-                apply(ThemeMode::Dark, &unknown, cx),
+                apply(ThemeMode::Dark, &unknown, None, cx),
                 Err("unknown theme colour: primry".to_string())
             );
             let wide = given(&[("primary", 0x1000000)]);
             assert_eq!(
-                apply(ThemeMode::Dark, &wide, cx),
+                apply(ThemeMode::Dark, &wide, None, cx),
                 Err("theme colour primary is not in 0..0xFFFFFF: 0x1000000".to_string())
+            );
+            assert_eq!(
+                apply(ThemeMode::Dark, &[], Some(1.5), cx),
+                Err("theme overlay_opacity is not in 0.0..1.0: 1.5".to_string())
             );
             assert_eq!(drawn(cx), before);
         });

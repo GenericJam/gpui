@@ -7,7 +7,7 @@ defmodule GPUI.TestSupport.ThemeColorsApp.View do
   alias GPUI.UI
 
   @impl GPUI.View
-  def render(_assigns) do
+  def render(assigns) do
     ~GPUI"""
     <div id="root" class="flex flex-col w-full h-full p-4 gap-4">
       <UI.data_table id="table" label="Papers" selected="two" total_count={2} item_height={40} header_height={40} class="w-[300px] h-[140px]">
@@ -17,12 +17,18 @@ defmodule GPUI.TestSupport.ThemeColorsApp.View do
       </UI.data_table>
       <UI.input id="field" label="Field" value="" phx-change="typed" class="w-[300px]" />
       <UI.progress id="progress" label="Progress" value={100} max={100} class="w-[300px]" />
+      <UI.button id="ask" label="Ask" phx-click="ask" />
+      <UI.Overlay.dialog id="question" open={assigns.asking} title="Sure?" position="center" width={200} phx-change="asking">
+        <:content><text>Sure?</text></:content>
+      </UI.Overlay.dialog>
     </div>
     """
   end
 
   @impl GPUI.View
   def handle_event("typed", _event, assigns), do: {:noreply, assigns}
+  def handle_event("ask", _event, assigns), do: {:noreply, %{assigns | asking: true}}
+  def handle_event("asking", %{value: open}, assigns), do: {:noreply, %{assigns | asking: open}}
 end
 
 defmodule GPUI.TestSupport.ThemeColorsApp do
@@ -34,7 +40,7 @@ defmodule GPUI.TestSupport.ThemeColorsApp do
      [
        window System.fetch_env!("GPUI_HEADLESS_E2E_TITLE") do
          size(360, 400)
-         root(GPUI.TestSupport.ThemeColorsApp.View, [])
+         root(GPUI.TestSupport.ThemeColorsApp.View, asking: false)
        end
      ]}
   end
@@ -51,7 +57,9 @@ defmodule GPUI.TestSupport.ThemeColorsApp do
           table_head: 0xFDE68A,
           table_row_border: 0xBE185D,
           input: 0x0F766E,
-          progress_bar: 0x7C3AED
+          progress_bar: 0x7C3AED,
+          overlay: 0x0E131B,
+          overlay_opacity: 0.5
         }),
       dark:
         Map.merge(all, %{
@@ -59,7 +67,9 @@ defmodule GPUI.TestSupport.ThemeColorsApp do
           table_head: 0x78350F,
           table_row_border: 0xF9A8D4,
           input: 0x2DD4BF,
-          progress_bar: 0xC4B5FD
+          progress_bar: 0xC4B5FD,
+          overlay: 0xFF0000,
+          overlay_opacity: 0.25
         })
     }
   end

@@ -592,6 +592,7 @@ pub(crate) fn set_theme_impl<'a>(
     runtime: ResourceArc<RuntimeResource>,
     mode: Theme,
     colors: Vec<(String, u32)>,
+    overlay_opacity: Option<f64>,
 ) -> NifResult<Term<'a>> {
     let (native_mode, encoded_mode) = match mode {
         Theme::Light => (NativeThemeMode::Light, atoms::light()),
@@ -601,6 +602,7 @@ pub(crate) fn set_theme_impl<'a>(
     let command = WindowCommand::SetTheme {
         mode: native_mode,
         colors,
+        overlay_opacity,
         reply,
     };
 

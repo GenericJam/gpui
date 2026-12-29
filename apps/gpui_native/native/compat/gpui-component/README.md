@@ -35,6 +35,7 @@ Changes from upstream (each marked `// GPUI-ELIXIR PATCH:`):
   accessibility id and a focus handle the app keeps; `Dialog::observers` draws elements
   over the dialog's panel and its close button, where `gpui_nif` records them for the
   inspector (the dialog as a node of its own, the close button as `<id>-close`).
+  `Dialog::centered` keeps the panel in the middle of the window and inside it.
 - `src/list/delegate.rs`, `src/list/list.rs`, `src/searchable_list/adapter.rs`:
   `ListDelegate::is_item_enabled` (the searchable list's answer is its item's
   `disabled()`): the arrow keys pass over a disabled item, Enter and a click don't

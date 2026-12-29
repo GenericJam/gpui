@@ -76,6 +76,11 @@ trigger. The content slot accepts arbitrary GPUI content. Native dialogs expose
 a dialog role, trap focus, restore prior focus, and support configurable Escape,
 overlay dismissal, close buttons, and width. The trigger slot is optional for programmatic dialogs.
 
+A dialog opens near the top of the window. `position="center"` keeps it in the middle
+instead, also while the window or its content changes size, and always inside the window:
+it is narrower than its `width` in a narrower window, and content that doesn't fit the
+height scrolls.
+
 The app owns a dialog's open state. Enter in its content belongs to the content: an
 input's `phx-submit` (or a focused button) handles it once and the dialog stays open
 until the view renders `open={false}`. Escape, the close button and the overlay still

@@ -117,10 +117,11 @@ defmodule GPUI.Codegen.Native.Window do
   @spec set_theme(
           R.resource(RuntimeResource.t()),
           theme(),
-          R.vec({String.t(), R.u32()})
+          R.vec({String.t(), R.u32()}),
+          R.option(R.f64())
         ) :: R.nif_result(term())
-  defnif set_theme(runtime, mode, colors) do
-    set_theme_impl(nif_env(), runtime, mode, colors)
+  defnif set_theme(runtime, mode, colors, overlay_opacity) do
+    set_theme_impl(nif_env(), runtime, mode, colors, overlay_opacity)
   end
 
   @nif schedule: :dirty_io

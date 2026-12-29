@@ -102,6 +102,6 @@ defmodule GPUI.Native.BackendTest do
     assert function_exported?(GPUI.Native.Backend, :frame_token, 2)
     assert function_exported?(GPUI.Native.Backend, :await_frame_after, 4)
     assert function_exported?(GPUI.Native.Backend, :stop_runtime, 1)
-    assert function_exported?(GPUI.Native.Backend, :set_theme, 3)
+    assert function_exported?(GPUI.Native.Backend, :set_theme, 4)
   end
 end

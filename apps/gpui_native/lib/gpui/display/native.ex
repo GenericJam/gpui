@@ -965,8 +965,9 @@ defmodule GPUI.Display.Native do
   end
 
   # Without a theme or colours the process keeps the theme it has.
-  defp initialize_theme(_runtime, nil, %{light: [], dark: []}), do: :ok
-  defp initialize_theme(runtime, nil, colors), do: apply_theme(runtime, :light, colors)
+  defp initialize_theme(runtime, nil, colors) do
+    if ThemeColors.none?(colors), do: :ok, else: apply_theme(runtime, :light, colors)
+  end
 
   defp initialize_theme(runtime, mode, colors) when mode in [:light, :dark],
     do: apply_theme(runtime, mode, colors)
@@ -974,7 +975,9 @@ defmodule GPUI.Display.Native do
   defp initialize_theme(_runtime, mode, _colors), do: {:error, {:invalid_theme, mode}}
 
   defp apply_theme(runtime, mode, colors) do
-    case GPUI.Native.Backend.set_theme(runtime, mode, Map.fetch!(colors, mode)) do
+    %{colors: colors, overlay_opacity: opacity} = Map.fetch!(colors, mode)
+
+    case GPUI.Native.Backend.set_theme(runtime, mode, colors, opacity) do
       {:ok, ^mode} -> :ok
       {:error, reason} -> {:error, reason}
     end
