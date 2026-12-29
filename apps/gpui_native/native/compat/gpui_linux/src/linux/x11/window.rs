@@ -838,8 +838,11 @@ impl X11WindowState {
             let max_texture_size = renderer.max_texture_size();
             let mut size_hints = WmSizeHints::new();
             if let Some(size) = params.window_min_size {
-                size_hints.min_size =
-                    Some((f32::from(size.width) as i32, f32::from(size.height) as i32));
+                // GPUI-ELIXIR PATCH: in device pixels, as the window's bounds are.
+                size_hints.min_size = Some((
+                    (f32::from(size.width) * scale_factor).ceil() as i32,
+                    (f32::from(size.height) * scale_factor).ceil() as i32,
+                ));
             }
             size_hints.max_size = Some((max_texture_size as i32, max_texture_size as i32));
             check_reply(
@@ -1347,9 +1350,10 @@ impl X11WindowStatePtr {
 
     // GPUI-ELIXIR PATCH: see `simulate_scale_factor` (client.rs). The window keeps its
     // place and its content's size in points: it is asked for that size in device pixels
-    // at `scale`, and its renderer follows the ConfigureNotify (`set_bounds`).
+    // at `scale`, and its renderer follows the ConfigureNotify (`set_bounds`). Its minimum
+    // is rescaled first, so a window manager doesn't hold the new size to the old one.
     pub(crate) fn set_scale_factor(&self, scale: f32) {
-        let (content_size, device_size) = {
+        let (old, content_size, device_size) = {
             let mut state = self.state.borrow_mut();
             if state.destroyed || state.scale_factor == scale {
                 return;
@@ -1362,10 +1366,12 @@ impl X11WindowStatePtr {
                 state.display = Rc::new(display);
             }
             (
+                old,
                 state.content_size(),
                 state.bounds.size.to_device_pixels(scale),
             )
         };
+        self.rescale_minimum_size(scale, old).log_err();
         check_reply(
             || "X11 ConfigureWindow failed for a scale change.",
             self.xcb.configure_window(
@@ -1383,6 +1389,25 @@ impl X11WindowStatePtr {
             fun(content_size, scale);
             self.callbacks.borrow_mut().resize = Some(fun);
         }
+    }
+
+    // GPUI-ELIXIR PATCH: see `set_scale_factor`.
+    /// Rescales the minimum in `WM_NORMAL_HINTS` from the scale `old` to `scale`, keeping
+    /// the other hints. It is read back, as `gpui_nif` rewrites it for a UI scale change.
+    fn rescale_minimum_size(&self, scale: f32, old: f32) -> anyhow::Result<()> {
+        let Some(mut hints) = WmSizeHints::get_normal_hints(&*self.xcb, self.x_window)?.reply()?
+        else {
+            return Ok(());
+        };
+        let Some((width, height)) = hints.min_size else {
+            return Ok(());
+        };
+        let rescale = |pixels: i32| (pixels as f32 * scale / old).ceil() as i32;
+        hints.min_size = Some((rescale(width), rescale(height)));
+        check_reply(
+            || "X11 change of WM_NORMAL_HINTS failed for a scale change.",
+            hints.set_normal_hints(&*self.xcb, self.x_window),
+        )
     }
 
     pub fn set_bounds(&self, bounds: Bounds<i32>) -> anyhow::Result<()> {
