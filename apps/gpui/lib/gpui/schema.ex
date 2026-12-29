@@ -688,8 +688,8 @@ defmodule GPUI.Schema do
 
   defp validate_attr!(_tag, _name, :boolean, value) when is_boolean(value), do: :ok
 
-  defp validate_attr!(_tag, _name, :scrollbar, value) when is_boolean(value) or value == "always",
-    do: :ok
+  defp validate_attr!(_tag, _name, :scrollbar, "always"), do: :ok
+  defp validate_attr!(_tag, _name, :scrollbar, value) when is_boolean(value), do: :ok
 
   defp validate_attr!(_tag, _name, :number_pair, [first, second])
        when is_number(first) and is_number(second),
