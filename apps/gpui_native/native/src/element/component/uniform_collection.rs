@@ -162,6 +162,8 @@ pub(crate) struct ComponentUniformCollection {
     pub(crate) range_emit_scheduled: bool,
     pub(crate) input_entities: HashMap<String, gpui::Entity<NativeTextInput>>,
     pub(crate) tracked_input_ids: HashSet<String>,
+    /// The inputs drawn in this frame so far.
+    pub(crate) active_input_ids: HashSet<String>,
     pub(crate) components: ComponentRegistry,
 }
 
@@ -177,8 +179,28 @@ impl ComponentUniformCollection {
             range_emit_scheduled: false,
             input_entities: HashMap::new(),
             tracked_input_ids: HashSet::new(),
+            active_input_ids: HashSet::new(),
             components: ComponentRegistry::default(),
         }
+    }
+
+    /// Starts a frame. The uniform list draws items more than once in it: the first alone,
+    /// to measure it, then the visible ones. What they hold (fields, open menus) stays when
+    /// any of these draws has it, so it is pruned once they are done (`frame_end`).
+    pub(crate) fn begin_frame(&mut self) {
+        self.active_input_ids.clear();
+        self.components.begin_render();
+    }
+
+    fn end_frame(
+        &mut self,
+        runtime: &crate::SharedRuntime,
+        window: &mut gpui::Window,
+        cx: &mut gpui::App,
+    ) {
+        let active_input_ids = std::mem::take(&mut self.active_input_ids);
+        self.retain_inputs(&active_input_ids, runtime);
+        self.components.finish_render(window, cx);
     }
 
     /// Retains only active input entities and removes the exact keys that left this
@@ -369,6 +391,52 @@ pub(crate) enum CollectionKind {
     DataTable,
 }
 
+impl CollectionKind {
+    fn component<'a>(
+        self,
+        root: &'a mut crate::ElixirRoot,
+        id: &str,
+    ) -> Option<&'a mut ComponentUniformCollection> {
+        match self {
+            Self::List => root.components.virtual_list_mut(id),
+            Self::Tree => root.components.tree_mut(id),
+            Self::CodeViewer => root
+                .components
+                .code_viewer_mut(id)
+                .map(|component| &mut component.collection),
+            Self::DataTable => root
+                .components
+                .data_table_mut(id)
+                .map(|component| &mut component.collection),
+        }
+    }
+}
+
+/// An element of no size that ends the collection's frame (`begin_frame`). The collection
+/// draws it after its uniform list.
+pub(crate) fn frame_end(
+    kind: CollectionKind,
+    id: String,
+    cx: &gpui::Context<'_, crate::ElixirRoot>,
+) -> impl gpui::IntoElement {
+    use gpui::Styled;
+
+    let root = cx.entity();
+    gpui::canvas(
+        move |_bounds, window, cx| {
+            root.update(cx, |root, cx| {
+                let runtime = root.runtime.clone();
+                if let Some(component) = kind.component(root, &id) {
+                    component.end_frame(&runtime, window, cx);
+                }
+            });
+        },
+        |_bounds, _prepaint, _window, _cx| {},
+    )
+    .absolute()
+    .size_0()
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn schedule_range(
     component: &mut ComponentUniformCollection,
@@ -395,19 +463,7 @@ pub(crate) fn schedule_range(
     let event = event.to_string();
     let runtime = runtime.clone();
     cx.defer_in(window, move |root, _window, _cx| {
-        let component = match kind {
-            CollectionKind::List => root.components.virtual_list_mut(&collection_id),
-            CollectionKind::Tree => root.components.tree_mut(&collection_id),
-            CollectionKind::CodeViewer => root
-                .components
-                .code_viewer_mut(&collection_id)
-                .map(|component| &mut component.collection),
-            CollectionKind::DataTable => root
-                .components
-                .data_table_mut(&collection_id)
-                .map(|component| &mut component.collection),
-        };
-        let Some(component) = component else {
+        let Some(component) = kind.component(root, &collection_id) else {
             return;
         };
         component.range_emit_scheduled = false;
@@ -617,5 +673,204 @@ mod tests {
             values.get(&items2_ui_key).map(String::as_str),
             Some("beta-ui")
         );
+    }
+}
+
+/// A screen reader's click on an item: a request to the item's own node, whatever is drawn
+/// at its middle.
+#[cfg(test)]
+mod a11y_click_tests {
+    use crate::gpui::{
+        self,
+        accesskit::{Action, ActionRequest, Role},
+    };
+    use crate::{
+        event::NativeEvent, ButtonComponentNode, DataTableComponentNode, ElementNode, EventValue,
+        StyleAttrs, TableColumnComponentNode, TableRowComponentNode, TreeComponentNode,
+        TreeItemComponentNode, VirtualListComponentNode, VirtualListItemComponentNode,
+    };
+
+    /// A button over the item's whole width.
+    fn button() -> ElementNode {
+        ElementNode::ButtonComponent(ButtonComponentNode {
+            style: StyleAttrs {
+                width: Some(gpui::relative(1.)),
+                ..StyleAttrs::default()
+            },
+            id: "more".to_string(),
+            label: "More".to_string(),
+            clipboard_text: None,
+            file_prompt: None,
+            file_max_bytes: 0,
+            variant: None,
+            size: None,
+            disabled: false,
+            selected: false,
+            loading: false,
+            outline: false,
+            compact: false,
+            children: Vec::new(),
+            click: Some("pressed".to_string()),
+            clipboard: None,
+            clipboard_write: None,
+            file_read: None,
+        })
+    }
+
+    fn style() -> StyleAttrs {
+        StyleAttrs {
+            height: Some(gpui::px(200.).into()),
+            ..StyleAttrs::default()
+        }
+    }
+
+    fn list() -> ElementNode {
+        ElementNode::VirtualListComponent(VirtualListComponentNode {
+            style: style(),
+            id: "rows".to_string(),
+            label: None,
+            selected: None,
+            selected_index: None,
+            reveal: None,
+            reveal_index: None,
+            reveal_strategy: None,
+            total_count: 1,
+            offset: 0,
+            overscan: 0,
+            item_height: 40.,
+            disabled: false,
+            children: vec![ElementNode::VirtualListItemComponent(
+                VirtualListItemComponentNode {
+                    style: StyleAttrs::default(),
+                    id: "a".to_string(),
+                    disabled: false,
+                    children: vec![button()],
+                },
+            )],
+            change: Some("selected".to_string()),
+            activate: None,
+            range: None,
+        })
+    }
+
+    fn table() -> ElementNode {
+        ElementNode::DataTableComponent(DataTableComponentNode {
+            style: style(),
+            id: "rows".to_string(),
+            label: None,
+            selected: None,
+            selected_index: None,
+            selected_column: None,
+            reveal: None,
+            reveal_index: None,
+            reveal_strategy: None,
+            sort_column: None,
+            sort_direction: None,
+            total_count: 1,
+            offset: 0,
+            overscan: 0,
+            item_height: 40.,
+            header_height: 40.,
+            disabled: false,
+            children: vec![
+                ElementNode::TableColumnComponent(TableColumnComponentNode {
+                    style: StyleAttrs::default(),
+                    id: "name".to_string(),
+                    label: "Name".to_string(),
+                    width: 200.,
+                    align: None,
+                    sortable: false,
+                }),
+                ElementNode::TableRowComponent(TableRowComponentNode {
+                    style: StyleAttrs::default(),
+                    id: "a".to_string(),
+                    disabled: false,
+                    children: vec![button()],
+                }),
+            ],
+            change: Some("selected".to_string()),
+            activate: None,
+            cell_change: None,
+            sort: None,
+            range: None,
+        })
+    }
+
+    fn tree() -> ElementNode {
+        ElementNode::TreeComponent(TreeComponentNode {
+            style: style(),
+            id: "rows".to_string(),
+            label: None,
+            selected: None,
+            selected_index: None,
+            reveal: None,
+            reveal_index: None,
+            reveal_strategy: None,
+            total_count: 1,
+            offset: 0,
+            overscan: 0,
+            item_height: 40.,
+            disabled: false,
+            children: vec![ElementNode::TreeItemComponent(TreeItemComponentNode {
+                style: StyleAttrs::default(),
+                id: "a".to_string(),
+                parent_id: None,
+                level: 1,
+                branch: false,
+                expanded: false,
+                position: None,
+                set_size: None,
+                disabled: false,
+                children: vec![button()],
+            })],
+            change: Some("selected".to_string()),
+            activate: None,
+            toggle: None,
+            range: None,
+        })
+    }
+
+    #[gpui::test]
+    fn a_screen_readers_click_selects_an_item_that_holds_a_control(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_component::init);
+        for (tree, role) in [
+            (list(), Role::ListBoxOption),
+            (table(), Role::GridCell),
+            (tree(), Role::TreeItem),
+        ] {
+            let runtime = std::sync::Arc::new(crate::runtime::RuntimeState::new());
+            let state = std::sync::Arc::new(crate::WindowState::new(tree, Vec::new()));
+            let view_runtime = runtime.clone();
+            let (_view, cx) = cx.add_window_view(move |_window, _cx| {
+                crate::ElixirRoot::new(state, view_runtime, 7, false, false, false)
+            });
+            assert!(cx.simulate_a11y_activation());
+            cx.update(|window, _cx| window.refresh());
+            cx.run_until_parked();
+
+            let update = cx.a11y_tree().expect("the window's accessibility tree");
+            let (item, _node) = update
+                .nodes
+                .iter()
+                .find(|(_id, node)| node.role() == role)
+                .expect("the item's node");
+            assert!(cx.simulate_a11y_action(ActionRequest {
+                action: Action::Click,
+                target_tree: update.tree_id,
+                target_node: *item,
+                data: None,
+            }));
+            cx.run_until_parked();
+
+            let events = runtime.take_events().expect("event queue");
+            assert!(
+                matches!(
+                    events.as_slice(),
+                    [NativeEvent::Input { event, value: Some(EventValue::String(id)), .. }]
+                        if event == "selected" && id == "a"
+                ),
+                "{role:?}: {events:?}"
+            );
+        }
     }
 }

@@ -88,9 +88,10 @@ other: when the first makes the list move, the second opens nothing. Space only 
 Disabled items don't activate. Use `GPUI.Test.activate/4` to send it in tests. Data tables
 and trees have it too.
 
-A control in an item (a `UI.button`, a checkbox, an input) keeps its clicks and its Enter:
-clicking it neither selects nor activates the item, and Enter activates only while the
-collection itself has the focus. Text and pictures in an item are the item's.
+A control in an item (a `UI.button`, a checkbox, an input) keeps its clicks and its keys:
+clicking it neither selects nor activates the item, and the collection's keys work only
+while the collection itself has the focus. Text and pictures in an item are the item's. A
+screen reader selects an item by clicking it, whatever it holds.
 
 The list itself must have a fixed or maximum height. Rows that differ from
 `item_height` violate the uniform-list contract. Filtering and sorting may

@@ -38,6 +38,8 @@ Changes from upstream (each marked `// GPUI-ELIXIR PATCH:`):
   `Dialog::body_focus` is the content's focus handle, which has the focus while no control
   in the dialog does: a press on the panel's title or padding focuses it, not the panel,
   and it takes the focus back when nothing in the window has it.
+- `src/root.rs`: `Root::close_dialog` lets go of a focus inside the closed dialog when there
+  is no earlier one to restore, so Tab works again in the window.
 - `src/list/delegate.rs`, `src/list/list.rs`, `src/searchable_list/adapter.rs`:
   `ListDelegate::is_item_enabled` (the searchable list's answer is its item's
   `disabled()`): the arrow keys pass over a disabled item, Enter and a click don't

@@ -471,7 +471,7 @@ defmodule GPUI.UI do
   view using `reveal_strategy`. Selection changes are emitted through
   `phx-change`. `phx-activate` receives the ID of the item to open: Enter on the
   selection, or a double-click (after its `phx-change`). A control in an item keeps its
-  clicks and its Enter: they neither select nor activate the item.
+  clicks and its keys: they neither select nor activate the item.
 
   Source-backed lists set `total_count`, `offset`, and `phx-range`. Their
   children are a contiguous loaded slice beginning at `offset`; native scroll

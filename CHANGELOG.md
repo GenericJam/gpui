@@ -4,6 +4,14 @@
 
 ### Fixed
 
+- Text fields in list, table and tree rows other than the first can be typed in. Each
+  frame dropped them, and the state of the other native controls in those rows. (#138)
+- After a dialog closes with no earlier focus to give back (the app opened it, without a
+  trigger), Tab moves to the window's first control again. (#139)
+- A screen reader's click on a list, table or tree item selects it, also with a control at
+  its middle: it pressed that control. (#139)
+- Keys pressed on a control in an item are the control's: Enter and Space sent the
+  selected item's `phx-change` again, and a `<text_input>` got no spaces. (#139)
 - On Linux X11 with a scaled display (`Xft.dpi` above 96), a window opens with its
   `min_size` in the display's pixels. The hint was written in points, so at 200% the user
   could shrink the window to half its minimum. The inspector's `display_scale` rescales it

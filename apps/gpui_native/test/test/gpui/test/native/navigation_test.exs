@@ -270,6 +270,7 @@ defmodule GPUI.Test.Native.DialogEnterTest do
       ~GPUI"""
       <div class="flex flex-col">
         <text>Files</text>
+        <button id="page" phx-click="page_pressed" accessibility_label="Page">Page</button>
         <Overlay.dialog id="trash" open={assigns.open} title="Trash" width={320}
           phx-change="trash_changed" phx-confirm={assigns.confirm}>
           <:content>
@@ -366,6 +367,26 @@ defmodule GPUI.Test.Native.DialogEnterTest do
     press(ui, :enter)
     settle(ui)
     refute_received {:gpui, ^ui, {:event, _event}}
+  end
+
+  # The app opened it, with no trigger and nothing focused: there is no focus to give back.
+  test "Tab goes to the page's first control after a dialog closes", %{ui: ui} do
+    for id <- [nil, "cancel", "plain", "trash-close"] do
+      open_dialog(ui)
+      if id, do: focus(ui, id)
+      settle(ui)
+      render(ui, TrashView, open: false, confirm: nil)
+      settle(ui)
+
+      press(ui, :tab)
+      press(ui, :enter)
+      settle(ui)
+      assert_receive {:gpui, ^ui, {:event, %{type: :click, event: "page_pressed"}}}
+      refute_received {:gpui, ^ui, {:event, _event}}
+      click(ui, "page")
+      settle(ui)
+      assert_receive {:gpui, ^ui, {:event, %{event: "page_pressed"}}}
+    end
   end
 
   test "a function key runs its command", %{ui: ui} do

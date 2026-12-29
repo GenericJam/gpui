@@ -7,8 +7,6 @@ use super::render_component_fallback;
 use crate::element::ElementNode;
 
 #[cfg(feature = "components")]
-use std::collections::HashSet;
-#[cfg(feature = "components")]
 use std::ops::Range;
 #[cfg(feature = "components")]
 use std::sync::Arc;
@@ -186,6 +184,7 @@ pub(crate) fn render(
     let horizontal_scroll = component.horizontal_scroll_handle.clone();
     let focus_handle = component.collection.focus_handle.clone();
     let clicks = component.collection.clicks.clone();
+    component.collection.begin_frame();
     let content_width = columns.iter().map(|column| column.width).sum::<f32>();
     let columns = Arc::new(columns);
     let rows = Arc::new(rows);
@@ -308,7 +307,12 @@ pub(crate) fn render(
         .children(observer)
         .track_focus(&focus_handle.tab_stop(!disabled))
         .on_key_down(move |event, window, cx| {
-            if disabled || key_rows.is_empty() || key_columns.is_empty() {
+            // A control in a row keeps its keys.
+            if disabled
+                || !key_focus.is_focused(window)
+                || key_rows.is_empty()
+                || key_columns.is_empty()
+            {
                 return;
             }
             let key = event.keystroke.key.as_str();
@@ -363,6 +367,11 @@ pub(crate) fn render(
             cx.stop_propagation();
         })
         .child(viewport)
+        .child(super::uniform_collection::frame_end(
+            super::uniform_collection::CollectionKind::DataTable,
+            node.id,
+            context.cx,
+        ))
         .into_any_element()
 }
 
@@ -454,7 +463,8 @@ fn render_visible_rows(
 ) -> Vec<gpui::AnyElement> {
     use crate::element::apply_generated_render_styles;
     use gpui::{
-        InteractiveElement, IntoElement, ParentElement, Role, StatefulInteractiveElement, Styled,
+        AccessibleAction, InteractiveElement, IntoElement, ParentElement, Role,
+        StatefulInteractiveElement, Styled,
     };
 
     let runtime = root.runtime.clone();
@@ -480,8 +490,7 @@ fn render_visible_rows(
         cx,
     );
 
-    component.collection.components.begin_render();
-    let mut active_input_ids = HashSet::new();
+    let mut active_input_ids = std::mem::take(&mut component.collection.active_input_ids);
     let mut rendered = Vec::new();
     for index in range {
         let row = index
@@ -580,26 +589,38 @@ fn render_visible_rows(
                 .aria_column_index(column_index.saturating_add(1))
                 .child(cell_child);
             if !row_disabled {
+                let select_runtime = runtime.clone();
+                let select_row = event_row.clone();
+                let select =
+                    std::rc::Rc::new(move |window: &mut gpui::Window, cx: &mut gpui::App| {
+                        focus.focus(window, cx);
+                        super::uniform_collection::emit_change(
+                            &select_runtime,
+                            window_id,
+                            change_event.as_deref(),
+                            &select_row,
+                        );
+                        super::uniform_collection::emit_cell_change(
+                            &select_runtime,
+                            window_id,
+                            cell_change_event.as_deref(),
+                            &select_row,
+                            &event_column,
+                        );
+                    });
+                let a11y_select = select.clone();
                 cell_element = cell_element
                     .cursor(gpui::CursorStyle::PointingHand)
+                    // Without it a screen reader's click is a press at the cell's middle,
+                    // which a control there would take.
+                    .on_a11y_action(AccessibleAction::Click, move |_data, window, cx| {
+                        a11y_select(window, cx);
+                    })
                     .on_click(move |event, window, cx| {
                         let Some(double) = clicks.click(&event_row, event.click_count()) else {
                             return;
                         };
-                        focus.focus(window, cx);
-                        super::uniform_collection::emit_change(
-                            &runtime,
-                            window_id,
-                            change_event.as_deref(),
-                            &event_row,
-                        );
-                        super::uniform_collection::emit_cell_change(
-                            &runtime,
-                            window_id,
-                            cell_change_event.as_deref(),
-                            &event_row,
-                            &event_column,
-                        );
+                        select(window, cx);
                         if double {
                             super::uniform_collection::emit_change(
                                 &runtime,
@@ -615,10 +636,7 @@ fn render_visible_rows(
         rendered.push(row_element.into_any_element());
     }
 
-    component
-        .collection
-        .retain_inputs(&active_input_ids, &runtime);
-    component.collection.components.finish_render(window, cx);
+    component.collection.active_input_ids = active_input_ids;
     rendered
 }
 
