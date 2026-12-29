@@ -71,7 +71,8 @@ pub(crate) struct ActiveSheet {
 
 #[derive(Clone)]
 pub(crate) struct ActiveDialog {
-    focus_handle: FocusHandle,
+    // GPUI-ELIXIR PATCH: read by `Dialog::body_focus`.
+    pub(crate) focus_handle: FocusHandle,
     /// The previous focused handle before opening the Dialog.
     previous_focused_handle: Option<WeakFocusHandle>,
     builder: Rc<dyn Fn(Dialog, &mut Window, &mut App) -> Dialog + 'static>,
@@ -311,8 +312,16 @@ impl Root {
     }
 
     pub fn close_dialog(&mut self, window: &mut Window, cx: &mut Context<'_, Root>) {
+        // GPUI-ELIXIR PATCH: with no earlier focus to restore, a focus inside the dialog is
+        // let go. Left on what is no longer drawn, it stops Tab from moving it.
+        let has_focus = self
+            .active_dialogs
+            .last()
+            .is_some_and(|dialog| dialog.focus_handle.contains_focused(window, cx));
         if let Some(handle) = self.close_dialog_internal() {
             window.focus(&handle, cx);
+        } else if has_focus {
+            window.blur(cx);
         }
         self.clear_text_selection(cx);
         cx.notify();

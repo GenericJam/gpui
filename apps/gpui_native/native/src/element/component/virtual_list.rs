@@ -7,8 +7,6 @@ use super::render_component_fallback;
 use crate::element::ElementNode;
 
 #[cfg(feature = "components")]
-use std::collections::HashSet;
-#[cfg(feature = "components")]
 use std::ops::Range;
 #[cfg(feature = "components")]
 use std::sync::Arc;
@@ -134,6 +132,7 @@ pub(crate) fn render(
     let scroll_handle = component.scroll_handle.clone();
     let focus_handle = component.focus_handle.clone();
     let clicks = component.clicks.clone();
+    component.begin_frame();
 
     let visible_list = VisibleList {
         id: node.id.clone(),
@@ -196,7 +195,8 @@ pub(crate) fn render(
     .children(observer)
     .track_focus(&focus_handle.tab_stop(!disabled))
     .on_key_down(move |event, window, cx| {
-        if disabled {
+        // A control in an item keeps its keys.
+        if disabled || !key_focus.is_focused(window) {
             return;
         }
         let target = key_target(
@@ -234,7 +234,12 @@ pub(crate) fn render(
         )
         .track_scroll(&scroll_handle)
         .size_full(),
-    );
+    )
+    .child(super::uniform_collection::frame_end(
+        super::uniform_collection::CollectionKind::List,
+        node.id,
+        context.cx,
+    ));
 
     element.into_any_element()
 }
@@ -249,7 +254,8 @@ fn render_visible_items(
 ) -> Vec<gpui::AnyElement> {
     use crate::element::apply_generated_render_styles;
     use gpui::{
-        InteractiveElement, IntoElement, ParentElement, Role, StatefulInteractiveElement, Styled,
+        AccessibleAction, InteractiveElement, IntoElement, ParentElement, Role,
+        StatefulInteractiveElement, Styled,
     };
 
     let runtime = root.runtime.clone();
@@ -276,8 +282,7 @@ fn render_visible_items(
         cx,
     );
 
-    component.components.begin_render();
-    let mut active_input_ids = HashSet::new();
+    let mut active_input_ids = std::mem::take(&mut component.active_input_ids);
     let mut rendered = Vec::new();
 
     for index in range {
@@ -349,18 +354,25 @@ fn render_visible_items(
             element = element.aria_active_descendant();
         }
         if !item_disabled {
-            element = element.cursor(gpui::CursorStyle::PointingHand).on_click(
-                move |event, window, cx| {
+            let select_runtime = item_runtime.clone();
+            let select_id = event_id.clone();
+            let select = std::rc::Rc::new(move |window: &mut gpui::Window, cx: &mut gpui::App| {
+                item_focus.focus(window, cx);
+                super::uniform_collection::emit_change(
+                    &select_runtime,
+                    window_id,
+                    event_name.as_deref(),
+                    &select_id,
+                );
+            });
+            let a11y_select = select.clone();
+            element = element
+                .cursor(gpui::CursorStyle::PointingHand)
+                .on_click(move |event, window, cx| {
                     let Some(double) = item_clicks.click(&event_id, event.click_count()) else {
                         return;
                     };
-                    item_focus.focus(window, cx);
-                    super::uniform_collection::emit_change(
-                        &item_runtime,
-                        window_id,
-                        event_name.as_deref(),
-                        &event_id,
-                    );
+                    select(window, cx);
                     if double {
                         super::uniform_collection::emit_change(
                             &item_runtime,
@@ -369,14 +381,17 @@ fn render_visible_items(
                             &event_id,
                         );
                     }
-                },
-            );
+                })
+                // Without it a screen reader's click is a press at the item's middle, which
+                // a control there would take.
+                .on_a11y_action(AccessibleAction::Click, move |_data, window, cx| {
+                    a11y_select(window, cx);
+                });
         }
         rendered.push(element.into_any_element());
     }
 
-    component.retain_inputs(&active_input_ids, &runtime);
-    component.components.finish_render(window, cx);
+    component.active_input_ids = active_input_ids;
     rendered
 }
 

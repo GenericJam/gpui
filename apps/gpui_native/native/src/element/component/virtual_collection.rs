@@ -65,6 +65,14 @@ impl VirtualItemState {
 
 #[cfg(feature = "components")]
 impl ComponentVirtualCollection {
+    /// Whether a text field in an item has the focus.
+    pub(crate) fn editable_input_focused(&self, window: &gpui::Window, cx: &gpui::App) -> bool {
+        self.item_states.values().any(|item| {
+            crate::window::text_input_focused(&item.input_entities, window, cx)
+                || item.components.editable_input_focused(window, cx)
+        })
+    }
+
     fn new(node: &VirtualCollectionComponentNode) -> Self {
         let alignment = alignment(node.alignment.as_deref());
         let overdraw = (node.overdraw as f32).clamp(0.0, 4096.0);

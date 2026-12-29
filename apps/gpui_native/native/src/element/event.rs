@@ -29,7 +29,7 @@ pub(crate) fn attach_accessible_action_target(
         let keyboard_runtime = runtime.clone();
         let keyboard_event = event.clone();
         element = element
-            .key_context("GPUIAccessibleControl")
+            .key_context(crate::element::ACTIVATABLE_CONTEXT)
             .tab_index(0)
             .focus_visible(super::state_style::focus_ring(cx))
             .on_key_down(move |key, _window, cx| {
@@ -100,7 +100,7 @@ pub(crate) fn apply_click_event(
             element
                 // Its focus ring is `state_style::apply_states`'s, which the author's
                 // `focus-visible` style replaces.
-                .key_context("GPUIAccessibleControl")
+                .key_context(crate::element::ACTIVATABLE_CONTEXT)
                 .tab_index(0)
                 .on_key_down(move |key, _window, cx| {
                     if matches!(key.keystroke.key.as_str(), "enter" | "space") {
@@ -216,6 +216,15 @@ pub(crate) fn apply_input_events(
             );
         });
     }
+
+    // A plain Enter the field didn't take is nobody else's: unhandled, an injected one would
+    // be typed as a line break.
+    element = element.on_key_down(|key_event, _window, cx| {
+        let keystroke = &key_event.keystroke;
+        if keystroke.key == "enter" && keystroke.modifiers.is_subset_of(&gpui::Modifiers::shift()) {
+            cx.stop_propagation();
+        }
+    });
 
     if let Some(event) = keyup {
         element = element.on_key_up(move |key_event, _window, _cx| {

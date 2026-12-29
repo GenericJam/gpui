@@ -20,6 +20,12 @@ pub(crate) mod state_style;
 pub(crate) mod tooltip;
 
 use event::{apply_click_event, apply_input_events};
+
+/// The key context of a control that Enter or Space activates: with it focused, a
+/// plain-key window command on them doesn't run (`ElixirRoot::observe_commands`).
+#[cfg(feature = "real-gpui")]
+pub(crate) const ACTIVATABLE_CONTEXT: &str = "GPUIAccessibleControl";
+
 #[cfg(feature = "real-gpui")]
 pub(crate) use state_style::{group_value, states_value, InteractionProbe, StateStyles};
 

@@ -724,6 +724,7 @@ pub(crate) fn render_select_component(
     let selector = node.id.clone();
     let mut accessible_element = gpui::div()
         .id(format!("select-accessibility-{}", node.id))
+        .key_context(crate::element::ACTIVATABLE_CONTEXT)
         .accessibility_id(node.id.clone())
         .debug_selector(move || selector)
         .role(gpui::Role::ComboBox)
@@ -938,6 +939,7 @@ pub(crate) fn render_combobox_component(
     let selector = node.id.clone();
     let mut accessible_element = gpui::div()
         .id(format!("combobox-accessibility-{}", node.id))
+        .key_context(crate::element::ACTIVATABLE_CONTEXT)
         .debug_selector(move || selector)
         .role(gpui::Role::Group)
         .aria_label(accessibility.label)
