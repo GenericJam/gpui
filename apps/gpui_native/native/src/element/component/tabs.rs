@@ -90,7 +90,7 @@ pub(crate) fn render(
                 });
             } else {
                 tab = tab
-                    .focus_visible(crate::element::state_style::focus_ring)
+                    .focus_visible(crate::element::state_style::focus_ring(context.cx))
                     .on_mouse_down(MouseButton::Left, move |_event, window, cx| {
                         mouse_focus.focus(window, cx);
                     })

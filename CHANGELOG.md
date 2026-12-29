@@ -31,6 +31,19 @@
 
 ### Added
 
+- `theme_colors` display option: the app's own component theme colours for light and dark
+  (`display_opts: [theme: :light, theme_colors: %{light: %{primary: 0x0F766E}, dark:
+  %{...}}]`), applied at the start and by `GPUI.Display.Native.set_theme/2`, open windows
+  included. Hover and pressed shades follow the colours given; `UI.data_table` takes its
+  header, line and selected row colours (`table_head`, `table_row_border`,
+  `table_selected`, ...), and select options and menu items the popover's text colour. An
+  unknown name or a value outside `0..0xFFFFFF` is an error
+  naming it. `overlay_opacity` (0.0 to 1.0, by mode) sets how much the layer behind a
+  dialog hides. The names are in the layout, styling and presentation guide, under
+  "Themes". (#136)
+- `position="center"` on `UI.Overlay.dialog`: in the middle of the window and always
+  inside it, also when the window or the dialog's content changes size. The default,
+  `"top"`, is where dialogs opened before. (#136)
 - `phx-activate` on `UI.virtual_list`, `UI.data_table` and `UI.tree`: the item to open, on
   Enter (once per press) and on a double-click, after its `phx-change`. A double-click on
   a tree's branch still toggles it. `GPUI.Test.activate/4` sends it in tests. (#132)

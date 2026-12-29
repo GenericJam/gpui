@@ -8,6 +8,15 @@ defmodule GPUI.Display.Native do
   Options:
 
     * `:theme` - `:light` or `:dark` component theme;
+    * `:theme_colors` - the application's own colours for the component theme, by mode:
+      `%{light: %{primary: 0x0F766E}, dark: %{primary: 0x2DD4BF}}`. The display starts
+      with those of `:theme` (`:light` without one) and `set_theme/2` applies the other
+      mode's. An unknown name or a value that isn't 0xRRGGBB stops the display from
+      starting, with an error naming it. The theme is the native application's: the last
+      display to apply one sets the colours of every native window in the VM, also after
+      it stops. A display given `:theme` without `:theme_colors` goes back to the default
+      colours; one given neither keeps those in use. "Themes" in the layout, styling and
+      presentation guide lists the names;
     * `:fonts` - font files (TTF/OTF paths) to register with the native text system;
     * `:font_family` - default font family for every window, e.g. a family from `:fonts`;
     * `:ui_scale` - how much bigger than written every window's template lengths are, like
@@ -44,6 +53,7 @@ defmodule GPUI.Display.Native do
   use GenServer
   require Logger
 
+  alias GPUI.Display.Native.ThemeColors
   alias GPUI.Inspector.NativeUI
 
   @behaviour GPUI.Display
@@ -258,7 +268,10 @@ defmodule GPUI.Display.Native do
 
   defp clock_caret(caret) when caret in [:hide, :initial], do: Atom.to_string(caret)
 
-  @doc "Changes the process-global native component theme and refreshes every window."
+  @doc """
+  Changes the process-global native component theme, with this display's `:theme_colors`
+  for that mode, and refreshes every window.
+  """
   @spec set_theme(GenServer.server(), :light | :dark) :: :ok | {:error, term()}
   def set_theme(display, mode) when mode in [:light, :dark],
     do: GenServer.call(display, {:set_theme, mode})
@@ -451,6 +464,7 @@ defmodule GPUI.Display.Native do
     if headless?(), do: System.put_env("GPUI_HEADLESS", "1")
 
     with :ok <- native_compiled(),
+         {:ok, theme_colors} <- ThemeColors.parse(Keyword.get(opts, :theme_colors)),
          :ok <- initialize_identity(identity),
          :ok <- initialize_icon(identity, Keyword.get(opts, :application)),
          {:ok, runtime} <- GPUI.Native.Backend.start_runtime(),
@@ -460,7 +474,7 @@ defmodule GPUI.Display.Native do
              Keyword.get(opts, :fonts, []),
              Keyword.get(opts, :font_family)
            ),
-         :ok <- initialize_theme(runtime, Keyword.get(opts, :theme)),
+         :ok <- initialize_theme(runtime, Keyword.get(opts, :theme), theme_colors),
          {:ok, ui_scale} <- initialize_ui_scale(runtime, Keyword.get(opts, :ui_scale)) do
       native_ui = if GPUI.Inspector.Server.enabled?(), do: NativeUI.new()
 
@@ -477,6 +491,7 @@ defmodule GPUI.Display.Native do
            resources: %{},
            streams: %{},
            snapshot: nil,
+           theme_colors: theme_colors,
            native_ui: native_ui
          },
          ui_scale
@@ -843,13 +858,7 @@ defmodule GPUI.Display.Native do
   end
 
   def handle_call({:set_theme, mode}, _from, state) do
-    reply =
-      case GPUI.Native.Backend.set_theme(state.runtime, mode) do
-        {:ok, ^mode} -> :ok
-        {:error, reason} -> {:error, reason}
-      end
-
-    {:reply, reply, state}
+    {:reply, apply_theme(state.runtime, mode, state.theme_colors), state}
   end
 
   # The system's text size changed (or a simulation of it started or ended).
@@ -958,16 +967,24 @@ defmodule GPUI.Display.Native do
     end
   end
 
-  defp initialize_theme(_runtime, nil), do: :ok
+  # Without a theme or colours the process keeps the theme it has.
+  defp initialize_theme(runtime, nil, colors) do
+    if ThemeColors.none?(colors), do: :ok, else: apply_theme(runtime, :light, colors)
+  end
 
-  defp initialize_theme(runtime, mode) when mode in [:light, :dark] do
-    case GPUI.Native.Backend.set_theme(runtime, mode) do
+  defp initialize_theme(runtime, mode, colors) when mode in [:light, :dark],
+    do: apply_theme(runtime, mode, colors)
+
+  defp initialize_theme(_runtime, mode, _colors), do: {:error, {:invalid_theme, mode}}
+
+  defp apply_theme(runtime, mode, colors) do
+    %{colors: colors, overlay_opacity: opacity} = Map.fetch!(colors, mode)
+
+    case GPUI.Native.Backend.set_theme(runtime, mode, colors, opacity) do
       {:ok, ^mode} -> :ok
       {:error, reason} -> {:error, reason}
     end
   end
-
-  defp initialize_theme(_runtime, mode), do: {:error, {:invalid_theme, mode}}
 
   defp initialize_ui_scale(runtime, scale) do
     state = %{ui_scale: 1.0, follows_system: false, ui_scale_events: []}

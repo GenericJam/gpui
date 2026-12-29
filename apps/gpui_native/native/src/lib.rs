@@ -106,6 +106,8 @@ mod line_wrap_tests;
 #[cfg(all(test, feature = "real-gpui"))]
 mod rounded_clip_tests;
 mod text_buffer;
+#[cfg(feature = "components")]
+mod theme_colors;
 #[cfg(feature = "real-gpui")]
 mod ui_scale;
 #[cfg(feature = "real-gpui")]

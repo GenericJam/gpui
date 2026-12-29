@@ -1645,7 +1645,7 @@ pub(crate) fn render_container_primitive(
     // The inspector reports the states of those with state styles (a keyboard control's
     // focus ring is one) and of groups, which their members' group states follow.
     let probed = keyboard_control || group.is_some() || states != StateStyles::default();
-    element = state_style::apply_states(element, group, &states, keyboard_control);
+    element = state_style::apply_states(element, group, &states, keyboard_control, context.cx);
     let mut probe = InteractionProbe::default();
     if let Some(refinement) = &states.focus_within {
         let registered = stable_id.as_ref().filter(|_| focus_contract).map(|id| {

@@ -81,6 +81,8 @@ defmodule GPUI.UI.Overlay do
   focus while open and restores the previous focus when it closes. Escape and
   overlay clicks request closure when enabled. `phx-confirm` receives Enter while the
   dialog itself has the focus, as when it opens; a focused control in it keeps its Enter.
+  `position="center"` keeps the dialog in the middle of the window and inside it, its
+  content scrolling when it is taller; `"top"` opens it near the window's top.
 
   #{ComponentsSchema.component_options_doc(:ui_dialog)}
   """

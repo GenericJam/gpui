@@ -321,6 +321,8 @@ pub(crate) struct DialogConfig {
     pub(crate) closable: bool,
     pub(crate) keyboard: bool,
     pub(crate) close_button: bool,
+    /// In the middle of the window (`position="center"`) rather than near its top.
+    pub(crate) centered: bool,
     /// `phx-confirm`: Enter while the dialog itself has the focus.
     pub(crate) confirm: Option<String>,
     pub(crate) style: crate::StyleAttrs,

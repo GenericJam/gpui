@@ -71,6 +71,16 @@ pub struct Theme {
     pub radius_lg: Pixels,
     pub shadow: bool,
     pub transparent: Hsla,
+    // GPUI-ELIXIR PATCH: `Theme::option_highlight_foreground`.
+    /// The text of the select option the pointer or the keyboard is on. Without one it
+    /// keeps the popover's text colour, as upstream draws it.
+    #[serde(default)]
+    pub option_highlight_foreground: Option<Hsla>,
+    // GPUI-ELIXIR PATCH: `Theme::popup_search_foreground`.
+    /// The text typed in a combobox's search field. Without one it is the text colour the
+    /// combobox inherits, as upstream draws it.
+    #[serde(default)]
+    pub popup_search_foreground: Option<Hsla>,
     /// Show the scrollbar mode, default: Scrolling
     pub scrollbar_show: ScrollbarShow,
     /// The notification setting.
@@ -210,6 +220,8 @@ impl From<&ThemeColor> for Theme {
         Theme {
             mode: ThemeMode::default(),
             transparent: Hsla::transparent_black(),
+            option_highlight_foreground: None,
+            popup_search_foreground: None,
             font_family: ".SystemUIFont".into(),
             font_size: px(16.),
             mono_font_family: if cfg!(target_os = "macos") {

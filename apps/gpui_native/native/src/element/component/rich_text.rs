@@ -395,7 +395,7 @@ pub(crate) fn render(
     apply_generated_render_styles(gpui::div(), node.style)
         .id(node.id)
         .track_focus(&focus_handle.tab_stop(link_count > 0))
-        .focus_visible(crate::element::state_style::focus_ring)
+        .focus_visible(crate::element::state_style::focus_ring(context.cx))
         .on_mouse_down(gpui::MouseButton::Left, move |_event, window, cx| {
             focus_for_pointer.focus(window, cx);
         })

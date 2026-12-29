@@ -102,7 +102,8 @@ impl RenderOnce for MenuItemElement {
             .py_1()
             .px_2()
             .text_base()
-            .text_color(cx.theme().foreground)
+            // GPUI-ELIXIR PATCH: the popover's text colour rather than the window's.
+            .text_color(cx.theme().popover_foreground)
             .relative()
             .items_center()
             .justify_between()

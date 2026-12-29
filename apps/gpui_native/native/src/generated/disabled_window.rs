@@ -57,6 +57,8 @@ fn await_frame_after<'a>(
 fn set_theme<'a>(
     _runtime: ResourceArc<RuntimeResource>,
     _mode: Theme,
+    _colors: Vec<(String, u32)>,
+    _overlay_opacity: Option<f64>,
 ) -> NifResult<Term<'a>> {
     real_gpui_disabled()
 }

@@ -51,6 +51,7 @@ pub(crate) fn render_dialog(
         closable: node.closable,
         keyboard: node.keyboard,
         close_button: node.close_button,
+        centered: node.position.as_deref() == Some("center"),
         confirm: node.confirm.clone(),
         style: node.style.clone(),
         id: node.id.clone(),
@@ -268,6 +269,7 @@ pub(crate) fn render_dialog(
                             closable: true,
                             keyboard: true,
                             close_button: true,
+                            centered: false,
                             confirm: None,
                             style: crate::StyleAttrs::default(),
                             id: String::new(),
@@ -288,6 +290,7 @@ pub(crate) fn render_dialog(
                     .overlay_closable(config.closable)
                     .keyboard(config.keyboard && config.closable)
                     .close_button(config.close_button)
+                    .centered(config.centered)
                     .close_button_identity(close_button_id(&config.id), close_focus.clone())
                     .observers(panel_observer, close_observer)
                     // A click on the title or the padding, or on a button that lets go of

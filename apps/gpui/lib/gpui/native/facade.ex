@@ -95,8 +95,13 @@ defmodule GPUI.Native.Facade do
         ])
       end
 
-      def set_theme(_runtime, _mode) do
-        apply(GPUI.Native.Backend.module(), :set_theme, [_runtime, _mode])
+      def set_theme(_runtime, _mode, _colors, _overlay_opacity) do
+        apply(GPUI.Native.Backend.module(), :set_theme, [
+          _runtime,
+          _mode,
+          _colors,
+          _overlay_opacity
+        ])
       end
 
       def set_fonts(_runtime, _paths, _family) do

@@ -28,6 +28,7 @@ defmodule Mix.Tasks.Gpui.Test.E2e do
        apps/gpui_native/test/e2e/gpui/native/a11y_test.exs
        apps/gpui_native/test/e2e/gpui/native/click_target_inspector_test.exs
        apps/gpui_native/test/e2e/gpui/native/clock_test.exs
+       apps/gpui_native/test/e2e/gpui/native/collection_clicks_test.exs
        apps/gpui_native/test/e2e/gpui/native/code_viewer_test.exs
        apps/gpui_native/test/e2e/gpui/native/components_test.exs
        apps/gpui_native/test/e2e/gpui/native/compose_test.exs
@@ -67,6 +68,7 @@ defmodule Mix.Tasks.Gpui.Test.E2e do
        apps/gpui_native/test/e2e/gpui/native/rounded_clip_test.exs
        apps/gpui_native/test/e2e/gpui/native/select_inspector_test.exs
        apps/gpui_native/test/e2e/gpui/native/state_styles_test.exs
+       apps/gpui_native/test/e2e/gpui/native/theme_colors_test.exs
        apps/gpui_native/test/e2e/gpui/native/stubs_test.exs
        apps/gpui_native/test/e2e/gpui/native/system_text_scale_test.exs
        apps/gpui_native/test/e2e/gpui/native/stream_test.exs

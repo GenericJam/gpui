@@ -190,6 +190,9 @@ pub(crate) fn render(
     let columns = Arc::new(columns);
     let rows = Arc::new(rows);
     let theme = context.cx.theme();
+    let colors = crate::theme_colors::AppColors::of(context.cx);
+    let border = colors.table_row_border.unwrap_or(theme.border);
+    let (selected_background, selected_foreground) = colors.selected_row();
     let visible = VisibleTable {
         id: node.id.clone(),
         columns: columns.clone(),
@@ -204,9 +207,9 @@ pub(crate) fn render(
         range_event: node.range.clone(),
         item_height: context.points(node.item_height).max(1.0),
         content_width,
-        selected_background: gpui::rgb(0x1D4ED8).into(),
-        selected_foreground: gpui::white(),
-        border: theme.border,
+        selected_background,
+        selected_foreground,
+        border,
         layer: (
             crate::inspect::current_layer(),
             crate::inspect::current_generation(),
@@ -238,9 +241,11 @@ pub(crate) fn render(
         &context.runtime,
         context.window_id,
         context.points(node.header_height),
-        theme.secondary,
-        theme.secondary_foreground,
-        theme.border,
+        colors.table_head.unwrap_or(theme.secondary),
+        colors
+            .table_head_foreground
+            .unwrap_or(theme.secondary_foreground),
+        border,
     );
     let table_id = node.id.clone();
     let content = gpui::div()
