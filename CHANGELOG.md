@@ -27,6 +27,14 @@
 
 ### Added
 
+- `theme_colors` display option: the app's own component theme colours for light and dark
+  (`display_opts: [theme: :light, theme_colors: %{light: %{primary: 0x0F766E}, dark:
+  %{...}}]`), applied at the start and by `GPUI.Display.Native.set_theme/2`, open windows
+  included. Hover and pressed shades follow the colours given; `UI.data_table` takes its
+  header, line and selected row colours (`table_head`, `table_row_border`,
+  `table_selected`, ...). An unknown name or a value outside `0..0xFFFFFF` is an error
+  naming it. The names are in the layout, styling and presentation guide, under "Themes".
+  (#136)
 - `phx-activate` on `UI.virtual_list`, `UI.data_table` and `UI.tree`: the item to open, on
   Enter (once per press) and on a double-click, after its `phx-change`. A double-click on
   a tree's branch still toggles it. `GPUI.Test.activate/4` sends it in tests. (#132)

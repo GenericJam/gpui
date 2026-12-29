@@ -13,7 +13,7 @@ use crate::*;
 /// empty, so it is distinct from all of them.
 const UNNAMED_GROUP: &str = "";
 
-/// The default keyboard focus ring's colour.
+/// The default keyboard focus ring's colour, unless the application gives its own `ring`.
 const FOCUS_RING_COLOR: u32 = 0x60a5fa;
 const FOCUS_RING_WIDTH: f32 = 2.0;
 
@@ -187,16 +187,28 @@ fn valid_group_name(name: &str) -> bool {
 /// The keyboard focus ring a control shows when its author gives it no `focus-visible`
 /// style: a ring inside its bounds (an inset box shadow, over its background), so taking
 /// focus moves nothing. A border would change the box's size or its content's place.
-pub(crate) fn focus_ring(style: gpui::StyleRefinement) -> gpui::StyleRefinement {
+pub(crate) fn focus_ring(
+    cx: &gpui::App,
+) -> impl Fn(gpui::StyleRefinement) -> gpui::StyleRefinement + 'static {
     use gpui::Styled;
 
-    style.shadow(vec![gpui::BoxShadow::new(
-        gpui::px(0.),
-        gpui::px(0.),
-        gpui::rgb(FOCUS_RING_COLOR).into(),
-    )
-    .spread_radius(gpui::px(FOCUS_RING_WIDTH))
-    .inset()])
+    #[cfg(feature = "components")]
+    let given = crate::theme_colors::AppColors::of(cx).ring;
+    #[cfg(not(feature = "components"))]
+    let given = {
+        let _ = cx;
+        None
+    };
+    let color = given.unwrap_or_else(|| gpui::rgb(FOCUS_RING_COLOR).into());
+    move |style| {
+        style.shadow(vec![gpui::BoxShadow::new(
+            gpui::px(0.),
+            gpui::px(0.),
+            color,
+        )
+        .spread_radius(gpui::px(FOCUS_RING_WIDTH))
+        .inset()])
+    }
 }
 
 /// A container's group and the state styles gpui decides while painting it: hover, its
@@ -207,6 +219,7 @@ pub(crate) fn apply_states(
     group: Option<String>,
     states: &StateStyles,
     ring: bool,
+    cx: &gpui::App,
 ) -> gpui::Div {
     use gpui::InteractiveElement;
 
@@ -226,7 +239,7 @@ pub(crate) fn apply_states(
         Some(focus_visible) => {
             element = element.focus_visible(move |style| focus_visible.refine(style));
         }
-        None if ring => element = element.focus_visible(focus_ring),
+        None if ring => element = element.focus_visible(focus_ring(cx)),
         None => {}
     }
     element

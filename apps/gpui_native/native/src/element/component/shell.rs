@@ -97,6 +97,7 @@ impl gpui_component::sidebar::SidebarItem for AccessibleSidebarItem {
                 self.runtime,
                 self.window_id,
                 self.focus,
+                cx,
             ),
             None => crate::element::apply_accessibility_semantics(wrapper, accessibility),
         }

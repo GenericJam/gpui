@@ -1351,6 +1351,8 @@ pub(crate) enum WindowCommand {
     },
     SetTheme {
         mode: NativeThemeMode,
+        /// The application's own colours (`crate::theme_colors`).
+        colors: Vec<(String, u32)>,
         reply: WindowCommandReply,
     },
     SetFonts {
@@ -1772,8 +1774,12 @@ fn handle_window_command(
             };
             send_reply(reply, result);
         }
-        WindowCommand::SetTheme { mode, reply } => {
-            let result = set_component_theme(mode, windows, cx);
+        WindowCommand::SetTheme {
+            mode,
+            colors,
+            reply,
+        } => {
+            let result = set_component_theme(mode, &colors, windows, cx);
             send_reply(reply, result);
         }
         WindowCommand::SetFonts {
@@ -2275,6 +2281,7 @@ fn attach_menu_bar(view: &gpui::Entity<ElixirRoot>, cx: &mut gpui::App) {
 #[cfg(feature = "components")]
 fn set_component_theme(
     mode: NativeThemeMode,
+    colors: &[(String, u32)],
     windows: &mut HashMap<WindowKey, ManagedWindow>,
     cx: &mut gpui::App,
 ) -> Result<(), String> {
@@ -2282,7 +2289,7 @@ fn set_component_theme(
         NativeThemeMode::Light => gpui_component::ThemeMode::Light,
         NativeThemeMode::Dark => gpui_component::ThemeMode::Dark,
     };
-    gpui_component::Theme::change(mode, None, cx);
+    crate::theme_colors::apply(mode, colors, cx)?;
 
     windows.values().try_for_each(|window| {
         window
@@ -2295,6 +2302,7 @@ fn set_component_theme(
 #[cfg(all(feature = "real-gpui", not(feature = "components")))]
 fn set_component_theme(
     _mode: NativeThemeMode,
+    _colors: &[(String, u32)],
     _windows: &mut HashMap<WindowKey, ManagedWindow>,
     _cx: &mut gpui::App,
 ) -> Result<(), String> {

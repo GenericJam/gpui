@@ -1,6 +1,7 @@
 use crate::*;
 
 #[cfg(all(feature = "real-gpui", feature = "components"))]
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn attach_accessible_action_target(
     element: gpui::Stateful<gpui::Div>,
     test_id: String,
@@ -9,6 +10,7 @@ pub(crate) fn attach_accessible_action_target(
     runtime: SharedRuntime,
     window_id: u64,
     focus: gpui::FocusHandle,
+    cx: &gpui::App,
 ) -> gpui::Stateful<gpui::Div> {
     use gpui::{AccessibleAction, InteractiveElement, StatefulInteractiveElement};
 
@@ -29,7 +31,7 @@ pub(crate) fn attach_accessible_action_target(
         element = element
             .key_context("GPUIAccessibleControl")
             .tab_index(0)
-            .focus_visible(super::state_style::focus_ring)
+            .focus_visible(super::state_style::focus_ring(cx))
             .on_key_down(move |key, _window, cx| {
                 if matches!(key.keystroke.key.as_str(), "enter" | "space") {
                     emit_click_event(&keyboard_runtime, window_id, &keyboard_event);

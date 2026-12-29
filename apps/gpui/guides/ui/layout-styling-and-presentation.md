@@ -366,5 +366,46 @@ refreshes every open native window:
 :ok = GPUI.Display.Native.set_theme(display, :light)
 ```
 
+### Your own colours
+
+`theme_colors` replaces colours of the light and the dark theme, so tables, inputs,
+dialogs, progress bars and scrollbars match the app:
+
+```elixir
+display_opts: [
+  theme: :light,
+  theme_colors: %{
+    light: %{primary: 0x0F766E, input: 0x99B8B4, table_selected: 0x0F766E},
+    dark: %{primary: 0x2DD4BF, input: 0x3F5F5B, table_selected: 0x134E4A}
+  }
+]
+```
+
+The display keeps both sets: `set_theme/2` applies the ones of the mode it switches to,
+in windows that are already open too. A colour you don't give stays the theme's own.
+Values are `0xRRGGBB`. An unknown name, or a value outside `0..0xFFFFFF`, stops the
+display from starting with an error that names it.
+
+| Name | Colours |
+| --- | --- |
+| `background`, `foreground` | windows, dialogs, accordions and light-mode inputs, and their text; also the sidebar, status bar and selected tab |
+| `border` | borders of dialogs, menus, tooltips, tabs, accordions, the sidebar and status bar, separators, and table lines without a `table_row_border` |
+| `input` | borders of inputs, selects, checkboxes and default buttons, and in dark mode the tint inside them |
+| `ring` | the border of a focused input and the keyboard focus ring |
+| `caret`, `selection` | an input's caret and selected text; the selection is drawn see-through (at most 30 %) |
+| `primary`, `primary_foreground` | primary buttons, checked checkboxes, switches and radios, sliders, links |
+| `secondary`, `secondary_foreground` | secondary buttons, switches that are off, the item the pointer is over in menus, selects and the sidebar, and the table header without a `table_head` |
+| `muted`, `muted_foreground` | the bar behind tabs; placeholders, descriptions and other quiet text |
+| `popover`, `popover_foreground` | menus, select lists and tooltips |
+| `danger`, `danger_foreground` | danger buttons: a tint of `danger` with `danger` text. `danger_foreground` is text on solid `danger`, which no `GPUI.UI` component draws today |
+| `progress_bar` | progress bars; `primary` when not given |
+| `overlay` | the layer behind a dialog, as see-through as the theme's own |
+| `scrollbar`, `scrollbar_thumb`, `scrollbar_thumb_hover` | the scrollbar's track (see-through when not given), its thumb, and the thumb under the pointer (`scrollbar_thumb` when only that is given) |
+| `table_head`, `table_head_foreground` | the header of `UI.data_table` |
+| `table_row_border` | the lines of `UI.data_table` |
+| `table_selected`, `table_selected_foreground` | the selected row of `UI.data_table` |
+
+Hover and pressed shades follow the colour they belong to.
+
 See `GPUI.UI` for the complete option-level API and
 [Overlays and menus](overlays-and-menus.html) for named-slot components.

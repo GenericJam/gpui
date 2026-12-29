@@ -60,9 +60,10 @@ defmodule GPUI.Codegen.Native.DisabledWindow do
   @nif schedule: :dirty_io
   @spec set_theme(
           R.resource(RuntimeResource.t()),
-          Theme.t()
+          Theme.t(),
+          R.vec({String.t(), R.u32()})
         ) :: R.nif_result(term())
-  defnif(set_theme(_runtime, _mode), do: real_gpui_disabled())
+  defnif(set_theme(_runtime, _mode, _colors), do: real_gpui_disabled())
 
   @nif schedule: :dirty_io
   @spec set_fonts(
