@@ -28,6 +28,7 @@ defmodule Mix.Tasks.Gpui.Test.E2e do
        apps/gpui_native/test/e2e/gpui/native/a11y_test.exs
        apps/gpui_native/test/e2e/gpui/native/click_target_inspector_test.exs
        apps/gpui_native/test/e2e/gpui/native/clock_test.exs
+       apps/gpui_native/test/e2e/gpui/native/collection_clicks_test.exs
        apps/gpui_native/test/e2e/gpui/native/code_viewer_test.exs
        apps/gpui_native/test/e2e/gpui/native/components_test.exs
        apps/gpui_native/test/e2e/gpui/native/compose_test.exs

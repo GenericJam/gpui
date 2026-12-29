@@ -338,6 +338,14 @@ defmodule GPUI.Native.DialogInspectorE2ETest do
     assert small.width == 500
     assert_centered(small, {960, 600})
 
+    # A press on its title or bottom padding gives the dialog the focus, as at the top.
+    for {x, y} <- [{100, 24}, {100, small.height - 6}] do
+      Inspector.focus(runtime, "more")
+      assert [%{focused: true}] = Inspector.find(runtime, test_id: "more")
+      Inspector.click(runtime, {small.x + x, small.y + y})
+      assert [%{focused: true}] = Inspector.find(runtime, test_id: "placed")
+    end
+
     # Another window size, then one narrower than the dialog's own width.
     Inspector.resize(runtime, {800, 500})
     assert_centered(placed(runtime), {800, 500})
