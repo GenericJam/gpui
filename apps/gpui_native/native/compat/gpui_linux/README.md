@@ -20,7 +20,8 @@ Changes from upstream:
   (`platform_scale_factor`) and reads input at the simulated one; each window keeps its
   place and its content's size in points, asks the server for that size in device pixels
   at the new scale and calls its resize callback with it at once
-  (`X11WindowStatePtr::set_scale_factor`); its renderer follows the `ConfigureNotify`.
+  (`X11WindowStatePtr::set_scale_factor`), its `WM_NORMAL_HINTS` minimum rescaled before
+  that (`rescale_minimum_size`); its renderer follows the `ConfigureNotify`.
   Wayland: the client is remembered in a thread-local (`CLIENT`, as X11's) and a window
   keeps the compositor's scale (`platform_scale`); `rescale` and `simulate_scale` give it
   the simulated scale where it draws through a viewport at a fractional scale (the
@@ -33,6 +34,8 @@ Changes from upstream:
 - `src/linux/x11/window.rs`, `src/linux/wayland/window.rs`: `PlatformWindow::render_to_image`
   (feature `test-support`, as on macOS and Windows) calls the window's
   `WgpuRenderer::render_to_image`.
+- `src/linux/x11/window.rs`: a window opens with its `WM_NORMAL_HINTS` minimum in device
+  pixels, rounded up; upstream writes points, too small on a scaled display.
 - `src/linux/x11/window.rs`: `PlatformWindow::activate` with no window manager running
   (as on a bare Xvfb) raises the window and gives it the input focus itself, so it
   becomes active; upstream's `_NET_ACTIVE_WINDOW` request went unanswered. With one
