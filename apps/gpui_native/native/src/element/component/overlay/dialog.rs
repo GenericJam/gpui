@@ -527,6 +527,7 @@ mod tests {
             closable: true,
             keyboard: true,
             close_button: true,
+            position: None,
             children: vec![crate::ElementNode::DialogContentComponent(
                 crate::DialogContentComponentNode {
                     style: crate::StyleAttrs::default(),
