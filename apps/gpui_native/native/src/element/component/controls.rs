@@ -46,6 +46,7 @@ pub(crate) fn render_button_component(
     let mut button = Button::new(node.id.clone())
         .focus_handle(focus_handle)
         .accessibility_id(node.id.clone())
+        .key_context(crate::element::ACTIVATABLE_CONTEXT)
         .debug_selector(|| node.id);
 
     button = match node.variant.as_deref() {
@@ -157,6 +158,7 @@ pub(crate) fn render_checkbox_component(
     let runtime = context.runtime.clone();
     let window_id = context.window_id;
     let mut checkbox = Checkbox::new(node.id.clone())
+        .key_context(crate::element::ACTIVATABLE_CONTEXT)
         .debug_selector(|| node.id)
         .checked(node.checked)
         .disabled(node.disabled);

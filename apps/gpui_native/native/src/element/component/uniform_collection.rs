@@ -184,6 +184,12 @@ impl ComponentUniformCollection {
         }
     }
 
+    /// Whether a text field in an item has the focus.
+    pub(crate) fn editable_input_focused(&self, window: &gpui::Window, cx: &gpui::App) -> bool {
+        crate::window::text_input_focused(&self.input_entities, window, cx)
+            || self.components.editable_input_focused(window, cx)
+    }
+
     /// Starts a frame. The uniform list draws items more than once in it: the first alone,
     /// to measure it, then the visible ones. What they hold (fields, open menus) stays when
     /// any of these draws has it, so it is pruned once they are done (`frame_end`).

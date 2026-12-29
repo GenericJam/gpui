@@ -503,8 +503,14 @@ impl RenderOnce for Dialog {
             window.focused(cx).is_none()
                 && layer_ix + 1 == Root::read(window, cx).active_dialogs.len()
         }) {
+            // The dialog may close before this runs, in the frame that let go of the focus.
+            let panel_focus = self.focus_handle.clone();
             window.defer(cx, move |window, cx| {
-                if window.focused(cx).is_none() {
+                let active = Root::read(window, cx)
+                    .active_dialogs
+                    .last()
+                    .is_some_and(|dialog| dialog.focus_handle == panel_focus);
+                if active && window.focused(cx).is_none() {
                     focus.focus(window, cx);
                 }
             });

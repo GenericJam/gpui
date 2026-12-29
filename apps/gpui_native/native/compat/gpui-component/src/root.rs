@@ -71,7 +71,8 @@ pub(crate) struct ActiveSheet {
 
 #[derive(Clone)]
 pub(crate) struct ActiveDialog {
-    focus_handle: FocusHandle,
+    // GPUI-ELIXIR PATCH: read by `Dialog::body_focus`.
+    pub(crate) focus_handle: FocusHandle,
     /// The previous focused handle before opening the Dialog.
     previous_focused_handle: Option<WeakFocusHandle>,
     builder: Rc<dyn Fn(Dialog, &mut Window, &mut App) -> Dialog + 'static>,

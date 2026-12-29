@@ -389,6 +389,24 @@ defmodule GPUI.Test.Native.DialogEnterTest do
     end
   end
 
+  # The click lets go of the focus, and the view closes the dialog in answer.
+  test "Tab works after a clicked button closes the dialog", %{ui: ui} do
+    for id <- ["plain", "cancel"] do
+      open_dialog(ui)
+      advance(ui, 1_000)
+      click(ui, id)
+      render(ui, TrashView, open: false, confirm: nil)
+      settle(ui)
+      assert_receive {:gpui, ^ui, {:event, _clicked}}
+
+      press(ui, :tab)
+      assert %{id: "page"} = accessible(ui, :focused)
+      click(ui, "page")
+      settle(ui)
+      assert_receive {:gpui, ^ui, {:event, %{event: "page_pressed"}}}
+    end
+  end
+
   test "a function key runs its command", %{ui: ui} do
     render(ui, TrashView, open: false, confirm: nil)
     settle(ui)

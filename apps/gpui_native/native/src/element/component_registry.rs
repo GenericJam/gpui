@@ -417,6 +417,15 @@ impl ComponentRegistry {
             StatefulComponent::Dialog(dialog) => {
                 dialog.content.read(cx).editable_input_focused(window, cx)
             }
+            // A collection's items keep their own.
+            StatefulComponent::VirtualList(list) => list.editable_input_focused(window, cx),
+            StatefulComponent::Tree(tree) => tree.editable_input_focused(window, cx),
+            StatefulComponent::DataTable(table) => {
+                table.collection.editable_input_focused(window, cx)
+            }
+            StatefulComponent::VirtualCollection(collection) => {
+                collection.editable_input_focused(window, cx)
+            }
             _component => false,
         })
     }

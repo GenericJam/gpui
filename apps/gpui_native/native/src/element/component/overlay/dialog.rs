@@ -496,6 +496,7 @@ fn restore_dialog_trigger_focus(
 #[cfg(all(test, feature = "components"))]
 mod tests {
     use super::dialog_escape_enabled;
+    use crate::gpui;
 
     #[test]
     fn escape_requires_both_keyboard_and_closable_policy() {
@@ -503,6 +504,98 @@ mod tests {
         assert!(!dialog_escape_enabled(false, true));
         assert!(!dialog_escape_enabled(true, false));
         assert!(!dialog_escape_enabled(false, false));
+    }
+
+    /// A window with an open dialog that has no trigger, holding a `<button>`.
+    fn tree(open: bool) -> crate::ElementNode {
+        let mut button = crate::ContainerNode::plain_div(crate::StyleAttrs::default(), Vec::new());
+        button.id = Some("cancel".to_string());
+        button.accessibility.role = Some(crate::AccessibilityRole::Button);
+        button.click = Some("cancel".to_string());
+        button.style.width = Some(gpui::px(80.).into());
+        button.style.height = Some(gpui::px(24.).into());
+        crate::ElementNode::DialogComponent(crate::DialogComponentNode {
+            style: crate::StyleAttrs::default(),
+            id: "question".to_string(),
+            open,
+            title: "Question".to_string(),
+            width: 320.,
+            overlay: true,
+            closable: true,
+            keyboard: true,
+            close_button: true,
+            children: vec![crate::ElementNode::DialogContentComponent(
+                crate::DialogContentComponentNode {
+                    style: crate::StyleAttrs::default(),
+                    children: vec![crate::ElementNode::Div(button)],
+                },
+            )],
+            change: None,
+            confirm: None,
+        })
+    }
+
+    /// The view answers the click before the next frame, so one frame both sees that
+    /// nothing has the focus and closes the dialog.
+    #[gpui::test]
+    fn a_click_that_closes_the_dialog_leaves_no_focus_in_it(cx: &mut gpui::TestAppContext) {
+        use gpui::AppContext as _;
+
+        cx.update(gpui_component::init);
+        let runtime = std::sync::Arc::new(crate::runtime::RuntimeState::new());
+        let state = std::sync::Arc::new(crate::WindowState::new(tree(true), Vec::new()));
+        let (view_state, view_runtime) = (state.clone(), runtime.clone());
+        let (_root, cx) = cx.add_window_view(move |window, cx| {
+            let view = cx.new(|_cx| {
+                crate::ElixirRoot::new(view_state, view_runtime, 1, false, false, false)
+            });
+            gpui_component::Root::new(view, window, cx)
+        });
+        cx.run_until_parked();
+        let position = cx.debug_bounds("cancel").expect("the button").center();
+        cx.update(|window, cx| assert!(window.focused(cx).is_some()));
+
+        cx.update(|window, cx| {
+            let button = gpui::MouseButton::Left;
+            let modifiers = gpui::Modifiers::default();
+            window.dispatch_event(
+                gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent {
+                    position,
+                    pressed_button: None,
+                    modifiers,
+                }),
+                cx,
+            );
+            window.dispatch_event(
+                gpui::PlatformInput::MouseDown(gpui::MouseDownEvent {
+                    button,
+                    position,
+                    modifiers,
+                    click_count: 1,
+                    first_mouse: false,
+                }),
+                cx,
+            );
+            window.dispatch_event(
+                gpui::PlatformInput::MouseUp(gpui::MouseUpEvent {
+                    button,
+                    position,
+                    modifiers,
+                    click_count: 1,
+                }),
+                cx,
+            );
+            assert!(
+                window.focused(cx).is_none(),
+                "the click lets go of the focus"
+            );
+            state.replace_tree(tree(false), 0);
+            window.refresh();
+        });
+        cx.run_until_parked();
+
+        assert_eq!(runtime.take_events().expect("event queue").len(), 1);
+        cx.update(|window, cx| assert!(window.focused(cx).is_none()));
     }
 }
 

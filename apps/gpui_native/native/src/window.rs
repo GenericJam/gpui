@@ -587,12 +587,7 @@ impl ElixirRoot {
     }
 
     pub(crate) fn editable_input_focused(&self, window: &gpui::Window, cx: &gpui::App) -> bool {
-        use gpui::Focusable;
-
-        let primitive_input_focused = self
-            .input_entities
-            .values()
-            .any(|input| input.read(cx).focus_handle(cx).is_focused(window));
+        let primitive_input_focused = text_input_focused(&self.input_entities, window, cx);
 
         #[cfg(feature = "components")]
         let component_input_focused = self.components.editable_input_focused(window, cx);
@@ -769,10 +764,11 @@ impl ElixirRoot {
                     // Enter answers an open dialog, or nothing, never the page behind it.
                     || (key == "enter" && dialog_open(window, cx))
                     || (matches!(key, "enter" | "space")
-                        && window
-                            .context_stack()
+                        // Where the key went: opening a select moves the focus.
+                        && event
+                            .context_stack
                             .iter()
-                            .any(|context| context.contains("GPUIAccessibleControl")))
+                            .any(|context| context.contains(crate::element::ACTIVATABLE_CONTEXT)))
             } else {
                 native_editing_shortcut(&event.keystroke) && root.editable_input_focused(window, cx)
             };
@@ -789,6 +785,20 @@ impl ElixirRoot {
             }
         }));
     }
+}
+
+/// Whether one of the primitive text inputs `inputs` has the focus.
+#[cfg(feature = "real-gpui")]
+pub(crate) fn text_input_focused(
+    inputs: &HashMap<String, gpui::Entity<NativeTextInput>>,
+    window: &gpui::Window,
+    cx: &gpui::App,
+) -> bool {
+    use gpui::Focusable;
+
+    inputs
+        .values()
+        .any(|input| input.read(cx).focus_handle(cx).is_focused(window))
 }
 
 /// Whether a dialog (`UI.Overlay.dialog`) is open over the window.
