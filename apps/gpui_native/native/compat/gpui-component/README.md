@@ -37,6 +37,9 @@ Changes from upstream (each marked `// GPUI-ELIXIR PATCH:`):
   inspector (the dialog as a node of its own, the close button as `<id>-close`).
   `Dialog::centered` keeps the panel in the middle of the window and inside it, its
   minimum size included.
+  `Dialog::body_focus` is the content's focus handle, which has the focus while no control
+  in the dialog does: a press on the panel's title or padding focuses it, not the panel,
+  and it takes the focus back when nothing in the window has it.
 - `src/list/delegate.rs`, `src/list/list.rs`, `src/searchable_list/adapter.rs`:
   `ListDelegate::is_item_enabled` (the searchable list's answer is its item's
   `disabled()`): the arrow keys pass over a disabled item, Enter and a click don't

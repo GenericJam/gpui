@@ -83,9 +83,14 @@ accessibility exposes listbox and option roles with an active descendant.
 
 `phx-activate` opens an item, as a file manager or a mail list does: it receives the
 item ID on Enter (once per press, however long it is held) and on a double-click, each
-after the item's `phx-change`. Both clicks must land on the item: when the first makes the
-list move, the second opens nothing. Space only selects. Disabled items don't activate. Use
-`GPUI.Test.activate/4` to send it in tests. Data tables and trees have it too.
+after the item's `phx-change`. Both clicks must land on the item, one right after the
+other: when the first makes the list move, the second opens nothing. Space only selects.
+Disabled items don't activate. Use `GPUI.Test.activate/4` to send it in tests. Data tables
+and trees have it too.
+
+A control in an item (a `UI.button`, a checkbox, an input) keeps its clicks and its Enter:
+clicking it neither selects nor activates the item, and Enter activates only while the
+collection itself has the focus. Text and pictures in an item are the item's.
 
 The list itself must have a fixed or maximum height. Rows that differ from
 `item_height` violate the uniform-list contract. Filtering and sorting may
@@ -224,10 +229,10 @@ metadata:
 `phx-change` emits the selected item ID. `phx-toggle` requests controlled branch
 expansion or collapse; the application updates its source model and visible
 slice. A double-click on a branch toggles it, so `phx-activate` hears a double-click on
-a leaf only, and Enter on either. Left collapses an expanded branch or selects its loaded parent. Right
-expands a collapsed branch or selects its first loaded, enabled child. Up and
-Down skip disabled items, while Home and End retain the source-backed endpoint
-rules. Native accessibility exposes tree and tree-item roles plus level,
+a leaf only, and Enter on either. Left collapses an expanded branch or selects its
+loaded parent. Right expands a collapsed branch or selects its first loaded, enabled
+child. Up and Down skip disabled items, while Home and End retain the source-backed
+endpoint rules. Native accessibility exposes tree and tree-item roles plus level,
 expanded, selected, position-in-set, and set-size metadata.
 
 Use `GPUI.Test.change/4`, `GPUI.Test.select/4`, and `GPUI.Test.range/5` for

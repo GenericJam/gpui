@@ -158,6 +158,7 @@ pub(crate) fn render(
     component.reset_range_without_event(node.range.as_deref());
     let scroll_handle = component.scroll_handle.clone();
     let focus_handle = component.focus_handle.clone();
+    let clicks = component.clicks.clone();
 
     let visible_tree = VisibleTree {
         id: node.id.clone(),
@@ -201,6 +202,7 @@ pub(crate) fn render(
     let toggle_event = node.toggle.unwrap_or_default();
     let key_items = keys.clone();
     let key_scroll = scroll_handle.clone();
+    let key_focus = focus_handle.clone();
     let disabled = node.disabled;
     let selected_for_keys = selected_index
         .and_then(|selected_index| keys.iter().position(|key| key.index == selected_index));
@@ -214,6 +216,7 @@ pub(crate) fn render(
     )
     .role(Role::Tree)
     .aria_label(node.label.unwrap_or_else(|| "Tree".to_string()))
+    .child(clicks.observer())
     .children(observer)
     .track_focus(&focus_handle.tab_stop(!disabled))
     .on_key_down(move |event, window, cx| {
@@ -237,7 +240,7 @@ pub(crate) fn render(
                     Some(change_event.as_str()),
                     &item.id,
                 );
-                if super::uniform_collection::activates(event) {
+                if super::uniform_collection::activates(event, &key_focus, window) {
                     super::uniform_collection::emit_change(
                         &runtime,
                         window_id,
@@ -362,6 +365,7 @@ fn render_visible(
                 radio_group: None,
                 scroll_reveal: None,
                 said: name.clone(),
+                item_clicks: Some(item_clicks.clone()),
             };
             item.children
                 .into_iter()
@@ -394,8 +398,10 @@ fn render_visible(
         if !item.disabled {
             element = element.cursor(gpui::CursorStyle::PointingHand).on_click(
                 move |event, window, cx| {
+                    let Some(double) = item_clicks.click(&event_id, event.click_count()) else {
+                        return;
+                    };
                     item_focus.focus(window, cx);
-                    let double = item_clicks.double(&event_id, event.click_count());
                     if branch && double {
                         super::uniform_collection::emit_change(
                             &item_runtime,

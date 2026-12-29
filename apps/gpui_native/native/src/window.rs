@@ -870,6 +870,8 @@ impl gpui::Render for ElixirRoot {
                 radio_group: None,
                 scroll_reveal: None,
                 said: None,
+                #[cfg(feature = "components")]
+                item_clicks: None,
             })
         });
         self.retain_inputs(&active_input_ids);

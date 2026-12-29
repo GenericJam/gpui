@@ -53,6 +53,10 @@ pub(crate) struct ElementRenderContext<'a, 'cx> {
     /// text run whose text it says gets no node of its own, so it isn't read twice (as
     /// the inspector's `aria_snapshot` leaves it out). `None` outside any named node.
     pub(crate) said: Option<String>,
+    /// Inside an item of a list, table or tree: the presses the collection sees, where the
+    /// controls in the item note theirs.
+    #[cfg(feature = "components")]
+    pub(crate) item_clicks: Option<component::uniform_collection::ItemClicks>,
 }
 
 #[cfg(feature = "real-gpui")]
@@ -89,6 +93,47 @@ impl ElementNode {
     }
 
     pub(crate) fn render(self, context: &mut ElementRenderContext<'_, '_>) -> gpui::AnyElement {
+        #[cfg(feature = "components")]
+        if self.takes_clicks() {
+            if let Some(clicks) = context.item_clicks.clone() {
+                return clicks.control(self.render_node(context));
+            }
+        }
+        self.render_node(context)
+    }
+
+    /// Whether the node is a control with clicks of its own, which are not clicks on the
+    /// list item around it. A primitive with `phx-click` stops its click itself.
+    #[cfg(feature = "components")]
+    fn takes_clicks(&self) -> bool {
+        matches!(
+            self,
+            Self::Input(_)
+                | Self::TextSurface(_)
+                | Self::PanZoomComponent(_)
+                | Self::ButtonComponent(_)
+                | Self::PopoverComponent(_)
+                | Self::DialogComponent(_)
+                | Self::DropdownMenuComponent(_)
+                | Self::CheckboxComponent(_)
+                | Self::InputComponent(_)
+                | Self::SelectComponent(_)
+                | Self::ComboboxComponent(_)
+                | Self::SwitchComponent(_)
+                | Self::RadioGroupComponent(_)
+                | Self::AccordionComponent(_)
+                | Self::VirtualListComponent(_)
+                | Self::DataTableComponent(_)
+                | Self::TreeComponent(_)
+                | Self::CodeViewerComponent(_)
+                | Self::SidebarComponent(_)
+                | Self::StatusItemComponent(_)
+                | Self::TabsComponent(_)
+                | Self::SliderComponent(_)
+        )
+    }
+
+    fn render_node(self, context: &mut ElementRenderContext<'_, '_>) -> gpui::AnyElement {
         let element_id = context.allocate_element_id();
         let tree_index = context.allocate_tree_index();
         let inspecting = context.runtime.inspector.enabled();

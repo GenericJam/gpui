@@ -185,6 +185,7 @@ pub(crate) fn render(
     let vertical_scroll = component.collection.scroll_handle.clone();
     let horizontal_scroll = component.horizontal_scroll_handle.clone();
     let focus_handle = component.collection.focus_handle.clone();
+    let clicks = component.collection.clicks.clone();
     let content_width = columns.iter().map(|column| column.width).sum::<f32>();
     let columns = Arc::new(columns);
     let rows = Arc::new(rows);
@@ -291,6 +292,7 @@ pub(crate) fn render(
     let key_rows = keys.clone();
     let key_columns = columns.clone();
     let key_scroll = vertical_scroll.clone();
+    let key_focus = focus_handle.clone();
     let selected_position =
         selected_index.and_then(|index| keys.iter().position(|key| key.index == index));
     let selected_column = node
@@ -307,6 +309,7 @@ pub(crate) fn render(
         .aria_label(node.label.unwrap_or_else(|| "Data table".to_string()))
         .aria_row_count(total_count.saturating_add(1))
         .aria_column_count(columns.len())
+        .child(clicks.observer())
         .children(observer)
         .track_focus(&focus_handle.tab_stop(!disabled))
         .on_key_down(move |event, window, cx| {
@@ -352,7 +355,7 @@ pub(crate) fn render(
                 &row.id,
                 &key_columns[selected_column].id,
             );
-            if super::uniform_collection::activates(event) {
+            if super::uniform_collection::activates(event, &key_focus, window) {
                 super::uniform_collection::emit_change(
                     &runtime,
                     window_id,
@@ -552,6 +555,7 @@ fn render_visible_rows(
                     radio_group: None,
                     scroll_reveal: None,
                     said: None,
+                    item_clicks: Some(component.collection.clicks.clone()),
                 };
                 cell.render(&mut cell_context)
             };
@@ -584,6 +588,9 @@ fn render_visible_rows(
                 cell_element = cell_element
                     .cursor(gpui::CursorStyle::PointingHand)
                     .on_click(move |event, window, cx| {
+                        let Some(double) = clicks.click(&event_row, event.click_count()) else {
+                            return;
+                        };
                         focus.focus(window, cx);
                         super::uniform_collection::emit_change(
                             &runtime,
@@ -598,7 +605,7 @@ fn render_visible_rows(
                             &event_row,
                             &event_column,
                         );
-                        if clicks.double(&event_row, event.click_count()) {
+                        if double {
                             super::uniform_collection::emit_change(
                                 &runtime,
                                 window_id,

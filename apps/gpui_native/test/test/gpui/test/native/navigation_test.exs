@@ -274,6 +274,7 @@ defmodule GPUI.Test.Native.DialogEnterTest do
           phx-change="trash_changed" phx-confirm={assigns.confirm}>
           <:content>
             <UI.input id="reason" label="Reason" value="" phx-change="reason_changed" phx-submit="reason_submitted" />
+            <div class="w-[200px]"><text_input id="note" value="" phx-change="note_changed" /></div>
             <UI.button id="cancel" label="Cancel" phx-click="cancelled" />
             <button id="plain" phx-click="plain_pressed" accessibility_label="Plain">Plain</button>
           </:content>
@@ -304,12 +305,57 @@ defmodule GPUI.Test.Native.DialogEnterTest do
     for {id, event} <- [
           {"cancel", "cancelled"},
           {"plain", "plain_pressed"},
-          {"reason", "reason_submitted"}
+          {"reason", "reason_submitted"},
+          {"trash-close", "trash_changed"}
         ] do
       focus(ui, id)
       press(ui, :enter)
       settle(ui)
       assert_receive {:gpui, ^ui, {:event, %{event: ^event}}}
+      refute_received {:gpui, ^ui, {:event, _event}}
+    end
+  end
+
+  test "Enter in a dialog's field that doesn't take it types nothing into it", %{ui: ui} do
+    open_dialog(ui)
+    focus(ui, "note")
+    press(ui, :enter)
+    settle(ui)
+    refute_received {:gpui, ^ui, {:event, _event}}
+
+    type(ui, "x")
+    settle(ui)
+    assert_receive {:gpui, ^ui, {:event, %{event: "note_changed", value: "x"}}}
+  end
+
+  test "Enter confirms after a click on the dialog's title or padding", %{ui: ui} do
+    open_dialog(ui)
+    advance(ui, 1_000)
+    %{x: x, y: y} = bounds(ui, "reason")
+
+    # The title is above the content, the padding beside it.
+    for point <- [{x + 10, y - 18}, {x - 8, y + 10}] do
+      focus(ui, "cancel")
+      click(ui, point)
+      press(ui, :enter)
+      settle(ui)
+      assert_receive {:gpui, ^ui, {:event, %{type: :click, event: "confirmed"}}}
+      refute_received {:gpui, ^ui, {:event, _event}}
+    end
+  end
+
+  test "Enter confirms after a click on a button that leaves the dialog open", %{ui: ui} do
+    open_dialog(ui)
+    advance(ui, 1_000)
+
+    for {id, event} <- [{"cancel", "cancelled"}, {"plain", "plain_pressed"}] do
+      click(ui, id)
+      settle(ui)
+      assert_receive {:gpui, ^ui, {:event, %{event: ^event}}}
+
+      press(ui, :enter)
+      settle(ui)
+      assert_receive {:gpui, ^ui, {:event, %{type: :click, event: "confirmed"}}}
       refute_received {:gpui, ^ui, {:event, _event}}
     end
   end

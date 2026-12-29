@@ -133,6 +133,7 @@ pub(crate) fn render(
     component.reset_range_without_event(node.range.as_deref());
     let scroll_handle = component.scroll_handle.clone();
     let focus_handle = component.focus_handle.clone();
+    let clicks = component.clicks.clone();
 
     let visible_list = VisibleList {
         id: node.id.clone(),
@@ -174,6 +175,7 @@ pub(crate) fn render(
     let activate_event = node.activate.clone();
     let key_items = item_keys.clone();
     let key_scroll = scroll_handle.clone();
+    let key_focus = focus_handle.clone();
     let disabled = node.disabled;
     let selected_for_keys = selected_index.and_then(|selected_index| {
         item_keys
@@ -190,6 +192,7 @@ pub(crate) fn render(
     )
     .role(Role::ListBox)
     .aria_label(node.label.unwrap_or_else(|| "Items".to_string()))
+    .child(clicks.observer())
     .children(observer)
     .track_focus(&focus_handle.tab_stop(!disabled))
     .on_key_down(move |event, window, cx| {
@@ -211,7 +214,7 @@ pub(crate) fn render(
             change_event.as_deref(),
             &key_items[target].0,
         );
-        if super::uniform_collection::activates(event) {
+        if super::uniform_collection::activates(event, &key_focus, window) {
             super::uniform_collection::emit_change(
                 &runtime,
                 window_id,
@@ -326,6 +329,7 @@ fn render_visible_items(
                 radio_group: None,
                 scroll_reveal: None,
                 said: name.clone(),
+                item_clicks: Some(item_clicks.clone()),
             };
             item.children
                 .into_iter()
@@ -347,6 +351,9 @@ fn render_visible_items(
         if !item_disabled {
             element = element.cursor(gpui::CursorStyle::PointingHand).on_click(
                 move |event, window, cx| {
+                    let Some(double) = item_clicks.click(&event_id, event.click_count()) else {
+                        return;
+                    };
                     item_focus.focus(window, cx);
                     super::uniform_collection::emit_change(
                         &item_runtime,
@@ -354,7 +361,7 @@ fn render_visible_items(
                         event_name.as_deref(),
                         &event_id,
                     );
-                    if item_clicks.double(&event_id, event.click_count()) {
+                    if double {
                         super::uniform_collection::emit_change(
                             &item_runtime,
                             window_id,

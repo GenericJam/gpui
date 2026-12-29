@@ -470,7 +470,8 @@ defmodule GPUI.UI do
   controlled selection, while `reveal` requests that an item be scrolled into
   view using `reveal_strategy`. Selection changes are emitted through
   `phx-change`. `phx-activate` receives the ID of the item to open: Enter on the
-  selection, or a double-click (after its `phx-change`).
+  selection, or a double-click (after its `phx-change`). A control in an item keeps its
+  clicks and its Enter: they neither select nor activate the item.
 
   Source-backed lists set `total_count`, `offset`, and `phx-range`. Their
   children are a contiguous loaded slice beginning at `offset`; native scroll
@@ -681,8 +682,8 @@ defmodule GPUI.UI do
 
   `phx-change` receives selection and `phx-toggle` receives the stable ID whose
   expansion should change. `phx-activate` receives the ID of the item to open, as in
-  `virtual_list/1`, except that a double-click on a branch toggles it. Source-backed ranges follow the same exclusive
-  `phx-range` contract as `virtual_list/1`.
+  `virtual_list/1`, except that a double-click on a branch toggles it. Source-backed
+  ranges follow the same exclusive `phx-range` contract as `virtual_list/1`.
 
   #{ComponentsSchema.component_options_doc(:ui_tree)}
   """

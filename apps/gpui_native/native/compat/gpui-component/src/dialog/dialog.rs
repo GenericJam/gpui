@@ -222,10 +222,12 @@ pub struct Dialog {
     pub(crate) focus_handle: FocusHandle,
     pub(crate) layer_ix: usize,
     // GPUI-ELIXIR PATCH: what the host identifies and records of the dialog
-    // (`Dialog::close_button_identity`, `Dialog::observers`).
+    // (`Dialog::close_button_identity`, `Dialog::observers`), and what has its focus
+    // (`Dialog::body_focus`).
     close_button_identity: Option<(SharedString, FocusHandle)>,
     panel_observer: Option<AnyElement>,
     close_button_observer: Option<AnyElement>,
+    body_focus: Option<FocusHandle>,
 }
 
 pub(crate) fn overlay_color(overlay: bool, cx: &App) -> Hsla {
@@ -255,6 +257,7 @@ impl Dialog {
             close_button_identity: None,
             panel_observer: None,
             close_button_observer: None,
+            body_focus: None,
         }
     }
 
@@ -367,6 +370,15 @@ impl Dialog {
     ) -> Self {
         self.panel_observer = panel;
         self.close_button_observer = close_button;
+        self
+    }
+
+    // GPUI-ELIXIR PATCH: the handle of the dialog's content, which has the focus while no
+    // control in the dialog does: a press on the panel around the content (its title, its
+    // padding) focuses it in place of the panel, and it takes the focus back when nothing
+    // in the window has it.
+    pub fn body_focus(mut self, focus_handle: FocusHandle) -> Self {
+        self.body_focus = Some(focus_handle);
         self
     }
 
@@ -498,6 +510,18 @@ impl RenderOnce for Dialog {
         let on_close = self.button_props.on_close.clone();
         let on_ok = self.button_props.on_ok.clone();
         let on_cancel = self.button_props.on_cancel.clone();
+        // GPUI-ELIXIR PATCH: `Dialog::body_focus`.
+        let body_focus = self.body_focus.take();
+        if let Some(focus) = body_focus.clone().filter(|_| {
+            window.focused(cx).is_none()
+                && layer_ix + 1 == Root::read(window, cx).active_dialogs.len()
+        }) {
+            window.defer(cx, move |window, cx| {
+                if window.focused(cx).is_none() {
+                    focus.focus(window, cx);
+                }
+            });
+        }
         // GPUI-ELIXIR PATCH: `Dialog::close_button_identity`, `Dialog::observers`.
         let close_button_identity = self.close_button_identity.take();
         let panel_observer = self.panel_observer.take();
@@ -614,6 +638,16 @@ impl RenderOnce for Dialog {
                             .role(self.a11y_role)
                             .track_focus(&self.focus_handle)
                             .focus_trap(format!("dialog-{}", layer_ix), &self.focus_handle)
+                            // GPUI-ELIXIR PATCH: `Dialog::body_focus`. It runs before the
+                            // panel's own focus on a press, after its content's.
+                            .when_some(body_focus, |this, focus| {
+                                this.on_any_mouse_down(move |_, window, cx| {
+                                    if !window.default_prevented() {
+                                        focus.focus(window, cx);
+                                        window.prevent_default();
+                                    }
+                                })
+                            })
                             .bg(cx.theme().tokens.background)
                             .border_1()
                             .border_color(cx.theme().border)
