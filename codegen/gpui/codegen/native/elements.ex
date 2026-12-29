@@ -59,6 +59,7 @@ defmodule GPUI.Codegen.Native.Elements do
           required(:title) => R.option(String.t()),
           required(:scroll) => R.option(String.t()),
           required(:scrollbar) => boolean(),
+          required(:scrollbar_always) => boolean(),
           required(:scroll_request) => R.u64(),
           required(:scroll_top) => R.option(R.f64()),
           required(:scroll_to) => R.option(String.t())
@@ -245,6 +246,23 @@ defmodule GPUI.Codegen.Native.Elements do
     end
   end
 
+  # `scrollbar` is a boolean or "always".
+  @spec scrollbar_shown(term()) :: boolean()
+  defrust scrollbar_shown(term) do
+    case component_bool_attr(term, Atoms.scrollbar()) do
+      {:ok, {:some, value}} -> value
+      _absent_or_always -> true
+    end
+  end
+
+  @spec scrollbar_always(term()) :: boolean()
+  defrust scrollbar_always(term) do
+    case string_attr(term, Atoms.scrollbar()) do
+      {:some, value} -> value == "always"
+      nil -> false
+    end
+  end
+
   @spec decode_viewport_node(term(), GeneratedElementTag.t()) ::
           R.nif_result(ElementNode.t())
   defrust decode_viewport_node(term, _tag) do
@@ -304,7 +322,8 @@ defmodule GPUI.Codegen.Native.Elements do
          pointer: string_attr(term, Atoms.phx_pointer()),
          title: non_empty_string_attr(term, Atoms.title()),
          scroll: string_attr(term, Atoms.phx_scroll()),
-         scrollbar: unwrap!(component_bool_attr(term, Atoms.scrollbar())).unwrap_or(true),
+         scrollbar: scrollbar_shown(term),
+         scrollbar_always: scrollbar_always(term),
          scroll_request:
            unwrap!(component_non_negative_integer_attr(term, Atoms.scroll_request())).unwrap_or(0),
          scroll_top: unwrap!(component_number_attr(term, Atoms.scroll_top())),

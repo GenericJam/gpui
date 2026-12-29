@@ -36,6 +36,7 @@ pub struct Style {
     pub color: Option<u32>,
     pub font_size: Option<f32>,
     pub font_weight: Option<String>,
+    pub font_variant_numeric: Option<String>,
     pub line_height: Option<f32>,
     pub opacity: Option<f32>,
     pub gap: Option<f32>,
@@ -64,6 +65,7 @@ pub struct Style {
     pub border_radius: Option<f32>,
     pub border_width: Option<f32>,
     pub border_color: Option<u32>,
+    pub shadow: Option<String>,
     pub visibility: Option<String>,
     pub group: Option<String>,
 }

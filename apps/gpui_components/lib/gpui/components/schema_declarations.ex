@@ -545,7 +545,9 @@ defmodule GPUI.Components.Schema.Declarations do
         offset: {:default, :non_negative_integer, 0},
         overscan: {:default, :non_negative_integer, 8},
         item_height: {:default, :positive_number, 40.0},
-        disabled: :boolean
+        disabled: :boolean,
+        # "always": the items' scrollbar, over them while they overflow.
+        scrollbar: {:default, {:enum, ["none", "always"]}, "none"}
       ],
       children: true,
       events: [change: :"phx-change", activate: :"phx-activate", range: :"phx-range"],
@@ -648,7 +650,13 @@ defmodule GPUI.Components.Schema.Declarations do
         overscan: {:default, :non_negative_integer, 8},
         item_height: {:default, :positive_number, 44.0},
         header_height: {:default, :positive_number, 40.0},
-        disabled: :boolean
+        disabled: :boolean,
+        # The space at the left and right of the cells, the header's included.
+        cell_padding: {:default, :non_negative_number, 12.0},
+        # "text": a ▲ or ▼ after the sorted column's name; "icon": a small drawn one.
+        sort_arrow: {:default, {:enum, ["text", "icon"]}, "text"},
+        # "always": the rows' scrollbar, over them while they overflow.
+        scrollbar: {:default, {:enum, ["none", "always"]}, "none"}
       ],
       children: true,
       events: [

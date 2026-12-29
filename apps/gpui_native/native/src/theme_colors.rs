@@ -15,16 +15,20 @@ use std::rc::Rc;
 const TABLE_SELECTED: u32 = 0x1D4ED8;
 
 /// Given colours the component theme has no field for as they are drawn here:
-/// `UI.data_table` is this crate's own, and so is the keyboard focus ring. None draws the
-/// default.
+/// `UI.data_table`, the keyboard focus ring and `<scroll>`'s scrollbar are this crate's own.
+/// None draws the default.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct AppColors {
     pub(crate) ring: Option<Hsla>,
     pub(crate) table_head: Option<Hsla>,
     pub(crate) table_head_foreground: Option<Hsla>,
+    pub(crate) table_head_border: Option<Hsla>,
     pub(crate) table_row_border: Option<Hsla>,
     pub(crate) table_selected: Option<Hsla>,
     pub(crate) table_selected_foreground: Option<Hsla>,
+    pub(crate) table_selected_border: Option<Hsla>,
+    /// Whether the theme's `scrollbar_thumb` is the application's.
+    pub(crate) scrollbar_thumb: bool,
 }
 
 impl gpui::Global for AppColors {}
@@ -247,10 +251,15 @@ fn set(
             colors.overlay = Some(hex_with_alpha(gpui::rgb(rgb).into(), alpha));
         }
         "scrollbar" => colors.scrollbar = Some(hex),
-        "scrollbar_thumb" => colors.scrollbar_thumb = Some(hex),
+        "scrollbar_thumb" => {
+            colors.scrollbar_thumb = Some(hex);
+            app_colors.scrollbar_thumb = true;
+        }
         "scrollbar_thumb_hover" => colors.scrollbar_thumb_hover = Some(hex),
         "table_head" => app_colors.table_head = color,
         "table_head_foreground" => app_colors.table_head_foreground = color,
+        "table_head_border" => app_colors.table_head_border = color,
+        "table_selected_border" => app_colors.table_selected_border = color,
         "table_row_border" => app_colors.table_row_border = color,
         "table_selected" => app_colors.table_selected = color,
         "table_selected_foreground" => app_colors.table_selected_foreground = color,

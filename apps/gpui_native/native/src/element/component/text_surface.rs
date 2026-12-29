@@ -552,6 +552,7 @@ pub(crate) fn render(
     gpui::div()
         .relative()
         .id(format!("text-surface-{surface_id}"))
+        .key_context(crate::element::TEXT_SURFACE_CONTEXT)
         .track_focus(&focus.tab_stop(!node.disabled))
         .on_key_up(move |_event, _window, cx| selection_sync.run(cx))
         .on_mouse_up(gpui::MouseButton::Left, move |_event, _window, cx| {

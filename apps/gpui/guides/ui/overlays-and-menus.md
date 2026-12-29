@@ -81,6 +81,10 @@ instead, also while the window or its content changes size, and always inside th
 it is narrower than its `width` in a narrower window, and content that doesn't fit the
 height scrolls.
 
+A dialog's classes set its padding, corners and shadow:
+`class="pt-[22px] px-[24px] pb-[20px] rounded-[10px] shadow-none"`. Without them it has 16
+points of padding, the theme's corners and a soft shadow.
+
 The app owns a dialog's open state. Enter in its content belongs to the content: an
 input's `phx-submit` (or a focused button) handles it once and the dialog stays open
 until the view renders `open={false}`. Escape, the close button and the overlay still

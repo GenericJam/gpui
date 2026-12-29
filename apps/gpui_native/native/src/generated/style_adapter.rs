@@ -32,6 +32,7 @@ pub(crate) fn style_to_core(wire: StyleAttrs) -> gpui_core::Style {
     style.color = wire.color;
     style.font_size = wire.font_size;
     style.font_weight = wire.font_weight;
+    style.font_variant_numeric = wire.font_variant_numeric;
     style.line_height = wire.line_height;
     style.opacity = wire.opacity;
     style.gap = wire.gap;
@@ -60,6 +61,7 @@ pub(crate) fn style_to_core(wire: StyleAttrs) -> gpui_core::Style {
     style.border_radius = wire.border_radius;
     style.border_width = wire.border_width;
     style.border_color = wire.border_color;
+    style.shadow = wire.shadow;
     style.visibility = wire.visibility;
     style.group = wire.group;
     style

@@ -199,6 +199,20 @@ defmodule GPUI.Test.Native.ScrollTest do
     assert_in_delta bounds(ui, "row-0").width, 200, 0.1
   end
 
+  test "a scrollbar over the content takes no room, pages and drags", %{ui: ui} do
+    render(ui, ListView, scrollbar: "always")
+    settle(ui)
+    assert_in_delta bounds(ui, "row-0").width, 200, 0.1
+
+    # Its track is 88 points from 6 down, the thumb a third of it. Below: a page down.
+    click(ui, {193, 90})
+    assert_in_delta bounds(ui, "row-0").y, -70.4, 0.5
+    drag(ui, {193, 40}, {193, 0})
+    assert_in_delta bounds(ui, "row-0").y, 0, 0.1
+    drag(ui, {193, 10}, {193, 100})
+    assert_in_delta bounds(ui, "row-0").y, -200, 0.1
+  end
+
   test "a container rendered again after it was gone starts at the top", %{ui: ui} do
     render(ui, ListView, [])
     settle(ui)

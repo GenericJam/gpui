@@ -290,6 +290,12 @@ defmodule GPUI.Tailwind do
   defp normalize_class("font-bold", acc), do: put_style(acc, :font_weight, :bold)
   defp normalize_class("font-extrabold", acc), do: put_style(acc, :font_weight, :extra_bold)
   defp normalize_class("font-black", acc), do: put_style(acc, :font_weight, :black)
+
+  defp normalize_class("tabular-nums", acc),
+    do: put_style(acc, :font_variant_numeric, :tabular_nums)
+
+  defp normalize_class("normal-nums", acc), do: put_style(acc, :font_variant_numeric, :normal)
+  defp normalize_class("shadow-none", acc), do: put_style(acc, :shadow, :none)
   defp normalize_class("border", acc), do: put_style(acc, :border_width, {:px, 1.0})
 
   defp normalize_class("border-" <> width, acc) when width in ["0", "2", "4", "8"],

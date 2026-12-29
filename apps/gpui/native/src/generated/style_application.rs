@@ -271,6 +271,15 @@ pub fn apply(element: gpui::Div, style: Style) -> gpui::Div {
         }
         _ => {}
     };
+    match style.font_variant_numeric.as_deref() {
+        Some("tabular_nums") => {
+            element = element.tabular_nums();
+        }
+        Some("normal") => {
+            element = element.normal_nums();
+        }
+        _ => {}
+    };
     match style.line_height {
         Some(value) => {
             element = element.line_height(gpui::px(value));
@@ -436,6 +445,12 @@ pub fn apply(element: gpui::Div, style: Style) -> gpui::Div {
     match style.border_color {
         Some(value) => {
             element = element.border_color(gpui::rgba(value));
+        }
+        _ => {}
+    };
+    match style.shadow.as_deref() {
+        Some("none") => {
+            element = element.shadow_none();
         }
         _ => {}
     };

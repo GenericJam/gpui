@@ -32,6 +32,7 @@ defmodule GPUI.Schema.Component do
           | :non_negative_integer
           | :positive_integer
           | :boolean
+          | :scrollbar
           | :string_list
           | :select_options
           | :radio_options

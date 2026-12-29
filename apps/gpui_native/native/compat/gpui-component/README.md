@@ -36,7 +36,8 @@ Changes from upstream (each marked `// GPUI-ELIXIR PATCH:`):
   over the dialog's panel and its close button, where `gpui_nif` records them for the
   inspector (the dialog as a node of its own, the close button as `<id>-close`).
   `Dialog::centered` keeps the panel in the middle of the window and inside it, its
-  minimum size included.
+  minimum size included. A shadow in the dialog's style (`shadow-none`) stays; upstream's
+  animation put its own over it.
   `Dialog::body_focus` is the content's focus handle, which has the focus while no control
   in the dialog does: a press on the panel's title or padding focuses it, not the panel,
   and it takes the focus back when nothing in the window has it.

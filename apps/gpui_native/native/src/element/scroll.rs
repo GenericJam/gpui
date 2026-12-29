@@ -1,6 +1,7 @@
 //! `<scroll>` containers: the offset they keep between frames, the offset the view asks
 //! for (`scroll_request` with `scroll_top` or `scroll_to`), throttled `phx-scroll`
-//! reports, and the scrollbar.
+//! reports, and the scrollbar, which `UI.data_table` and `UI.virtual_list` draw too when
+//! asked to (`collection_scrollbar`).
 //!
 //! A container's state lives in its window's element state under its id, so it belongs to
 //! that window of that runtime and goes (offset included) with the first frame drawn
@@ -17,6 +18,29 @@ const SCROLLBAR_WIDTH: f32 = 10.0;
 /// The thumb's thickness inside the gutter and its shortest length, in template points.
 const THUMB_WIDTH: f32 = 6.0;
 const MIN_THUMB_LENGTH: f32 = 18.0;
+/// A thumb drawn over the content: what it leaves free at its side and at the view's ends.
+const OVER_SIDE: f32 = 4.0;
+const OVER_ENDS: f32 = 6.0;
+
+/// Where a container's scrollbar is drawn while its content overflows.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Scrollbar {
+    Hidden,
+    /// Beside the content, in a gutter laid out this wide this frame (window points; 0
+    /// until the overflow has been laid out).
+    Gutter(f32),
+    /// Over the content's right edge, taking no room (`scrollbar="always"`).
+    Over,
+}
+
+impl Scrollbar {
+    pub(crate) fn gutter(self) -> f32 {
+        match self {
+            Self::Gutter(width) => width,
+            Self::Hidden | Self::Over => 0.0,
+        }
+    }
+}
 
 #[derive(Default)]
 pub(crate) struct ScrollState {
@@ -115,36 +139,66 @@ pub(crate) fn revealer(state: SharedScroll, id: String) -> gpui::AnyElement {
     .into_any_element()
 }
 
-/// The gutter the scrollbar takes, in window points, while the content overflows.
-pub(crate) fn gutter(state: &SharedScroll, scrollbar: bool, ui_scale: f32) -> f32 {
+/// The scrollbar of a `<scroll>`: `shown` in a gutter it takes, in window points, while the
+/// content overflows, or `always` over the content.
+pub(crate) fn scrollbar(
+    state: &SharedScroll,
+    shown: bool,
+    always: bool,
+    ui_scale: f32,
+) -> Scrollbar {
     let overflows = f32::from(state.borrow().handle.max_offset().y) > 0.0;
-    if scrollbar && overflows {
-        SCROLLBAR_WIDTH * ui_scale
-    } else {
-        0.0
+    match (shown, always) {
+        (_, true) => Scrollbar::Over,
+        (true, false) if overflows => Scrollbar::Gutter(SCROLLBAR_WIDTH * ui_scale),
+        (true, false) => Scrollbar::Gutter(0.0),
+        (false, false) => Scrollbar::Hidden,
     }
 }
 
-/// Where the thumb is drawn for a view of `view` scrolled `offset` of `max` points down,
-/// in a gutter `width` wide: `(track, thumb)`. None when nothing overflows.
+/// The view a scrollbar belongs to: that of `rows`, as wide as `columns` when these scroll
+/// sideways on their own (a data table's).
+pub(crate) fn view(
+    rows: &gpui::ScrollHandle,
+    columns: Option<&gpui::ScrollHandle>,
+) -> gpui::Bounds<gpui::Pixels> {
+    let mut view = rows.bounds();
+    if let Some(columns) = columns {
+        view.origin.x = columns.bounds().origin.x;
+        view.size.width = columns.bounds().size.width;
+    }
+    view
+}
+
+/// Where the thumb is drawn for a view of `view` scrolled `offset` of `max` points down:
+/// `(track, thumb)`. None when nothing overflows.
 pub(crate) fn thumb(
     view: gpui::Bounds<gpui::Pixels>,
     offset: f32,
     max: f32,
-    width: f32,
+    scrollbar: Scrollbar,
     ui_scale: f32,
 ) -> Option<(gpui::Bounds<gpui::Pixels>, gpui::Bounds<gpui::Pixels>)> {
-    let height = f32::from(view.size.height);
+    let (width, ends) = match scrollbar {
+        Scrollbar::Hidden => return None,
+        Scrollbar::Gutter(width) => (width, 0.0),
+        Scrollbar::Over => (
+            (THUMB_WIDTH + 2.0 * OVER_SIDE) * ui_scale,
+            OVER_ENDS * ui_scale,
+        ),
+    };
+    let shown = f32::from(view.size.height);
+    let height = shown - 2.0 * ends;
     if max <= 0.0 || height <= 0.0 || width <= 0.0 {
         return None;
     }
-    let length = (height * height / (height + max))
+    let length = (height * shown / (shown + max))
         .max(MIN_THUMB_LENGTH * ui_scale)
         .min(height);
     let start = offset.clamp(0.0, max) / max * (height - length);
     let track = gpui::Bounds::new(
-        gpui::point(view.right() - gpui::px(width), view.top()),
-        gpui::size(gpui::px(width), view.size.height),
+        gpui::point(view.right() - gpui::px(width), view.top() + gpui::px(ends)),
+        gpui::size(gpui::px(width), gpui::px(height)),
     );
     let inset = (width - THUMB_WIDTH * ui_scale).max(0.0) / 2.0;
     let thumb = gpui::Bounds::new(
@@ -172,10 +226,10 @@ pub(crate) fn position(handle: &gpui::ScrollHandle) -> (f32, f32) {
 /// `phx-scroll`, and draw and drive the scrollbar.
 pub(crate) struct Overlay {
     pub(crate) state: SharedScroll,
+    /// What scrolls sideways on its own around the content (`view`).
+    pub(crate) columns: Option<gpui::ScrollHandle>,
     pub(crate) event: Option<String>,
-    pub(crate) scrollbar: bool,
-    /// The gutter laid out this frame (`gutter`).
-    pub(crate) gutter: f32,
+    pub(crate) scrollbar: Scrollbar,
     pub(crate) runtime: SharedRuntime,
     pub(crate) window_id: u64,
 }
@@ -185,7 +239,66 @@ struct Bar {
     thumb: gpui::Bounds<gpui::Pixels>,
     hitbox: gpui::Hitbox,
     max: f32,
-    color: gpui::Hsla,
+    colors: BarColors,
+    /// Drawn over content, which may have a pointer of its own there.
+    over: bool,
+}
+
+struct BarColors {
+    track: gpui::Hsla,
+    thumb: gpui::Hsla,
+    /// The thumb under the pointer, or held.
+    active: gpui::Hsla,
+}
+
+impl BarColors {
+    /// The theme's scrollbar colours over content; beside it the text's colour, faint,
+    /// unless the application gives a `scrollbar_thumb` of its own.
+    fn of(scrollbar: Scrollbar, window: &gpui::Window, cx: &gpui::App) -> Self {
+        #[cfg(feature = "components")]
+        {
+            use gpui_component::ActiveTheme;
+
+            let given = crate::theme_colors::AppColors::of(cx).scrollbar_thumb;
+            if scrollbar == Scrollbar::Over || given {
+                let theme = cx.theme();
+                return Self {
+                    track: theme.scrollbar,
+                    thumb: theme.scrollbar_thumb,
+                    active: theme.scrollbar_thumb_hover,
+                };
+            }
+        }
+        #[cfg(not(feature = "components"))]
+        let _ = (scrollbar, cx);
+        let text = window.text_style().color;
+        Self {
+            track: gpui::transparent_black(),
+            thumb: text.opacity(0.25),
+            active: text.opacity(0.45),
+        }
+    }
+}
+
+/// The scrollbar of a collection that scrolls through `rows` (and `columns`, see `view`),
+/// over its content: its last child, once the rows are laid out.
+#[cfg(feature = "components")]
+pub(crate) fn collection_scrollbar(
+    id: &str,
+    rows: gpui::ScrollHandle,
+    columns: Option<gpui::ScrollHandle>,
+    context: &mut super::ElementRenderContext<'_, '_>,
+) -> gpui::AnyElement {
+    let state = state(id, context.window);
+    state.borrow_mut().handle = rows;
+    overlay(Overlay {
+        state,
+        columns,
+        event: None,
+        scrollbar: Scrollbar::Over,
+        runtime: context.runtime.clone(),
+        window_id: context.window_id,
+    })
 }
 
 pub(crate) fn overlay(overlay: Overlay) -> gpui::AnyElement {
@@ -193,9 +306,9 @@ pub(crate) fn overlay(overlay: Overlay) -> gpui::AnyElement {
 
     let Overlay {
         state,
+        columns,
         event,
         scrollbar,
-        gutter,
         runtime,
         window_id,
     } = overlay;
@@ -209,7 +322,7 @@ pub(crate) fn overlay(overlay: Overlay) -> gpui::AnyElement {
                 scroll.reveal = None;
                 scroll.report.event = event.clone();
                 let (offset, max) = position(&scroll.handle);
-                (scroll.handle.bounds(), offset, max)
+                (view(&scroll.handle, columns.as_ref()), offset, max)
             };
             if let Some(event) = &event {
                 let points = |value: f32| f64::from(value / ui_scale);
@@ -222,20 +335,20 @@ pub(crate) fn overlay(overlay: Overlay) -> gpui::AnyElement {
                 report(&state, geometry, &runtime, window_id, event, cx);
             }
             // Overflow began or ended: lay the gutter out again.
-            if scrollbar && (gutter > 0.0) != (max > 0.0) {
-                redraw_after_frame(window, cx);
+            if let Scrollbar::Gutter(width) = scrollbar {
+                if (width > 0.0) != (max > 0.0) {
+                    redraw_after_frame(window, cx);
+                }
             }
-            if !scrollbar {
-                return None;
-            }
-            let (track, thumb) = thumb(view, offset, max, gutter, ui_scale)?;
+            let (track, thumb) = thumb(view, offset, max, scrollbar, ui_scale)?;
             let hitbox = window.insert_hitbox(track, gpui::HitboxBehavior::Normal);
             Some(Bar {
                 track,
                 thumb,
                 hitbox,
                 max,
-                color: window.text_style().color,
+                colors: BarColors::of(scrollbar, window, cx),
+                over: scrollbar == Scrollbar::Over,
             })
         },
         move |_bounds, bar, window, _cx| {
@@ -335,24 +448,28 @@ fn scroll_to(handle: &gpui::ScrollHandle, top: f32) -> bool {
     true
 }
 
-/// The thumb, and the pointer on the gutter: a press on the thumb holds it and moving
-/// drags it (anywhere in the window until the release); a press above or below it pages
-/// that way.
+/// The thumb, and the pointer on the track (the gutter, or the strip the thumb moves in):
+/// a press on the thumb holds it and moving drags it (anywhere in the window until the
+/// release); a press above or below it pages that way.
 fn paint_bar(state: SharedScroll, bar: Bar, window: &mut gpui::Window) {
     let Bar {
         track,
         thumb,
         hitbox,
         max,
-        color,
+        colors,
+        over,
     } = bar;
     let active = {
         let scroll = state.borrow();
         scroll.hovered || scroll.grab.is_some()
     };
-    let mut fill = color;
-    fill.a *= if active { 0.45 } else { 0.25 };
+    let fill = if active { colors.active } else { colors.thumb };
     let radius = thumb.size.width / 2.0;
+    if over {
+        window.set_cursor_style(gpui::CursorStyle::Arrow, &hitbox);
+    }
+    window.paint_quad(gpui::fill(track, colors.track));
     window.paint_quad(gpui::fill(thumb, fill).corner_radii(radius));
 
     let travel = f32::from(track.size.height - thumb.size.height);
@@ -448,15 +565,38 @@ mod tests {
     #[test]
     fn the_thumb_spans_the_gutter_in_proportion_to_the_view() {
         // 100 of 400 points show: a quarter of the track, at the top and then the bottom.
-        let (track, top) = thumb(view(100.), 0., 300., 10., 1.).unwrap();
+        let gutter = Scrollbar::Gutter(10.);
+        let (track, top) = thumb(view(100.), 0., 300., gutter, 1.).unwrap();
         assert_eq!(track.left(), gpui::px(200.));
         assert_eq!(top.size.height, gpui::px(25.));
         assert_eq!(top.top(), gpui::px(20.));
-        let (_track, bottom) = thumb(view(100.), 300., 300., 10., 1.).unwrap();
+        let (_track, bottom) = thumb(view(100.), 300., 300., gutter, 1.).unwrap();
         assert_eq!(bottom.bottom(), gpui::px(120.));
         // Long content keeps a thumb that can be grabbed.
-        let (_track, short) = thumb(view(100.), 0., 100_000., 10., 1.).unwrap();
+        let (_track, short) = thumb(view(100.), 0., 100_000., gutter, 1.).unwrap();
         assert_eq!(short.size.height, gpui::px(MIN_THUMB_LENGTH));
-        assert!(thumb(view(100.), 0., 0., 10., 1.).is_none());
+        assert!(thumb(view(100.), 0., 0., gutter, 1.).is_none());
+        assert!(thumb(view(100.), 0., 300., Scrollbar::Hidden, 1.).is_none());
+    }
+
+    #[test]
+    fn a_thumb_over_the_content_keeps_off_the_view_edges() {
+        // 100 of 400 points show, at twice the size: 6 wide, 4 from the side, 6 from the ends.
+        for scale in [1., 2.] {
+            let size = 100. * scale;
+            let at = |offset| {
+                thumb(view(size), offset, 3. * size, Scrollbar::Over, scale)
+                    .unwrap()
+                    .1
+            };
+            let top = at(0.);
+            assert_eq!(top.right(), gpui::px(210. - 4. * scale));
+            assert_eq!(top.size.width, gpui::px(6. * scale));
+            assert_eq!(top.top(), gpui::px(20. + 6. * scale));
+            assert_eq!(top.size.height, gpui::px(22. * scale));
+            assert_eq!(at(3. * size).bottom(), gpui::px(20. + size - 6. * scale));
+        }
+        // No room between the ends: nothing to draw.
+        assert!(thumb(view(12.), 0., 300., Scrollbar::Over, 1.).is_none());
     }
 }

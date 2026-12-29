@@ -691,7 +691,7 @@ impl ElixirRoot {
                 .upgrade()
                 .is_some_and(|root| root.read(cx).editable_input_focused(window, cx));
             let typed = if command.plain_key {
-                editing
+                editing || in_context(event, crate::element::TEXT_SURFACE_CONTEXT)
             } else {
                 editing && native_editing_shortcut(&event.keystroke)
             };
@@ -761,14 +761,12 @@ impl ElixirRoot {
             } else if command.plain_key {
                 event.action.is_some()
                     || root.editable_input_focused(window, cx)
+                    || in_context(event, crate::element::TEXT_SURFACE_CONTEXT)
                     // Enter answers an open dialog, or nothing, never the page behind it.
                     || (key == "enter" && dialog_open(window, cx))
                     || (matches!(key, "enter" | "space")
                         // Where the key went: opening a select moves the focus.
-                        && event
-                            .context_stack
-                            .iter()
-                            .any(|context| context.contains(crate::element::ACTIVATABLE_CONTEXT)))
+                        && in_context(event, crate::element::ACTIVATABLE_CONTEXT))
             } else {
                 native_editing_shortcut(&event.keystroke) && root.editable_input_focused(window, cx)
             };
@@ -785,6 +783,15 @@ impl ElixirRoot {
             }
         }));
     }
+}
+
+/// Whether the key went to an element in the key context `context`.
+#[cfg(feature = "real-gpui")]
+fn in_context(event: &gpui::KeystrokeEvent, context: &str) -> bool {
+    event
+        .context_stack
+        .iter()
+        .any(|entered| entered.contains(context))
 }
 
 /// Whether one of the primitive text inputs `inputs` has the focus.

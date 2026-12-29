@@ -177,6 +177,12 @@ view. The scrollbar takes a 10-point gutter on the right (UI-scaled) only then;
 dragging its thumb scrolls, and a press above or below the thumb pages.
 `scrollbar={false}` leaves it out.
 
+`scrollbar="always"` draws it over the content instead, so the content keeps the whole
+width and nothing moves when it starts to overflow: a thumb 6 points wide, 4 from the
+right edge and 6 from the ends, in the theme's `scrollbar_thumb` colour
+(`scrollbar_thumb_hover` under the pointer). The scrollbar in the gutter is a faint shade
+of the text's colour, unless the app gives a `scrollbar_thumb` of its own.
+
 ```elixir
 <scroll
   id="pages"
@@ -265,6 +271,10 @@ Supported groups include:
 - width, height, and minimum/maximum dimensions using spacing values, arbitrary
   pixels, percentages, or fractions such as `w-1/2`;
 - borders, border colors, and radius, including exact arbitrary pixel radii;
+- `tabular-nums`: digits of one width, so numbers line up in columns, in fonts that have
+  them (the OpenType feature `tnum`); it holds for all text inside the element, rich text
+  and inputs included, and `normal-nums` ends it;
+- `shadow-none`: no shadow on a component that has one of its own (`UI.input`, a dialog);
 - hidden overflow clipping and native cursor feedback. With `rounded-*`,
   `overflow-hidden` also rounds the corners of pictures and backgrounds that fill
   the element's corners and clips lines painted inside it (`UI.paint`) to its
@@ -405,9 +415,9 @@ a display started with neither option keeps the ones in use.
 | `danger`, `danger_foreground` | danger buttons: a tint of `danger` with `danger` text. `danger_foreground` is text on solid `danger`, which no `GPUI.UI` component draws today |
 | `progress_bar` | progress bars; `primary` when not given |
 | `overlay` | the layer behind a dialog, as see-through as the theme's own without an `overlay_opacity` |
-| `scrollbar`, `scrollbar_thumb`, `scrollbar_thumb_hover` | the scrollbar's track (see-through when not given), its thumb, and the thumb under the pointer (`scrollbar_thumb` when only that is given) |
+| `scrollbar`, `scrollbar_thumb`, `scrollbar_thumb_hover` | the track of scrollbars, `<scroll>`'s too (see-through when not given), their thumb, and the thumb under the pointer (`scrollbar_thumb` when only that is given) |
 | `table_head`, `table_head_foreground` | the header of `UI.data_table` |
-| `table_row_border` | the lines of `UI.data_table` |
+| `table_head_border`, `table_row_border`, `table_selected_border` | the lines of `UI.data_table`: under the header (`table_row_border` when not given), under the rows, and under the selected row (the row's own line when not given) |
 | `table_selected`, `table_selected_foreground` | the selected row of `UI.data_table`; its text is white or near black, whichever reads better on `table_selected`, when not given |
 
 Hover and pressed shades follow the colour they belong to.

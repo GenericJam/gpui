@@ -90,6 +90,9 @@ Changes from upstream (each marked `// GPUI-ELIXIR PATCH:`):
 - `src/window/a11y.rs`: a focus handle tracked by a wrapper and the control inside it
   focuses the inner node; upstream's second `set_focus` panicked in debug builds.
 
+- `src/styled.rs`: `Styled::tabular_nums` and `normal_nums` set the inherited font
+  features for the `tabular-nums` and `normal-nums` classes. Covered by `gpui_native`'s
+  `design_options_test.exs` E2E.
 - `src/text_system/line_wrapper.rs`, `src/text_system/line_layout.rs`: one break rule,
   `LineWrapper::is_wrap_opportunity`, for `wrap_line`, `truncate_wrapped_line` and the
   shaped text `<text>` draws (`LineLayout::compute_wrap_boundaries`). No break before or

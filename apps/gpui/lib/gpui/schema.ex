@@ -228,6 +228,12 @@ defmodule GPUI.Schema do
          ]}
     },
     %Style{
+      name: :font_variant_numeric,
+      field: :font_variant_numeric,
+      type: :atom_string,
+      render: {:enum_methods, [{"tabular_nums", :tabular_nums}, {"normal", :normal_nums}]}
+    },
+    %Style{
       name: :line_height,
       field: :line_height,
       type: :px,
@@ -334,6 +340,12 @@ defmodule GPUI.Schema do
       field: :border_color,
       type: :color,
       render: {:option_method, :border_color, :color}
+    },
+    %Style{
+      name: :shadow,
+      field: :shadow,
+      type: :atom_string,
+      render: {:enum_methods, [{"none", :shadow_none}]}
     },
     %Style{
       name: :visibility,
@@ -676,6 +688,9 @@ defmodule GPUI.Schema do
 
   defp validate_attr!(_tag, _name, :boolean, value) when is_boolean(value), do: :ok
 
+  defp validate_attr!(_tag, _name, :scrollbar, value) when is_boolean(value) or value == "always",
+    do: :ok
+
   defp validate_attr!(_tag, _name, :number_pair, [first, second])
        when is_number(first) and is_number(second),
        do: :ok
@@ -883,6 +898,7 @@ defmodule GPUI.Schema do
   defp expected_attr_type(:non_negative_integer), do: "a non-negative integer"
   defp expected_attr_type(:positive_integer), do: "an integer greater than zero"
   defp expected_attr_type(:boolean), do: "a boolean"
+  defp expected_attr_type(:scrollbar), do: "true, false, or \"always\""
   defp expected_attr_type(:string_list), do: "a list of strings"
   defp expected_attr_type({:enum_list, values}), do: "a unique list drawn from #{inspect(values)}"
 

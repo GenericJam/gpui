@@ -478,6 +478,13 @@ defmodule GPUI.Template.ComponentsTest do
       |> GPUI.Element.to_payload()
     end
 
+    assert_raise ArgumentError, ~r/scrollbar must be true, false, or "always"/, fn ->
+      ~GPUI"""
+      <scroll id="invalid-scrollbar" scrollbar="sometimes"></scroll>
+      """
+      |> GPUI.Element.to_payload()
+    end
+
     assert_raise ArgumentError, ~r/min_lines must be less than or equal to max_lines/, fn ->
       ~GPUI"""
       <text_surface id="invalid-lines" buffer={buffer} min_lines={9} max_lines={3} />

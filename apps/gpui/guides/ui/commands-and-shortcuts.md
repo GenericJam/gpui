@@ -37,10 +37,10 @@ shortcut("extend_selection_down", "shift-down")
 ```
 
 Plain keys belong to whichever control handles them first. A plain-key command
-does not fire while an editable text input has focus, or when a focused control
+does not fire while an editable text input or a `<text_surface>` has focus, or when a focused control
 resolved the key to one of its own actions (for example arrow navigation in an
 open menu). Space and Enter stay with a focused button or other activatable control
-(a `UI.button`, a checkbox, a closed select or combobox) unless the command has
+(a `UI.button`, a checkbox, a radio, a closed select or combobox) unless the command has
 `priority: :window`. All this holds in the items of a list, table or tree too. One Esc does one thing: a showing
 tooltip only hides; else a `priority: :window` Esc command runs; else the focused
 control's own Esc (closing its menu or dialog); else an Esc command runs; and only

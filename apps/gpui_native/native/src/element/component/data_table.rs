@@ -69,6 +69,8 @@ struct VisibleTable {
     selected_background: gpui::Hsla,
     selected_foreground: gpui::Hsla,
     border: gpui::Hsla,
+    selected_border: Option<gpui::Hsla>,
+    cell_padding: f32,
     /// The layer and tree generation the table was rendered in (`crate::inspect::in_layer`).
     layer: (u64, u64),
 }
@@ -191,6 +193,7 @@ pub(crate) fn render(
     let theme = context.cx.theme();
     let colors = crate::theme_colors::AppColors::of(context.cx);
     let border = colors.table_row_border.unwrap_or(theme.border);
+    let cell_padding = context.points(node.cell_padding).max(0.0);
     let (selected_background, selected_foreground) = colors.selected_row();
     let visible = VisibleTable {
         id: node.id.clone(),
@@ -209,6 +212,8 @@ pub(crate) fn render(
         selected_background,
         selected_foreground,
         border,
+        selected_border: colors.table_selected_border,
+        cell_padding,
         layer: (
             crate::inspect::current_layer(),
             crate::inspect::current_generation(),
@@ -220,6 +225,7 @@ pub(crate) fn render(
             render_visible_rows(root, &visible, range, window, cx)
         })
     });
+    let always_scrollbar = node.scrollbar.as_deref() == Some("always");
     let observer = crate::element::collection_observer(
         element_id,
         &node.id,
@@ -227,6 +233,11 @@ pub(crate) fn render(
         crate::inspect::InspectScroll::Grid {
             rows: vertical_scroll.0.borrow().base_handle.clone(),
             columns: horizontal_scroll.clone(),
+            scrollbar: if always_scrollbar {
+                crate::element::scroll::Scrollbar::Over
+            } else {
+                crate::element::scroll::Scrollbar::Hidden
+            },
         },
         Some(focus_handle.clone()),
         context,
@@ -234,17 +245,22 @@ pub(crate) fn render(
 
     let header = render_header(
         &columns,
-        node.sort_column.as_deref(),
-        node.sort_direction.as_deref(),
-        node.sort.as_deref(),
+        &Header {
+            sort_column: node.sort_column.as_deref(),
+            sort_direction: node.sort_direction.as_deref(),
+            sort_event: node.sort.as_deref(),
+            icon: node.sort_arrow.as_deref() == Some("icon"),
+            height: context.points(node.header_height),
+            cell_padding,
+            arrow_scale: context.runtime.ui_scale(),
+            background: colors.table_head.unwrap_or(theme.secondary),
+            foreground: colors
+                .table_head_foreground
+                .unwrap_or(theme.secondary_foreground),
+            border: colors.table_head_border.unwrap_or(border),
+        },
         &context.runtime,
         context.window_id,
-        context.points(node.header_height),
-        colors.table_head.unwrap_or(theme.secondary),
-        colors
-            .table_head_foreground
-            .unwrap_or(theme.secondary_foreground),
-        border,
     );
     let table_id = node.id.clone();
     let content = gpui::div()
@@ -302,6 +318,14 @@ pub(crate) fn render(
         .min(columns.len().saturating_sub(1));
     let disabled = node.disabled;
 
+    let scrollbar = always_scrollbar.then(|| {
+        crate::element::scroll::collection_scrollbar(
+            &table_id,
+            vertical_scroll.0.borrow().base_handle.clone(),
+            Some(horizontal_scroll.clone()),
+            context,
+        )
+    });
     let container = apply_generated_render_styles(gpui::div(), node.style).id(table_id.clone());
     crate::element::register_test_target(container, table_id, Some(focus_handle.clone()), context)
         .role(Role::Grid)
@@ -372,6 +396,7 @@ pub(crate) fn render(
             cx.stop_propagation();
         })
         .child(viewport)
+        .children(scrollbar)
         .child(super::uniform_collection::frame_end(
             super::uniform_collection::CollectionKind::DataTable,
             node.id,
@@ -381,53 +406,99 @@ pub(crate) fn render(
 }
 
 #[cfg(feature = "components")]
-#[allow(clippy::too_many_arguments)]
-fn render_header(
-    columns: &[TableColumn],
-    sort_column: Option<&str>,
-    sort_direction: Option<&str>,
-    sort_event: Option<&str>,
-    runtime: &crate::SharedRuntime,
-    window_id: u64,
+struct Header<'a> {
+    sort_column: Option<&'a str>,
+    sort_direction: Option<&'a str>,
+    sort_event: Option<&'a str>,
+    /// The sort arrow is drawn (`sort_arrow`) rather than a character of the name's text.
+    icon: bool,
     height: f32,
+    cell_padding: f32,
+    arrow_scale: f32,
     background: gpui::Hsla,
     foreground: gpui::Hsla,
     border: gpui::Hsla,
+}
+
+/// The drawn sort arrow, in template points, and what it leaves free after the name.
+#[cfg(feature = "components")]
+const ARROW_SIZE: (f32, f32) = (8.0, 7.0);
+#[cfg(feature = "components")]
+const ARROW_GAP: f32 = 6.0;
+
+#[cfg(feature = "components")]
+fn sort_arrow(ascending: bool, scale: f32, color: gpui::Hsla) -> impl gpui::IntoElement {
+    use gpui::Styled;
+
+    let (width, height) = ARROW_SIZE;
+    gpui::canvas(
+        |_bounds, _window, _cx| (),
+        move |bounds, _prepaint, window, _cx| {
+            let (tip, base) = if ascending {
+                (bounds.top(), bounds.bottom())
+            } else {
+                (bounds.bottom(), bounds.top())
+            };
+            let mut path = gpui::PathBuilder::fill();
+            path.move_to(gpui::point(bounds.center().x, tip));
+            path.line_to(gpui::point(bounds.right(), base));
+            path.line_to(gpui::point(bounds.left(), base));
+            path.close();
+            if let Ok(path) = path.build() {
+                window.paint_path(path, color);
+            }
+        },
+    )
+    .flex_none()
+    .ml(gpui::px(ARROW_GAP * scale))
+    .w(gpui::px(width * scale))
+    .h(gpui::px(height * scale))
+}
+
+#[cfg(feature = "components")]
+fn render_header(
+    columns: &[TableColumn],
+    header: &Header<'_>,
+    runtime: &crate::SharedRuntime,
+    window_id: u64,
 ) -> gpui::AnyElement {
     use crate::element::apply_generated_render_styles;
     use gpui::{
         InteractiveElement, IntoElement, ParentElement, Role, StatefulInteractiveElement, Styled,
     };
 
-    let mut header = gpui::div()
+    let mut row = gpui::div()
         .id(format!("gpui-elixir-table-header-{window_id}"))
-        .h(gpui::px(height.max(1.0)))
+        .h(gpui::px(header.height.max(1.0)))
         .flex_none()
         .flex()
         .role(Role::Row)
         .aria_row_index(1)
-        .bg(background)
+        .bg(header.background)
         .border_b_1()
-        .border_color(border);
+        .border_color(header.border);
     for (index, column) in columns.iter().enumerate() {
-        let indicator = if sort_column == Some(column.id.as_str()) {
-            match sort_direction {
-                Some("ascending") => " ▲",
-                Some("descending") => " ▼",
-                _other => "",
-            }
-        } else {
-            ""
+        // Whether the table is sorted by this column, and then whether ascending.
+        let sorted = match header.sort_direction {
+            _other if header.sort_column != Some(column.id.as_str()) => None,
+            Some("ascending") => Some(true),
+            Some("descending") => Some(false),
+            _other => None,
         };
-        let label = format!("{}{}", column.label, indicator);
+        let (label, arrow) = match sorted {
+            Some(ascending) if header.icon => (column.label.clone(), Some(ascending)),
+            Some(true) => (format!("{} ▲", column.label), None),
+            Some(false) => (format!("{} ▼", column.label), None),
+            None => (column.label.clone(), None),
+        };
         let cell = align_cell(
             apply_generated_render_styles(gpui::div(), column.style.clone())
                 .w(gpui::px(column.width))
                 .h_full()
                 .flex_none()
                 .items_center()
-                .px_3()
-                .text_color(foreground),
+                .px(gpui::px(header.cell_padding))
+                .text_color(header.foreground),
             &column.align,
         );
         let mut cell = cell
@@ -438,9 +509,18 @@ fn render_header(
             .role(Role::ColumnHeader)
             .aria_column_index(index.saturating_add(1))
             .child(label);
+        if let Some(ascending) = arrow {
+            cell = cell
+                .aria_description(if ascending {
+                    "Sorted ascending"
+                } else {
+                    "Sorted descending"
+                })
+                .child(sort_arrow(ascending, header.arrow_scale, header.foreground));
+        }
         if column.sortable {
             let runtime = runtime.clone();
-            let event = sort_event.map(str::to_string);
+            let event = header.sort_event.map(str::to_string);
             let column_id = column.id.clone();
             cell = cell.cursor(gpui::CursorStyle::PointingHand).on_click(
                 move |_event, _window, _cx| {
@@ -453,9 +533,9 @@ fn render_header(
                 },
             );
         }
-        header = header.child(cell);
+        row = row.child(cell);
     }
-    header.into_any_element()
+    row.into_any_element()
 }
 
 #[cfg(feature = "components")]
@@ -523,6 +603,12 @@ fn render_visible_rows(
             &runtime,
             window_id,
         );
+        // The row's own colour for its line, unless the application gives the selected one's.
+        let border = table
+            .selected_border
+            .filter(|_color| selected)
+            .or_else(|| row.style.border_color.map(|color| gpui::rgba(color).into()))
+            .unwrap_or(table.border);
         let mut row_element = apply_generated_render_styles(gpui::div(), row.style)
             .id(format!(
                 "gpui-elixir-table-row-{window_id}-{}-{row_id}",
@@ -535,7 +621,7 @@ fn render_visible_rows(
             .aria_row_index(index.saturating_add(2))
             .aria_selected(selected)
             .border_b_1()
-            .border_color(table.border)
+            .border_color(border)
             .children(observer);
         if selected {
             row_element = row_element
@@ -582,7 +668,7 @@ fn render_visible_rows(
                     .h_full()
                     .flex_none()
                     .items_center()
-                    .px_3(),
+                    .px(gpui::px(table.cell_padding)),
                 &column.align,
             );
             let mut cell_element = cell_element

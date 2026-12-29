@@ -491,6 +491,7 @@ pub(crate) struct ContainerNode {
     pub(crate) title: Option<String>,
     pub(crate) scroll: Option<String>,
     pub(crate) scrollbar: bool,
+    pub(crate) scrollbar_always: bool,
     pub(crate) scroll_request: u64,
     pub(crate) scroll_top: Option<f64>,
     pub(crate) scroll_to: Option<String>,
@@ -676,6 +677,20 @@ pub(crate) fn string_attr<'a>(term: Term<'a>, attr: Atom) -> Option<String> {
     }
 }
 #[cfg(feature = "real-gpui")]
+pub(crate) fn scrollbar_shown<'a>(term: Term<'a>) -> bool {
+    match component_bool_attr(term, atoms::scrollbar()) {
+        Ok(Some(value)) => value,
+        _absent_or_always => true,
+    }
+}
+#[cfg(feature = "real-gpui")]
+pub(crate) fn scrollbar_always<'a>(term: Term<'a>) -> bool {
+    match string_attr(term, atoms::scrollbar()) {
+        Some(value) => value == "always",
+        None => false,
+    }
+}
+#[cfg(feature = "real-gpui")]
 pub(crate) fn decode_viewport_node<'a>(
     term: Term<'a>,
     _tag: GeneratedElementTag,
@@ -749,7 +764,8 @@ pub(crate) fn decode_container_node<'a>(
             pointer: string_attr(term, atoms::phx_pointer()),
             title: non_empty_string_attr(term, atoms::title()),
             scroll: string_attr(term, atoms::phx_scroll()),
-            scrollbar: component_bool_attr(term, atoms::scrollbar())?.unwrap_or(true),
+            scrollbar: scrollbar_shown(term),
+            scrollbar_always: scrollbar_always(term),
             scroll_request: component_non_negative_integer_attr(
                     term,
                     atoms::scroll_request(),
@@ -1055,6 +1071,7 @@ pub(crate) struct StyleAttrs {
     pub(crate) color: Option<u32>,
     pub(crate) font_size: Option<f32>,
     pub(crate) font_weight: Option<String>,
+    pub(crate) font_variant_numeric: Option<String>,
     pub(crate) line_height: Option<f32>,
     pub(crate) opacity: Option<f32>,
     pub(crate) gap: Option<f32>,
@@ -1083,6 +1100,7 @@ pub(crate) struct StyleAttrs {
     pub(crate) border_radius: Option<f32>,
     pub(crate) border_width: Option<f32>,
     pub(crate) border_color: Option<u32>,
+    pub(crate) shadow: Option<String>,
     pub(crate) visibility: Option<String>,
     pub(crate) group: Option<String>,
     pub(crate) states: Option<StateStyles>,
@@ -1276,6 +1294,12 @@ pub(crate) fn apply_generated_style_attr<'a>(
             attrs.font_weight = value;
             valid
         }
+        value if value == atoms::font_variant_numeric() => {
+            let value = atom_string(term);
+            let valid = value.is_some();
+            attrs.font_variant_numeric = value;
+            valid
+        }
         value if value == atoms::line_height() => {
             let value = px_value(term);
             let valid = value.is_some();
@@ -1442,6 +1466,12 @@ pub(crate) fn apply_generated_style_attr<'a>(
             let value = color_value(term);
             let valid = value.is_some();
             attrs.border_color = value;
+            valid
+        }
+        value if value == atoms::shadow() => {
+            let value = atom_string(term);
+            let valid = value.is_some();
+            attrs.shadow = value;
             valid
         }
         value if value == atoms::visibility() => {
@@ -1739,6 +1769,15 @@ pub(crate) fn apply_generated_render_styles(
         }
         _ => {}
     };
+    match style.font_variant_numeric.as_deref() {
+        Some("tabular_nums") => {
+            element = element.tabular_nums();
+        }
+        Some("normal") => {
+            element = element.normal_nums();
+        }
+        _ => {}
+    };
     match style.line_height {
         Some(value) => {
             element = element.line_height(gpui::px(value));
@@ -1904,6 +1943,12 @@ pub(crate) fn apply_generated_render_styles(
     match style.border_color {
         Some(value) => {
             element = element.border_color(gpui::rgba(value));
+        }
+        _ => {}
+    };
+    match style.shadow.as_deref() {
+        Some("none") => {
+            element = element.shadow_none();
         }
         _ => {}
     };
@@ -3239,6 +3284,7 @@ pub(crate) struct VirtualListComponentNode {
     pub(crate) overscan: u64,
     pub(crate) item_height: f64,
     pub(crate) disabled: bool,
+    pub(crate) scrollbar: Option<String>,
     pub(crate) children: Vec<ElementNode>,
     pub(crate) change: Option<String>,
     pub(crate) activate: Option<String>,
@@ -3277,6 +3323,14 @@ pub(crate) fn decode_generated_virtual_list_component<'a>(
         item_height: component_positive_number_attr(term, atoms::item_height())?
             .unwrap_or(40.0),
         disabled: component_bool_attr(term, atoms::disabled())?.unwrap_or(false),
+        scrollbar: match component_enum_attr(
+            term,
+            atoms::scrollbar(),
+            &vec!["none", "always"],
+        )? {
+            Some(value) => Some(value),
+            None => Some("none".to_string()),
+        },
         children: decode_children(term)?,
         change: component_string_attr(term, atoms::phx_change())?,
         activate: component_string_attr(term, atoms::phx_activate())?,
@@ -3444,6 +3498,9 @@ pub(crate) struct DataTableComponentNode {
     pub(crate) item_height: f64,
     pub(crate) header_height: f64,
     pub(crate) disabled: bool,
+    pub(crate) cell_padding: f64,
+    pub(crate) sort_arrow: Option<String>,
+    pub(crate) scrollbar: Option<String>,
     pub(crate) children: Vec<ElementNode>,
     pub(crate) change: Option<String>,
     pub(crate) activate: Option<String>,
@@ -3496,6 +3553,24 @@ pub(crate) fn decode_generated_data_table_component<'a>(
         header_height: component_positive_number_attr(term, atoms::header_height())?
             .unwrap_or(40.0),
         disabled: component_bool_attr(term, atoms::disabled())?.unwrap_or(false),
+        cell_padding: component_number_attr(term, atoms::cell_padding())?
+            .unwrap_or(12.0),
+        sort_arrow: match component_enum_attr(
+            term,
+            atoms::sort_arrow(),
+            &vec!["text", "icon"],
+        )? {
+            Some(value) => Some(value),
+            None => Some("text".to_string()),
+        },
+        scrollbar: match component_enum_attr(
+            term,
+            atoms::scrollbar(),
+            &vec!["none", "always"],
+        )? {
+            Some(value) => Some(value),
+            None => Some("none".to_string()),
+        },
         children: decode_children(term)?,
         change: component_string_attr(term, atoms::phx_change())?,
         activate: component_string_attr(term, atoms::phx_activate())?,

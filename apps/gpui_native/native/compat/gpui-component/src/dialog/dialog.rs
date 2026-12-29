@@ -592,6 +592,9 @@ impl RenderOnce for Dialog {
             paddings.bottom = pb.to_pixels(base_size, rem_size);
         }
 
+        // GPUI-ELIXIR PATCH: the panel's shadow is its style's when that sets one (none).
+        let styled_shadow = self.style.box_shadow.is_some();
+
         let animation =
             Animation::new(*ANIMATION_DURATION).with_easing(cubic_bezier(0.32, 0.72, 0., 1.));
 
@@ -804,7 +807,7 @@ impl RenderOnce for Dialog {
                                     },
                                 ];
                                 this.when(!centered, |this| this.top(y * delta))
-                                    .shadow(shadow)
+                                    .when(!styled_shadow, |this| this.shadow(shadow))
                             })
                             .selection_scope(SelectionScope::Dialog(layer_ix)),
                     )

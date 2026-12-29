@@ -745,6 +745,7 @@ mod a11y_click_tests {
             overscan: 0,
             item_height: 40.,
             disabled: false,
+            scrollbar: None,
             children: vec![ElementNode::VirtualListItemComponent(
                 VirtualListItemComponentNode {
                     style: StyleAttrs::default(),
@@ -778,6 +779,9 @@ mod a11y_click_tests {
             item_height: 40.,
             header_height: 40.,
             disabled: false,
+            cell_padding: 12.0,
+            sort_arrow: None,
+            scrollbar: None,
             children: vec![
                 ElementNode::TableColumnComponent(TableColumnComponentNode {
                     style: StyleAttrs::default(),

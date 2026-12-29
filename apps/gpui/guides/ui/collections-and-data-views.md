@@ -176,7 +176,7 @@ every row contains one child per column:
 </UI.data_table>
 ```
 
-Widths are display pixels and each column is bounded from 40 to 2,000 pixels.
+Widths are display pixels and each column is bounded from 24 to 2,000 pixels.
 Sortable headers emit their stable column ID through `phx-sort`; controlled
 `sort_column` and `sort_direction` (`ascending` or `descending`) expose the
 current order. Row selection emits the row ID. Cell selection and Left/Right
@@ -189,6 +189,27 @@ with one-based row and column indexes and total grid dimensions. Use
 `GPUI.Test.range/5` for deterministic tests. Full row models remain in the
 source process; snapshots contain only column definitions and the loaded row
 slice.
+
+How a table looks beyond its colours (`theme_colors`, see
+[Your own colours](layout-styling-and-presentation.html#your-own-colours)):
+
+- `cell_padding={8}`: the space at the left and right of every cell, the header's
+  included (default 12).
+- `sort_arrow="icon"`: a small arrow drawn 6 points after the sorted column's name, 8
+  wide, instead of a `▲` or `▼` in the name's own text (`"text"`, the default). Screen
+  readers hear it as the header's description.
+- `scrollbar="always"`: a scrollbar for the rows, see below.
+- A column's text classes style its header:
+  `<UI.table_column class="text-[12px] font-semibold" ... />`.
+- A border colour on a row (`<UI.table_row class="border-[#cbd5e1]" ... />`) is the
+  colour of the line under it.
+
+### Scrollbars
+
+Lists and tables show no scrollbar for their rows unless asked. `scrollbar="always"` on
+`virtual_list/1` or `data_table/1` draws one over the right edge while the rows overflow,
+as on a `<scroll>` ([Scrolling](layout-styling-and-presentation.html#scrolling)). It takes
+no room: leave about 14 points free at the right of the rows.
 
 ### Accessible trees
 
