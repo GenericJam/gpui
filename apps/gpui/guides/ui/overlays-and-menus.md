@@ -84,6 +84,24 @@ the same render, increments another element's `focus_request` (a palette command
 focuses an editor), that element keeps the focus; the dialog returns focus to where it
 opened from only otherwise.
 
+A question whose main button should answer to Enter sets `phx-confirm`:
+
+```elixir
+<Overlay.dialog id="trash-dialog" open={assigns.asking} title="Move to the Trash"
+  phx-change="asking_changed" phx-confirm="trash">
+  <:content>
+    <text>Put 3 items in the Trash?</text>
+    <UI.button id="cancel" label="Cancel" phx-click="cancel" />
+    <UI.button id="trash" label="Move to Trash" phx-click="trash" />
+  </:content>
+</Overlay.dialog>
+```
+
+It is sent while the dialog itself has the focus: when it opens, after a click on its
+title or its padding, and after a click on a button that leaves it open. Once the user
+moves to a control in it, Enter is that control's: on Cancel it cancels. Held down, it
+confirms once. An Enter that neither the focused control nor the dialog takes does nothing.
+
 ## Dropdown menus
 
 Dropdown menus use an arbitrary trigger and repeated textual item slots:

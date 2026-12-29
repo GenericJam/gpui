@@ -367,6 +367,9 @@ defmodule GPUI.CommandTest do
     assert %Command{shortcut: "shift-down"} = Command.new("extend", "shift-down")
     assert %Command{shortcut: "primary-backspace"} = Command.new("erase", "primary-backspace")
     assert %Command{shortcut: "delete"} = Command.new("delete", "delete")
+    assert %Command{shortcut: "f2"} = Command.new("rename", "f2")
+    assert %Command{shortcut: "shift-f12"} = Command.new("find", "shift-f12")
+    assert_raise ArgumentError, ~r/named key/, fn -> Command.new("rename", "f13") end
   end
 
   test "a held key repeats a command, except an activation key's; repeat: overrides it" do

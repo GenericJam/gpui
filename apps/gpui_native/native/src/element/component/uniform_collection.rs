@@ -5,9 +5,157 @@ use crate::{gpui, NativeTextInput};
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
+/// The presses a collection sees, so that a click on an item is told from one on a control
+/// in it, and a double-click is two clicks in a row on one item. The system counts clicks
+/// by place: when the first makes the list move (a bar above it goes away), the second
+/// lands on another item, which must not open.
+#[derive(Clone, Default)]
+pub(crate) struct ItemClicks(std::rc::Rc<std::cell::RefCell<Presses>>);
+
+#[derive(Default)]
+struct Presses {
+    /// The item the first click of the current sequence landed on.
+    first: Option<String>,
+    /// Whether the last press was on a control in an item.
+    on_control: bool,
+}
+
+impl ItemClicks {
+    /// Notes a press anywhere in the window, the `count`th in a row at its place.
+    fn pressed(&self, count: usize) {
+        let mut presses = self.0.borrow_mut();
+        presses.on_control = false;
+        if count <= 1 {
+            presses.first = None;
+        }
+    }
+
+    /// Notes that the press just noted is on a control in an item.
+    fn pressed_control(&self) {
+        self.0.borrow_mut().on_control = true;
+    }
+
+    /// Notes a click on item `id`, the `count`th in a row there: whether it completes a
+    /// double-click on the item, or `None` when it is a click on a control in it.
+    pub(crate) fn click(&self, id: &str, count: usize) -> Option<bool> {
+        let mut presses = self.0.borrow_mut();
+        if presses.on_control {
+            return None;
+        }
+        if count <= 1 {
+            presses.first = Some(id.to_string());
+        }
+        Some(count == 2 && presses.first.as_deref() == Some(id))
+    }
+
+    /// An element of no size that notes every press in the window. A collection draws it
+    /// before its items, so a press is noted before a control in an item claims it.
+    pub(crate) fn observer(&self) -> impl gpui::IntoElement {
+        use gpui::Styled;
+
+        let clicks = self.clone();
+        gpui::canvas(
+            |_bounds, _window, _cx| (),
+            move |_bounds, _prepaint, window, _cx| {
+                window.on_mouse_event(move |event: &gpui::MouseDownEvent, phase, _window, _cx| {
+                    if phase == gpui::DispatchPhase::Capture {
+                        clicks.pressed(event.click_count);
+                    }
+                });
+            },
+        )
+        .absolute()
+        .size_0()
+    }
+
+    /// `control`, a control in an item, with the presses on it noted as its own. They still
+    /// reach the elements around it: a popover opens by a press on the button in it.
+    pub(crate) fn control(self, control: gpui::AnyElement) -> gpui::AnyElement {
+        use gpui::IntoElement;
+
+        ItemControl {
+            control,
+            clicks: self,
+        }
+        .into_any_element()
+    }
+}
+
+/// See `ItemClicks::control`. It takes the control's own place in the layout.
+struct ItemControl {
+    control: gpui::AnyElement,
+    clicks: ItemClicks,
+}
+
+impl gpui::IntoElement for ItemControl {
+    type Element = Self;
+
+    fn into_element(self) -> Self {
+        self
+    }
+}
+
+impl gpui::Element for ItemControl {
+    type RequestLayoutState = ();
+    type PrepaintState = gpui::Hitbox;
+
+    fn id(&self) -> Option<gpui::ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _id: Option<&gpui::GlobalElementId>,
+        _inspector_id: Option<&gpui::InspectorElementId>,
+        window: &mut gpui::Window,
+        cx: &mut gpui::App,
+    ) -> (gpui::LayoutId, ()) {
+        (self.control.request_layout(window, cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _id: Option<&gpui::GlobalElementId>,
+        _inspector_id: Option<&gpui::InspectorElementId>,
+        bounds: gpui::Bounds<gpui::Pixels>,
+        _request_layout: &mut (),
+        window: &mut gpui::Window,
+        cx: &mut gpui::App,
+    ) -> gpui::Hitbox {
+        let hitbox = window.insert_hitbox(bounds, gpui::HitboxBehavior::Normal);
+        self.control.prepaint(window, cx);
+        hitbox
+    }
+
+    fn paint(
+        &mut self,
+        _id: Option<&gpui::GlobalElementId>,
+        _inspector_id: Option<&gpui::InspectorElementId>,
+        _bounds: gpui::Bounds<gpui::Pixels>,
+        _request_layout: &mut (),
+        hitbox: &mut gpui::Hitbox,
+        window: &mut gpui::Window,
+        cx: &mut gpui::App,
+    ) {
+        let hitbox = hitbox.clone();
+        let clicks = self.clicks.clone();
+        window.on_mouse_event(move |_: &gpui::MouseDownEvent, phase, window, _cx| {
+            if phase == gpui::DispatchPhase::Capture && hitbox.is_hovered(window) {
+                clicks.pressed_control();
+            }
+        });
+        self.control.paint(window, cx);
+    }
+}
+
 pub(crate) struct ComponentUniformCollection {
     pub(crate) scroll_handle: gpui::UniformListScrollHandle,
     pub(crate) focus_handle: gpui::FocusHandle,
+    pub(crate) clicks: ItemClicks,
     pub(crate) last_reveal: Option<(String, usize)>,
     pub(crate) last_requested_range: Option<Range<usize>>,
     pub(crate) pending_requested_range: Option<Range<usize>>,
@@ -22,6 +170,7 @@ impl ComponentUniformCollection {
         Self {
             scroll_handle: gpui::UniformListScrollHandle::new(),
             focus_handle: cx.focus_handle(),
+            clicks: ItemClicks::default(),
             last_reveal: None,
             last_requested_range: None,
             pending_requested_range: None,
@@ -157,6 +306,20 @@ pub(crate) fn linear_key_target<T>(
         }
         _other => None,
     }
+}
+
+/// Whether a key press answers the element of `focus` (a collection's `phx-activate`, a
+/// dialog's `phx-confirm`): a plain Enter, once per press however long it is held, while
+/// the element itself has the focus and not a control in it.
+pub(crate) fn activates(
+    event: &gpui::KeyDownEvent,
+    focus: &gpui::FocusHandle,
+    window: &gpui::Window,
+) -> bool {
+    event.keystroke.key == "enter"
+        && !event.keystroke.modifiers.modified()
+        && !event.is_held
+        && focus.is_focused(window)
 }
 
 pub(crate) fn next_enabled<T>(
@@ -386,6 +549,43 @@ mod tests {
         assert_eq!(target("enter", Some(1)), None);
         assert_eq!(target("home", None), None);
         assert_eq!(target("end", None), None);
+    }
+
+    #[test]
+    fn a_double_click_is_two_clicks_in_a_row_on_the_same_item() {
+        let clicks = ItemClicks::default();
+        let click = |id, count| {
+            clicks.pressed(count);
+            clicks.click(id, count)
+        };
+        assert_eq!(click("a", 1), Some(false));
+        assert_eq!(click("a", 2), Some(true));
+        assert_eq!(click("a", 3), Some(false));
+
+        // The list moved under the pointer between the clicks.
+        assert_eq!(click("a", 1), Some(false));
+        assert_eq!(click("b", 2), Some(false));
+
+        // An earlier click on the item, then a first click outside the list.
+        assert_eq!(click("a", 1), Some(false));
+        clicks.pressed(1);
+        assert_eq!(click("a", 2), Some(false));
+    }
+
+    #[test]
+    fn a_click_on_a_control_in_an_item_is_not_the_items() {
+        let clicks = ItemClicks::default();
+        for count in 1..=2 {
+            clicks.pressed(count);
+            clicks.pressed_control();
+            assert_eq!(clicks.click("a", count), None);
+        }
+
+        // The control went away under the pointer after the first click.
+        clicks.pressed(1);
+        clicks.pressed_control();
+        clicks.pressed(2);
+        assert_eq!(clicks.click("a", 2), Some(false));
     }
 
     #[test]

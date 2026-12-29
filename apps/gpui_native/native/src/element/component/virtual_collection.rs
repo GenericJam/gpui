@@ -334,6 +334,7 @@ fn render_variable_item(
             radio_group: None,
             scroll_reveal: None,
             said: name.clone(),
+            item_clicks: None,
         };
         item.children
             .clone()

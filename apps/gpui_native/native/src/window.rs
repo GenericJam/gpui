@@ -700,14 +700,7 @@ impl ElixirRoot {
             } else {
                 editing && native_editing_shortcut(&event.keystroke)
             };
-            #[cfg(feature = "components")]
-            let dialog_open = {
-                use gpui_component::WindowExt;
-                window.has_active_dialog(cx)
-            };
-            #[cfg(not(feature = "components"))]
-            let dialog_open = false;
-            if typed || dialog_open {
+            if typed || dialog_open(window, cx) {
                 return;
             }
             // Held down with `repeat: false`: the key is still the command's (the focused
@@ -773,6 +766,8 @@ impl ElixirRoot {
             } else if command.plain_key {
                 event.action.is_some()
                     || root.editable_input_focused(window, cx)
+                    // Enter answers an open dialog, or nothing, never the page behind it.
+                    || (key == "enter" && dialog_open(window, cx))
                     || (matches!(key, "enter" | "space")
                         && window
                             .context_stack()
@@ -794,6 +789,18 @@ impl ElixirRoot {
             }
         }));
     }
+}
+
+/// Whether a dialog (`UI.Overlay.dialog`) is open over the window.
+#[cfg(all(feature = "real-gpui", feature = "components"))]
+fn dialog_open(window: &mut gpui::Window, cx: &mut gpui::App) -> bool {
+    use gpui_component::WindowExt;
+    window.has_active_dialog(cx)
+}
+
+#[cfg(all(feature = "real-gpui", not(feature = "components")))]
+fn dialog_open(_window: &mut gpui::Window, _cx: &mut gpui::App) -> bool {
+    false
 }
 
 #[cfg(feature = "real-gpui")]
@@ -863,6 +870,8 @@ impl gpui::Render for ElixirRoot {
                 radio_group: None,
                 scroll_reveal: None,
                 said: None,
+                #[cfg(feature = "components")]
+                item_clicks: None,
             })
         });
         self.retain_inputs(&active_input_ids);

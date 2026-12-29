@@ -15,6 +15,7 @@ defmodule GPUI.Test.Native.CollectionsTest do
         selected={assigns.selected}
         item_height={40}
         phx-change="record_selected"
+        phx-activate="record_activated"
         class="h-[200px]"
       >
         {Enum.map(assigns.items, &item/1)}
@@ -116,6 +117,16 @@ defmodule GPUI.Test.Native.CollectionsTest do
 
     assert_receive {:gpui, ^ui,
                     {:event, %{type: :change, event: "record_selected", value: "item-1"}}}
+  end
+
+  test "Enter activates the selected item, after its change", %{ui: ui} do
+    render(ui, ListView, selected: "item-1", items: Enum.map(1..20, &"item-#{&1}"))
+    focus(ui, "records")
+    press(ui, :enter)
+
+    assert_receive {:gpui, ^ui, {:event, %{event: first, value: "item-1"}}}
+    assert_receive {:gpui, ^ui, {:event, %{event: second, value: "item-1"}}}
+    assert {first, second} == {"record_selected", "record_activated"}
   end
 
   test "source-backed list emits bounded ranges after scrolling", %{ui: ui} do

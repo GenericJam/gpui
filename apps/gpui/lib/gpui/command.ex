@@ -43,7 +43,7 @@ defmodule GPUI.Command do
 
   The key is one lowercase letter or digit, or one of `up`, `down`, `left`,
   `right`, `home`, `end`, `pageup`, `pagedown`, `delete`, `backspace`, `space`,
-  `enter`, and `escape`.
+  `enter`, `escape`, and `f1` through `f12`.
   """
 
   @enforce_keys [:id, :shortcut]
@@ -62,7 +62,8 @@ defmodule GPUI.Command do
   @max_id_bytes 128
   @max_shortcut_bytes 64
   @modifiers ~w(primary ctrl alt shift)
-  @named_keys ~w(up down left right home end pageup pagedown delete backspace space enter escape)
+  @named_keys ~w(up down left right home end pageup pagedown delete backspace space enter escape
+                 f1 f2 f3 f4 f5 f6 f7 f8 f9 f10 f11 f12)
   @once_per_press_keys ~w(space enter escape)
 
   @doc """

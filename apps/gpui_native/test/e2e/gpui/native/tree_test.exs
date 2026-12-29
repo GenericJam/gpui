@@ -41,6 +41,7 @@ defmodule GPUI.Native.TreeE2ETest do
           overscan={10}
           item_height={40}
           phx-change="tree_selected"
+          phx-activate="tree_activated"
           phx-toggle="tree_toggled"
           phx-range="tree_range"
           class="h-[400px]"
@@ -67,6 +68,8 @@ defmodule GPUI.Native.TreeE2ETest do
            reveal_index: index
        }}
     end
+
+    def handle_event("tree_activated", _event, assigns), do: {:noreply, assigns}
 
     def handle_event("tree_toggled", %{value: "target"}, assigns),
       do: {:noreply, %{assigns | expanded: not assigns.expanded}}
@@ -162,6 +165,10 @@ defmodule GPUI.Native.TreeE2ETest do
 
     Desktop.click!(desktop, native_window_id, at: {120, 200})
     assert is_binary(await_value(runtime, "tree_selected"))
+
+    # A double-click activates a leaf.
+    Desktop.repeat_click!(desktop, native_window_id, at: {120, 280}, count: 2)
+    assert "item-" <> _index = await_value(runtime, "tree_activated")
     assert Process.alive?(runtime)
   end
 

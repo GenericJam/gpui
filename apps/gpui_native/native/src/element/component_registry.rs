@@ -321,6 +321,8 @@ pub(crate) struct DialogConfig {
     pub(crate) closable: bool,
     pub(crate) keyboard: bool,
     pub(crate) close_button: bool,
+    /// `phx-confirm`: Enter while the dialog itself has the focus.
+    pub(crate) confirm: Option<String>,
     pub(crate) style: crate::StyleAttrs,
     /// The dialog's `id`, tree position and inspector layer as of its last render: the
     /// inspector records its panel and close button there.

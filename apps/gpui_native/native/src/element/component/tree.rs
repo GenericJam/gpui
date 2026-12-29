@@ -43,6 +43,7 @@ struct VisibleTree {
     overscan: usize,
     selected: Option<String>,
     change_event: String,
+    activate_event: Option<String>,
     toggle_event: String,
     range_event: Option<String>,
     item_height: f32,
@@ -157,6 +158,7 @@ pub(crate) fn render(
     component.reset_range_without_event(node.range.as_deref());
     let scroll_handle = component.scroll_handle.clone();
     let focus_handle = component.focus_handle.clone();
+    let clicks = component.clicks.clone();
 
     let visible_tree = VisibleTree {
         id: node.id.clone(),
@@ -166,6 +168,7 @@ pub(crate) fn render(
         overscan,
         selected: node.selected.clone(),
         change_event: node.change.clone().unwrap_or_default(),
+        activate_event: node.activate.clone(),
         toggle_event: node.toggle.clone().unwrap_or_default(),
         range_event: node.range.clone(),
         item_height: context.points(node.item_height).max(1.0),
@@ -195,9 +198,11 @@ pub(crate) fn render(
     let runtime = context.runtime.clone();
     let window_id = context.window_id;
     let change_event = node.change.unwrap_or_default();
+    let activate_event = node.activate;
     let toggle_event = node.toggle.unwrap_or_default();
     let key_items = keys.clone();
     let key_scroll = scroll_handle.clone();
+    let key_focus = focus_handle.clone();
     let disabled = node.disabled;
     let selected_for_keys = selected_index
         .and_then(|selected_index| keys.iter().position(|key| key.index == selected_index));
@@ -211,6 +216,7 @@ pub(crate) fn render(
     )
     .role(Role::Tree)
     .aria_label(node.label.unwrap_or_else(|| "Tree".to_string()))
+    .child(clicks.observer())
     .children(observer)
     .track_focus(&focus_handle.tab_stop(!disabled))
     .on_key_down(move |event, window, cx| {
@@ -234,6 +240,14 @@ pub(crate) fn render(
                     Some(change_event.as_str()),
                     &item.id,
                 );
+                if super::uniform_collection::activates(event, &key_focus, window) {
+                    super::uniform_collection::emit_change(
+                        &runtime,
+                        window_id,
+                        activate_event.as_deref(),
+                        &item.id,
+                    );
+                }
                 key_scroll.scroll_to_item(item.index, gpui::ScrollStrategy::Nearest);
             }
             TreeAction::Toggle(position) => {
@@ -314,7 +328,9 @@ fn render_visible(
         let selected = tree.selected.as_deref() == Some(item.id.as_str());
         let item_runtime = runtime.clone();
         let item_focus = component.focus_handle.clone();
+        let item_clicks = component.clicks.clone();
         let select_event = tree.change_event.clone();
+        let activate_event = tree.activate_event.clone();
         let toggle_event = tree.toggle_event.clone();
         let event_id = item.id.clone();
         let branch = item.branch;
@@ -349,6 +365,7 @@ fn render_visible(
                 radio_group: None,
                 scroll_reveal: None,
                 said: name.clone(),
+                item_clicks: Some(item_clicks.clone()),
             };
             item.children
                 .into_iter()
@@ -381,8 +398,11 @@ fn render_visible(
         if !item.disabled {
             element = element.cursor(gpui::CursorStyle::PointingHand).on_click(
                 move |event, window, cx| {
+                    let Some(double) = item_clicks.click(&event_id, event.click_count()) else {
+                        return;
+                    };
                     item_focus.focus(window, cx);
-                    if branch && event.click_count() == 2 {
+                    if branch && double {
                         super::uniform_collection::emit_change(
                             &item_runtime,
                             window_id,
@@ -396,6 +416,14 @@ fn render_visible(
                             Some(select_event.as_str()),
                             &event_id,
                         );
+                        if double {
+                            super::uniform_collection::emit_change(
+                                &item_runtime,
+                                window_id,
+                                activate_event.as_deref(),
+                                &event_id,
+                            );
+                        }
                     }
                 },
             );

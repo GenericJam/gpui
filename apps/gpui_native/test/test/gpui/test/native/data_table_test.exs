@@ -21,6 +21,7 @@ defmodule GPUI.Test.Native.DataTableTest do
         item_height={44}
         header_height={40}
         phx-change="row_selected"
+        phx-activate="row_activated"
         phx-cell-change="cell_selected"
         phx-sort="table_sorted"
         class="h-[220px]"
@@ -60,6 +61,32 @@ defmodule GPUI.Test.Native.DataTableTest do
 
     assert_receive {:gpui, ^ui,
                     {:event, %{type: :change, event: "cell_selected", value: ["omega", "name"]}}}
+  end
+
+  test "Enter activates the selected row once, however long it is held; Space only selects it",
+       %{ui: ui} do
+    render_table(ui)
+    focus(ui, "records")
+    press(ui, :space)
+
+    assert_receive {:gpui, ^ui, {:event, %{event: "row_selected", value: "alpha"}}}
+    refute_received {:gpui, ^ui, {:event, %{event: "row_activated"}}}
+
+    press(ui, :enter, repeat: 3)
+    settle(ui)
+
+    assert_receive {:gpui, ^ui,
+                    {:event, %{type: :change, event: "row_activated", value: "alpha"}}}
+
+    refute_received {:gpui, ^ui, {:event, %{event: "row_activated"}}}
+  end
+
+  test "Enter activates nothing on a disabled row", %{ui: ui} do
+    render_table(ui, selected: "disabled")
+    focus(ui, "records")
+    press(ui, :enter)
+    settle(ui)
+    refute_received {:gpui, ^ui, {:event, %{event: "row_activated"}}}
   end
 
   test "keyboard cell navigation emits controlled row and column IDs", %{ui: ui} do

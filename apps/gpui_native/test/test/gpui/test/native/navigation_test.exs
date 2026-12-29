@@ -251,3 +251,127 @@ defmodule GPUI.Test.Native.NavigationTest do
     refute_receive {:gpui, ^ui, {:event, _event}}
   end
 end
+
+defmodule GPUI.Test.Native.DialogEnterTest do
+  use GPUI.Test,
+    native: [
+      size: {480, 320},
+      commands: [GPUI.Command.new("page_enter", "enter"), GPUI.Command.new("rename", "f2")]
+    ]
+
+  defmodule TrashView do
+    use GPUI.View
+
+    alias GPUI.UI
+    alias GPUI.UI.Overlay
+
+    @impl GPUI.View
+    def render(assigns) do
+      ~GPUI"""
+      <div class="flex flex-col">
+        <text>Files</text>
+        <Overlay.dialog id="trash" open={assigns.open} title="Trash" width={320}
+          phx-change="trash_changed" phx-confirm={assigns.confirm}>
+          <:content>
+            <UI.input id="reason" label="Reason" value="" phx-change="reason_changed" phx-submit="reason_submitted" />
+            <div class="w-[200px]"><text_input id="note" value="" phx-change="note_changed" /></div>
+            <UI.button id="cancel" label="Cancel" phx-click="cancelled" />
+            <button id="plain" phx-click="plain_pressed" accessibility_label="Plain">Plain</button>
+          </:content>
+        </Overlay.dialog>
+      </div>
+      """
+    end
+  end
+
+  defp open_dialog(ui, confirm \\ "confirmed") do
+    render(ui, TrashView, open: true, confirm: confirm)
+    settle(ui)
+  end
+
+  test "Enter confirms a dialog as it opened, once however long it is held", %{ui: ui} do
+    open_dialog(ui)
+    press(ui, :enter, repeat: 3)
+    settle(ui)
+
+    assert_receive {:gpui, ^ui, {:event, %{type: :click, event: "confirmed"}}}
+    refute_received {:gpui, ^ui, {:event, _event}}
+  end
+
+  test "Enter on a focused control in a dialog is the control's, never the confirmation",
+       %{ui: ui} do
+    open_dialog(ui)
+
+    for {id, event} <- [
+          {"cancel", "cancelled"},
+          {"plain", "plain_pressed"},
+          {"reason", "reason_submitted"},
+          {"trash-close", "trash_changed"}
+        ] do
+      focus(ui, id)
+      press(ui, :enter)
+      settle(ui)
+      assert_receive {:gpui, ^ui, {:event, %{event: ^event}}}
+      refute_received {:gpui, ^ui, {:event, _event}}
+    end
+  end
+
+  test "Enter in a dialog's field that doesn't take it types nothing into it", %{ui: ui} do
+    open_dialog(ui)
+    focus(ui, "note")
+    press(ui, :enter)
+    settle(ui)
+    refute_received {:gpui, ^ui, {:event, _event}}
+
+    type(ui, "x")
+    settle(ui)
+    assert_receive {:gpui, ^ui, {:event, %{event: "note_changed", value: "x"}}}
+  end
+
+  test "Enter confirms after a click on the dialog's title or padding", %{ui: ui} do
+    open_dialog(ui)
+    advance(ui, 1_000)
+    %{x: x, y: y} = bounds(ui, "reason")
+
+    # The title is above the content, the padding beside it.
+    for point <- [{x + 10, y - 18}, {x - 8, y + 10}] do
+      focus(ui, "cancel")
+      click(ui, point)
+      press(ui, :enter)
+      settle(ui)
+      assert_receive {:gpui, ^ui, {:event, %{type: :click, event: "confirmed"}}}
+      refute_received {:gpui, ^ui, {:event, _event}}
+    end
+  end
+
+  test "Enter confirms after a click on a button that leaves the dialog open", %{ui: ui} do
+    open_dialog(ui)
+    advance(ui, 1_000)
+
+    for {id, event} <- [{"cancel", "cancelled"}, {"plain", "plain_pressed"}] do
+      click(ui, id)
+      settle(ui)
+      assert_receive {:gpui, ^ui, {:event, %{event: ^event}}}
+
+      press(ui, :enter)
+      settle(ui)
+      assert_receive {:gpui, ^ui, {:event, %{type: :click, event: "confirmed"}}}
+      refute_received {:gpui, ^ui, {:event, _event}}
+    end
+  end
+
+  test "Enter in a dialog without phx-confirm doesn't reach the window's own shortcut",
+       %{ui: ui} do
+    open_dialog(ui, nil)
+    press(ui, :enter)
+    settle(ui)
+    refute_received {:gpui, ^ui, {:event, _event}}
+  end
+
+  test "a function key runs its command", %{ui: ui} do
+    render(ui, TrashView, open: false, confirm: nil)
+    settle(ui)
+    press(ui, "f2")
+    assert_receive {:gpui, ^ui, {:event, %{type: :command, event: "rename"}}}
+  end
+end
