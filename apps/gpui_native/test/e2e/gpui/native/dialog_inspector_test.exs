@@ -345,6 +345,12 @@ defmodule GPUI.Native.DialogInspectorE2ETest do
     narrow = placed(runtime)
     assert narrow.width == 420 - 2 * 16
     assert_centered(narrow, {420, 500})
+
+    # Shorter than a dialog's usual minimum height.
+    Inspector.resize(runtime, {420, 100})
+    short = placed(runtime)
+    assert short.height == 100 - 2 * 16
+    assert_centered(short, {420, 100})
     Inspector.resize(runtime, {960, 600})
 
     # Content taller than the window: the dialog stops short of its edges and scrolls.

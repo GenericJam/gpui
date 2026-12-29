@@ -520,22 +520,31 @@ impl RenderOnce for Dialog {
         let base_size = window.text_style().font_size;
         let rem_size = window.rem_size();
 
-        // GPUI-ELIXIR PATCH: `Dialog::centered`: what the panel may take of the window, or
-        // less when its style says so.
+        // GPUI-ELIXIR PATCH: `Dialog::centered`: the panel's minimum and maximum size, which
+        // are its style's as far as the window holds them. A minimum wins over a maximum,
+        // so both are limited.
         let centered = self.props.centered;
-        let max_size = centered.then(|| {
-            let limit = |own: Option<Length>, available: Pixels| {
-                let fits = available - CENTERED_MARGIN * 2.;
+        let size_limits = centered.then(|| {
+            let limit = |own: Option<Length>, default: Pixels, available: Pixels| {
+                let fits = (available - CENTERED_MARGIN * 2.).max(px(0.));
                 match own {
                     Some(Length::Definite(own)) => {
                         own.to_pixels(available.into(), rem_size).min(fits)
                     }
-                    _ => fits,
+                    _ => default.min(fits),
                 }
             };
-            gpui::size(
-                limit(self.style.max_size.width, view_size.width),
-                limit(self.style.max_size.height, view_size.height),
+            let (min, max) = (&self.style.min_size, &self.style.max_size);
+            (
+                gpui::size(
+                    limit(min.width, px(0.), view_size.width),
+                    // `min_h_24`, below.
+                    limit(min.height, rem_size * 6., view_size.height),
+                ),
+                gpui::size(
+                    limit(max.width, Pixels::MAX, view_size.width),
+                    limit(max.height, Pixels::MAX, view_size.height),
+                ),
             )
         });
 
@@ -651,8 +660,11 @@ impl RenderOnce for Dialog {
                             .when(!centered, |this| this.left(x).top(y))
                             .w(self.props.width)
                             .when_some(self.props.max_width, |this, w| this.max_w(w))
-                            .when_some(max_size, |this, max| {
-                                this.max_w(max.width).max_h(max.height)
+                            .when_some(size_limits, |this, (min, max)| {
+                                this.min_w(min.width)
+                                    .min_h(min.height)
+                                    .max_w(max.width)
+                                    .max_h(max.height)
                             })
                             // GPUI-ELIXIR PATCH: drawn first, under the panel's content.
                             .children(panel_observer)

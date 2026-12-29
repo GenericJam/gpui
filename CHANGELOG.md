@@ -32,7 +32,8 @@
   %{...}}]`), applied at the start and by `GPUI.Display.Native.set_theme/2`, open windows
   included. Hover and pressed shades follow the colours given; `UI.data_table` takes its
   header, line and selected row colours (`table_head`, `table_row_border`,
-  `table_selected`, ...). An unknown name or a value outside `0..0xFFFFFF` is an error
+  `table_selected`, ...), and select options and menu items the popover's text colour. An
+  unknown name or a value outside `0..0xFFFFFF` is an error
   naming it. `overlay_opacity` (0.0 to 1.0, by mode) sets how much the layer behind a
   dialog hides. The names are in the layout, styling and presentation guide, under
   "Themes". (#136)

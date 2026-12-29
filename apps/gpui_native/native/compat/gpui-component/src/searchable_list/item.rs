@@ -95,6 +95,14 @@ impl Styled for SearchableListItemElement {
 
 impl RenderOnce for SearchableListItemElement {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        // GPUI-ELIXIR PATCH: the popover's text colour rather than the window's, and the
+        // highlighted option's own (`Theme::option_highlight_foreground`).
+        let foreground = cx.theme().popover_foreground;
+        let highlight_foreground = cx
+            .theme()
+            .option_highlight_foreground
+            .unwrap_or(foreground);
+
         h_flex()
             .id(self.id)
             .relative()
@@ -103,7 +111,7 @@ impl RenderOnce for SearchableListItemElement {
             .px_2()
             .rounded(cx.theme().radius)
             .text_base()
-            .text_color(cx.theme().foreground)
+            .text_color(foreground)
             .items_center()
             .justify_between()
             .input_text_size(self.size)
@@ -111,10 +119,16 @@ impl RenderOnce for SearchableListItemElement {
             .refine_style(&self.style)
             .when(!self.disabled, |this| {
                 this.when(!self.selected, |this| {
-                    this.hover(|this| this.bg(cx.theme().accent.opacity(0.7)))
+                    this.hover(|this| {
+                        this.bg(cx.theme().accent.opacity(0.7))
+                            .text_color(highlight_foreground)
+                    })
                 })
             })
-            .when(self.selected, |this| this.bg(cx.theme().tokens.accent))
+            .when(self.selected, |this| {
+                this.bg(cx.theme().tokens.accent)
+                    .text_color(highlight_foreground)
+            })
             .when(self.disabled, |this| {
                 this.cursor_not_allowed()
                     .text_color(cx.theme().muted_foreground)
@@ -128,8 +142,9 @@ impl RenderOnce for SearchableListItemElement {
                     .child(h_flex().w_full().items_center().children(self.children))
                     .when_some(self.check_icon, |this, icon| {
                         this.child(
+                            // Otherwise the colour of the text beside it.
                             icon.xsmall()
-                                .text_color(cx.theme().foreground)
+                                .when(self.disabled, |this| this.text_color(foreground))
                                 .when(!self.checked, |this| this.invisible()),
                         )
                     }),

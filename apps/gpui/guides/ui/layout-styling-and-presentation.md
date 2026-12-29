@@ -386,6 +386,11 @@ in windows that are already open too. A colour you don't give stays the theme's 
 Values are `0xRRGGBB`. An unknown name, or a value outside `0..0xFFFFFF`, stops the
 display from starting with an error that names it.
 
+The theme is shared by every native window in the VM, whichever display opened it: the
+last display to apply a theme sets the colours for all of them, and they stay after it
+stops. `theme: :light` or `:dark` without `theme_colors` brings the default colours back;
+a display started with neither option keeps the ones in use.
+
 | Name | Colours |
 | --- | --- |
 | `background`, `foreground` | windows, dialogs, accordions and light-mode inputs, and their text; also the sidebar, status bar and selected tab |
@@ -403,7 +408,7 @@ display from starting with an error that names it.
 | `scrollbar`, `scrollbar_thumb`, `scrollbar_thumb_hover` | the scrollbar's track (see-through when not given), its thumb, and the thumb under the pointer (`scrollbar_thumb` when only that is given) |
 | `table_head`, `table_head_foreground` | the header of `UI.data_table` |
 | `table_row_border` | the lines of `UI.data_table` |
-| `table_selected`, `table_selected_foreground` | the selected row of `UI.data_table` |
+| `table_selected`, `table_selected_foreground` | the selected row of `UI.data_table`; its text is white or near black, whichever reads better on `table_selected`, when not given |
 
 Hover and pressed shades follow the colour they belong to.
 

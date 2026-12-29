@@ -12,8 +12,11 @@ defmodule GPUI.Display.Native do
       `%{light: %{primary: 0x0F766E}, dark: %{primary: 0x2DD4BF}}`. The display starts
       with those of `:theme` (`:light` without one) and `set_theme/2` applies the other
       mode's. An unknown name or a value that isn't 0xRRGGBB stops the display from
-      starting, with an error naming it. "Themes" in the layout, styling and presentation
-      guide lists the names;
+      starting, with an error naming it. The theme is the native application's: the last
+      display to apply one sets the colours of every native window in the VM, also after
+      it stops. A display given `:theme` without `:theme_colors` goes back to the default
+      colours; one given neither keeps those in use. "Themes" in the layout, styling and
+      presentation guide lists the names;
     * `:fonts` - font files (TTF/OTF paths) to register with the native text system;
     * `:font_family` - default font family for every window, e.g. a family from `:fonts`;
     * `:ui_scale` - how much bigger than written every window's template lengths are, like

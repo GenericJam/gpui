@@ -43,6 +43,21 @@ defmodule GPUI.Native.ThemeColorsE2ETest do
     assert_backdrop(app, 0xA06060)
   end
 
+  test "select options and menu items take the popover's text colour, or the highlight's" do
+    app = start!(env: [{"GPUI_THEME_COLORS_E2E", "1"}])
+    request!(app.wire, "clock", %{"finish" => true})
+
+    # Light, then dark: text at rest and text highlighted.
+    assert_popup_text(app, 0x00FF00, 0xFFFF00)
+    set_theme!(app, :dark)
+    assert_popup_text(app, 0x0000C0, 0xC00000)
+  end
+
+  test "selected row text without a colour of its own is readable on the one given" do
+    app = start!(env: [{"GPUI_THEME_COLORS_E2E", "selected_row"}])
+    assert_text(app, %{"test_id" => "two"}, 0x0A0A0A)
+  end
+
   test "without colours the components draw what they always did" do
     app = start!([])
 
@@ -117,6 +132,50 @@ defmodule GPUI.Native.ThemeColorsE2ETest do
     for {part, rgb} <- expected, do: assert_pixel(image, part, points[part], scale, rgb)
   end
 
+  defp assert_popup_text(%{wire: wire} = app, rest, highlighted) do
+    option = &%{"role" => "option", "name" => &1}
+    item = &%{"role" => "menuitem", "name" => &1}
+
+    # The value's option is highlighted as the list opens.
+    request!(wire, "click", %{"target" => "lang"})
+    request!(wire, "expect", %{"target" => option.("Rust"), "visible" => true})
+    assert_text(app, option.("Rust"), highlighted)
+    assert_text(app, option.("Zig"), rest)
+    request!(wire, "hover", %{"target" => option.("Zig")})
+    assert_text(app, option.("Zig"), highlighted)
+    request!(wire, "press", %{"key" => "escape"})
+
+    request!(wire, "click", %{"target" => "file"})
+    request!(wire, "expect", %{"target" => item.("Save"), "visible" => true})
+    assert_text(app, item.("Save"), rest)
+    request!(wire, "hover", %{"target" => item.("Save")})
+    assert_text(app, item.("Save"), highlighted)
+    assert_text(app, item.("Open"), rest)
+    request!(wire, "press", %{"key" => "escape"})
+    request!(wire, "hover", %{"target" => "progress"})
+  end
+
+  # The strokes of a text are its colour somewhere, blended with the background at their
+  # edges.
+  defp assert_text(%{wire: wire, scale: scale} = app, selector, rgb) do
+    request!(wire, "settle")
+    box = element(wire, selector)
+    image = screenshot(app)
+    <<r, g, b>> = <<rgb::24>>
+
+    distance =
+      for x <- trunc(box["x"])..trunc(box["x"] + box["width"] - 1),
+          y <- trunc(box["y"])..trunc(box["y"] + box["height"] - 1),
+          reduce: 255 do
+        nearest ->
+          [pr, pg, pb] = pixel(image, {x, y}, scale)
+          min(nearest, Enum.max([abs(pr - r), abs(pg - g), abs(pb - b)]))
+      end
+
+    assert distance <= 24,
+           "no text in #{inspect([r, g, b])} in #{inspect(selector)}: #{distance} off"
+  end
+
   defp open_dialog!(%{wire: wire}) do
     request!(wire, "click", %{"target" => "ask"})
     request!(wire, "expect", %{"target" => "question", "visible" => true})
@@ -141,8 +200,10 @@ defmodule GPUI.Native.ThemeColorsE2ETest do
     PNG.decode!(File.read!(path))
   end
 
-  defp element(wire, id) do
-    [element] = request!(wire, "find", %{"query" => %{"test_id" => id}})
+  defp element(wire, "" <> id), do: element(wire, %{"test_id" => id})
+
+  defp element(wire, selector) do
+    [element] = request!(wire, "find", %{"query" => selector})
     element
   end
 

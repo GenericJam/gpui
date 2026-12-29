@@ -191,6 +191,7 @@ pub(crate) fn render(
     let theme = context.cx.theme();
     let colors = crate::theme_colors::AppColors::of(context.cx);
     let border = colors.table_row_border.unwrap_or(theme.border);
+    let (selected_background, selected_foreground) = colors.selected_row();
     let visible = VisibleTable {
         id: node.id.clone(),
         columns: columns.clone(),
@@ -205,10 +206,8 @@ pub(crate) fn render(
         range_event: node.range.clone(),
         item_height: context.points(node.item_height).max(1.0),
         content_width,
-        selected_background: colors
-            .table_selected
-            .unwrap_or_else(|| gpui::rgb(0x1D4ED8).into()),
-        selected_foreground: colors.table_selected_foreground.unwrap_or_else(gpui::white),
+        selected_background,
+        selected_foreground,
         border,
         layer: (
             crate::inspect::current_layer(),

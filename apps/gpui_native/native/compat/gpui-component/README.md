@@ -35,12 +35,18 @@ Changes from upstream (each marked `// GPUI-ELIXIR PATCH:`):
   accessibility id and a focus handle the app keeps; `Dialog::observers` draws elements
   over the dialog's panel and its close button, where `gpui_nif` records them for the
   inspector (the dialog as a node of its own, the close button as `<id>-close`).
-  `Dialog::centered` keeps the panel in the middle of the window and inside it.
+  `Dialog::centered` keeps the panel in the middle of the window and inside it, its
+  minimum size included.
 - `src/list/delegate.rs`, `src/list/list.rs`, `src/searchable_list/adapter.rs`:
   `ListDelegate::is_item_enabled` (the searchable list's answer is its item's
   `disabled()`): the arrow keys pass over a disabled item, Enter and a click don't
   confirm it, and its row reads as disabled to assistive technology. Upstream only greys
   it out.
+- `src/theme/mod.rs`, `src/searchable_list/item.rs`, `src/select.rs`,
+  `src/menu/menu_item.rs`: options and menu items are drawn in the popover's text colour,
+  and the select option the pointer or keyboard is on in
+  `Theme::option_highlight_foreground` when that is set. Upstream draws them in the
+  window's `foreground` (the default themes' popover text is the same colour).
 - `src/native_menu/mod.rs`: `native_menu::set_drawn_menus(true)` makes
   `NativeMenu::show` (a text field's context menu) draw the menu in the window, as
   upstream does on Linux, on every platform. macOS's `popUpMenuPositioningItem` and

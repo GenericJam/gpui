@@ -11,6 +11,9 @@ use gpui::{Hsla, SharedString};
 use gpui_component::{Theme, ThemeConfig, ThemeConfigColors, ThemeMode, ThemeRegistry};
 use std::rc::Rc;
 
+/// The selected row of a `UI.data_table` in an application that gives no colour for it.
+const TABLE_SELECTED: u32 = 0x1D4ED8;
+
 /// Given colours the component theme has no field for as they are drawn here:
 /// `UI.data_table` is this crate's own, and so is the keyboard focus ring. None draws the
 /// default.
@@ -30,6 +33,45 @@ impl AppColors {
     pub(crate) fn of(cx: &gpui::App) -> Self {
         cx.try_global::<Self>().copied().unwrap_or_default()
     }
+
+    /// The selected row's background and text. Text the application gives no colour is
+    /// white, or near black on a background too light for white.
+    pub(crate) fn selected_row(&self) -> (Hsla, Hsla) {
+        let background = self
+            .table_selected
+            .unwrap_or_else(|| gpui::rgb(TABLE_SELECTED).into());
+        let foreground = self
+            .table_selected_foreground
+            .unwrap_or_else(|| readable_on(background));
+        (background, foreground)
+    }
+}
+
+/// White or near black (the light theme's text), whichever contrasts more with
+/// `background`, by WCAG's contrast ratio.
+fn readable_on(background: Hsla) -> Hsla {
+    let dark = Hsla::from(gpui::rgb(0x0A0A0A));
+    let contrast = |text: Hsla| {
+        let (text, background) = (luminance(text), luminance(background));
+        (text.max(background) + 0.05) / (text.min(background) + 0.05)
+    };
+    if contrast(gpui::white()) >= contrast(dark) {
+        gpui::white()
+    } else {
+        dark
+    }
+}
+
+fn luminance(color: Hsla) -> f32 {
+    let gpui::Rgba { r, g, b, a: _ } = color.into();
+    let [r, g, b] = [r, g, b].map(|channel| {
+        if channel <= 0.04045 {
+            channel / 12.92
+        } else {
+            ((channel + 0.055) / 1.055).powf(2.4)
+        }
+    });
+    0.2126 * r + 0.7152 * g + 0.0722 * b
 }
 
 /// Makes `mode` the theme, with the `given` colours (name and 0xRRGGBB) and overlay
@@ -61,6 +103,17 @@ pub(crate) fn apply(
     }
     cx.set_global(app_colors);
     Theme::change(mode, None, cx);
+
+    // Without colours of the application's own, the highlighted option of a select keeps
+    // the text colour of the others, which is not quite `accent_foreground`.
+    let theme = Theme::global_mut(cx);
+    let text_given = given.iter().any(|(name, _rgb)| {
+        matches!(
+            name.as_str(),
+            "popover_foreground" | "secondary" | "secondary_foreground"
+        )
+    });
+    theme.option_highlight_foreground = text_given.then_some(theme.accent_foreground);
     Ok(())
 }
 
@@ -249,6 +302,10 @@ mod tests {
                 Theme::change(mode, None, cx);
                 let default = drawn(cx);
 
+                // Select options and menu items are drawn in the popover's text colour where
+                // gpui-component takes the window's: by default they are the same.
+                assert_eq!(cx.theme().popover_foreground, cx.theme().foreground);
+
                 apply(mode, &[], None, cx).unwrap();
                 assert_eq!(drawn(cx), default);
 
@@ -353,6 +410,51 @@ mod tests {
                 assert_eq!(hex(cx.theme().scrollbar_thumb_hover), 0x00FF00);
                 assert_eq!(hex(cx.theme().overlay), 0x0000FF);
                 assert!((cx.theme().overlay.a - alpha).abs() < 0.01);
+            }
+        });
+    }
+
+    #[test]
+    fn selected_row_text_is_readable_on_the_background_given() {
+        let row = |background: Option<u32>, text: Option<u32>| {
+            let color = |rgb| Hsla::from(gpui::rgb(rgb));
+            let colors = AppColors {
+                table_selected: background.map(color),
+                table_selected_foreground: text.map(color),
+                ..AppColors::default()
+            };
+            let (background, text) = colors.selected_row();
+            (hex(background), hex(text))
+        };
+        assert_eq!(row(None, None), (0x1D4ED8, 0xFFFFFF));
+        assert_eq!(row(Some(0xCCFBF1), None), (0xCCFBF1, 0x0A0A0A));
+        assert_eq!(row(Some(0x134E4A), None), (0x134E4A, 0xFFFFFF));
+        assert_eq!(row(Some(0xCCFBF1), Some(0x0F766E)), (0xCCFBF1, 0x0F766E));
+        assert_eq!(row(None, Some(0xFDE68A)), (0x1D4ED8, 0xFDE68A));
+    }
+
+    #[gpui::test]
+    fn the_highlighted_option_has_its_own_text_only_with_colours_for_it(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            for mode in [ThemeMode::Light, ThemeMode::Dark] {
+                for (colors, text) in [
+                    (vec![("secondary_foreground", 0xFFFF00)], Some(0xFFFF00)),
+                    (vec![("primary", 0xFF0000)], None),
+                    (vec![], None),
+                ] {
+                    apply(mode, &given(&colors), None, cx).unwrap();
+                    assert_eq!(cx.theme().option_highlight_foreground.map(hex), text);
+                }
+                // The default text of the default highlight, not the popover's.
+                apply(mode, &given(&[("popover_foreground", 0x00FF00)]), None, cx).unwrap();
+                let theme = cx.theme();
+                assert_eq!(
+                    theme.option_highlight_foreground,
+                    Some(theme.accent_foreground)
+                );
             }
         });
     }
