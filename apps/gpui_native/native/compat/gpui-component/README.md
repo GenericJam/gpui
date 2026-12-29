@@ -42,11 +42,13 @@ Changes from upstream (each marked `// GPUI-ELIXIR PATCH:`):
   `disabled()`): the arrow keys pass over a disabled item, Enter and a click don't
   confirm it, and its row reads as disabled to assistive technology. Upstream only greys
   it out.
-- `src/theme/mod.rs`, `src/searchable_list/item.rs`, `src/select.rs`,
-  `src/menu/menu_item.rs`: options and menu items are drawn in the popover's text colour,
-  and the select option the pointer or keyboard is on in
-  `Theme::option_highlight_foreground` when that is set. Upstream draws them in the
-  window's `foreground` (the default themes' popover text is the same colour).
+- `src/theme/mod.rs`, `src/searchable_list/item.rs`, `src/menu/menu_item.rs`,
+  `src/combobox.rs`: options and menu items are drawn in the popover's text colour, and
+  the option the pointer or keyboard is on in `Theme::option_highlight_foreground` when
+  that is set. Upstream draws them in the window's `foreground` (the default themes'
+  popover text is the same colour). Text typed in a combobox's search field is drawn in
+  `Theme::popup_search_foreground` when that is set, else in the inherited colour as
+  upstream.
 - `src/native_menu/mod.rs`: `native_menu::set_drawn_menus(true)` makes
   `NativeMenu::show` (a text field's context menu) draw the menu in the window, as
   upstream does on Linux, on every platform. macOS's `popUpMenuPositioningItem` and

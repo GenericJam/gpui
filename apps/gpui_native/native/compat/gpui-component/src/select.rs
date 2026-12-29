@@ -559,8 +559,6 @@ where
                                         .occlude()
                                         .mt_1p5()
                                         .bg(cx.theme().tokens.popover)
-                                        // GPUI-ELIXIR PATCH: also what the search field takes.
-                                        .text_color(cx.theme().popover_foreground)
                                         .border_1()
                                         .border_color(cx.theme().border)
                                         .rounded(popup_radius)

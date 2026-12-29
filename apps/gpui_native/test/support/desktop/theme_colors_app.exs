@@ -26,6 +26,9 @@ defmodule GPUI.TestSupport.ThemeColorsApp.View do
         <:item value="open">Open</:item>
         <:item value="save">Save</:item>
       </UI.Overlay.dropdown_menu>
+      <div class="w-[300px] text-[#b91c1c]">
+        <UI.combobox id="city" label="City" value="austin" options={[{"Austin", "austin"}, {"Berlin", "berlin"}]} phx-change="typed" />
+      </div>
       <UI.Overlay.dialog id="question" open={assigns.asking} title="Sure?" position="center" width={200} phx-change="asking">
         <:content><text>Sure?</text></:content>
       </UI.Overlay.dialog>

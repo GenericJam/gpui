@@ -1011,6 +1011,11 @@ fn render_popup_shell<D: SearchableListDelegate + 'static>(
                         .occlude()
                         .mt_1p5()
                         .bg(cx.theme().tokens.popover)
+                        // GPUI-ELIXIR PATCH: the search field's text
+                        // (`Theme::popup_search_foreground`); options set their own.
+                        .when_some(cx.theme().popup_search_foreground, |this, color| {
+                            this.text_color(color)
+                        })
                         .border_1()
                         .border_color(cx.theme().border)
                         .rounded(popup_radius)

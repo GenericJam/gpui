@@ -401,7 +401,7 @@ a display started with neither option keeps the ones in use.
 | `primary`, `primary_foreground` | primary buttons, checked checkboxes, switches and radios, sliders, links |
 | `secondary`, `secondary_foreground` | secondary buttons, switches that are off, the item the pointer is over in menus, selects and the sidebar, and the table header without a `table_head` |
 | `muted`, `muted_foreground` | the bar behind tabs; placeholders, descriptions and other quiet text |
-| `popover`, `popover_foreground` | menus, select lists and tooltips |
+| `popover`, `popover_foreground` | menus, select and combobox lists, the text typed in a combobox's search field, and tooltips |
 | `danger`, `danger_foreground` | danger buttons: a tint of `danger` with `danger` text. `danger_foreground` is text on solid `danger`, which no `GPUI.UI` component draws today |
 | `progress_bar` | progress bars; `primary` when not given |
 | `overlay` | the layer behind a dialog, as see-through as the theme's own without an `overlay_opacity` |

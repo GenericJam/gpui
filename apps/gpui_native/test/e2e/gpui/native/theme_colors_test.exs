@@ -53,6 +53,20 @@ defmodule GPUI.Native.ThemeColorsE2ETest do
     assert_popup_text(app, 0x0000C0, 0xC00000)
   end
 
+  test "text typed in a combobox's search field takes the popover's text colour when given" do
+    app = start!(env: [{"GPUI_THEME_COLORS_E2E", "1"}])
+    request!(app.wire, "clock", %{"finish" => true})
+    assert_search_text(app, 0x00FF00)
+    set_theme!(app, :dark)
+    assert_search_text(app, 0x0000C0)
+  end
+
+  test "text typed in a combobox's search field keeps the colour around it without one" do
+    app = start!([])
+    request!(app.wire, "clock", %{"finish" => true})
+    assert_search_text(app, 0xB91C1C)
+  end
+
   test "selected row text without a colour of its own is readable on the one given" do
     app = start!(env: [{"GPUI_THEME_COLORS_E2E", "selected_row"}])
     assert_text(app, %{"test_id" => "two"}, 0x0A0A0A)
@@ -155,11 +169,28 @@ defmodule GPUI.Native.ThemeColorsE2ETest do
     request!(wire, "hover", %{"target" => "progress"})
   end
 
+  # Opens the combobox, whose search field then has the focus, and types. The inspector
+  # doesn't list what a combobox opens: the field is the row just below its box.
+  defp assert_search_text(%{wire: wire} = app, rgb) do
+    request!(wire, "click", %{"target" => "city"})
+    request!(wire, "settle")
+    request!(wire, "type", %{"text" => "Berlin"})
+    request!(wire, "settle")
+
+    city = element(wire, "city")
+    top = city["y"] + city["height"] + 8
+    assert_text_in(app, %{"x" => city["x"], "y" => top, "width" => 200, "height" => 28}, rgb)
+    request!(wire, "press", %{"key" => "escape"})
+  end
+
+  defp assert_text(%{wire: wire} = app, selector, rgb) do
+    request!(wire, "settle")
+    assert_text_in(app, element(wire, selector), rgb)
+  end
+
   # The strokes of a text are its colour somewhere, blended with the background at their
   # edges.
-  defp assert_text(%{wire: wire, scale: scale} = app, selector, rgb) do
-    request!(wire, "settle")
-    box = element(wire, selector)
+  defp assert_text_in(%{scale: scale} = app, box, rgb) do
     image = screenshot(app)
     <<r, g, b>> = <<rgb::24>>
 
@@ -173,7 +204,7 @@ defmodule GPUI.Native.ThemeColorsE2ETest do
       end
 
     assert distance <= 24,
-           "no text in #{inspect([r, g, b])} in #{inspect(selector)}: #{distance} off"
+           "no text in #{inspect([r, g, b])} in #{inspect(box)}: #{distance} off"
   end
 
   defp open_dialog!(%{wire: wire}) do

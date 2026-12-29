@@ -114,6 +114,11 @@ pub(crate) fn apply(
         )
     });
     theme.option_highlight_foreground = text_given.then_some(theme.accent_foreground);
+    // Likewise the search field of a combobox keeps the text colour around it.
+    theme.popup_search_foreground = given
+        .iter()
+        .any(|(name, _rgb)| name == "popover_foreground")
+        .then_some(theme.popover_foreground);
     Ok(())
 }
 
@@ -434,7 +439,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn the_highlighted_option_has_its_own_text_only_with_colours_for_it(
+    fn highlighted_options_and_search_text_change_only_with_colours_for_them(
         cx: &mut gpui::TestAppContext,
     ) {
         cx.update(|cx| {
@@ -447,6 +452,7 @@ mod tests {
                 ] {
                     apply(mode, &given(&colors), None, cx).unwrap();
                     assert_eq!(cx.theme().option_highlight_foreground.map(hex), text);
+                    assert_eq!(cx.theme().popup_search_foreground, None);
                 }
                 // The default text of the default highlight, not the popover's.
                 apply(mode, &given(&[("popover_foreground", 0x00FF00)]), None, cx).unwrap();
@@ -455,6 +461,7 @@ mod tests {
                     theme.option_highlight_foreground,
                     Some(theme.accent_foreground)
                 );
+                assert_eq!(theme.popup_search_foreground.map(hex), Some(0x00FF00));
             }
         });
     }
