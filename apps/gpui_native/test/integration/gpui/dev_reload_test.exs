@@ -56,7 +56,37 @@ defmodule GPUI.Dev.ReloadTest do
     )
   end
 
-  defp assert_reloads(path) do
+  test "ignores a reported file whose name isn't UTF-8 and reloads its own" do
+    path = temporary_source_path()
+
+    assert_reloads(path, fn watcher ->
+      backend = :sys.get_state(watcher).watcher
+      send(watcher, {:file_event, backend, {path <> <<0xFF>>, [:modified, :closed]}})
+    end)
+  end
+
+  @tag skip: :os.type() != {:unix, :linux} && "needs file names of any bytes (Linux)"
+  test "a file whose name isn't UTF-8 in a watched folder leaves the watcher running" do
+    path = temporary_source_path()
+    other = path <> <<0xFF>>
+    on_exit(fn -> File.rm(other) end)
+
+    assert_reloads(path, fn watcher ->
+      backend = :sys.get_state(watcher).watcher
+      File.write!(other, "")
+      assert_receive {:file_event, ^backend, {^other, _events}}, 5_000
+    end)
+  end
+
+  test "a file to watch whose name isn't UTF-8 is an error" do
+    Process.flag(:trap_exit, true)
+
+    assert {:error, {%UnicodeConversionError{}, _stacktrace}} =
+             GPUI.Dev.Reload.watch(self(), files: [temporary_source_path() <> <<0xFF>>])
+  end
+
+  # Runs `before_change` with the watcher once it is ready, before the source changes.
+  defp assert_reloads(path, before_change \\ fn _watcher -> :ok end) do
     module = Module.concat(__MODULE__, "Reloaded#{System.unique_integer([:positive])}")
     on_exit(fn -> File.rm(path) end)
 
@@ -79,6 +109,7 @@ defmodule GPUI.Dev.ReloadTest do
     assert Process.alive?(watcher)
     await_watcher(watcher, path)
     flush_snapshots()
+    before_change.(watcher)
 
     File.write!(path, source(module, "after"))
 
