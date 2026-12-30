@@ -4,6 +4,8 @@
 
 ### Fixed
 
+- `GPUI.Dev.Reload` ignores a file whose name isn't valid UTF-8 in a folder it watches. A
+  change to one stopped the watcher. (#146)
 - A view callback that takes more than 5 seconds holds up the UI until it returns. It
   stopped the runtime, closing every window and losing their state. `GPUI.Session`'s
   functions wait without a time limit; `snapshot/2` and `dispatch_event/3` take one, and

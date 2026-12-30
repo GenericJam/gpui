@@ -68,7 +68,10 @@ defmodule GPUI.Dev.Reload do
 
   @impl GenServer
   def handle_info({:file_event, watcher, {path, events}}, %{watcher: watcher} = state) do
-    path = path |> to_string() |> canonical_path()
+    # Linux file names can hold any bytes, and watched files' names are valid UTF-8: one
+    # that isn't can't be among them, and canonical_path/1 raises on it.
+    path = to_string(path)
+    path = if String.valid?(path), do: canonical_path(path)
 
     state =
       if MapSet.member?(state.files, path) and reload_event?(events) do

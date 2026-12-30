@@ -4,6 +4,8 @@
 
 ### Fixed
 
+- Source reload in development (`mix gpui.dev`) ignores a file whose name isn't valid
+  UTF-8 in a folder it watches. A change to one stopped the watcher. (#146)
 - Space and Enter on a focused radio of a `UI.radio_group` no longer also run a window
   command on that plain key, and typing in a `<text_surface>` runs no plain-key command.
   (#141)
