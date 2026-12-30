@@ -8,8 +8,8 @@ defmodule GPUI.Display.Native.ThemeColors do
     primary primary_foreground secondary secondary_foreground muted muted_foreground
     popover popover_foreground danger danger_foreground progress_bar overlay
     scrollbar scrollbar_thumb scrollbar_thumb_hover
-    table_head table_head_foreground table_row_border
-    table_selected table_selected_foreground
+    table_head table_head_foreground table_head_border table_row_border
+    table_selected table_selected_foreground table_selected_border
   )a
 
   @none %{colors: [], overlay_opacity: nil}

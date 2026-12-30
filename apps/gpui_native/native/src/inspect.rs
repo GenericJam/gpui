@@ -76,8 +76,7 @@ pub(crate) enum InspectScroll {
     /// container's own are recorded inside its scrolled content and move with it).
     Handle {
         handle: gpui::ScrollHandle,
-        /// The scrollbar's gutter this frame, in window points (0 without one).
-        gutter: f32,
+        scrollbar: crate::element::scroll::Scrollbar,
     },
     /// A virtual collection's list (`UI.virtual_collection`): its bounds are the list's
     /// viewport, once it has been laid out.
@@ -89,6 +88,7 @@ pub(crate) enum InspectScroll {
     Grid {
         rows: gpui::ScrollHandle,
         columns: gpui::ScrollHandle,
+        scrollbar: crate::element::scroll::Scrollbar,
     },
 }
 
@@ -109,6 +109,84 @@ impl InspectScroll {
             }
         }
     }
+
+    /// Whether what it scrolls is laid out after its record, which is under it: a virtual
+    /// collection's list, and the rows a scrollbar is drawn over.
+    fn laid_out_later(&self) -> bool {
+        use crate::element::scroll::Scrollbar;
+
+        match self {
+            Self::List(_list) => true,
+            Self::Handle { scrollbar, .. } | Self::Grid { scrollbar, .. } => {
+                *scrollbar == Scrollbar::Over
+            }
+        }
+    }
+
+    /// Its view, how far it is scrolled and can be, and its scrollbar's thumb, for a
+    /// content origin of `origin`.
+    fn drawn(
+        &self,
+        bounds: gpui::Bounds<gpui::Pixels>,
+        origin: gpui::Point<gpui::Pixels>,
+        ui_scale: f32,
+    ) -> DrawnScroll {
+        use crate::element::scroll;
+
+        let view = self.view(bounds);
+        let (rows, columns, scrollbar) = match self {
+            Self::Handle { handle, scrollbar } => (handle, None, *scrollbar),
+            // The rows scroll down, the columns sideways.
+            Self::Grid {
+                rows,
+                columns,
+                scrollbar,
+            } => (rows, Some(columns), *scrollbar),
+            Self::List(list) => {
+                return DrawnScroll {
+                    view,
+                    scroll: list_scroll(list),
+                    thumb: None,
+                }
+            }
+        };
+        let (offset, max) = scroll::position(rows);
+        let sideways = columns.unwrap_or(rows);
+        let positive = |value: f32| if value > 0.0 { value as f64 } else { 0.0 };
+        let thumb = scroll::thumb(
+            scroll::view(rows, columns),
+            offset,
+            max,
+            scrollbar,
+            ui_scale,
+        )
+        .map(|(_track, thumb)| {
+            vec![
+                f32::from(thumb.origin.x - origin.x) as f64,
+                f32::from(thumb.origin.y - origin.y) as f64,
+                f32::from(thumb.size.width) as f64,
+                f32::from(thumb.size.height) as f64,
+            ]
+        });
+        DrawnScroll {
+            view,
+            scroll: vec![
+                positive(-f32::from(sideways.offset().x)),
+                offset as f64,
+                positive(f32::from(sideways.max_offset().x)),
+                max as f64,
+            ],
+            thumb,
+        }
+    }
+}
+
+struct DrawnScroll {
+    view: gpui::Bounds<gpui::Pixels>,
+    /// `InspectElement::scroll`.
+    scroll: Vec<f64>,
+    /// `InspectElement::scrollbar`.
+    thumb: Option<Vec<f64>>,
 }
 
 /// What an element contributes to the layout, besides its bounds.
@@ -461,6 +539,7 @@ impl Inspector {
         index: u32,
         bounds: gpui::Bounds<gpui::Pixels>,
         scroll: Vec<f64>,
+        thumb: Option<Vec<f64>>,
     ) {
         if let Ok(mut layers) = self.layers.lock() {
             if let Some(layout) = layers.get_mut(&key) {
@@ -479,6 +558,7 @@ impl Inspector {
                     element.width = f32::from(bounds.size.width) as f64;
                     element.height = f32::from(bounds.size.height) as f64;
                     element.scroll = Some(scroll);
+                    element.scrollbar = thumb;
                 }
             }
         }
@@ -725,47 +805,9 @@ fn observe(
         _ => false,
     };
     let (bounds, scroll, scrollbar) = match &meta.scroll {
-        Some(InspectScroll::Handle { handle, gutter }) => {
-            let view = handle.bounds();
-            let (offset, max) = crate::element::scroll::position(handle);
-            let offset_x = -f32::from(handle.offset().x);
-            let max_x = f32::from(handle.max_offset().x);
-            let positive = |value: f32| if value > 0.0 { value as f64 } else { 0.0 };
-            let ui_scale = runtime.ui_scale();
-            let thumb = crate::element::scroll::thumb(view, offset, max, *gutter, ui_scale).map(
-                |(_track, thumb)| {
-                    vec![
-                        f32::from(thumb.origin.x - origin.x) as f64,
-                        f32::from(thumb.origin.y - origin.y) as f64,
-                        f32::from(thumb.size.width) as f64,
-                        f32::from(thumb.size.height) as f64,
-                    ]
-                },
-            );
-            let scroll = vec![
-                positive(offset_x),
-                offset as f64,
-                positive(max_x),
-                max as f64,
-            ];
-            (view, Some(scroll), thumb)
-        }
-        Some(InspectScroll::Grid { rows, columns }) => {
-            // The rows scroll down, the columns sideways; no scrollbar of its own here.
-            let (offset, max) = crate::element::scroll::position(rows);
-            let offset_x = -f32::from(columns.offset().x);
-            let max_x = f32::from(columns.max_offset().x);
-            let positive = |value: f32| if value > 0.0 { value as f64 } else { 0.0 };
-            let scroll = vec![
-                positive(offset_x),
-                offset as f64,
-                positive(max_x),
-                max as f64,
-            ];
-            (rows.bounds(), Some(scroll), None)
-        }
-        Some(view @ InspectScroll::List(list)) => {
-            (view.view(bounds), Some(list_scroll(list)), None)
+        Some(view) => {
+            let drawn = view.drawn(bounds, origin, runtime.ui_scale());
+            (drawn.view, Some(drawn.scroll), drawn.thumb)
         }
         None => (bounds, None, None),
     };
@@ -930,25 +972,27 @@ pub(crate) fn layer_observer(
     // A list recorded before its items (under them) is laid out after its record: it
     // measures the items it brings into view and keeps its scroll within them then. Its
     // view and scroll are read again once it has been, as it is painted.
-    let list = match &meta.scroll {
-        Some(InspectScroll::List(list)) => Some((meta.index, list.clone())),
-        _ => None,
-    };
+    let later = meta
+        .scroll
+        .clone()
+        .filter(InspectScroll::laid_out_later)
+        .map(|scroll| (meta.index, scroll));
     let paint_runtime = runtime.clone();
     gpui::canvas(
         move |bounds, window, _cx| observe(&runtime, key, &meta, bounds, window, Vec::new()),
         move |bounds, _prepaint, window, _cx| {
-            if let Some((index, list)) = &list {
+            if let Some((index, scroll)) = &later {
                 let origin = crate::window::content_bounds(window).origin;
-                let view = InspectScroll::List(list.clone()).view(bounds);
+                let drawn = scroll.drawn(bounds, origin, paint_runtime.ui_scale());
                 paint_runtime.inspector.set_scroll(
                     key,
                     *index,
                     gpui::Bounds {
-                        origin: view.origin - origin,
-                        size: view.size,
+                        origin: drawn.view.origin - origin,
+                        size: drawn.view.size,
                     },
-                    list_scroll(list),
+                    drawn.scroll,
+                    drawn.thumb,
                 );
             }
         },

@@ -104,4 +104,47 @@ defmodule GPUI.Test.Native.DataTableTest do
     assert_receive {:gpui, ^ui,
                     {:event, %{type: :change, event: "cell_selected", value: ["alpha", "name"]}}}
   end
+
+  defmodule NarrowView do
+    use GPUI.View
+
+    alias GPUI.UI
+
+    @impl GPUI.View
+    def render(assigns) do
+      ~GPUI"""
+      <UI.data_table id="narrow" label="Narrow" total_count={1} cell_padding={assigns.padding} phx-cell-change="cell_selected" phx-change="row_selected" class="w-[300px] h-[120px]">
+        <UI.table_column id="mark" label="M" width={24} />
+        <UI.table_column id="name" label="Name" width={100} />
+        <UI.table_column id="flag" label="F" width={24} align="right" />
+        <UI.table_row id="one">
+          <div id="mark-one" class="w-[8px] h-[8px] shrink-0"></div>
+          <div id="name-one" class="w-full h-[8px]"></div>
+          <div id="flag-one" class="w-[8px] h-[8px] shrink-0"></div>
+        </UI.table_row>
+      </UI.data_table>
+      """
+    end
+  end
+
+  test "columns of 24 points keep their place, their padding and their clicks", %{ui: ui} do
+    render(ui, NarrowView, padding: 8)
+    settle(ui)
+
+    assert %{x: 8.0, width: 8.0} = bounds(ui, "mark-one")
+    assert %{x: 32.0, width: 84.0} = bounds(ui, "name-one")
+    assert %{x: 132.0, width: 8.0} = bounds(ui, "flag-one")
+
+    %{y: y} = bounds(ui, "mark-one")
+
+    for {x, column} <- [{1, "mark"}, {23, "mark"}, {25, "name"}, {125, "flag"}, {147, "flag"}] do
+      click(ui, {x, y})
+      assert_receive {:gpui, ^ui, {:event, %{event: "cell_selected", value: ["one", ^column]}}}
+    end
+
+    # Without padding the content has the whole column.
+    render(ui, NarrowView, padding: 0)
+    settle(ui)
+    assert %{x: 24.0, width: 100.0} = bounds(ui, "name-one")
+  end
 end

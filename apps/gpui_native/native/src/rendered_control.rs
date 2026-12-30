@@ -13,6 +13,8 @@ pub(crate) fn attach_rendered_control(
     let mut element = gpui::div()
         .id(format!("{}-component", rendered.test_id))
         .role(accessibility.role)
+        // Enter and Space check the focused radio.
+        .key_context(crate::element::ACTIVATABLE_CONTEXT)
         .child(rendered.element);
     if let Some(label) = accessibility.label {
         element = element.aria_label(label);

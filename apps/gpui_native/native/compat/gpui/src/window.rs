@@ -734,6 +734,9 @@ pub(crate) struct CursorStyleRequest {
 pub(crate) struct HitTest {
     pub(crate) ids: SmallVec<[HitboxId; 8]>,
     pub(crate) hover_hitbox_count: usize,
+    // GPUI-ELIXIR PATCH: `HitboxBehavior::Cover`.
+    /// Those of `ids` that only scroll, being under a hitbox that covers them.
+    pub(crate) covered: SmallVec<[HitboxId; 8]>,
 }
 
 /// A type of window control area that corresponds to the platform window.
@@ -798,7 +801,7 @@ impl HitboxId {
         let hit_test = &window.mouse_hit_test;
         for id in hit_test.ids.iter().take(hit_test.hover_hitbox_count) {
             if self == *id {
-                return true;
+                return !hit_test.covered.contains(id);
             }
         }
         false
@@ -921,6 +924,19 @@ pub enum HitboxBehavior {
     /// inconsistent UI where clicks and moves interact with elements that are not considered to
     /// be hovered.
     BlockMouseExceptScroll,
+
+    // GPUI-ELIXIR PATCH: for a scrollbar drawn over the content it scrolls.
+    /// The hitboxes from the mark `first` through the mark `last` (`Window::insert_hitbox_mark`)
+    /// will have `hitbox.is_hovered() == false` under this one, and take scroll events as
+    /// ever. Others behind it, such as those of the elements around both, are as hovered as
+    /// without it. While something is dragged it covers nothing, from the event that starts
+    /// the drag: a drop goes to what is under it.
+    Cover {
+        /// The mark inserted before what it covers.
+        first: HitboxId,
+        /// The mark inserted after it.
+        last: HitboxId,
+    },
 }
 
 /// An identifier for a tooltip.
@@ -1080,12 +1096,40 @@ impl Frame {
             .into_inner()
     }
 
-    pub(crate) fn hit_test(&self, position: Point<Pixels>) -> HitTest {
+    // GPUI-ELIXIR PATCH: `HitboxBehavior::Cover`, which covers nothing while something is
+    // `dragging`.
+    pub(crate) fn hit_test(&self, position: Point<Pixels>, dragging: bool) -> HitTest {
         let mut set_hover_hitbox_count = false;
         let mut hit_test = HitTest::default();
+        let mut cover = None;
+        let mut in_cover = false;
+        let mut covered_scroll = true;
         for hitbox in self.hitboxes.iter().rev() {
+            if let Some((first, last)) = cover {
+                in_cover |= hitbox.id == last;
+                if hitbox.id == first {
+                    cover = None;
+                    in_cover = false;
+                    covered_scroll = true;
+                }
+            }
             let bounds = hitbox.bounds.intersect(&hitbox.content_mask.bounds);
             if bounds.contains(&position) {
+                if in_cover {
+                    // Covered itself, it takes nothing from what isn't.
+                    if covered_scroll {
+                        hit_test.ids.push(hitbox.id);
+                        hit_test.covered.push(hitbox.id);
+                    }
+                    covered_scroll &= hitbox.behavior != HitboxBehavior::BlockMouse;
+                    continue;
+                }
+                if let HitboxBehavior::Cover { first, last } = hitbox.behavior
+                    && !dragging
+                    && cover.is_none()
+                {
+                    cover = Some((first, last));
+                }
                 hit_test.ids.push(hitbox.id);
                 if !set_hover_hitbox_count
                     && hitbox.behavior == HitboxBehavior::BlockMouseExceptScroll
@@ -3533,7 +3577,9 @@ impl Window {
             tooltip_element = self.prepaint_tooltip(cx);
         }
 
-        self.mouse_hit_test = self.next_frame.hit_test(self.mouse_position);
+        self.mouse_hit_test = self
+            .next_frame
+            .hit_test(self.mouse_position, cx.has_active_drag());
 
         // Now actually paint the elements.
         self.invalidator.set_phase(DrawPhase::Paint);
@@ -5207,6 +5253,15 @@ impl Window {
         hitbox
     }
 
+    // GPUI-ELIXIR PATCH: `HitboxBehavior::Cover`.
+    /// Inserts a hitbox the pointer is never on, which marks a place in their order.
+    ///
+    /// This method should only be called as part of the prepaint phase of element drawing.
+    pub fn insert_hitbox_mark(&mut self) -> HitboxId {
+        self.insert_hitbox(Bounds::default(), HitboxBehavior::Normal)
+            .id
+    }
+
     /// Set a hitbox which will act as a control area of the platform window.
     ///
     /// This method should only be called as part of the paint phase of element drawing.
@@ -5741,7 +5796,9 @@ impl Window {
     }
 
     fn dispatch_mouse_event(&mut self, event: &dyn Any, cx: &mut App) {
-        let hit_test = self.rendered_frame.hit_test(self.mouse_position());
+        let hit_test = self
+            .rendered_frame
+            .hit_test(self.mouse_position(), cx.has_active_drag());
         if hit_test != self.mouse_hit_test {
             self.mouse_hit_test = hit_test;
             self.reset_cursor_style(cx);

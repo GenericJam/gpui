@@ -90,7 +90,13 @@ defmodule GPUI.Codegen.Native.Component.Macros do
   defp component_field_type(_name, {:default, :string}), do: quote(do: String.t())
 
   defp component_field_type(_name, {:default, type, _value})
-       when type in [:number, :positive_number, :unit_number, :edge_fade_size],
+       when type in [
+              :number,
+              :non_negative_number,
+              :positive_number,
+              :unit_number,
+              :edge_fade_size
+            ],
        do: quote(do: R.f64())
 
   defp component_field_type(_name, :non_negative_integer), do: quote(do: R.option(R.u64()))
@@ -146,11 +152,19 @@ defmodule GPUI.Codegen.Native.Component.Macros do
       )
 
   defp component_decoder_expr(name, {:default, type, default})
-       when type in [:number, :positive_number, :unit_number, :edge_fade_size] do
+       when type in [
+              :number,
+              :non_negative_number,
+              :positive_number,
+              :unit_number,
+              :edge_fade_size
+            ] do
     helper =
-      if type in [:positive_number, :edge_fade_size],
-        do: :component_positive_number_attr,
-        else: :component_number_attr
+      case type do
+        type when type in [:positive_number, :edge_fade_size] -> :component_positive_number_attr
+        :non_negative_number -> :component_non_negative_number_attr
+        _number -> :component_number_attr
+      end
 
     quote(
       do: unwrap!(unquote(helper)(term, unquote(atom_call(name)))).unwrap_or(unquote(default))

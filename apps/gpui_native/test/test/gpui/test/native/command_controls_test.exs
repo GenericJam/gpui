@@ -138,4 +138,50 @@ defmodule GPUI.Test.Native.CommandControlsTest do
       assert_receive {:gpui, ^ui, {:event, %{type: :command, event: "zoom"}}}
     end
   end
+
+  defmodule PageView do
+    use GPUI.View
+
+    alias GPUI.UI
+
+    @impl GPUI.View
+    def render(assigns) do
+      ~GPUI"""
+      <div class="flex flex-col w-full h-full gap-2">
+        <UI.radio_group id="plan" label="Plan" value="x" options={[%{value: "x", label: "X", disabled: true}, %{value: "y", label: "Y"}]} phx-change="chosen" />
+        <div class="w-[300px] h-[80px]"><text_surface id="document" buffer={assigns.buffer} focus_request={assigns.focus} /></div>
+      </div>
+      """
+    end
+  end
+
+  test "Space on a focused radio checks it, and Enter and Space run no command", %{ui: ui} do
+    {:ok, buffer} = GPUI.Text.Buffer.new("")
+    render(ui, PageView, buffer: buffer, focus: 0)
+    settle(ui)
+    # The checked radio is disabled, so the other one, unchecked, is the Tab stop.
+    press(ui, :tab)
+    press(ui, :space)
+    settle(ui)
+    assert_receive {:gpui, ^ui, {:event, %{event: "chosen", value: "y"}}}
+    press(ui, :enter)
+    settle(ui)
+    refute_received {:gpui, ^ui, {:event, %{type: :command}}}
+  end
+
+  test "typing in a text surface runs no plain-key command", %{ui: ui} do
+    {:ok, buffer} = GPUI.Text.Buffer.new("")
+    render(ui, PageView, buffer: buffer, focus: 1)
+    settle(ui)
+
+    for text <- ["r", " ", "z"] do
+      type(ui, text)
+      settle(ui)
+    end
+
+    press(ui, :enter)
+    settle(ui)
+    assert {:ok, %{text: "r z" <> _line_break}} = GPUI.Text.Buffer.snapshot(buffer)
+    refute_received {:gpui, ^ui, {:event, %{type: :command}}}
+  end
 end

@@ -188,7 +188,7 @@ pub(crate) fn render(
         "ui_tree",
         crate::inspect::InspectScroll::Handle {
             handle: scroll_handle.0.borrow().base_handle.clone(),
-            gutter: 0.0,
+            scrollbar: crate::element::scroll::Scrollbar::Hidden,
         },
         Some(focus_handle.clone()),
         context,

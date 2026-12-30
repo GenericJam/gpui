@@ -13,6 +13,7 @@ defmodule GPUI.Test.Native.ScrollTest do
             show: true,
             rows: 10,
             scrollbar: true,
+            height: 100,
             request: 0,
             top: 0,
             to: nil,
@@ -29,7 +30,7 @@ defmodule GPUI.Test.Native.ScrollTest do
         <scroll
           :if={assigns.show}
           id="pane"
-          class="flex flex-col w-[200px] h-[100px]"
+          class={"flex flex-col w-[200px] h-[#{assigns.height}px]"}
           accessibility_role={assigns.role}
           accessibility_label={assigns.label}
           motion_request={assigns.motion}
@@ -197,6 +198,297 @@ defmodule GPUI.Test.Native.ScrollTest do
     render(ui, ListView, scrollbar: false)
     settle(ui)
     assert_in_delta bounds(ui, "row-0").width, 200, 0.1
+  end
+
+  test "a scrollbar over the content takes no room, pages and drags", %{ui: ui} do
+    render(ui, ListView, scrollbar: "always")
+    settle(ui)
+    assert_in_delta bounds(ui, "row-0").width, 200, 0.1
+
+    # Its track is 88 points from 6 down, the thumb a third of it. Below: a page down.
+    click(ui, {193, 90})
+    assert_in_delta bounds(ui, "row-0").y, -70.4, 0.5
+    drag(ui, {193, 40}, {193, 0})
+    assert_in_delta bounds(ui, "row-0").y, 0, 0.1
+    drag(ui, {193, 10}, {193, 100})
+    assert_in_delta bounds(ui, "row-0").y, -200, 0.1
+  end
+
+  # The whole track is a few points high, and still pages and drags to both ends.
+  for height <- [8, 12, 13, 18, 24, 30] do
+    test "a scrollbar over a view #{height} points high still scrolls it", %{ui: ui} do
+      height = unquote(height)
+      last = -(300 - height)
+      render(ui, ListView, scrollbar: "always", height: height)
+      settle(ui)
+
+      # Below the thumb: a page down. Then held there: as far as the content goes.
+      click(ui, {193, height * 0.7})
+      paged = bounds(ui, "row-0").y
+      assert paged < 0 and paged > last
+      drag(ui, {193, height * 0.3}, {193, 200})
+      assert_in_delta bounds(ui, "row-0").y, last, 0.1
+
+      # A drag from there is a drag, not a jump to the top.
+      drag(ui, {193, height * 0.7}, {193, height * 0.7 + 1})
+      assert_in_delta bounds(ui, "row-0").y, last, 0.1
+      drag(ui, {193, height * 0.7}, {193, -200})
+      assert_in_delta bounds(ui, "row-0").y, 0, 0.1
+    end
+  end
+
+  # Rows with a control at their right end, where the scrollbar is drawn.
+  defmodule CoveredView do
+    use GPUI.View
+
+    alias GPUI.UI
+
+    @impl GPUI.View
+    def render(%{around: :titled} = assigns) do
+      ~GPUI"""
+      <div id="panel" title="Panel" class="w-[240px] h-[180px]">{collection(assigns)}</div>
+      """
+    end
+
+    # Shown while the pointer is on the panel.
+    def render(%{around: :reveal} = assigns) do
+      ~GPUI"""
+      <div id="panel" class="group w-[240px] h-[180px]">
+        <div class="invisible group-hover:visible">{collection(assigns)}</div>
+      </div>
+      """
+    end
+
+    def render(%{around: :dialog} = assigns) do
+      ~GPUI"""
+      <UI.Overlay.dialog id="dialog" open={true} title="Rows" width={240} phx-change="dialog_changed">
+        <:content>{collection(assigns)}</:content>
+      </UI.Overlay.dialog>
+      """
+    end
+
+    def render(assigns), do: collection(assigns)
+
+    defp collection(%{kind: :scroll} = assigns) do
+      ~GPUI"""
+      <scroll id="pane" title={assigns[:title]} scrollbar="always" class="flex flex-col w-[200px] h-[100px]">
+        {for n <- 0..9, do: controls(n)}
+      </scroll>
+      """
+    end
+
+    defp collection(%{kind: :list}) do
+      ~GPUI"""
+      <UI.virtual_list id="pane" label="Rows" total_count={10} item_height={30} scrollbar="always" phx-change="selected" class="w-[200px] h-[100px]">
+        {for n <- 0..9, do: UI.virtual_list_item(%{id: "row-#{n}", children: [controls(n)]})}
+      </UI.virtual_list>
+      """
+    end
+
+    defp collection(%{kind: :table}) do
+      ~GPUI"""
+      <UI.data_table id="pane" label="Rows" total_count={10} item_height={30} header_height={24} cell_padding={0} scrollbar="always" phx-change="selected" class="w-[200px] h-[124px]">
+        {[UI.table_column(%{id: "name", label: "Name", width: 200}) | for(n <- 0..9, do: UI.table_row(%{id: "row-#{n}", children: [controls(n)]}))]}
+      </UI.data_table>
+      """
+    end
+
+    defp controls(n) do
+      assigns = %{left: "left-#{n}", covered: "covered-#{n}"}
+
+      ~GPUI"""
+      <div class="flex justify-between w-[200px] h-[30px] shrink-0">
+        <button id={assigns.left} class="w-[60px] h-[30px]" title="Left" phx-click="left">L</button>
+        <button id={assigns.covered} class="w-[14px] h-[30px] p-0" title="Covered" phx-click="covered">C</button>
+      </div>
+      """
+    end
+  end
+
+  for kind <- [:scroll, :list, :table] do
+    test "the pointer on a scrollbar over a #{kind} is on nothing under it, but its wheel scrolls",
+         %{ui: ui} do
+      render(ui, CoveredView, kind: unquote(kind))
+      settle(ui)
+      top = bounds(ui, "covered-1").y
+
+      hover(ui, "covered-1")
+      advance(ui, 500)
+      refute accessible(ui, role: :tooltip)
+      # Beside the scrollbar the title shows as ever.
+      hover(ui, "left-1")
+      advance(ui, 500)
+      assert %{name: "Left"} = accessible(ui, role: :tooltip)
+
+      scroll(ui, "covered-1", delta: {0, -10})
+      assert_in_delta bounds(ui, "covered-1").y, top - 10, 0.1
+
+      # A press there pages; neither the control nor its row hears of it.
+      click(ui, "covered-2")
+      settle(ui)
+      assert bounds(ui, "covered-3").y < top + 60 - 10
+      refute_received {:gpui, ^ui, {:event, %{type: _type}}}
+      click(ui, "left-4")
+      assert_receive {:gpui, ^ui, {:event, %{event: "left"}}}
+    end
+  end
+
+  defp tooltip(ui) do
+    advance(ui, 500)
+    accessible(ui, role: :tooltip)
+  end
+
+  for kind <- [:scroll, :list, :table] do
+    @kind kind
+
+    test "the pointer on the scrollbar of a #{kind} is still on what is around it", %{ui: ui} do
+      render(ui, CoveredView, kind: @kind, around: :titled)
+      settle(ui)
+      hover(ui, "covered-1")
+      assert %{name: "Panel"} = tooltip(ui)
+    end
+
+    test "a #{kind} shown while its panel is hovered stays under its own scrollbar", %{ui: ui} do
+      render(ui, CoveredView, kind: @kind, around: :reveal)
+      settle(ui)
+
+      # From the panel onto the scrollbar, and resting there over some frames.
+      hover(ui, "panel")
+      settle(ui)
+      top = bounds(ui, "covered-2").y
+
+      for _frame <- 1..3 do
+        hover(ui, "covered-1")
+        settle(ui)
+      end
+
+      click(ui, "covered-2")
+      settle(ui)
+      assert bounds(ui, "covered-3").y < top + 30
+      scroll(ui, "covered-4", delta: {0, 500})
+      assert_in_delta bounds(ui, "covered-2").y, top, 0.1
+    end
+
+    test "the scrollbar of a #{kind} in a dialog pages it and presses nothing else", %{ui: ui} do
+      render(ui, CoveredView, kind: @kind, around: :dialog)
+      settle(ui)
+      advance(ui, 500)
+      # In the pane: the dialog itself settles on half points.
+      place = fn id -> bounds(ui, id).y - bounds(ui, "pane").y end
+      top = place.("covered-2")
+
+      hover(ui, "covered-1")
+      refute tooltip(ui)
+      scroll(ui, "covered-1", delta: {0, -10})
+      assert_in_delta place.("covered-2"), top - 10, 0.6
+      click(ui, "covered-2")
+      settle(ui)
+      assert place.("covered-3") < top + 30 - 11
+      refute_received {:gpui, ^ui, {:event, _event}}
+    end
+
+    test "a thumb of a #{kind} dragged off the scrollbar scrolls on and clicks nothing", %{ui: ui} do
+      render(ui, CoveredView, kind: @kind)
+      settle(ui)
+      %{x: x, y: top} = bounds(ui, "covered-0")
+      left = bounds(ui, "left-1")
+
+      # Released over a control in the content.
+      drag(ui, {x + 7, top + 10}, {left.x + 10, left.y + 10})
+      settle(ui)
+      moved = bounds(ui, "covered-4").y
+      assert moved < top + 4 * 30
+      refute_received {:gpui, ^ui, {:event, _event}}
+
+      # Let go of: moving on scrolls no further, and the content takes clicks.
+      hover(ui, "left-4")
+      assert bounds(ui, "covered-4").y == moved
+      assert %{name: "Left"} = tooltip(ui)
+      click(ui, "left-4")
+      assert_receive {:gpui, ^ui, {:event, %{event: "left"}}}
+    end
+  end
+
+  test "a scroll's own title shows with the pointer on its scrollbar", %{ui: ui} do
+    render(ui, CoveredView, kind: :scroll, title: "Papers")
+    settle(ui)
+    hover(ui, "covered-1")
+    assert %{name: "Papers"} = tooltip(ui)
+  end
+
+  # A scroll in a titled row of another.
+  defmodule NestedView do
+    use GPUI.View
+
+    @impl GPUI.View
+    def render(assigns) do
+      ~GPUI"""
+      <scroll id="outer" scrollbar="always" class="flex flex-col w-[200px] h-[120px]">
+        <div id="row" title="Row" class="w-[200px] h-[80px] shrink-0">
+          <scroll id="inner" scrollbar="always" class={"flex flex-col h-[80px] w-[#{assigns.width}px]"}>
+            {for n <- 0..9, do: control(n)}
+          </scroll>
+        </div>
+        <div id="filler" class="w-[200px] h-[400px] shrink-0"></div>
+      </scroll>
+      """
+    end
+
+    defp control(n) do
+      assigns = %{id: "covered-#{n}"}
+
+      ~GPUI"""
+      <div class="flex justify-end w-full h-[30px] shrink-0"><button id={assigns.id} class="w-[14px] h-[30px] p-0" title="Covered" phx-click="covered">C</button></div>
+      """
+    end
+  end
+
+  test "a scroll in a scroll: each scrollbar covers its own content only", %{ui: ui} do
+    render(ui, NestedView, width: 120)
+    settle(ui)
+    top = bounds(ui, "covered-0").y
+    row = bounds(ui, "row").y
+
+    hover(ui, "covered-1")
+    assert %{name: "Row"} = tooltip(ui)
+    click(ui, "covered-1")
+    settle(ui)
+    paged = bounds(ui, "covered-0").y
+    assert paged < top
+    assert bounds(ui, "row").y == row
+
+    # The outer one pages the outer one.
+    click(ui, {193, 100})
+    settle(ui)
+    assert bounds(ui, "row").y < row
+    assert_in_delta bounds(ui, "covered-0").y - bounds(ui, "row").y, paged - row, 0.1
+    refute_received {:gpui, ^ui, {:event, _event}}
+  end
+
+  test "where two scrollbars lie on each other the outer one is on top", %{ui: ui} do
+    render(ui, NestedView, width: 200)
+    settle(ui)
+    top = bounds(ui, "covered-0").y
+    row = bounds(ui, "row").y
+
+    hover(ui, "covered-1")
+    refute tooltip(ui)
+
+    # The wheel does there what it does beside them.
+    scroll(ui, "row", delta: {0, -10})
+    by = {bounds(ui, "covered-0").y - top, bounds(ui, "row").y - row}
+    {top, row} = {bounds(ui, "covered-0").y, bounds(ui, "row").y}
+    scroll(ui, "covered-1", delta: {0, -10})
+    assert {bounds(ui, "covered-0").y - top, bounds(ui, "row").y - row} == by
+    {top, row} = {bounds(ui, "covered-0").y, bounds(ui, "row").y}
+    assert elem(by, 0) < 0
+
+    # Below the outer thumb, which has come down to 37.
+    click(ui, {193, 50})
+    settle(ui)
+    assert bounds(ui, "row").y < row
+    assert_in_delta bounds(ui, "covered-0").y - bounds(ui, "row").y, top - row, 0.1
+    refute_received {:gpui, ^ui, {:event, _event}}
   end
 
   test "a container rendered again after it was gone starts at the top", %{ui: ui} do

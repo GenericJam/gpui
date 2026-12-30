@@ -99,6 +99,7 @@ defmodule GPUI.Schema.Component.Docs do
   defp type_doc(:string), do: "`String.t()`"
   defp type_doc(:required_string), do: "non-empty `String.t()`"
   defp type_doc(:number), do: "`number()`"
+  defp type_doc(:non_negative_number), do: "non-negative `number()`"
   defp type_doc(:positive_number), do: "positive `number()`"
   defp type_doc(:unit_number), do: "`number()` from zero through one"
   defp type_doc(:edge_fade_size), do: "`number()` from 1 through 256"
@@ -140,7 +141,13 @@ defmodule GPUI.Schema.Component.Docs do
   defp type_ast(type) when type in [:string, :required_string], do: quote(do: String.t())
 
   defp type_ast(type)
-       when type in [:number, :positive_number, :unit_number, :edge_fade_size],
+       when type in [
+              :number,
+              :non_negative_number,
+              :positive_number,
+              :unit_number,
+              :edge_fade_size
+            ],
        do: quote(do: number())
 
   defp type_ast(:non_negative_integer), do: quote(do: non_neg_integer())

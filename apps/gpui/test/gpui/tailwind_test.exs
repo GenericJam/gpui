@@ -149,6 +149,16 @@ defmodule GPUI.TailwindTest do
              GPUI.Tailwind.normalize("whitespace-normal text-left text-clip")
   end
 
+  test "normalizes digit widths and the missing shadow" do
+    for {class, style} <- [
+          {"tabular-nums", [font_variant_numeric: :tabular_nums]},
+          {"normal-nums", [font_variant_numeric: :normal]},
+          {"shadow-none", [shadow: :none]}
+        ] do
+      assert %{style: ^style, unknown: []} = GPUI.Tailwind.normalize(class)
+    end
+  end
+
   test "normalizes native cursor behavior" do
     for {class, expected} <- [
           {"cursor-default", :default},

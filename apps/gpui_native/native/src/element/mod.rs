@@ -26,6 +26,10 @@ use event::{apply_click_event, apply_input_events};
 #[cfg(feature = "real-gpui")]
 pub(crate) const ACTIVATABLE_CONTEXT: &str = "GPUIAccessibleControl";
 
+/// The key context of a `<text_surface>`: typing in it runs no plain-key window command.
+#[cfg(feature = "real-gpui")]
+pub(crate) const TEXT_SURFACE_CONTEXT: &str = "GPUITextSurface";
+
 #[cfg(feature = "real-gpui")]
 pub(crate) use state_style::{group_value, states_value, InteractionProbe, StateStyles};
 
@@ -461,6 +465,7 @@ impl ContainerNode {
             title: None,
             scroll: None,
             scrollbar: true,
+            scrollbar_always: false,
             scroll_request: 0,
             scroll_top: None,
             scroll_to: None,
@@ -1564,6 +1569,7 @@ pub(crate) fn render_container_primitive(
         title,
         scroll: scroll_event,
         scrollbar,
+        scrollbar_always,
         scroll_request,
         scroll_top,
         scroll_to,
@@ -1588,9 +1594,11 @@ pub(crate) fn render_container_primitive(
     let scroll_handle = scroll_state
         .as_ref()
         .map(|state| state.borrow().handle.clone());
-    let gutter = scroll_state.as_ref().map_or(0.0, |state| {
-        scroll::gutter(state, scrollbar, runtime.ui_scale())
-    });
+    let scrollbar = scroll_state
+        .as_ref()
+        .map_or(scroll::Scrollbar::Hidden, |state| {
+            scroll::scrollbar(state, scrollbar, scrollbar_always, runtime.ui_scale())
+        });
     // State styles are interactivity rather than style: applied below (`state_style`).
     let mut style = style;
     let group = style.group.take();
@@ -1771,7 +1779,7 @@ pub(crate) fn render_container_primitive(
             pan_zoom: None,
             scroll: scroll_handle
                 .clone()
-                .map(|handle| crate::inspect::InspectScroll::Handle { handle, gutter }),
+                .map(|handle| crate::inspect::InspectScroll::Handle { handle, scrollbar }),
         };
         element = element.child(if probed {
             crate::inspect::interaction_observer(meta, probe, runtime.clone(), window_id)
@@ -1815,6 +1823,12 @@ pub(crate) fn render_container_primitive(
     let outer_said = ((accessibility.role.is_some() || tag == GeneratedElementTag::Scroll)
         && context.window.is_a11y_active())
     .then(|| std::mem::replace(&mut context.said, accessibility.label.clone()));
+    // What a scrollbar drawn over the content covers.
+    let covered = (scrollbar == scroll::Scrollbar::Over).then(scroll::Content::default);
+    let synthetic_children = synthetic_children + usize::from(covered.is_some());
+    if let Some(content) = &covered {
+        element = element.child(content.before());
+    }
     let mut component_metas = Vec::new();
     for (position, child) in children.into_iter().enumerate() {
         if inspecting {
@@ -1828,6 +1842,9 @@ pub(crate) fn render_container_primitive(
             }
         }
         element = element.child(child.render(context));
+    }
+    if let Some(content) = &covered {
+        element = element.child(content.after());
     }
     if let Some(outer) = outer_radio_group {
         context.radio_group = outer;
@@ -1942,16 +1959,17 @@ pub(crate) fn render_container_primitive(
         // Last, so the scrollbar is drawn over the content.
         let overlay = scroll::overlay(scroll::Overlay {
             state,
+            columns: None,
             event: scroll_event,
             scrollbar,
-            gutter,
+            content: covered,
             runtime: runtime.clone(),
             window_id,
         });
         let selector = scroll_id.clone();
         let element = element
             .child(overlay)
-            .scrollbar_width(gpui::px(gutter))
+            .scrollbar_width(gpui::px(scrollbar.gutter()))
             .debug_selector(move || selector)
             .id(scroll_id.clone())
             .overflow_y_scroll()

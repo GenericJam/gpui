@@ -156,13 +156,18 @@ pub(crate) fn render(
             render_visible_items(root, &visible_list, range, window, cx)
         })
     });
+    let always_scrollbar = node.scrollbar.as_deref() == Some("always");
     let observer = crate::element::collection_observer(
         element_id,
         &node.id,
         "ui_virtual_list",
         crate::inspect::InspectScroll::Handle {
             handle: scroll_handle.0.borrow().base_handle.clone(),
-            gutter: 0.0,
+            scrollbar: if always_scrollbar {
+                crate::element::scroll::Scrollbar::Over
+            } else {
+                crate::element::scroll::Scrollbar::Hidden
+            },
         },
         Some(focus_handle.clone()),
         context,
@@ -182,6 +187,17 @@ pub(crate) fn render(
             .position(|(_id, _disabled, index)| *index == selected_index)
     });
 
+    // What the scrollbar covers.
+    let covered = always_scrollbar.then(crate::element::scroll::Content::default);
+    let scrollbar = covered.clone().map(|content| {
+        crate::element::scroll::collection_scrollbar(
+            &node.id,
+            scroll_handle.0.borrow().base_handle.clone(),
+            None,
+            content,
+            context,
+        )
+    });
     let element = apply_generated_render_styles(gpui::div(), node.style).id(node.id.clone());
     let element = crate::element::register_test_target(
         element,
@@ -226,6 +242,11 @@ pub(crate) fn render(
         window.refresh();
         cx.stop_propagation();
     })
+    .children(
+        covered
+            .as_ref()
+            .map(crate::element::scroll::Content::before),
+    )
     .child(
         uniform_list(
             format!("gpui-elixir-virtual-list-{window_id}-{}", node.id),
@@ -235,6 +256,8 @@ pub(crate) fn render(
         .track_scroll(&scroll_handle)
         .size_full(),
     )
+    .children(covered.as_ref().map(crate::element::scroll::Content::after))
+    .children(scrollbar)
     .child(super::uniform_collection::frame_end(
         super::uniform_collection::CollectionKind::List,
         node.id,

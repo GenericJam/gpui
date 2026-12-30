@@ -59,6 +59,7 @@ defmodule GPUI.Codegen.Native.Elements do
           required(:title) => R.option(String.t()),
           required(:scroll) => R.option(String.t()),
           required(:scrollbar) => boolean(),
+          required(:scrollbar_always) => boolean(),
           required(:scroll_request) => R.u64(),
           required(:scroll_top) => R.option(R.f64()),
           required(:scroll_to) => R.option(String.t())
@@ -245,6 +246,32 @@ defmodule GPUI.Codegen.Native.Elements do
     end
   end
 
+  # `scrollbar`: a boolean, or "always". Whether one is shown (when it isn't said, yes)
+  # and whether always; anything else is refused.
+  @spec scrollbar_attr(term()) :: R.nif_result({boolean(), boolean()})
+  defrust scrollbar_attr(term) do
+    case component_attr(term, Atoms.scrollbar()) do
+      {:ok, nil} ->
+        {:ok, {true, false}}
+
+      {:ok, {:some, value}} ->
+        case decode_as(value, boolean()) do
+          {:ok, shown} ->
+            {:ok, {shown, false}}
+
+          {:error, _reason} ->
+            if decode_as!(value, String.t()) == "always" do
+              {:ok, {true, true}}
+            else
+              {:error, badarg()}
+            end
+        end
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
   @spec decode_viewport_node(term(), GeneratedElementTag.t()) ::
           R.nif_result(ElementNode.t())
   defrust decode_viewport_node(term, _tag) do
@@ -260,6 +287,8 @@ defmodule GPUI.Codegen.Native.Elements do
   @spec decode_container_node(term(), GeneratedElementTag.t()) ::
           R.nif_result(ElementNode.t())
   defrust decode_container_node(term, element_tag) do
+    {scrollbar, scrollbar_always} = unwrap!(scrollbar_attr(term))
+
     {:ok,
      enum_variant(
        ElementNode,
@@ -304,7 +333,8 @@ defmodule GPUI.Codegen.Native.Elements do
          pointer: string_attr(term, Atoms.phx_pointer()),
          title: non_empty_string_attr(term, Atoms.title()),
          scroll: string_attr(term, Atoms.phx_scroll()),
-         scrollbar: unwrap!(component_bool_attr(term, Atoms.scrollbar())).unwrap_or(true),
+         scrollbar: scrollbar,
+         scrollbar_always: scrollbar_always,
          scroll_request:
            unwrap!(component_non_negative_integer_attr(term, Atoms.scroll_request())).unwrap_or(0),
          scroll_top: unwrap!(component_number_attr(term, Atoms.scroll_top())),
@@ -331,7 +361,7 @@ defmodule GPUI.Codegen.Native.Elements do
          offset_x: unwrap!(component_number_attr(term, Atoms.offset_x())).unwrap_or(0.0),
          offset_y: unwrap!(component_number_attr(term, Atoms.offset_y())).unwrap_or(0.0),
          fit: string_attr(term, Atoms.fit()).unwrap_or("switch_anchor".to_string()),
-         margin: unwrap!(component_number_attr(term, Atoms.margin())).unwrap_or(0.0),
+         margin: unwrap!(component_non_negative_number_attr(term, Atoms.margin())).unwrap_or(0.0),
          priority:
            unwrap!(component_non_negative_integer_attr(term, Atoms.priority())).unwrap_or(0),
          children: unwrap!(decode_children(term))

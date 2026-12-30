@@ -104,6 +104,8 @@ mod layout_cache_tests;
 #[cfg(all(test, feature = "real-gpui"))]
 mod line_wrap_tests;
 #[cfg(all(test, feature = "real-gpui"))]
+mod numeric_digits_tests;
+#[cfg(all(test, feature = "real-gpui"))]
 mod rounded_clip_tests;
 mod text_buffer;
 #[cfg(feature = "components")]

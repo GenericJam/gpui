@@ -479,6 +479,9 @@ defmodule GPUI.UI do
   where `last` is exclusive. `selected_index` and `reveal_index` preserve
   controlled identity and scrolling when those rows are not currently loaded.
 
+  `scrollbar="always"` draws a scrollbar over the right edge of the items while they
+  overflow; without it the list shows none.
+
   #{ComponentsSchema.component_options_doc(:ui_virtual_list)}
   """
   @spec virtual_list(virtual_list_options()) :: Element.t()
@@ -625,6 +628,12 @@ defmodule GPUI.UI do
   sortable column ID, while `phx-cell-change` receives `[row_id, column_id]`.
   `phx-activate` receives the ID of the row to open, as in `virtual_list/1`.
 
+  `cell_padding` is the space at the left and right of every cell. `sort_arrow="icon"`
+  draws a small arrow beside the sorted column's name instead of a `▲` or `▼` character
+  in its text size. `scrollbar="always"` draws a scrollbar over the right edge of the
+  rows while they overflow; without it the table shows none for them. A column's text
+  classes (`text-[12px] font-semibold`) style its header.
+
   #{ComponentsSchema.component_options_doc(:ui_data_table)}
   """
   @spec data_table(data_table_options()) :: Element.t()
@@ -661,8 +670,8 @@ defmodule GPUI.UI do
     assigns = ComponentsSchema.apply_defaults(assigns, :ui_table_column)
     validate_non_empty_label!(:ui_table_column, assigns.label)
 
-    unless is_number(assigns.width) and assigns.width >= 40 and assigns.width <= 2_000 do
-      raise ArgumentError, "ui_table_column width must be between 40 and 2000"
+    unless is_number(assigns.width) and assigns.width >= 24 and assigns.width <= 2_000 do
+      raise ArgumentError, "ui_table_column width must be between 24 and 2000"
     end
 
     component(:ui_table_column, assigns)

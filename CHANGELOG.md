@@ -4,6 +4,9 @@
 
 ### Fixed
 
+- Space and Enter on a focused radio of a `UI.radio_group` no longer also run a window
+  command on that plain key, and typing in a `<text_surface>` runs no plain-key command.
+  (#141)
 - Text fields in list, table and tree rows other than the first can be typed in. Each
   frame dropped them, and the state of the other native controls in those rows. (#138)
 - After a dialog closes with no earlier focus to give back (the app opened it, without a
@@ -45,6 +48,17 @@
 
 ### Added
 
+- Classes `tabular-nums` (digits of one width, inherited, also in rich text and inputs),
+  `normal-nums`, and `shadow-none` (a `UI.input` or `UI.Overlay.dialog` without its
+  shadow). (#144)
+- `scrollbar="always"` on `<scroll>`, `UI.virtual_list` and `UI.data_table`: a scrollbar
+  over the content while it overflows, in the theme's `scrollbar_thumb` colour, taking no
+  room. The scrollbar `<scroll>` shows by default takes a `scrollbar_thumb` the app gives,
+  too. (#144)
+- `UI.data_table`: `cell_padding`, `sort_arrow="icon"` (a small drawn arrow of its own),
+  theme colours `table_head_border` and `table_selected_border`, and a border colour in a
+  row's class is the colour of the line under it. Columns may be 24 points narrow (40
+  before). (#144)
 - `theme_colors` display option: the app's own component theme colours for light and dark
   (`display_opts: [theme: :light, theme_colors: %{light: %{primary: 0x0F766E}, dark:
   %{...}}]`), applied at the start and by `GPUI.Display.Native.set_theme/2`, open windows
