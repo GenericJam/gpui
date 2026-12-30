@@ -318,11 +318,14 @@ pub(crate) fn render(
         .min(columns.len().saturating_sub(1));
     let disabled = node.disabled;
 
-    let scrollbar = always_scrollbar.then(|| {
+    // What the scrollbar covers.
+    let covered = always_scrollbar.then(crate::element::scroll::Content::default);
+    let scrollbar = covered.clone().map(|content| {
         crate::element::scroll::collection_scrollbar(
             &table_id,
             vertical_scroll.0.borrow().base_handle.clone(),
             Some(horizontal_scroll.clone()),
+            content,
             context,
         )
     });
@@ -395,7 +398,13 @@ pub(crate) fn render(
             window.refresh();
             cx.stop_propagation();
         })
+        .children(
+            covered
+                .as_ref()
+                .map(crate::element::scroll::Content::before),
+        )
         .child(viewport)
+        .children(covered.as_ref().map(crate::element::scroll::Content::after))
         .children(scrollbar)
         .child(super::uniform_collection::frame_end(
             super::uniform_collection::CollectionKind::DataTable,

@@ -1,5 +1,5 @@
 use std::borrow::Cow;
-use std::sync::{Arc, LazyLock};
+use std::{cell::RefCell, sync::Arc};
 
 use schemars::{JsonSchema, json_schema};
 
@@ -16,20 +16,35 @@ impl FontFeatures {
     // GPUI-ELIXIR PATCH: `TextStyle::tabular_nums`.
     /// These features with digits of one width (`tnum`) on or off, or as they are.
     pub(crate) fn with_tabular_nums(&self, tabular_nums: Option<bool>) -> Self {
-        static ALONE: LazyLock<FontFeatures> =
-            LazyLock::new(|| FontFeatures(Arc::new(vec![("tnum".into(), 1)])));
+        thread_local! {
+            /// The last features merged and what they made, off and on: every font made of
+            /// a style asks again.
+            static MERGED: RefCell<[Option<(FontFeatures, FontFeatures)>; 2]> =
+                const { RefCell::new([None, None]) };
+        }
 
-        let named = self.0.iter().any(|(feature, _)| feature == "tnum");
-        match tabular_nums {
-            None => self.clone(),
-            Some(false) if !named => self.clone(),
-            Some(true) if self.0.is_empty() => ALONE.clone(),
-            Some(tabular) => {
+        let Some(tabular) = tabular_nums else {
+            return self.clone();
+        };
+        let mut named = self.0.iter().filter(|(feature, _)| feature == "tnum");
+        let fits = match (named.next(), named.next()) {
+            (None, _) => !tabular,
+            (Some((_, value)), None) => tabular && *value == 1,
+            (Some(_), Some(_)) => false,
+        };
+        if fits {
+            return self.clone();
+        }
+        MERGED.with_borrow_mut(|merged| match &mut merged[usize::from(tabular)] {
+            Some((from, made)) if from == self => made.clone(),
+            last => {
                 let others = self.0.iter().filter(|(feature, _)| feature != "tnum");
                 let digits = tabular.then(|| ("tnum".into(), 1));
-                Self(Arc::new(others.cloned().chain(digits).collect()))
+                let made = Self(Arc::new(others.cloned().chain(digits).collect()));
+                *last = Some((self.clone(), made.clone()));
+                made
             }
-        }
+        })
     }
 
     /// Get the tag name list of the font OpenType features

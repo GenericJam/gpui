@@ -30,6 +30,9 @@ defmodule GPUI.TestSupport.DesignOptionsApp.View do
           <UI.button id="ask-tall" label="7" phx-click="ask_tall" />
           <UI.button id="toggle" label="5" phx-click="toggle" />
         </div>
+        <div id="panel" class="group mt-[40px] w-[200px] h-[90px] bg-[#e0e0e0]">
+          <scroll id="revealed" scrollbar="always" class="flex flex-col w-[200px] h-[90px] invisible group-hover:visible bg-white"><div class="w-full h-[60px] shrink-0"></div><UI.checkbox id="boxed" label="6" checked={false} phx-change="typed" /><div class="w-full h-[240px] shrink-0"></div></scroll>
+        </div>
         <UI.Overlay.dialog id="question" open={assigns.asking} title="0" position="center" width={300} phx-change="asking" class={assigns.dialog}>
           <:content><div id="answer" class={"w-full " <> if(assigns.tall, do: "h-[1200px]", else: "h-[60px]")}></div></:content>
         </UI.Overlay.dialog>

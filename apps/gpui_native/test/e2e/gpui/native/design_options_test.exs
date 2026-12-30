@@ -125,6 +125,31 @@ defmodule GPUI.Native.DesignOptionsE2ETest do
     request!(app.wire, "expect", %{"assigns" => ["dropped"], "equals" => 1})
   end
 
+  test "a scroll shown while its panel is hovered stays with the pointer on its scrollbar" do
+    app = start!(env: [{"GPUI_DESIGN_OPTIONS_E2E", "1"}])
+    panel = element(app, "panel")
+    inside = {panel["x"] + 40, panel["y"] + 45}
+    thumb = {panel["x"] + 200 - 7, panel["y"] + 12}
+    gray = [0xE0, 0xE0, 0xE0]
+    assert pixel(app, screenshot(app), inside) == gray
+
+    for target <- [inside, thumb, thumb] do
+      request!(app.wire, "hover", %{"target" => Tuple.to_list(target)})
+      request!(app.wire, "settle")
+      image = screenshot(app)
+      assert pixel(app, image, inside) == @white
+      assert pixel(app, image, thumb) == if(target == thumb, do: @dark_green, else: @green)
+    end
+
+    # The inspector finds a component in it in its place.
+    assert %{"y" => y, "x" => x} = element(app, "boxed")
+    assert {x, y} == {panel["x"], panel["y"] + 60}
+
+    request!(app.wire, "hover", %{"target" => [4, 4]})
+    request!(app.wire, "settle")
+    assert pixel(app, screenshot(app), inside) == gray
+  end
+
   test "options taken away while the window is open leave nothing behind" do
     app = start!(env: [{"GPUI_DESIGN_OPTIONS_E2E", "1"}])
     before = screenshot(app)

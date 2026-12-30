@@ -9,7 +9,11 @@
 
 use crate::event::ScrollGeometry;
 use crate::*;
-use std::{cell::RefCell, rc::Rc, time::Duration};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+    time::Duration,
+};
 
 /// `phx-scroll` reports are at most this far apart; a burst's last offset always follows.
 const REPORT_INTERVAL: Duration = Duration::from_millis(50);
@@ -227,6 +231,42 @@ pub(crate) fn position(handle: &gpui::ScrollHandle) -> (f32, f32) {
     )
 }
 
+/// The hitboxes of a container's content: those inserted between `before` and `after`, two
+/// children of the container around it. A scrollbar drawn over the content covers them.
+#[derive(Clone, Default)]
+pub(crate) struct Content(Rc<[Cell<Option<gpui::HitboxId>>; 2]>);
+
+impl Content {
+    pub(crate) fn before(&self) -> gpui::AnyElement {
+        self.mark(0)
+    }
+
+    pub(crate) fn after(&self) -> gpui::AnyElement {
+        self.mark(1)
+    }
+
+    fn mark(&self, end: usize) -> gpui::AnyElement {
+        use gpui::{IntoElement, Styled};
+
+        let marks = self.0.clone();
+        gpui::canvas(
+            move |_bounds, window, _cx| marks[end].set(Some(window.insert_hitbox_mark())),
+            |_bounds, _prepaint, _window, _cx| {},
+        )
+        .absolute()
+        .size_0()
+        .into_any_element()
+    }
+
+    /// How a hitbox over the content behaves, once both marks are in this frame.
+    fn cover(&self) -> gpui::HitboxBehavior {
+        match (self.0[0].get(), self.0[1].get()) {
+            (Some(first), Some(last)) => gpui::HitboxBehavior::Cover { first, last },
+            _ => gpui::HitboxBehavior::Normal,
+        }
+    }
+}
+
 /// What the container's last child (drawn over its content) does: report its offset to
 /// `phx-scroll`, and draw and drive the scrollbar.
 pub(crate) struct Overlay {
@@ -235,6 +275,8 @@ pub(crate) struct Overlay {
     pub(crate) columns: Option<gpui::ScrollHandle>,
     pub(crate) event: Option<String>,
     pub(crate) scrollbar: Scrollbar,
+    /// What a scrollbar over the content covers.
+    pub(crate) content: Option<Content>,
     pub(crate) runtime: SharedRuntime,
     pub(crate) window_id: u64,
 }
@@ -292,6 +334,7 @@ pub(crate) fn collection_scrollbar(
     id: &str,
     rows: gpui::ScrollHandle,
     columns: Option<gpui::ScrollHandle>,
+    content: Content,
     context: &mut super::ElementRenderContext<'_, '_>,
 ) -> gpui::AnyElement {
     let state = state(id, context.window);
@@ -301,6 +344,7 @@ pub(crate) fn collection_scrollbar(
         columns,
         event: None,
         scrollbar: Scrollbar::Over,
+        content: Some(content),
         runtime: context.runtime.clone(),
         window_id: context.window_id,
     })
@@ -314,6 +358,7 @@ pub(crate) fn overlay(overlay: Overlay) -> gpui::AnyElement {
         columns,
         event,
         scrollbar,
+        content,
         runtime,
         window_id,
     } = overlay;
@@ -347,14 +392,9 @@ pub(crate) fn overlay(overlay: Overlay) -> gpui::AnyElement {
             }
             let (track, thumb) = thumb(view, offset, max, scrollbar, ui_scale)?;
             let over = scrollbar == Scrollbar::Over;
-            // Over content, the pointer on the strip is on nothing under it, but the wheel
-            // still scrolls. While something is dragged it doesn't stand in the way: a drop
-            // there is one on the target under it.
-            let behavior = if over && !cx.has_active_drag() {
-                gpui::HitboxBehavior::BlockMouseExceptScroll
-            } else {
-                gpui::HitboxBehavior::Normal
-            };
+            // The pointer on a strip over the content is on nothing in the content, but
+            // still on the container and what is around it.
+            let behavior = content.as_ref().map(Content::cover).unwrap_or_default();
             let hitbox = window.insert_hitbox(track, behavior);
             Some(Bar {
                 track,

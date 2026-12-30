@@ -95,6 +95,12 @@ Changes from upstream (each marked `// GPUI-ELIXIR PATCH:`):
   inherited `TextStyle::tabular_nums`, which turns the font feature `tnum` on or off among
   the other features when a font is made of the style. Unit-tested in `gpui_nif`
   (`src/numeric_digits_tests.rs`), drawn in `gpui_native`'s `design_options_test.exs` E2E.
+- `src/window.rs`: `HitboxBehavior::Cover` with `Window::insert_hitbox_mark`: a hitbox that
+  takes the pointer (not the wheel) from the hitboxes between two marks only, unlike
+  `BlockMouse` and `BlockMouseExceptScroll`, which take it from the elements around them
+  too, and that lets drags through, decided as each event is dispatched. For the scrollbar
+  `gpui_nif` draws over content (`src/element/scroll.rs`). Tested in `gpui_native`'s
+  `scroll_test.exs` and `gpui_nif`'s `src/element/component/drop_target.rs`.
 - `src/text_system/line_wrapper.rs`, `src/text_system/line_layout.rs`: one break rule,
   `LineWrapper::is_wrap_opportunity`, for `wrap_line`, `truncate_wrapped_line` and the
   shaped text `<text>` draws (`LineLayout::compute_wrap_boundaries`). No break before or

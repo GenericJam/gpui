@@ -1823,6 +1823,12 @@ pub(crate) fn render_container_primitive(
     let outer_said = ((accessibility.role.is_some() || tag == GeneratedElementTag::Scroll)
         && context.window.is_a11y_active())
     .then(|| std::mem::replace(&mut context.said, accessibility.label.clone()));
+    // What a scrollbar drawn over the content covers.
+    let covered = (scrollbar == scroll::Scrollbar::Over).then(scroll::Content::default);
+    let synthetic_children = synthetic_children + usize::from(covered.is_some());
+    if let Some(content) = &covered {
+        element = element.child(content.before());
+    }
     let mut component_metas = Vec::new();
     for (position, child) in children.into_iter().enumerate() {
         if inspecting {
@@ -1836,6 +1842,9 @@ pub(crate) fn render_container_primitive(
             }
         }
         element = element.child(child.render(context));
+    }
+    if let Some(content) = &covered {
+        element = element.child(content.after());
     }
     if let Some(outer) = outer_radio_group {
         context.radio_group = outer;
@@ -1953,6 +1962,7 @@ pub(crate) fn render_container_primitive(
             columns: None,
             event: scroll_event,
             scrollbar,
+            content: covered,
             runtime: runtime.clone(),
             window_id,
         });

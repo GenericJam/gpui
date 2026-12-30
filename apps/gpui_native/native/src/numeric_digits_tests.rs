@@ -82,3 +82,26 @@ fn features_are_untouched_without_the_classes() {
     assert_eq!(shaped(&[style().font_features(own.clone())]), own);
     assert_eq!(shaped(&[style()]), FontFeatures::default());
 }
+
+#[test]
+fn a_font_is_made_of_the_features_there_are_when_they_already_fit() {
+    let same = |a: &FontFeatures, b: &FontFeatures| Arc::ptr_eq(&a.0, &b.0);
+    let font = |features: &FontFeatures, digits: fn(StyleRefinement) -> StyleRefinement| {
+        shaped(&[digits(style().font_features(features.clone()))])
+    };
+    let plain = features(&[("calt", 0), ("ss01", 1)]);
+    let tabular = features(&[("calt", 0), ("tnum", 1), ("ss01", 1)]);
+    assert!(same(&font(&plain, |style| style), &plain));
+    assert!(same(&font(&plain, Styled::normal_nums), &plain));
+    assert!(same(&font(&tabular, Styled::tabular_nums), &tabular));
+
+    // Merged once: later fonts share the set, for equal features made anew too.
+    for digits in [Styled::tabular_nums, Styled::normal_nums] {
+        let mixed = || features(&[("calt", 0), ("tnum", 0)]);
+        let first = font(&mixed(), digits);
+        assert!(same(&font(&mixed(), digits), &first));
+        // Another set isn't taken for it.
+        let other = features(&[("tnum", 0), ("ss02", 1)]);
+        assert_ne!(font(&other, digits), first);
+    }
+}

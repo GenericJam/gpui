@@ -187,11 +187,14 @@ pub(crate) fn render(
             .position(|(_id, _disabled, index)| *index == selected_index)
     });
 
-    let scrollbar = always_scrollbar.then(|| {
+    // What the scrollbar covers.
+    let covered = always_scrollbar.then(crate::element::scroll::Content::default);
+    let scrollbar = covered.clone().map(|content| {
         crate::element::scroll::collection_scrollbar(
             &node.id,
             scroll_handle.0.borrow().base_handle.clone(),
             None,
+            content,
             context,
         )
     });
@@ -239,6 +242,11 @@ pub(crate) fn render(
         window.refresh();
         cx.stop_propagation();
     })
+    .children(
+        covered
+            .as_ref()
+            .map(crate::element::scroll::Content::before),
+    )
     .child(
         uniform_list(
             format!("gpui-elixir-virtual-list-{window_id}-{}", node.id),
@@ -248,6 +256,7 @@ pub(crate) fn render(
         .track_scroll(&scroll_handle)
         .size_full(),
     )
+    .children(covered.as_ref().map(crate::element::scroll::Content::after))
     .children(scrollbar)
     .child(super::uniform_collection::frame_end(
         super::uniform_collection::CollectionKind::List,

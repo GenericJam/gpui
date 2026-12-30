@@ -367,6 +367,70 @@ mod tests {
         );
     }
 
+    /// The system may deliver a whole drag between two frames.
+    #[cfg(feature = "components")]
+    #[gpui::test]
+    fn files_dropped_on_a_scrollbar_before_another_frame_reach_the_target_under_it(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use gpui::{point, px, size, FileDropEvent, IntoElement, PlatformInput};
+        use smallvec::smallvec;
+        use std::path::PathBuf;
+
+        let filler = crate::ElementNode::Div(crate::ContainerNode::plain_div(
+            crate::StyleAttrs {
+                height: Some(px(400.0).into()),
+                flex_shrink: Some(0.0),
+                ..Default::default()
+            },
+            Vec::new(),
+        ));
+        let mut scroll = crate::ContainerNode::plain_div(
+            crate::StyleAttrs {
+                width: Some(px(160.0).into()),
+                height: Some(px(80.0).into()),
+                ..Default::default()
+            },
+            vec![filler],
+        );
+        scroll.tag = crate::GeneratedElementTag::Scroll;
+        scroll.scrollbar_always = true;
+        let mut target = drop_target_tree();
+        let crate::ElementNode::DropTargetComponent(node) = &mut target else {
+            panic!("a drop target");
+        };
+        node.children = vec![crate::ElementNode::Div(scroll)];
+
+        let runtime = std::sync::Arc::new(crate::runtime::RuntimeState::new());
+        let state = std::sync::Arc::new(crate::WindowState::new(target, Vec::new()));
+        let runtime_for_view = runtime.clone();
+        cx.update(gpui_component::init);
+        let (view, cx) = cx.add_window_view(move |_window, _cx| {
+            crate::ElixirRoot::new(state, runtime_for_view, 7, false, false, false)
+        });
+        cx.draw(
+            point(px(0.0), px(0.0)),
+            size(px(200.0), px(120.0)),
+            |_window, _cx| view.clone().into_any_element(),
+        );
+
+        // On the strip, below the thumb.
+        let position = point(px(153.0), px(60.0));
+        cx.update(|window, cx| {
+            let paths = gpui::ExternalPaths(smallvec![PathBuf::from("/display/a")]);
+            for event in [
+                FileDropEvent::Entered { position, paths },
+                FileDropEvent::Submit { position },
+            ] {
+                window.dispatch_event(PlatformInput::FileDrop(event), cx);
+            }
+        });
+        assert_eq!(
+            transfer_kinds(&runtime.events.lock().unwrap()),
+            vec!["enter", "drop"]
+        );
+    }
+
     #[cfg(feature = "components")]
     #[gpui::test]
     fn stable_target_identity_survives_rerender(cx: &mut gpui::TestAppContext) {
