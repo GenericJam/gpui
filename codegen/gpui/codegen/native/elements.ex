@@ -361,7 +361,7 @@ defmodule GPUI.Codegen.Native.Elements do
          offset_x: unwrap!(component_number_attr(term, Atoms.offset_x())).unwrap_or(0.0),
          offset_y: unwrap!(component_number_attr(term, Atoms.offset_y())).unwrap_or(0.0),
          fit: string_attr(term, Atoms.fit()).unwrap_or("switch_anchor".to_string()),
-         margin: unwrap!(component_number_attr(term, Atoms.margin())).unwrap_or(0.0),
+         margin: unwrap!(component_non_negative_number_attr(term, Atoms.margin())).unwrap_or(0.0),
          priority:
            unwrap!(component_non_negative_integer_attr(term, Atoms.priority())).unwrap_or(0),
          children: unwrap!(decode_children(term))

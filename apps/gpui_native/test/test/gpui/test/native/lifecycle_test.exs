@@ -91,6 +91,18 @@ defmodule GPUI.Test.Native.LifecycleTest do
     end
   end
 
+  test "native rejects a negative margin for a layer", %{ui: ui} do
+    layer =
+      GPUI.Element.to_payload(%GPUI.Element{
+        type: :layer,
+        attrs: [id: "layer"],
+        children: ["content"]
+      })
+
+    assert {:ok, _} = render_payload(ui, put_in(layer, [:attrs, :margin], 8))
+    assert_invalid_extension_payload(ui, put_in(layer, [:attrs, :margin], -1))
+  end
+
   test "native takes a table's cell padding from zero up", %{ui: ui} do
     for value <- [0, 0.0, 8, 12.5],
         do: assert({:ok, _} = render_payload(ui, table_payload(%{cell_padding: value})))

@@ -810,7 +810,8 @@ pub(crate) fn decode_anchored_layer_node<'a>(
             offset_x: component_number_attr(term, atoms::offset_x())?.unwrap_or(0.0),
             offset_y: component_number_attr(term, atoms::offset_y())?.unwrap_or(0.0),
             fit: string_attr(term, atoms::fit()).unwrap_or("switch_anchor".to_string()),
-            margin: component_number_attr(term, atoms::margin())?.unwrap_or(0.0),
+            margin: component_non_negative_number_attr(term, atoms::margin())?
+                .unwrap_or(0.0),
             priority: component_non_negative_integer_attr(term, atoms::priority())?
                 .unwrap_or(0),
             children: decode_children(term)?,
