@@ -49,6 +49,8 @@ for the view's window. A close request remains asynchronous. Return
 application-owned confirmation dialog—or `{:close, assigns}` to approve closure.
 Ordinary `handle_event/3` handlers may also return `{:close, assigns}` after a
 confirmation action.
+If `handle_window_event/3` raises, the error is logged and the window stays open with
+the state it had, also on a close request.
 
 `min_size`, `resizable`, and `chrome` are declarative creation options interpreted by the
 native display. `chrome :system` is the default; `chrome :content` extends
