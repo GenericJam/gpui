@@ -1,7 +1,8 @@
 # The app GPUI.Native.DesignOptionsE2ETest drives (`HeadlessProcess.start!/3` with `app:`):
 # the options and classes an app's own design sets, all of them with
 # GPUI_DESIGN_OPTIONS_E2E and none without. Its font draws digits as boxes: a 1 is 0.2 em
-# wide and the others 0.5 em, but with `tnum` the 1 is 0.5 em too.
+# wide and the others 0.5 em, but with `tnum` the 1 is 0.5 em too. Its dark theme has no
+# colours of its own, and the button named 5 takes the options off again (or puts them on).
 
 defmodule GPUI.TestSupport.DesignOptionsApp.View do
   use GPUI.View
@@ -15,7 +16,7 @@ defmodule GPUI.TestSupport.DesignOptionsApp.View do
       <div class="flex flex-col w-[300px] gap-4">
         {table(assigns)}
         {list(assigns)}
-        {scroll(assigns)}
+        <UI.drop_target id="drop" class="shrink-0" phx-drop="dropped">{scroll(assigns)}</UI.drop_target>
         <scroll id="beside" class="flex flex-col w-[300px] h-[100px] shrink-0"><div id="beside-content" class="w-full h-[300px] shrink-0"></div></scroll>
       </div>
       <div class={"flex flex-col w-[300px] gap-4 text-[20px] " <> assigns.numbers}>
@@ -25,8 +26,12 @@ defmodule GPUI.TestSupport.DesignOptionsApp.View do
         <UI.input id="field" label="Field" value="1111" phx-change="typed" class={"w-[200px] text-[20px] " <> assigns.shadow} />
         <text_input id="primitive" class="w-[200px] h-[32px]" value="1111" phx-change="typed" />
         <UI.button id="ask" label="0" phx-click="ask" />
+        <div class="flex gap-2 pl-[160px]">
+          <UI.button id="ask-tall" label="7" phx-click="ask_tall" />
+          <UI.button id="toggle" label="5" phx-click="toggle" />
+        </div>
         <UI.Overlay.dialog id="question" open={assigns.asking} title="0" position="center" width={300} phx-change="asking" class={assigns.dialog}>
-          <:content><div id="answer" class="w-full h-[60px]"></div></:content>
+          <:content><div id="answer" class={"w-full " <> if(assigns.tall, do: "h-[1200px]", else: "h-[60px]")}></div></:content>
         </UI.Overlay.dialog>
       </div>
     </div>
@@ -95,7 +100,7 @@ defmodule GPUI.TestSupport.DesignOptionsApp.View do
 
   defp scroll(%{on: true}) do
     ~GPUI"""
-    <scroll id="over" scrollbar="always" class="flex flex-col w-[300px] h-[100px] shrink-0"><div id="over-content" class="w-full h-[300px] shrink-0"></div></scroll>
+    <scroll id="over" scrollbar="always" class="flex flex-col w-[300px] h-[100px] shrink-0"><div id="over-content" class="w-full h-[300px] shrink-0 hover:bg-[#ffcc00]"></div></scroll>
     """
   end
 
@@ -109,6 +114,15 @@ defmodule GPUI.TestSupport.DesignOptionsApp.View do
   def handle_event("ask", _event, assigns), do: {:noreply, %{assigns | asking: true}}
   def handle_event("asking", %{value: open}, assigns), do: {:noreply, %{assigns | asking: open}}
 
+  def handle_event("dropped", _event, assigns),
+    do: {:noreply, %{assigns | dropped: assigns.dropped + 1}}
+
+  def handle_event("ask_tall", _event, assigns),
+    do: {:noreply, %{assigns | asking: true, tall: true}}
+
+  def handle_event("toggle", _event, assigns),
+    do: {:noreply, Map.merge(assigns, GPUI.TestSupport.DesignOptionsApp.options(not assigns.on))}
+
   def handle_event("sorted", _event, assigns),
     do: {:noreply, %{assigns | direction: "descending"}}
 
@@ -120,18 +134,21 @@ defmodule GPUI.TestSupport.DesignOptionsApp do
 
   def on?, do: System.get_env("GPUI_DESIGN_OPTIONS_E2E") != nil
 
+  def options(true) do
+    %{
+      on: true,
+      numbers: "tabular-nums",
+      shadow: "shadow-none",
+      dialog: "pt-[22px] px-[24px] pb-[20px] rounded-[20px] shadow-none"
+    }
+  end
+
+  def options(false), do: %{on: false, numbers: "", shadow: "", dialog: ""}
+
   @impl GPUI.Application
   def mount(_args) do
-    classes =
-      if on?(),
-        do: %{
-          numbers: "tabular-nums",
-          shadow: "shadow-none",
-          dialog: "pt-[22px] px-[24px] pb-[20px] rounded-[20px] shadow-none"
-        },
-        else: %{numbers: "", shadow: "", dialog: ""}
-
-    assigns = Map.merge(classes, %{on: on?(), asking: false, direction: "ascending"})
+    assigns =
+      Map.merge(options(on?()), %{asking: false, tall: false, dropped: 0, direction: "ascending"})
 
     {:ok,
      [
@@ -166,7 +183,13 @@ digits = Path.expand("../fixtures/digits.ttf", __DIR__)
   Supervisor.start_link(
     [
       {GPUI.TestSupport.DesignOptionsApp,
-       display_opts: [theme: :light, fonts: [digits], font_family: "GPUI Test Digits"] ++ colors}
+       display_opts:
+         [
+           name: GPUI.TestSupport.DesignOptionsApp.Display,
+           theme: :light,
+           fonts: [digits],
+           font_family: "GPUI Test Digits"
+         ] ++ colors}
     ],
     strategy: :one_for_one
   )

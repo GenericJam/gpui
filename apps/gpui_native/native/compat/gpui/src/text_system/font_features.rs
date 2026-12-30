@@ -1,5 +1,5 @@
 use std::borrow::Cow;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 use schemars::{JsonSchema, json_schema};
 
@@ -11,6 +11,25 @@ impl FontFeatures {
     /// Disables `calt`.
     pub fn disable_ligatures() -> Self {
         Self(Arc::new(vec![("calt".into(), 0)]))
+    }
+
+    // GPUI-ELIXIR PATCH: `TextStyle::tabular_nums`.
+    /// These features with digits of one width (`tnum`) on or off, or as they are.
+    pub(crate) fn with_tabular_nums(&self, tabular_nums: Option<bool>) -> Self {
+        static ALONE: LazyLock<FontFeatures> =
+            LazyLock::new(|| FontFeatures(Arc::new(vec![("tnum".into(), 1)])));
+
+        let named = self.0.iter().any(|(feature, _)| feature == "tnum");
+        match tabular_nums {
+            None => self.clone(),
+            Some(false) if !named => self.clone(),
+            Some(true) if self.0.is_empty() => ALONE.clone(),
+            Some(tabular) => {
+                let others = self.0.iter().filter(|(feature, _)| feature != "tnum");
+                let digits = tabular.then(|| ("tnum".into(), 1));
+                Self(Arc::new(others.cloned().chain(digits).collect()))
+            }
+        }
     }
 
     /// Get the tag name list of the font OpenType features

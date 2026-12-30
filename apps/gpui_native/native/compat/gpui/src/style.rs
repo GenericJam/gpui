@@ -445,6 +445,11 @@ pub struct TextStyle {
     /// The font features to use
     pub font_features: FontFeatures,
 
+    // GPUI-ELIXIR PATCH: apart from `font_features`, which an element replaces as a whole.
+    /// Whether digits have one width (the font feature `tnum`), whatever `font_features`
+    /// says of it; `None` leaves it to them.
+    pub tabular_nums: Option<bool>,
+
     /// The fallback fonts to use
     pub font_fallbacks: Option<FontFallbacks>,
 
@@ -489,6 +494,7 @@ impl Default for TextStyle {
             // todo(linux) make this configurable or choose better default
             font_family: ".SystemUIFont".into(),
             font_features: FontFeatures::default(),
+            tabular_nums: None,
             font_fallbacks: None,
             font_size: rems(1.).into(),
             line_height: phi(),
@@ -543,7 +549,7 @@ impl TextStyle {
     pub fn font(&self) -> Font {
         Font {
             family: self.font_family.clone(),
-            features: self.font_features.clone(),
+            features: self.font_features.with_tabular_nums(self.tabular_nums),
             fallbacks: self.font_fallbacks.clone(),
             weight: self.font_weight,
             style: self.font_style,
@@ -559,13 +565,7 @@ impl TextStyle {
     pub fn to_run(&self, len: usize) -> TextRun {
         TextRun {
             len,
-            font: Font {
-                family: self.font_family.clone(),
-                features: self.font_features.clone(),
-                fallbacks: self.font_fallbacks.clone(),
-                weight: self.font_weight,
-                style: self.font_style,
-            },
+            font: self.font(),
             color: self.color,
             background_color: self.background_color,
             underline: self.underline,

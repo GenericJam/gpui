@@ -295,6 +295,16 @@ defmodule GPUI.Codegen.Native.Decoder do
     end
   end
 
+  @spec component_non_negative_number_attr(term(), atom()) ::
+          R.nif_result(R.option(R.f64()))
+  defrust component_non_negative_number_attr(term, attr) do
+    case component_number_attr(term, attr) do
+      {:ok, {:some, number}} when number >= 0.0 -> {:ok, some(number)}
+      {:ok, nil} -> {:ok, nil}
+      _invalid -> {:error, badarg()}
+    end
+  end
+
   @spec component_non_negative_integer_attr(term(), atom()) ::
           R.nif_result(R.option(R.u64()))
   defrust component_non_negative_integer_attr(term, attr) do

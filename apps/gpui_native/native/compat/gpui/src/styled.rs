@@ -718,15 +718,18 @@ pub trait Styled: Sized {
 
     // GPUI-ELIXIR PATCH: CSS `font-variant-numeric: tabular-nums`.
     /// Draws digits of one width in this element and its children, in fonts that have
-    /// them (the OpenType feature `tnum`).
-    fn tabular_nums(self) -> Self {
-        self.font_features(FontFeatures(std::sync::Arc::new(vec![("tnum".into(), 1)])))
+    /// them (the OpenType feature `tnum`). Other font features stay as they are.
+    fn tabular_nums(mut self) -> Self {
+        self.text_style().tabular_nums = Some(true);
+        self
     }
 
     // GPUI-ELIXIR PATCH: `tabular_nums` undone.
-    /// Draws the font's default digits in this element and its children.
-    fn normal_nums(self) -> Self {
-        self.font_features(FontFeatures::default())
+    /// Draws the font's default digits in this element and its children. Other font
+    /// features stay as they are.
+    fn normal_nums(mut self) -> Self {
+        self.text_style().tabular_nums = Some(false);
+        self
     }
 
     /// Sets the font of this element and its children.

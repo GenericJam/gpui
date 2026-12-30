@@ -246,20 +246,29 @@ defmodule GPUI.Codegen.Native.Elements do
     end
   end
 
-  # `scrollbar` is a boolean or "always".
-  @spec scrollbar_shown(term()) :: boolean()
-  defrust scrollbar_shown(term) do
-    case component_bool_attr(term, Atoms.scrollbar()) do
-      {:ok, {:some, value}} -> value
-      _absent_or_always -> true
-    end
-  end
+  # `scrollbar`: a boolean, or "always". Whether one is shown (when it isn't said, yes)
+  # and whether always; anything else is refused.
+  @spec scrollbar_attr(term()) :: R.nif_result({boolean(), boolean()})
+  defrust scrollbar_attr(term) do
+    case component_attr(term, Atoms.scrollbar()) do
+      {:ok, nil} ->
+        {:ok, {true, false}}
 
-  @spec scrollbar_always(term()) :: boolean()
-  defrust scrollbar_always(term) do
-    case string_attr(term, Atoms.scrollbar()) do
-      {:some, value} -> value == "always"
-      nil -> false
+      {:ok, {:some, value}} ->
+        case decode_as(value, boolean()) do
+          {:ok, shown} ->
+            {:ok, {shown, false}}
+
+          {:error, _reason} ->
+            if decode_as!(value, String.t()) == "always" do
+              {:ok, {true, true}}
+            else
+              {:error, badarg()}
+            end
+        end
+
+      {:error, reason} ->
+        {:error, reason}
     end
   end
 
@@ -278,6 +287,8 @@ defmodule GPUI.Codegen.Native.Elements do
   @spec decode_container_node(term(), GeneratedElementTag.t()) ::
           R.nif_result(ElementNode.t())
   defrust decode_container_node(term, element_tag) do
+    {scrollbar, scrollbar_always} = unwrap!(scrollbar_attr(term))
+
     {:ok,
      enum_variant(
        ElementNode,
@@ -322,8 +333,8 @@ defmodule GPUI.Codegen.Native.Elements do
          pointer: string_attr(term, Atoms.phx_pointer()),
          title: non_empty_string_attr(term, Atoms.title()),
          scroll: string_attr(term, Atoms.phx_scroll()),
-         scrollbar: scrollbar_shown(term),
-         scrollbar_always: scrollbar_always(term),
+         scrollbar: scrollbar,
+         scrollbar_always: scrollbar_always,
          scroll_request:
            unwrap!(component_non_negative_integer_attr(term, Atoms.scroll_request())).unwrap_or(0),
          scroll_top: unwrap!(component_number_attr(term, Atoms.scroll_top())),

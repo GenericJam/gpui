@@ -68,6 +68,34 @@ defmodule GPUI.Test.Native.LifecycleTest do
     assert_invalid_extension_payload(ui, tree, ErlangError)
   end
 
+  # What Elixir's own validation refuses, sent past it as another client might.
+  for value <- ["sometimes", "true", "", 1, 0.5, :always, ["always"]] do
+    @value value
+    test "native rejects #{inspect(value)} for a scroll's scrollbar", %{ui: ui} do
+      assert_invalid_extension_payload(ui, scroll_payload(%{scrollbar: @value}))
+    end
+  end
+
+  test "native takes the scrollbar values there are", %{ui: ui} do
+    for attrs <- [%{}, %{scrollbar: nil}, %{scrollbar: true}, %{scrollbar: false}] do
+      assert {:ok, _} = render_payload(ui, scroll_payload(attrs))
+    end
+
+    assert {:ok, _} = render_payload(ui, scroll_payload(%{scrollbar: "always"}))
+  end
+
+  for value <- [-1, -0.5, "8"] do
+    @value value
+    test "native rejects #{inspect(value)} for a table's cell padding", %{ui: ui} do
+      assert_invalid_extension_payload(ui, table_payload(%{cell_padding: @value}))
+    end
+  end
+
+  test "native takes a table's cell padding from zero up", %{ui: ui} do
+    for value <- [0, 0.0, 8, 12.5],
+        do: assert({:ok, _} = render_payload(ui, table_payload(%{cell_padding: value})))
+  end
+
   test "native rejects explicit mismatched extension payload versions", %{ui: ui} do
     tree =
       ExtensionView
@@ -78,12 +106,31 @@ defmodule GPUI.Test.Native.LifecycleTest do
     assert_invalid_extension_payload(ui, tree)
   end
 
-  defp assert_invalid_extension_payload(ui, tree, error \\ ArgumentError) do
-    viewport = %{type: :viewport, attrs: %{}, children: [tree]}
+  defp assert_invalid_extension_payload(ui, tree, error \\ ArgumentError),
+    do: assert_raise(error, fn -> render_payload(ui, tree) end)
 
-    assert_raise error, fn ->
-      GPUI.Native.TestDriver.render(ui.pid |> :sys.get_state() |> Map.fetch!(:session), viewport)
-    end
+  defp render_payload(ui, tree) do
+    viewport = %{type: :viewport, attrs: %{}, children: [tree]}
+    GPUI.Native.TestDriver.render(ui.pid |> :sys.get_state() |> Map.fetch!(:session), viewport)
+  end
+
+  defp scroll_payload(attrs),
+    do: %{type: :scroll, attrs: Map.put(attrs, :id, "pane"), children: ["content"]}
+
+  defp table_payload(attrs) do
+    alias GPUI.UI
+
+    %{
+      id: "table",
+      label: "Table",
+      children: [
+        UI.table_column(%{id: "name", label: "Name"}),
+        UI.table_row(%{id: "one", children: ["One"]})
+      ]
+    }
+    |> UI.data_table()
+    |> GPUI.Element.to_payload()
+    |> update_in([:attrs], &Map.merge(&1, attrs))
   end
 
   test "native command failures expose operation, subject, reason, and UI", %{ui: ui} do

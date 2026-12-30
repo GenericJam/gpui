@@ -216,6 +216,13 @@ defmodule GPUI.UI.DataViewsTest do
 
   test "validates data table structure, columns, rows, and sorting" do
     column = UI.table_column(%{id: "name", label: "Name"})
+
+    assert UI.table_column(%{id: "mark", label: "M", width: 24}).attrs[:width] == 24
+
+    assert_raise ArgumentError, ~r/width must be between 24 and 2000/, fn ->
+      UI.table_column(%{id: "mark", label: "M", width: 23})
+    end
+
     row = UI.table_row(%{id: "row-1", children: ["alpha"]})
 
     assert_raise ArgumentError, ~r/table_column children followed by table_row/, fn ->

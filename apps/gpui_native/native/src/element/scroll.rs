@@ -171,7 +171,7 @@ pub(crate) fn view(
 }
 
 /// Where the thumb is drawn for a view of `view` scrolled `offset` of `max` points down:
-/// `(track, thumb)`. None when nothing overflows.
+/// `(track, thumb)`. None when nothing overflows or no scrollbar is shown.
 pub(crate) fn thumb(
     view: gpui::Bounds<gpui::Pixels>,
     offset: f32,
@@ -179,22 +179,27 @@ pub(crate) fn thumb(
     scrollbar: Scrollbar,
     ui_scale: f32,
 ) -> Option<(gpui::Bounds<gpui::Pixels>, gpui::Bounds<gpui::Pixels>)> {
-    let (width, ends) = match scrollbar {
-        Scrollbar::Hidden => return None,
-        Scrollbar::Gutter(width) => (width, 0.0),
-        Scrollbar::Over => (
-            (THUMB_WIDTH + 2.0 * OVER_SIDE) * ui_scale,
-            OVER_ENDS * ui_scale,
-        ),
-    };
     let shown = f32::from(view.size.height);
+    let min_length = MIN_THUMB_LENGTH * ui_scale;
+    // Over the content a short view keeps half of itself for the track and half of that
+    // for the thumb to move in: it scrolls wherever the content overflows.
+    let (width, ends, min_length) = match scrollbar {
+        Scrollbar::Hidden => return None,
+        Scrollbar::Gutter(width) => (width, 0.0, min_length),
+        Scrollbar::Over => {
+            let ends = (OVER_ENDS * ui_scale).min(shown / 4.0);
+            (
+                (THUMB_WIDTH + 2.0 * OVER_SIDE) * ui_scale,
+                ends,
+                min_length.min((shown - 2.0 * ends) / 2.0),
+            )
+        }
+    };
     let height = shown - 2.0 * ends;
     if max <= 0.0 || height <= 0.0 || width <= 0.0 {
         return None;
     }
-    let length = (height * shown / (shown + max))
-        .max(MIN_THUMB_LENGTH * ui_scale)
-        .min(height);
+    let length = (height * shown / (shown + max)).max(min_length).min(height);
     let start = offset.clamp(0.0, max) / max * (height - length);
     let track = gpui::Bounds::new(
         gpui::point(view.right() - gpui::px(width), view.top() + gpui::px(ends)),
@@ -341,14 +346,23 @@ pub(crate) fn overlay(overlay: Overlay) -> gpui::AnyElement {
                 }
             }
             let (track, thumb) = thumb(view, offset, max, scrollbar, ui_scale)?;
-            let hitbox = window.insert_hitbox(track, gpui::HitboxBehavior::Normal);
+            let over = scrollbar == Scrollbar::Over;
+            // Over content, the pointer on the strip is on nothing under it, but the wheel
+            // still scrolls. While something is dragged it doesn't stand in the way: a drop
+            // there is one on the target under it.
+            let behavior = if over && !cx.has_active_drag() {
+                gpui::HitboxBehavior::BlockMouseExceptScroll
+            } else {
+                gpui::HitboxBehavior::Normal
+            };
+            let hitbox = window.insert_hitbox(track, behavior);
             Some(Bar {
                 track,
                 thumb,
                 hitbox,
                 max,
                 colors: BarColors::of(scrollbar, window, cx),
-                over: scrollbar == Scrollbar::Over,
+                over,
             })
         },
         move |_bounds, bar, window, _cx| {
@@ -465,7 +479,7 @@ fn paint_bar(state: SharedScroll, bar: Bar, window: &mut gpui::Window) {
         scroll.hovered || scroll.grab.is_some()
     };
     let fill = if active { colors.active } else { colors.thumb };
-    let radius = thumb.size.width / 2.0;
+    let radius = thumb.size.width.min(thumb.size.height) / 2.0;
     if over {
         window.set_cursor_style(gpui::CursorStyle::Arrow, &hitbox);
     }
@@ -596,7 +610,31 @@ mod tests {
             assert_eq!(top.size.height, gpui::px(22. * scale));
             assert_eq!(at(3. * size).bottom(), gpui::px(20. + size - 6. * scale));
         }
-        // No room between the ends: nothing to draw.
-        assert!(thumb(view(12.), 0., 300., Scrollbar::Over, 1.).is_none());
+    }
+
+    #[test]
+    fn a_thumb_over_the_content_always_has_somewhere_to_go() {
+        for scale in [0.5, 1., 1.25, 2.] {
+            // From a sliver to a tall view, in template points, hardly or far overflowing.
+            for points in (1..=60).chain([100, 600]) {
+                let size = points as f32 * scale;
+                for max in [0.5 * scale, size, 1000. * size] {
+                    let at = |offset| thumb(view(size), offset, max, Scrollbar::Over, scale);
+                    let (track, top) = at(0.).expect("content overflows");
+                    let (_track, bottom) = at(max).expect("content overflows");
+                    let what = format!("{points} points at {scale}, {max} over");
+                    assert!(top.size.height > gpui::px(0.), "{what}");
+                    assert!(top.top() < bottom.top(), "{what}");
+                    assert!(track.top() >= gpui::px(20.), "{what}");
+                    assert!(
+                        f32::from(bottom.bottom()) <= 20. + size + 0.001,
+                        "{what}: {bottom:?}"
+                    );
+                }
+            }
+        }
+        // The usual distance from the ends as long as half the view is left to the track.
+        let (_track, thumb) = thumb(view(24.), 0., 300., Scrollbar::Over, 1.).unwrap();
+        assert_eq!(thumb.top(), gpui::px(26.));
     }
 }

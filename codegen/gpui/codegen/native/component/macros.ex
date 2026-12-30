@@ -160,9 +160,11 @@ defmodule GPUI.Codegen.Native.Component.Macros do
               :edge_fade_size
             ] do
     helper =
-      if type in [:positive_number, :edge_fade_size],
-        do: :component_positive_number_attr,
-        else: :component_number_attr
+      case type do
+        type when type in [:positive_number, :edge_fade_size] -> :component_positive_number_attr
+        :non_negative_number -> :component_non_negative_number_attr
+        _number -> :component_number_attr
+      end
 
     quote(
       do: unwrap!(unquote(helper)(term, unquote(atom_call(name)))).unwrap_or(unquote(default))

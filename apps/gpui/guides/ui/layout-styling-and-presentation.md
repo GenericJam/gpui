@@ -180,7 +180,9 @@ dragging its thumb scrolls, and a press above or below the thumb pages.
 `scrollbar="always"` draws it over the content instead, so the content keeps the whole
 width and nothing moves when it starts to overflow: a thumb 6 points wide, 4 from the
 right edge and 6 from the ends, in the theme's `scrollbar_thumb` colour
-(`scrollbar_thumb_hover` under the pointer). The scrollbar in the gutter is a faint shade
+(`scrollbar_thumb_hover` under the pointer). In a view under 24 points high it comes
+closer to the ends. The pointer on it hovers and presses nothing of the content under it,
+but the wheel scrolls and files can be dropped there. The scrollbar in the gutter is a faint shade
 of the text's colour, unless the app gives a `scrollbar_thumb` of its own.
 
 ```elixir
@@ -273,7 +275,7 @@ Supported groups include:
 - borders, border colors, and radius, including exact arbitrary pixel radii;
 - `tabular-nums`: digits of one width, so numbers line up in columns, in fonts that have
   them (the OpenType feature `tnum`); it holds for all text inside the element, rich text
-  and inputs included, and `normal-nums` ends it;
+  and inputs included, and `normal-nums` ends it; both leave other font features alone;
 - `shadow-none`: no shadow on a component that has one of its own (`UI.input`, a dialog);
 - hidden overflow clipping and native cursor feedback. With `rounded-*`,
   `overflow-hidden` also rounds the corners of pictures and backgrounds that fill

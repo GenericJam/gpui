@@ -101,6 +101,111 @@ defmodule GPUI.Native.DesignOptionsE2ETest do
     assert pixel(app, screenshot(app), {x + 3, y + 8}) == @green
   end
 
+  test "what lies under the scrollbar isn't hovered, takes the wheel, and takes drops" do
+    app = start!(env: [{"GPUI_DESIGN_OPTIONS_E2E", "1"}])
+    view = element(app, "over")
+    strip = [16 + 300 - 7, view["y"] + 60]
+    middle = {100, view["y"] + 60}
+
+    request!(app.wire, "hover", %{"target" => Tuple.to_list(middle)})
+    request!(app.wire, "settle")
+    assert pixel(app, screenshot(app), middle) == [0xFF, 0xCC, 0x00]
+    request!(app.wire, "hover", %{"target" => strip})
+    request!(app.wire, "settle")
+    assert pixel(app, screenshot(app), middle) == @white
+
+    request!(app.wire, "scroll", %{"target" => strip, "dy" => 50})
+    request!(app.wire, "settle")
+    assert %{"offset" => [_x, 50.0]} = element(app, "over")["scroll"]
+
+    # Files dropped on the strip are dropped on the target around the list.
+    file = Path.join(app.tmp, "dropped.txt")
+    File.write!(file, "")
+    request!(app.wire, "drop_files", %{"target" => strip, "paths" => [file]})
+    request!(app.wire, "expect", %{"assigns" => ["dropped"], "equals" => 1})
+  end
+
+  test "options taken away while the window is open leave nothing behind" do
+    app = start!(env: [{"GPUI_DESIGN_OPTIONS_E2E", "1"}])
+    before = screenshot(app)
+
+    # A theme without colours of the app's own, the options still on.
+    set_theme!(app, :dark)
+    image = screenshot(app)
+    table = element(app, "table")
+    dark = [0x26, 0x26, 0x26]
+    assert line(app, image, table["y"] - 1) == dark
+    assert line_under(app, image, "row-1") == dark
+    assert line_under(app, image, "row-2") == dark
+    # The row's own colour stays, and the scrollbar takes the theme's.
+    assert line_under(app, image, "row-4") == [0x00, 0xFF, 0xFF]
+    [x, y, _width, _height] = element(app, "over")["scroll"]["thumb"]
+    [level, level, level] = pixel(app, image, {x + 3, y + 8})
+    assert level in 0x40..0xB0
+
+    set_theme!(app, :light)
+    assert screenshot(app) == before
+
+    # The classes and options off, the colours still there.
+    request!(app.wire, "click", %{"target" => "toggle"})
+    request!(app.wire, "hover", %{"target" => [4, 4]})
+    request!(app.wire, "settle")
+    image = screenshot(app)
+
+    for id <- ["digits", "rich", "field", "primitive", "reset"],
+        do: assert_in_delta(digits_width(app, image, id), 14, 1.5)
+
+    assert element(app, "cell-1")["x"] == table["x"] + 12
+    assert line_under(app, image, "row-4") == [0xFF, 0x00, 0xFF]
+    refute below(app, image, "field") == @white
+    for id <- ["table", "list"], do: assert(element(app, id)["scroll"]["thumb"] == nil)
+    assert element(app, "over-content")["width"] == 290
+
+    # On again, it is as at the start, a focused button apart.
+    request!(app.wire, "click", %{"target" => "toggle"})
+    request!(app.wire, "settle")
+    image = screenshot(app)
+
+    for id <- ["digits", "rich", "field", "primitive"],
+        do: assert_in_delta(digits_width(app, image, id), 32, 1.5)
+
+    assert element(app, "over-content")["width"] == 300
+    assert [_x, _y, 6.0, _height] = element(app, "table")["scroll"]["thumb"]
+  end
+
+  test "a dialog with its own padding keeps it around content taller than the window" do
+    app = start!(env: [{"GPUI_DESIGN_OPTIONS_E2E", "1"}])
+    request!(app.wire, "click", %{"target" => "ask-tall"})
+    request!(app.wire, "expect", %{"target" => "question", "visible" => true})
+    request!(app.wire, "settle")
+
+    # As high as the window lets it, 16 points free, in the middle.
+    panel = element(app, "question")
+    answer = element(app, "answer")
+    assert_in_delta panel["y"], 17, 1
+    assert_in_delta panel["y"] + panel["height"], 600 - 17, 1
+    assert_in_delta panel["x"] + panel["width"] / 2, 330, 1
+    assert answer["x"] == panel["x"] + 24
+    assert answer["x"] + answer["width"] == panel["x"] + panel["width"] - 24
+
+    # Its title stays 22 points down (a digit starts 3.2 lower), its content under it.
+    image = screenshot(app)
+    title = %{"x" => panel["x"] + 24, "y" => panel["y"] + 1, "width" => 20, "height" => 60}
+
+    rows =
+      for y <- 0..59, ink?(app, image, %{title | "y" => title["y"] + y, "height" => 1}), do: y
+
+    assert_in_delta hd(rows), 22 + 1.6, 3
+    assert answer["y"] > panel["y"] + 22 + 16
+
+    # Scrolled to its end, the content ends 20 above the panel's.
+    request!(app.wire, "scroll", %{"target" => "question", "dy" => 3000})
+    request!(app.wire, "settle")
+    assert element(app, "question") == panel
+    answer = element(app, "answer")
+    assert_in_delta answer["y"] + answer["height"], panel["y"] + panel["height"] - 20, 0.5
+  end
+
   test "without the options everything is as it was" do
     app = start!([])
     image = screenshot(app)
@@ -166,6 +271,21 @@ defmodule GPUI.Native.DesignOptionsE2ETest do
 
     {left, right} = ink(app, image, area)
     right - left
+  end
+
+  defp set_theme!(%{wire: wire}, mode) do
+    request!(wire, "eval", %{
+      "code" =>
+        ":ok = GPUI.Display.Native.set_theme(GPUI.TestSupport.DesignOptionsApp.Display, #{inspect(mode)})"
+    })
+
+    request!(wire, "settle")
+  end
+
+  defp ink?(app, image, area) do
+    Enum.any?(0..trunc(area["width"] - 1), fn column ->
+      Enum.sum(pixel(app, image, {area["x"] + column, area["y"]})) < 3 * 0x90
+    end)
   end
 
   # The first and last columns of `area` with something dark in them.

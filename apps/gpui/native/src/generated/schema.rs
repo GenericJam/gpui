@@ -264,6 +264,17 @@ pub(crate) fn component_positive_number_attr<'a>(
     }
 }
 #[cfg(feature = "real-gpui")]
+pub(crate) fn component_non_negative_number_attr<'a>(
+    term: Term<'a>,
+    attr: Atom,
+) -> NifResult<Option<f64>> {
+    match component_number_attr(term, attr) {
+        Ok(Some(number)) if number >= 0.0 => Ok(Some(number)),
+        Ok(None) => Ok(None),
+        _invalid => Err(rustler::Error::BadArg),
+    }
+}
+#[cfg(feature = "real-gpui")]
 pub(crate) fn component_non_negative_integer_attr<'a>(
     term: Term<'a>,
     attr: Atom,
@@ -635,17 +646,22 @@ pub(crate) fn string_attr<'a>(term: Term<'a>, attr: Atom) -> Option<String> {
     }
 }
 #[cfg(feature = "real-gpui")]
-pub(crate) fn scrollbar_shown<'a>(term: Term<'a>) -> bool {
-    match component_bool_attr(term, atoms::scrollbar()) {
-        Ok(Some(value)) => value,
-        _absent_or_always => true,
-    }
-}
-#[cfg(feature = "real-gpui")]
-pub(crate) fn scrollbar_always<'a>(term: Term<'a>) -> bool {
-    match string_attr(term, atoms::scrollbar()) {
-        Some(value) => value == "always",
-        None => false,
+pub(crate) fn scrollbar_attr<'a>(term: Term<'a>) -> NifResult<(bool, bool)> {
+    match component_attr(term, atoms::scrollbar()) {
+        Ok(None) => Ok((true, false)),
+        Ok(Some(value)) => {
+            match value.decode::<bool>() {
+                Ok(shown) => Ok((shown, false)),
+                Err(_reason) => {
+                    if value.decode::<String>()? == "always" {
+                        Ok((true, true))
+                    } else {
+                        Err(rustler::Error::BadArg)
+                    }
+                }
+            }
+        }
+        Err(reason) => Err(reason),
     }
 }
 #[cfg(feature = "real-gpui")]
@@ -665,6 +681,7 @@ pub(crate) fn decode_container_node<'a>(
     term: Term<'a>,
     element_tag: GeneratedElementTag,
 ) -> NifResult<ElementNode> {
+    let (scrollbar, scrollbar_always) = scrollbar_attr(term)?;
     Ok(
         ElementNode::Div(ContainerNode {
             tag: element_tag,
@@ -722,8 +739,8 @@ pub(crate) fn decode_container_node<'a>(
             pointer: string_attr(term, atoms::phx_pointer()),
             title: non_empty_string_attr(term, atoms::title()),
             scroll: string_attr(term, atoms::phx_scroll()),
-            scrollbar: scrollbar_shown(term),
-            scrollbar_always: scrollbar_always(term),
+            scrollbar,
+            scrollbar_always,
             scroll_request: component_non_negative_integer_attr(
                     term,
                     atoms::scroll_request(),
