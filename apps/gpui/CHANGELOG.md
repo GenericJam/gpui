@@ -4,6 +4,12 @@
 
 ### Fixed
 
+- A view callback that takes more than 5 seconds holds up the UI until it returns. It
+  stopped the runtime, closing every window and losing their state. `GPUI.Session`'s
+  functions wait without a time limit; `snapshot/2` and `dispatch_event/3` take one, and
+  remotely hosted sessions still end after 5 seconds. (#148)
+- An error in `handle_window_event/3` is logged and leaves the window open with its state,
+  as in the other view callbacks. It stopped the runtime. (#148)
 - Masked inputs (`UI.input masked={true}`) are never exposed in `GPUI.Inspector` reads
   (`layout`, `find`, `tree`, `aria_snapshot`, `expect`, `events`), action results
   (`fill`, `type`, `compose`, including blanked `effect.stub_calls` arguments), traces

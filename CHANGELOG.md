@@ -7,6 +7,10 @@
 - Space and Enter on a focused radio of a `UI.radio_group` no longer also run a window
   command on that plain key, and typing in a `<text_surface>` runs no plain-key command.
   (#141)
+- A view callback that takes more than 5 seconds holds up the UI until it returns. It
+  stopped the runtime, closing every window and losing their state. (#148)
+- An error in `handle_window_event/3` is logged and leaves the window open with its state,
+  as in the other view callbacks. It stopped the runtime. (#148)
 - Text fields in list, table and tree rows other than the first can be typed in. Each
   frame dropped them, and the state of the other native controls in those rows. (#138)
 - After a dialog closes with no earlier focus to give back (the app opened it, without a

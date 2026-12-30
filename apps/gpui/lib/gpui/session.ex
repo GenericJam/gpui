@@ -46,57 +46,71 @@ defmodule GPUI.Session do
     GenServer.start_link(__MODULE__, opts, name: Keyword.get(opts, :name))
   end
 
+  # The session runs the application's callbacks, which may take any time, so these calls
+  # have no time limit: giving up would stop the runtime, and with it every window. A remote
+  # host passes a timeout instead, so a stuck session ends and is cleaned up.
+
   @doc "Returns the session's declarative windows."
   @spec windows(GenServer.server()) :: [WindowSpec.t()]
-  def windows(session), do: GenServer.call(session, :windows)
+  def windows(session), do: GenServer.call(session, :windows, :infinity)
 
   @doc "Adds a keyed declarative window without remounting the application."
   @spec open_window(GenServer.server(), WindowSpec.t()) ::
           {:ok, pos_integer(), snapshot()} | {:error, topology_error()}
-  def open_window(session, window), do: GenServer.call(session, {:open_window, window})
+  def open_window(session, window),
+    do: GenServer.call(session, {:open_window, window}, :infinity)
 
   @doc "Removes one declarative window by stable key or native session ID."
   @spec close_window(GenServer.server(), WindowSpec.key() | pos_integer()) ::
           {:ok, snapshot()} | {:error, topology_error()}
-  def close_window(session, window), do: GenServer.call(session, {:close_window, window})
+  def close_window(session, window),
+    do: GenServer.call(session, {:close_window, window}, :infinity)
 
-  @doc "Returns the current authoritative renderer-independent snapshot."
-  @spec snapshot(GenServer.server()) :: {:ok, snapshot()} | {:error, operation_error()}
-  def snapshot(session), do: GenServer.call(session, :snapshot)
+  @doc """
+  Returns the current authoritative renderer-independent snapshot. `timeout` limits the
+  wait for a callback that is still running; the caller exits when it passes.
+  """
+  @spec snapshot(GenServer.server(), timeout()) :: {:ok, snapshot()} | {:error, operation_error()}
+  def snapshot(session, timeout \\ :infinity), do: GenServer.call(session, :snapshot, timeout)
 
   @doc "Stores one renderer-independent resource in the next snapshot."
   @spec put_resource(GenServer.server(), String.Chars.t(), map()) :: :ok
   def put_resource(session, id, resource),
-    do: GenServer.call(session, {:put_resource, id, resource})
+    do: GenServer.call(session, {:put_resource, id, resource}, :infinity)
 
   @doc "Stores many renderer-independent resources (`id => resource`) in the next snapshot."
   @spec put_resources(GenServer.server(), %{optional(String.Chars.t()) => map()}) :: :ok
   def put_resources(session, resources) when is_map(resources),
-    do: GenServer.call(session, {:put_resources, resources})
+    do: GenServer.call(session, {:put_resources, resources}, :infinity)
 
   @doc "Removes one renderer-independent resource from the next snapshot."
   @spec drop_resource(GenServer.server(), String.Chars.t()) :: :ok
-  def drop_resource(session, id), do: GenServer.call(session, {:drop_resource, id})
+  def drop_resource(session, id), do: GenServer.call(session, {:drop_resource, id}, :infinity)
 
-  @doc "Validates and dispatches one display event, returning the handled fact and current snapshot."
-  @spec dispatch_event(GenServer.server(), map()) ::
+  @doc """
+  Validates and dispatches one display event, returning the handled fact and current
+  snapshot. `timeout` limits the wait for its callback; the caller exits when it passes.
+  """
+  @spec dispatch_event(GenServer.server(), map(), timeout()) ::
           {:ok, map(), snapshot()} | {:error, operation_error()}
-  def dispatch_event(session, event), do: GenServer.call(session, {:dispatch_event, event})
+  def dispatch_event(session, event, timeout \\ :infinity),
+    do: GenServer.call(session, {:dispatch_event, event}, timeout)
 
   @doc "Validates and dispatches display events in order, returning handled facts and current snapshot."
   @spec dispatch_events(GenServer.server(), [map()]) ::
           {:ok, [map()], snapshot()} | {:error, operation_error()}
-  def dispatch_events(session, events), do: GenServer.call(session, {:dispatch_events, events})
+  def dispatch_events(session, events),
+    do: GenServer.call(session, {:dispatch_events, events}, :infinity)
 
   @doc "Delivers an OTP message to a window's root view."
   @spec send_view(GenServer.server(), pos_integer(), term()) ::
           {:ok, snapshot()} | {:error, :window_not_found | topology_error() | operation_error()}
   def send_view(session, window_id, message),
-    do: GenServer.call(session, {:send_view, window_id, message})
+    do: GenServer.call(session, {:send_view, window_id, message}, :infinity)
 
   @doc "Rerenders every window with its current module and assigns."
   @spec refresh(GenServer.server()) :: {:ok, snapshot()} | {:error, term()}
-  def refresh(session), do: GenServer.call(session, :refresh)
+  def refresh(session), do: GenServer.call(session, :refresh, :infinity)
 
   @impl GenServer
   def init({:deferred, opts}) do
@@ -394,20 +408,22 @@ defmodule GPUI.Session do
         assigns = Map.new(assigns)
         lifecycle = lifecycle_name(type)
 
-        result =
-          cond do
-            function_exported?(module, :handle_window_event, 3) ->
-              module.handle_window_event(lifecycle, native_event, assigns)
+        # Without a callback, a close request closes the window; appearance and state are
+        # informational and change nothing.
+        default =
+          if type in [:window_appearance, :window_state],
+            do: {:noreply, assigns},
+            else: {:close, assigns}
 
-            # Appearance and state are informational; without a callback they change nothing.
-            type in [:window_appearance, :window_state] ->
-              {:noreply, assigns}
+        arguments = [lifecycle, native_event, assigns]
 
-            true ->
-              {:close, assigns}
-          end
+        case safe_callback(module, :handle_window_event, arguments, default) do
+          {:ok, result} ->
+            handle_window_result(result, native_event, state, window, module, lifecycle)
 
-        handle_window_result(result, native_event, state, window, module, lifecycle)
+          {:error, reason} ->
+            {Map.put(native_event, :error, reason), state}
+        end
 
       nil ->
         {native_event, state}

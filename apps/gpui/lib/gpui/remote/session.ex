@@ -130,7 +130,7 @@ defmodule GPUI.Remote.Session do
   defp apply_event(state, request_id, event) do
     event = Map.drop(event, [:session_id, :request_id])
 
-    case GPUI.Session.dispatch_event(state.session, event) do
+    case GPUI.Session.dispatch_event(state.session, event, @callback_timeout) do
       {:ok, _event, snapshot} ->
         state = state |> remember_event(request_id) |> touch()
         {:reply, {:ok, %{snapshot: snapshot}}, state}
@@ -148,7 +148,7 @@ defmodule GPUI.Remote.Session do
   end
 
   defp session_snapshot(%{session: nil}), do: {:error, :session_not_mounted}
-  defp session_snapshot(state), do: GPUI.Session.snapshot(state.session)
+  defp session_snapshot(state), do: GPUI.Session.snapshot(state.session, @callback_timeout)
 
   defp repeated_event?(_state, nil), do: false
   defp repeated_event?(state, request_id), do: request_id in state.event_requests
